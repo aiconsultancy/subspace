@@ -22,6 +22,7 @@ from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
 from engineer_deploy_repo import DeploymentStore
 from engineer_forge import CredentialUnavailable, PublicationPrerequisite, branch_ref
+from engineer_git import GroupUncertain
 from engineer_integrate import Fork, Integrator, RepairNotConfirmed
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER_IDENTITY, STATE, SUDO,
@@ -31,9 +32,8 @@ from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
 from engineer_releases import (CatalogueError, GitHubReleases, RecommendedStargate, ReleaseCatalogue, Stream,
                                release_candidates, release_stream)
-from engineer_repository_lease import check_stop
-from engineer_source_cache import (CacheBusy, FetchError, StoreBusy, StoreNeedsReconciliation, StoreUnavailable,
-                                   credential_config, source_cache)
+from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation, check_stop
+from engineer_source_cache import StoreUnavailable, credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
@@ -305,8 +305,6 @@ class Production:
                                            repair=require_fork_repair, check_workspace=check_workspace,
                                            check_runner=partial(self.check_runner, private_copy=True), runner=mirror.runner)
                 return step(plan, fork, context)
-        except (CacheBusy, StoreBusy) as error:
-            return Outcome(StepState.WAITING, {"reason": str(error)}, retry_after=60)
         except StoreNeedsReconciliation as error:
             return Outcome(StepState.BLOCKED, {"action": str(error)})
         except FetchError:
@@ -324,7 +322,11 @@ class Production:
 
         def plain(*args, **kwargs):
             check_stop(self.cache.signals)
-            result = self.cache.runner(*args, **kwargs)
+            try:
+                result = self.cache.runner(*args, **kwargs)
+            except GroupUncertain as error:
+                check_stop(self.cache.signals, error)
+                raise RetryableStoreError("A component or scratch Git group did not confirm exit; retry with fresh scratch") from error
             check_stop(self.cache.signals)
             return result
 
@@ -456,7 +458,7 @@ def check_installation(config_path):
     with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
         try:
             snapshot, deployment_failure = collect_snapshot(config, host, plans=PlanStore.reader(db))
-        except CacheBusy:
+        except RetryableStoreError:
             return {"busy": True}
         except StoreNeedsReconciliation as error:
             return {"state": "blocked", "action": str(error)}

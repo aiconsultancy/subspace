@@ -56,7 +56,8 @@ from engineer_git import Head, read_repository, read_subtree, run, subtree_id, u
 from engineer_model import BOOTSTRAP_CHECKOUT
 from engineer_observe import (Observed, Roster, containers, observe_deployed, observe_gateway, process_reader,
                               read_input, read_unit)
-from engineer_source_cache import FetchError, credential_config, source_cache
+from engineer_repository_lease import SourceError
+from engineer_source_cache import credential_config, source_cache
 import engineer_trust
 from engineer_trust import named_uids, trusted_uids
 from fleet_validate import Invalid, plain_absolute
@@ -403,7 +404,7 @@ def incorporated(name, pin, oss, host, evidence, *, inspect_pin=None, plans=None
         options = {"inspect_pin": inspect_pin} if inspect_pin is not None else {}
         with host.cache.history(pin.repo, pin.commit, oss, **options) as history:
             base, source = journal_base(history, plans.incorporation_records(name, pin.repo) if plans else ())
-    except FetchError as error:
+    except SourceError as error:
         evidence.append(f"{name}: {error}; incorporated upstream unknown")
         return None
     evidence.append(f"{name}: confirmed {pin.commit[:12]} at {display_url(pin.repo)}")

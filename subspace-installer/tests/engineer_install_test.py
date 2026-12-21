@@ -445,6 +445,8 @@ class SettingsTests(unittest.TestCase):
         # The optional survey is never enabled, so activation leaves it to install.sh's start after the cutover.
         self.assertTrue({"Type=oneshot", "Wants=network-online.target",
                          "After=network-online.target docker.service"} <= set(survey.splitlines()))
+        self.assertIn(f"TimeoutStartSec={engineer_install.SURVEY_START_TIMEOUT}", survey.splitlines())
+        self.assertGreater(engineer_install.SURVEY_START_TIMEOUT, 600)
         self.assertNotIn("[Install]", survey)
         self.assertNotIn("Restart=always", survey)
         self.assertNotRegex(survey, r"NoNewPrivileges|ProtectSystem|LoadCredential")

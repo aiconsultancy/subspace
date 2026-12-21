@@ -81,6 +81,28 @@ class SourceCacheTests(unittest.TestCase):
                         self.cache.git(directory, "rev-parse", "HEAD")
                     runner.assert_not_called()
 
+    def test_signal_at_handler_restore_is_not_discarded(self):
+        repo, _ = self.remote("restore")
+        previous = signal.getsignal(signal.SIGTERM)
+        restore = signal.signal
+        for cause in (None, ValueError("fixture failure")):
+            with self.subTest(cause=cause):
+                exiting = False
+
+                def deliver(signum, handler):
+                    if signum == signal.SIGTERM and handler is previous and exiting:
+                        signal.raise_signal(signum)
+                    return restore(signum, handler)
+
+                with patch.object(signal, "signal", side_effect=deliver), self.assertRaises(Terminated) as stopped:
+                    with self.cache.work_store(repo.as_uri()):
+                        exiting = True
+                        if cause is not None:
+                            raise cause
+                self.assertEqual(stopped.exception.code, 143)
+                self.assertIs(stopped.exception.__cause__, cause)
+                self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+
     def test_shallow_release_store_compacts_before_inspection(self):
         repo, head = self.remote("compact")
         git("tag", "v1.0.0", cwd=repo)

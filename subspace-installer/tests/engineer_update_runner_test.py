@@ -26,7 +26,7 @@ from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_declare import Declaration, State  # noqa: E402
 from engineer_forge import CredentialUnavailable, Forge, ForgeError, HTTPFailure, NoAnswer, StaleHead, Unconfirmed  # noqa: E402
 from engineer_git import GroupUncertain, run  # noqa: E402
-from engineer_integrate import Integrator, failure as integration_failure  # noqa: E402
+from engineer_integrate import failure as integration_failure  # noqa: E402
 from engineer_inventory import InventorySnapshot, LocalReport, provenance, proved_revision  # noqa: E402
 from engineer_inventory_fixture import GitTagCatalogue, git, github_fixture_cache  # noqa: E402
 from engineer_releases import GitHubReleases  # noqa: E402
@@ -35,17 +35,15 @@ from engineer_observe import Observation, Observed  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
 from engineer_repository_lease import StoreNeedsReconciliation, intent_path  # noqa: E402
 from engineer_scratch import Scratch  # noqa: E402
-from engineer_source_cache import CacheBusy, SourceCache, Store, StoreUnavailable  # noqa: E402
+from engineer_source_cache import CacheBusy, SourceCache, Store  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
 from engineer_update_deploy import DeployRepoStep, Run  # noqa: E402
-from engineer_update_fixture import (FakeDecisionsAPI, LocalForge, LocalTransport, UpdateFixture, load_runtime,  # noqa: E402
-                                     run_check as fixture_check, tag)
+from engineer_update_fixture import FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
 from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
-from git_source import remote_key  # noqa: E402
 
 
-class ProductionTests(unittest.TestCase):
+class ProductionFixture(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.fixture = UpdateFixture(self.root / "repos")
@@ -97,6 +95,27 @@ class ProductionTests(unittest.TestCase):
         return runner.Production(self.cache, snapshot or self.snapshot(), self.inputs, self.scratch, self.state, "fixture-fleet",
                                  effective_runner=self.effective, pair_runner=pair_runner or self.pair,
                                  **kwargs)
+
+
+class ProductionTests(ProductionFixture):
+    def test_uncertain_tag_fetch_during_first_discovery_returns_busy(self):
+        self.fixture.clean_release()
+        repo = self.fixture.subspace_oss.as_uri()
+        seen = []
+
+        def stuck(argv, *args, **kwargs):
+            if "fetch" in argv and any(arg.startswith("+refs/tags/") for arg in argv):
+                seen.append(argv)
+                raise GroupUncertain(123456)
+            return run(argv, *args, **kwargs)
+
+        self.cache = SourceCache(self.cache.root, stuck, schemes=("file",), temporary=True)
+        self.assertEqual(self.production().run(self.db), {"busy": True})
+        self.assertEqual(len(seen), 1)
+        store = self.cache.store_path(repo, Store.RELEASE)
+        self.assertEqual(Path(f"{store}.lock").read_text(), "123456 \n")
+        self.assertFalse(intent_path(store).exists())
+        self.assertIsNone(runner.PlanStore.reader(self.db).active("fixture-fleet"))
 
     def test_resolve_does_not_read_an_unused_hold_or_latest_release(self):
         self.fixture.clean_release()
@@ -373,356 +392,6 @@ def validate(config, *args, **kwargs):
         self.assertEqual(production.steps().integrate, production.integrate)
         self.assertEqual(production.steps().deploy_repo, production.deploy, "the one deploy-repo path")
 
-    def test_ac1_real_fork_step_resolves_token_only_on_publication_and_resumes(self):
-        candidate = self.fixture.clean_release()
-        fx = self.fork_publication()
-        plan = self.prepare_publication(fx)
-        self.assertEqual((fx.mint, fx.transport.requests), ([], []))
-        self.assertEqual(fx.run(101)["state"], "waiting")
-        self.assertEqual(fx.mint, [True])
-        [pull] = fx.local.pulls()
-        self.assertEqual(fx.read(plan)["external"]["integration"]["number"], pull["number"])
-        merged = fx.local.merge(fx.remote, pull["number"], method="squash")
-        # The new default lacks the merge; only the recorded main branch proves the landing.
-        git("update-ref", "refs/heads/another-default", self.fixture.private, cwd=self.fixture.fork)
-        fx.transport.default_name = "another-default"
-        self.assertEqual(fx.run(162), {"plan": plan, "state": "ready"})
-        self.assertEqual(fx.mint, [True, True], "one mint per invocation that contacts the forge")
-        self.assertEqual(len(fx.pushes), 1)
-        self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"],
-                         {"repository": fx.remote, "commit": merged})
-        self.assertIn(("effective", merged), self.calls)
-        self.assertNotIn(("effective", candidate), self.calls)
-
-    def test_restart_after_unconfirmed_fork_publication_adopts_existing_pr(self):
-        self.fixture.clean_release()
-        fx = self.fork_publication()
-        plan = self.prepare_publication(fx)
-        fx.local.lose_next_create = True
-        self.assertEqual(fx.run(101)["state"], "failed")
-        checkpoint = fx.read(plan)["external"]["integration"]
-        self.assertEqual((checkpoint["phase"], checkpoint["number"]), ("publish", None))
-        self.assertEqual(fx.read(plan)["result"]["reason"], "Unconfirmed")
-        [pull] = fx.local.pulls()
-        head = fx.local.ref(fx.remote, pull["head"])
-        [store] = self.state.glob("fork-*.git")
-        lock = store / f"refs/heads/{pull['head']}.lock"
-        lock.touch(mode=0o600)
-        merged = fx.local.merge(fx.remote, pull["number"], method="squash")
-        git("update-ref", "-d", f"refs/heads/{pull['head']}", cwd=self.fixture.fork)
-        fresh = self.root / "restarted-sources"
-        fresh.mkdir(mode=0o700)
-        with closing(sqlite3.connect(self.db_path)) as db:
-            due = runner.PlanStore.reader(db).step(plan, "integrate:subspace").due
-            self.assertEqual(fx.run(due, db=db, cache=fresh), {"plan": plan, "state": "waiting"})
-            saved = fx.read(plan)["external"]["integration"]
-            self.assertEqual((saved["phase"], saved["number"], saved["tested_head"]), ("follow", pull["number"], head))
-            self.assertFalse(lock.exists())
-            self.assertEqual(git("rev-parse", f"refs/heads/{pull['head']}", cwd=store), head)
-            self.assertEqual(fx.run(due + 61, db=db, cache=fresh), {"plan": plan, "state": "ready"})
-        self.assertIsNone(fx.local.ref(fx.remote, pull["head"]))
-        self.assertEqual(len(fx.pushes), 1)
-        self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
-        self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], merged)
-
-    def test_missing_fork_base_blocks_before_push(self):
-        self.fixture.clean_release()
-        fx = self.fork_publication()
-        plan = self.prepare_publication(fx)
-        original_reply = fx.transport.reply
-
-        def missing_base(method, path, **kwargs):
-            if path == "/git/ref/heads/main":
-                raise FileNotFoundError("main")
-            return original_reply(method, path, **kwargs)
-
-        with patch.object(fx.transport, "reply", side_effect=missing_base):
-            self.assertEqual(fx.run(101)["state"], "blocked")
-        self.assertIn("Restore the configured", fx.read(plan)["result"]["action"])
-        self.assertEqual((fx.pushes, fx.local.pulls()), ([], []))
-
-    def test_lost_create_is_adopted_before_checking_a_changed_default_or_live_head(self):
-        self.fixture.clean_release()
-        fx = self.fork_publication()
-        plan = self.prepare_publication(fx)
-        fx.local.lose_next_create = True
-        self.assertEqual(fx.run(101)["state"], "failed")
-        self.assertEqual(fx.read(plan)["result"]["reason"], "Unconfirmed")
-        [pull] = fx.local.pulls()
-        merged = fx.local.merge(fx.remote, pull["number"], method="squash")
-        unchanged = fx.local.ref(fx.remote, pull["head"])
-        fx.transport.default_name = pull["head"]  # Both live-head and new-base admission would refuse.
-        before = len(fx.transport.requests)
-        fresh = self.root / "restarted-sources"
-        fresh.mkdir(mode=0o700)
-        with closing(sqlite3.connect(self.db_path)) as db:
-            due = runner.PlanStore.reader(db).step(plan, "integrate:subspace").due
-            self.assertEqual(fx.run(due, db=db, cache=fresh), {"plan": plan, "state": "waiting"})
-            self.assertEqual(fx.read(plan)["external"]["integration"]["number"], pull["number"])
-            self.assertEqual(fx.run(due + 61, db=db, cache=fresh), {"plan": plan, "state": "ready"})
-        self.assertNotIn(("GET", ""), fx.transport.requests[before:])
-        self.assertEqual(fx.local.ref(fx.remote, pull["head"]), unchanged)
-        self.assertEqual(len(fx.pushes), 1)
-        self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
-        self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], merged)
-
-    def test_non_default_fork_base_blocks_before_push(self):
-        self.fixture.clean_release()
-        git("update-ref", "refs/heads/release/stable", self.fixture.private, cwd=self.fixture.fork)
-        fx = self.fork_publication(branch="release/stable")
-        plan = self.prepare_publication(fx)
-        self.assertEqual(fx.run(101)["state"], "blocked")
-        self.assertIn("current default branch", fx.read(plan)["result"]["action"])
-        self.assertEqual((fx.pushes, fx.local.pulls()), ([], []))
-
-    def test_conflicting_fork_blocks_without_forge_or_token(self):
-        self.fixture.conflicting_release()
-        fx = self.fork_publication()
-        result = fx.run(100)
-        self.assertEqual(result["state"], "blocked", fx.read(result["plan"]))
-        self.assertIn("Provide a reviewed fork repair", fx.read(result["plan"])["result"]["reason"])
-        self.assertEqual((fx.mint, fx.transport.requests, fx.pushes), ([], [], []))
-
-    def test_change_in_fork_default_between_push_and_create_blocks_without_post(self):
-        self.fixture.clean_release()
-        fx = self.fork_publication()
-        plan = self.prepare_publication(fx)
-        launch = fx.transport.runner
-
-        def switch_default(argv, *args, **kwargs):
-            result = launch(argv, *args, **kwargs)
-            if "push" in argv:
-                self.assertTrue(result.ok)
-                fx.transport.default_name = "alternate"
-            return result
-
-        with patch.object(fx.transport, "runner", side_effect=switch_default):
-            self.assertEqual(fx.run(101)["state"], "blocked")
-        self.assertIn("current default branch", fx.read(plan)["result"]["action"])
-        self.assertEqual(len(fx.pushes), 1)
-        self.assertNotIn(("POST", "/pulls"), fx.transport.requests)
-
-    def test_uncertain_fork_checkout_goes_to_quarantine_before_worktree_cleanup(self):
-        self.fixture.clean_release()
-        fx = self.fork_publication()
-        invoke = fx.transport.runner
-        uncertain = False
-
-        def stuck(args, *rest, **kwargs):
-            nonlocal uncertain
-            self.assertFalse(uncertain, "no more Git may run after an uncertain checkout writer")
-            if "merge-recursive" in args:
-                uncertain = True
-                raise GroupUncertain(123456)
-            return invoke(args, *rest, **kwargs)
-
-        with patch.object(fx.transport, "runner", side_effect=stuck):
-            result = fx.run(100)
-        self.assertEqual(result["state"], "waiting")
-        self.assertIn("quarantined", fx.read(result["plan"])["result"]["reason"])
-        [stamp] = self.state.glob("fork-*.git.lock")
-        self.assertEqual(stamp.read_text(), "123456 \n")
-
-    def test_uncertain_fork_mirror_fetch_with_a_successful_stamp_waits(self):
-        self.fixture.clean_release()
-        fx = self.fork_publication()
-        plan = self.prepare_publication(fx)
-        invoke = fx.transport.runner
-        mirror = self.cache.store_path(fx.remote, Store.INTEGRATION)
-
-        def stuck(argv, *args, **kwargs):
-            if f"--git-dir={mirror}" in argv and "fetch" in argv:
-                raise GroupUncertain(123456)
-            return invoke(argv, *args, **kwargs)
-
-        with patch.object(fx.transport, "runner", side_effect=stuck):
-            self.assertEqual(fx.run(101)["state"], "waiting")
-        self.assertEqual(Path(f"{mirror}.lock").read_text(), "123456 \n")
-        self.assertFalse(intent_path(mirror).exists())
-        self.assertIn("fresh cache", fx.read(plan)["result"]["reason"])
-        self.assertEqual(fx.pushes, [])
-        with patch("engineer_repository_lease.group_exists", return_value=True):
-            self.assertEqual(fx.run(161)["state"], "waiting")
-        self.assertIn("fresh cache", fx.read(plan)["result"]["reason"])
-
-    def test_uncertain_fetch_waits_in_compare_effective_and_pair_steps(self):
-        self.fixture.clean_release()
-        for seam, stage in (("compare", "compare"), ("effective", "effective"), ("pair_test", "pair-test")):
-            with self.subTest(stage=stage), closing(sqlite3.connect(":memory:")) as db:
-                cache = self.root / seam
-                cache.mkdir(mode=0o700)
-                active, stamps = False, []
-
-                def stuck(argv, *args, **kwargs):
-                    if active and "fetch" in argv:
-                        path = Path(next(arg.removeprefix("--git-dir=") for arg in argv if arg.startswith("--git-dir=")))
-                        stamps.append(path)
-                        raise GroupUncertain(123456)
-                    return run(argv, *args, **kwargs)
-
-                self.cache = SourceCache(cache, stuck, schemes=("file",), temporary=True)
-                production = self.production()
-                steps = production.steps()
-                original = getattr(steps, seam)
-
-                def target(*args):
-                    nonlocal active
-                    active = True
-                    try:
-                        return original(*args)
-                    finally:
-                        active = False
-
-                with patch.object(production, "steps", return_value=replace(steps, **{seam: target})):
-                    result = production.run(db, clock=lambda: 100)
-                self.assertEqual(result["state"], "waiting")
-                [stamp] = stamps
-                self.assertEqual(Path(f"{stamp}.lock").read_text(), "123456 \n")
-                self.assertFalse(intent_path(stamp).exists())
-                step = next(row for row in runner.show(db, result["plan"])["steps"] if row["name"] == stage)
-                self.assertIn("fresh cache", step["result"]["reason"])
-
-    def test_head_moved_during_final_pr_lookup_does_not_post(self):
-        self.fixture.clean_release()
-        fx = self.fork_publication()
-        self.prepare_publication(fx)
-        reply = fx.transport.reply
-        moved = []
-
-        def move(method, path, *, query, data):
-            if (method, path) == ("GET", "/pulls") and fx.pushes and not moved:
-                branch = query["head"].split(":", 1)[1]
-                git("update-ref", f"refs/heads/{branch}", self.fixture.private, cwd=self.fixture.fork)
-                moved.append(branch)
-            return reply(method, path, query=query, data=data)
-
-        with patch.object(fx.transport, "reply", side_effect=move):
-            self.assertEqual(fx.run(101)["state"], "failed")
-        self.assertEqual(len(moved), 1)
-        self.assertNotIn(("POST", "/pulls"), fx.transport.requests)
-
-    def prepare_publication(self, fixture):
-        first = fixture.run(100)
-        self.assertEqual(first["state"], "waiting", fixture.read(first["plan"]))
-        self.assertEqual(fixture.read(first["plan"])["external"]["integration"]["phase"], "publish")
-        return first["plan"]
-
-    def fork_publication(self, *, branch="main"):
-        fork_repo = self.fixture.fork.as_uri()
-        snapshot = self.snapshot()
-        snapshot.components["subspace"] = self.report(fork_repo, self.fixture.private, "",
-            oss=self.fixture.subspace_oss.as_uri())._replace(incorporated=self.fixture.base)
-        self.inputs = replace(self.inputs, fork_branches={"subspace": branch})
-        local = LocalForge(self.root / "forge", {fork_repo: self.fixture.fork})
-        pushes, mint = [], []
-
-        def token(*args, **kwargs):
-            mint.append(True)
-            return "fixture"
-
-        transport = LocalTransport(local, fork_repo)
-
-        def launch(argv, *args, **kwargs):
-            if "push" in argv:
-                pushes.append(argv[-1])
-            return transport.runner(argv, *args, **kwargs)
-
-        def integration_key(url):
-            return remote_key(fork_repo if url == transport.push_url else url)
-
-        def publication_key(url):
-            return f"https://github.com/{transport.repository}" if url == fork_repo else remote_key(url)
-
-        def checks(spec, worktree, *, private_copy):
-            self.assertTrue(private_copy)
-            return fixture_check(spec, worktree)
-
-        def step(*args, **kwargs):
-            return Integrator(*args, **kwargs, verify_scratch=lambda path, _: self.scratch)
-
-        def production(cache):
-            self.cache = SourceCache(cache, launch, schemes=("file",), temporary=True)
-            publication = PublicationCredentials("app", [transport.repository], "/fixture", mint=token)
-            return self.production(snapshot=snapshot, integrate_step=step, publication=publication,
-                                   check_group=os.getgid(), check_runner=checks)
-
-        def read(id):
-            return next(step for step in runner.read_plan(self.db_path, id)["steps"] if step["name"] == "integrate:subspace")
-
-        self.enterContext(patch("engineer_integrate.remote_key", side_effect=integration_key))
-        self.enterContext(patch.object(runner, "remote_key", side_effect=publication_key))
-        self.enterContext(patch("engineer_update_credentials.Forge",
-                                side_effect=lambda repo, supply: Forge(repo, supply, opener=transport.open)))
-        self.enterContext(patch("engineer_integrate.installer_checks", return_value=()))
-
-        def advance(now, *, db=self.db, cache=self.root / "sources"):
-            return production(cache).run(db, clock=lambda: now)
-
-        return SimpleNamespace(run=advance, read=read, local=local, transport=transport, remote=fork_repo,
-                               mint=mint, pushes=pushes)
-
-    def test_persistent_fork_intent_requires_operator_action(self):
-        self.fixture.clean_release()
-        fx = self.fork_publication()
-        plan = self.prepare_publication(fx)
-        [store] = self.state.glob("fork-*.git")
-        marker = intent_path(store)
-        marker.write_bytes(b"not a complete owner")
-        self.assertEqual(fx.run(101)["state"], "blocked")
-        self.assertIn(str(marker), fx.read(plan)["result"]["action"])
-        self.assertEqual(fx.transport.requests, [])
-
-    def test_temporary_source_intent_waits_for_a_fresh_cache(self):
-        self.fixture.clean_release()
-        fx = self.fork_publication()
-        plan = self.prepare_publication(fx)
-        marker = intent_path(self.cache.store_path(fx.remote, Store.INTEGRATION))
-        marker.write_bytes(b"not a complete owner")
-        self.assertEqual(fx.run(101)["state"], "waiting")
-        self.assertIn("temporary source cache", fx.read(plan)["result"]["reason"])
-        self.assertEqual(fx.transport.requests, [])
-
-    def test_fork_step_reports_missing_branch_group_or_credentials_without_preparing(self):
-        fork = self.fixture.fork.as_uri()
-        base = {"forks": {"subspace": fork}, "components": {"subspace": {"commit": self.fixture.private,
-                "incorporatedUpstream": self.fixture.base, "branch": None}}}
-        plan = SimpleNamespace(base=base, target={"subspace": {"repository": self.fixture.subspace_oss.as_uri(),
-                               "commit": self.fixture.clean_release()}})
-        self.assertIn("forkBranches", self.production().integrate(plan, "subspace", None).result["action"])
-        base["components"]["subspace"]["branch"] = "main"
-        self.assertIn("check group", self.production().integrate(plan, "subspace", None).result["action"])
-        def unscoped(_):
-            raise CredentialUnavailable("fixture scope refused")
-
-        for resolver in (None, unscoped):
-            blocked = self.production(check_group=os.getgid(), forge_resolver=resolver).integrate(plan, "subspace", None)
-            self.assertEqual(blocked.state, StepState.BLOCKED)
-            self.assertIn("publication credential", blocked.result["action"])
-        self.assertFalse(list(self.state.glob("fork-*.git")))
-
-        production = self.production(check_group=os.getgid(), forge_resolver=lambda _: SimpleNamespace(repository=fork))
-        for field, invalid in (("commit", "not-a-sha"), ("branch", "bad branch")):
-            component = base["components"]["subspace"]
-            with patch.dict(component, {field: invalid}):
-                outcome = production.integrate(plan, "subspace", None)
-            self.assertEqual((outcome.state, outcome.result), (StepState.FAILED, {"reason": "ForgeError"}))
-        with patch.object(production, "fork_store", side_effect=StoreUnavailable("fixture: untrusted state")):
-            blocked = production.integrate(plan, "subspace", None)
-        self.assertEqual(blocked.state, StepState.BLOCKED)
-        self.assertIn("protected writable fork store", blocked.result["action"])
-
-        for fail_init in (True, False):
-            def destination_git(argv, *args, **kwargs):
-                path = Path(argv[2].removeprefix("--git-dir="))
-                if path.parent == self.state and ("init" if fail_init else "fetch") in argv:
-                    return SimpleNamespace(ok=False, returncode=1)
-                return run(argv, *args, **kwargs)
-
-            with patch.object(self.cache, "runner", side_effect=destination_git):
-                blocked = production.integrate(plan, "subspace", None)
-            self.assertEqual(blocked.state, StepState.BLOCKED)
-            self.assertIn("protected writable fork store", blocked.result["action"])
-
     def test_base_refuses_a_dirty_revision_even_if_display_json_claims_a_match(self):
         snapshot = self.snapshot()
         local = self.report(self.fixture.stargate_oss.as_uri(), self.fixture.st1, "v0.1.0", changes=True)
@@ -820,8 +489,8 @@ class InputTests(unittest.TestCase):
                 (Unconfirmed("fixture"), StepState.FAILED, StepState.WAITING),
                 (StaleHead("fixture"), StepState.FAILED, StepState.FAILED),
                 (HTTPFailure(403), StepState.FAILED, StepState.FAILED),
-                (HTTPFailure(429), StepState.WAITING, StepState.FAILED),
-                (HTTPFailure(503), StepState.WAITING, StepState.FAILED),
+                (HTTPFailure(429), StepState.WAITING, StepState.WAITING),
+                (HTTPFailure(503), StepState.WAITING, StepState.WAITING),
                 (NoAnswer("fixture"), StepState.WAITING, StepState.WAITING)):
             with self.subTest(error=error):
                 outcome = integration_failure(error)

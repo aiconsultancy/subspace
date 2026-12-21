@@ -16,7 +16,8 @@ from engineer_git import run
 import engineer_inventory as inventory
 from engineer_journal import Journal
 from engineer_model import printable
-from engineer_source_cache import CacheBusy, FetchError, StoreNeedsReconciliation, credential_config
+from engineer_repository_lease import FetchError, RepositoryNeedsRepair, StoreBusy, StoreNeedsReconciliation
+from engineer_source_cache import CacheBusy, StoreUnavailable, credential_config
 from fleet_validate import channel
 from irc_client import LINE_LIMIT
 
@@ -111,7 +112,7 @@ def defer_survey(journal, room):
         count = min((previous if type(previous) is int else 0) + 1, 2)
         if count == 2:
             write_changes(journal, room, {DEFERRALS: ("deployment repository", "survey deferred repeatedly",
-                                                     "its Git store is busy; the last inventory was kept")}, partial=True)
+                                                     "its Git store lock is held; the last inventory was kept")}, partial=True)
         journal.put_status(DEFERRALS, count)
 
 
@@ -130,9 +131,9 @@ def collect_snapshot(config, host, *, plans=None, sleep=time.sleep):
                     if attempt == 2:
                         raise
                     sleep(1)
-        except (CacheBusy, StoreNeedsReconciliation):
-            raise  # A concurrent writer is a deferred survey, not a failed fetch.
-        except FetchError as error:
+        except (CacheBusy, StoreBusy, StoreNeedsReconciliation):
+            raise  # Route contention, quarantine and repair to separate survey outcomes.
+        except (FetchError, StoreUnavailable) as error:
             failure = inventory.redact(str(error))
     return inventory.inventory_snapshot(config, host, deployment_failure=failure, plans=plans), failure
 
@@ -175,8 +176,9 @@ def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=(
                 except CacheBusy:
                     defer_survey(journal, room)
                     return BUSY  # Keep the last survey and its report signature unchanged.
-                except StoreNeedsReconciliation as error:
-                    report_changes(journal, room, {"deployment repository": ("deployment repository", "quarantined", str(error))},
+                except (StoreBusy, StoreNeedsReconciliation) as error:
+                    observed = "needs repair" if isinstance(error, RepositoryNeedsRepair) else "quarantined"
+                    report_changes(journal, room, {"deployment repository": ("deployment repository", observed, str(error))},
                                    partial=True)
                     return None
                 except Exception as error:

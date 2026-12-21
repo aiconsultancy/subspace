@@ -37,7 +37,7 @@ from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_s
 from engineer_plan_model import FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
 from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, Stream, recommended_stargate, release_candidates
-from engineer_source_cache import CacheBusy
+from engineer_repository_lease import RetryableStoreError
 from engineer_update_policy import Reason, preserve_defaults
 from fleet_validate import COMMIT_SHA
 
@@ -362,8 +362,8 @@ class Planner:
             outcome = self.perform(plan, context, steps)
         except DecisionsUnavailable as error:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": error_text(error)})
-        except CacheBusy as error:
-            outcome = Outcome(StepState.WAITING, {"reason": str(error)}, retry_after=60)
+        except RetryableStoreError as error:
+            outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
         except UnprovedRevision as error:
             outcome = Outcome(StepState.BLOCKED, {"action": str(error)}, backoff=True)
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
@@ -451,11 +451,14 @@ class Planner:
 
 
 def check(db, steps, *, scope, base, state_dir, decisions=None, clock=time.time):
-    """One planner run under updates.lock: {"busy": True} if another run holds it."""
+    """One planner run under updates.lock; busy if locked or initial discovery needs a retry."""
     with updates_lock(state_dir) as held:
         if not held:
             return {"busy": True}
-        return Planner(db, steps, decisions, clock).check(scope, base)
+        try:
+            return Planner(db, steps, decisions, clock).check(scope, base)
+        except RetryableStoreError:
+            return {"busy": True}
 
 
 def show(db, plan_id):

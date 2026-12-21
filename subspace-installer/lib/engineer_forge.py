@@ -118,6 +118,12 @@ def github_rate_limited(code, headers, response):
     return isinstance(message, str) and "rate limit" in message.lower()
 
 
+def retryable(error):
+    """Transient forge refusals; an unconfirmed write has a separate reconciliation contract."""
+    return (isinstance(error, (NoAnswer, RateLimited))
+            or isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500))
+
+
 def github_json(repository, method, path, *, opener: GitHubOpener, token=None, query=None, data=None):
     """The bounded GitHub REST transport for a proved owner/repository, public or authenticated."""
     if not is_pins_repository(repository):
@@ -488,6 +494,8 @@ class Publication:
         try:
             row = self.forge._request("POST", "/pulls", data={"head": self.branch, "base": self.base,
                                                                 "title": title, "body": body})
+        except RateLimited:
+            raise  # The server refused creation; keep its explicit throttling classification.
         except HTTPFailure as error:
             if error.code not in {408, 429} and error.code < 500:
                 raise

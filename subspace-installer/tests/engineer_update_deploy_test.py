@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import os
 import re
+import signal
 import stat
 import sys
 from types import SimpleNamespace
@@ -25,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_deploy_repo import DeploymentStore  # noqa: E402
 from engineer_deploy_repo_test import IDENTITY, run_locally  # noqa: E402
 from engineer_forge import CredentialUnavailable, Forge  # noqa: E402
-from engineer_git import GroupUncertain, Result, run  # noqa: E402
+from engineer_git import GroupUncertain, Result, Terminated, run  # noqa: E402
 from engineer_inventory_fixture import url  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
 from engineer_plans import PlanStore  # noqa: E402
@@ -540,9 +541,36 @@ class ProductionDeployTests(DeployStepTestCase):
             production = self.production(self.deployment_forge)
             result = self.plan_with(production)
         self.assertEqual(result["state"], "waiting")
-        self.assertIn("persistent Git store is quarantined", self.deploy(result["plan"]).result["error"])
+        self.assertIn("Git store is quarantined", self.deploy(result["plan"]).result["error"])
         self.assertEqual((self.state / "deployment.git.lock").read_text(), "123456 \n")
         self.assertTrue(all(not path.read_bytes() for path in production.cache.root.glob("*.git.lock")))
+
+    def test_throttled_deployment_create_retries_without_pushing_again(self):
+        self.fx.clean_release()
+        self.remote()
+        request = self.github.open
+        refused = []
+
+        def throttle(req, *, timeout):
+            if req.method == "POST":
+                refused.append(req.full_url)
+                raise HTTPError(req.full_url, 403, "fixture", {}, BytesIO(b'{"message":"secondary rate limit"}'))
+            return request(req, timeout=timeout)
+
+        with patch.object(self, "transport", wraps=self.transport) as transport:
+            with patch.object(self.github, "open", side_effect=throttle):
+                first = self.plan_with(self.production(self.deployment_forge))
+            self.assertEqual(first["state"], "waiting")
+            self.assertEqual(len(refused), 1)
+            checkpoint = self.deploy(first["plan"]).external
+            self.assertIsNone(checkpoint["pull"])
+            self.assertIsNotNone(checkpoint["intended"])
+            self.assertEqual(self.forge.pulls(REPO), [])
+            self.clock.now += 61
+            self.assertEqual(self.plan_with(self.production(self.deployment_forge))["state"], "waiting")
+            [pull] = self.forge.pulls(REPO)
+            self.assertEqual(self.deploy(first["plan"]).external["pull"], pull["number"])
+            self.assertEqual(sum("--porcelain" in call.args[0] for call in transport.call_args_list), 1)
 
     def test_component_uncertainty_waits_without_stamping_deployment(self):
         self.fx.clean_release()
@@ -581,6 +609,24 @@ class ProductionDeployTests(DeployStepTestCase):
         [mirror] = failed
         self.assertEqual(Path(f"{mirror}.lock").read_text(), "123456 \n")
         self.assertFalse(intent_path(mirror).exists())
+        self.assertEqual((self.state / "deployment.git.lock").read_bytes(), b"")
+        self.assertFalse(intent_path(self.state / "deployment.git").exists())
+
+    def test_pending_signal_in_plain_component_git_stops_without_a_deployment_stamp(self):
+        self.fx.clean_release()
+        self.remote()
+        invoke = self.transport
+
+        def stuck(argv, *args, **kwargs):
+            if Path(argv[2].removeprefix("--git-dir=")).name.startswith("integration-") and "cat-file" in argv:
+                error = GroupUncertain(123456)
+                error.pending_signal = signal.SIGTERM
+                raise error
+            return invoke(argv, *args, **kwargs)
+
+        with patch.object(self, "transport", side_effect=stuck), self.assertRaises(Terminated) as stop:
+            self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(stop.exception.code, 143)
         self.assertEqual((self.state / "deployment.git.lock").read_bytes(), b"")
         self.assertFalse(intent_path(self.state / "deployment.git").exists())
 

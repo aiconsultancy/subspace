@@ -287,6 +287,7 @@ def probe_sudo():
 
 SUPERVISOR_MEMORY_CEILING_MIB = 4096
 UPDATE_START_TIMEOUT = 1200
+SURVEY_START_TIMEOUT = 1200  # Bound a daily update's wait for the survey, allowing multiple bounded Git fetches.
 
 
 def scratch_size_mib(memory):
@@ -487,7 +488,7 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel, update=None, check_
         # and the daily check wants it. Retirement still lists it (UNITS).
         SURVEY: "\n".join(["[Unit]", "Description=Subspace Chief Engineer source survey",
                            "Wants=network-online.target", "After=network-online.target docker.service",
-                           "", "[Service]", "Type=oneshot", *common, *survey,
+                           "", "[Service]", "Type=oneshot", f"TimeoutStartSec={SURVEY_START_TIMEOUT}", *common, *survey,
                            f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
         UPDATE: update_unit(app, config, enabled=UPDATE_ENABLED, user=ENGINEER_USER, home=home,
                             scratch=UPDATE_SCRATCH, memory_mib=memory_mib, credentials=(*survey, *write_credentials),

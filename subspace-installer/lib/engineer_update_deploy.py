@@ -30,10 +30,10 @@ from pathlib import Path
 from engineer_checks import CheckReceipt
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
-from engineer_forge import Forge, ForgeError, NoAnswer, PublicationPrerequisite, Unconfirmed, require_commit
+from engineer_forge import Forge, ForgeError, PublicationPrerequisite, Unconfirmed, require_commit, retryable
 from engineer_plan_model import StepState
 from engineer_plans import digest
-from engineer_source_cache import CacheBusy, StoreBusy, StoreNeedsReconciliation
+from engineer_repository_lease import RetryableStoreError, StoreNeedsReconciliation
 from engineer_updates import Outcome, done, error_text
 from fleet_validate import COMMIT_SHA
 
@@ -136,7 +136,7 @@ class DeployRepoStep:
     - forge: the deployment repository's Forge;
     - deployment(): the locked DeploymentStore, its store holding the deployment repository's default branch as
       fetched for this run and its sources the commits to pin. Use its repository-bound runner for the push;
-      StoreBusy waits without dropping the checkpoint;
+      retryable store errors preserve the checkpoint and wait in the planner;
     - scratch: the directory each run's scratch areas are made in (DeploymentStore.scratch: Engineer-owned, mode
       0750, in the check group);
     - repair(prepared, failures): (change(tree), commit summary) to add after failed checks, or None to give up.
@@ -163,16 +163,19 @@ class DeployRepoStep:
         run = Run(self, repository, base, move, settings, Checkpoint.resume(stored, inputs), context.save)
         try:
             outcome = run.advance()
-        except (CacheBusy, StoreBusy) as error:
-            outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
+        except RetryableStoreError:
+            if run.checkpoint.wire() != stored:
+                run.record(run.checkpoint)
+            raise
         except StoreNeedsReconciliation as error:
             outcome = Outcome(StepState.BLOCKED, {"action": str(error)})
         except PublicationPrerequisite as error:
             outcome = Outcome(StepState.BLOCKED, {"action": error.action("deployment")})
-        except (NoAnswer, Unconfirmed) as error:
+        except Unconfirmed as error:
             outcome = Outcome(StepState.WAITING, {"error": error_text(error)})
         except ForgeError as error:
-            outcome = Outcome(StepState.FAILED, {"error": error_text(error)})
+            outcome = (Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60) if retryable(error)
+                       else Outcome(StepState.FAILED, {"error": error_text(error)}))
         except DeployRepoError as error:
             receipt = getattr(error, "receipt", None)
             outcome = Outcome(StepState.FAILED, {"error": error_text(error),

@@ -330,13 +330,14 @@ class CompareTests(unittest.TestCase):
         marker.touch()
         lock = Path(f"{dest}.lock")
         lock.write_bytes(b"123")
-        from engineer_repository_lease import exclusive_repository
+        from engineer_repository_lease import RepositoryLease, exclusive_repository
 
-        with self.assertRaises(StoreNeedsReconciliation), exclusive_repository(dest, StoreBusy("busy")):
-            self.fail("a partial stamp cannot prove safety")
+        with self.assertRaises(StoreNeedsReconciliation), exclusive_repository(dest, StoreBusy("busy")) as handle:
+            RepositoryLease(dest, handle, run, []).admit(self.root)
         self.assertTrue(marker.exists())
         lock.write_bytes(b"")
-        with exclusive_repository(dest, StoreBusy("busy")):
+        with exclusive_repository(dest, StoreBusy("busy")) as handle:
+            RepositoryLease(dest, handle, run, []).admit(self.root)
             self.assertFalse(marker.exists())
 
     def test_format_probes_skip_intent_but_mutation_still_arms_it(self):

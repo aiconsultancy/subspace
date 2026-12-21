@@ -20,8 +20,8 @@ import engineer_git as git_reader  # noqa: E402
 import engineer_inventory as inv  # noqa: E402
 from engineer_inventory_fixture import (InventoryTestCase, Runner, fetch, git, inventory, url)  # noqa: E402
 import engineer_observe as observe  # noqa: E402
-from engineer_repository_lease import intent_path, record_quarantine
-from engineer_source_cache import OSS_REF, PIN_REF, SourceCache  # noqa: E402
+from engineer_repository_lease import FetchError, RepositoryLease, StoreBusy, intent_path, record_quarantine
+from engineer_source_cache import CacheBusy, OSS_REF, PIN_REF, SourceCache  # noqa: E402
 
 
 def live(pid):
@@ -87,7 +87,7 @@ class InventoryFetchTests(InventoryTestCase):
             return child
 
         def still_locked(pid, signum):
-            with self.assertRaisesRegex(inv.FetchError, "cache .* is busy"), cache.locked(oss):
+            with self.assertRaisesRegex(CacheBusy, "cache .* is busy"), cache.locked(oss):
                 self.fail("init outlived its cache lock")
             real_kill(pid, signum)
 
@@ -143,7 +143,7 @@ time.sleep(60)
                 self.assertFalse(live(child), "the transport survived the fetch timeout")
                 self.assertFalse(live(leader), "the fetch process was not reaped")
                 self.assertTrue(repository.is_dir(), "cleanup must finish before the repository is removed")
-                with self.assertRaisesRegex(inv.FetchError, "cache .* is busy"), cache.locked(oss):
+                with self.assertRaisesRegex(CacheBusy, "cache .* is busy"), cache.locked(oss):
                     self.fail("the lock was released before the fetch finished")
                 timed_out.append(repository)
                 return result
@@ -151,7 +151,7 @@ time.sleep(60)
             cache = SourceCache(root, runner, schemes=("file",))
             with self.subTest(filter=filter_flag):
                 try:
-                    with self.assertRaisesRegex(inv.FetchError, "Git exit 124"):
+                    with self.assertRaisesRegex(FetchError, "Git exit 124"):
                         cache.merge_base(oss, fx.u2, oss)
                     repo, = timed_out
                     self.assertEqual(repo.exists(), filter_flag == "--filter=blob:none")
@@ -202,14 +202,14 @@ Path(sys.argv[1]).write_text(str(child.pid))
                 signalled = True
             elif proof is not None and signum == 0 and signalled:
                 self.assertTrue(proof.is_dir())
-                with self.assertRaisesRegex(inv.FetchError, "cache .* is busy"), cache.locked(oss):
+                with self.assertRaisesRegex(CacheBusy, "cache .* is busy"), cache.locked(oss):
                     self.fail("the helper outlived the cache lock")
                 waited.append(group)
                 if len(waited) == 1:
                     return  # Simulate a first presence check before the kernel has fully reaped it.
             return real_kill(group, signum)
 
-        with patch.object(os, "killpg", side_effect=killpg), self.assertRaisesRegex(inv.FetchError, "Git exit 1"):
+        with patch.object(os, "killpg", side_effect=killpg), self.assertRaisesRegex(FetchError, "Git exit 1"):
             cache.merge_base(oss, fx.u2, oss)
         self.assertGreaterEqual(len(waited), 2)
         self.assertFalse(proof.exists())
@@ -230,11 +230,11 @@ Path(sys.argv[1]).write_text(str(child.pid))
             return git_reader.run(args, env, **options)
 
         cache = SourceCache(root, stuck, schemes=("file",))
-        with self.assertRaisesRegex(inv.FetchError, "Git process group did not stop"):
+        with self.assertRaisesRegex(StoreBusy, "store is quarantined"):
             cache.merge_base(oss, fx.u2, oss)
         self.assertTrue(proof.is_dir())
         with patch("engineer_repository_lease.group_exists", return_value=True) as alive:
-            with self.assertRaisesRegex(inv.FetchError, "cache is quarantined"), cache.locked(oss):
+            with self.assertRaisesRegex(StoreBusy, "store is quarantined"), cache.locked(oss):
                 self.fail("a previous process may still write the cache")
             alive.assert_called_once_with(pgid)
         with patch("engineer_repository_lease.group_exists", return_value=False), cache.locked(oss):
@@ -269,13 +269,13 @@ Path(sys.argv[1]).write_text(str(child.pid))
         lock, = root.glob("*.git.lock")
         self.assertTrue(lock.read_text().startswith("123456 pin-proof-"))
         with patch("engineer_repository_lease.group_exists", return_value=True), \
-                self.assertRaisesRegex(inv.FetchError, "cache is quarantined"), cache.locked(oss):
+                self.assertRaisesRegex(StoreBusy, "store is quarantined"), cache.locked(oss):
             self.fail("the next run must not reuse the cache")
 
     def test_a_sigterm_recorded_between_commands_starts_no_further_git(self):
         # Between grouped commands only locked()'s handler runs: what it records stops the next command from starting.
         oss = url(self.fx.subspace_oss)
-        for step in ("check_quarantine", "prepare_repository"):
+        for owner, step in ((RepositoryLease, "admit"), (SourceCache, "prepare_repository")):
             with self.subTest(step=step):
                 root = self.fx.root / f"between-{step}"
                 root.mkdir(mode=0o700)
@@ -286,14 +286,14 @@ Path(sys.argv[1]).write_text(str(child.pid))
                     return git_reader.run(args, env, **options)
 
                 cache = SourceCache(root, runner, schemes=("file",))
-                real = getattr(SourceCache, step)
+                real = getattr(owner, step)
 
                 def terminated(*args, real=real, **kwargs):
-                    result = real(cache, *args, **kwargs)
+                    result = real(*args, **kwargs)
                     signal.raise_signal(signal.SIGTERM)
                     return result
 
-                with patch.object(cache, step, side_effect=terminated), \
+                with patch.object(owner, step, terminated), \
                         self.assertRaises(git_reader.Terminated) as stopped:
                     cache.merge_base(oss, self.fx.u2, oss)
                 self.assertEqual(stopped.exception.code, 143)
@@ -323,7 +323,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
         self.assertEqual(stopped.exception.code, 143)
         self.assertEqual(stopped.exception.__cause__.errno, errno.ENOSPC)
         self.assertTrue(intent_path(cache.store_path(oss)).exists())
-        with self.assertRaisesRegex(inv.FetchError, "truncate that lock file"), cache.locked(oss):
+        with self.assertRaisesRegex(FetchError, "truncate that lock file"), cache.locked(oss):
             self.fail("an empty quarantine stamp must not admit a new writer")
 
     def test_sigterm_with_an_unconfirmed_group_syncs_quarantine_and_exits_143(self):
@@ -353,7 +353,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
         self.assertTrue((root / scratch).is_dir())
         cache = SourceCache(root, Runner(), schemes=("file",))
         with patch("engineer_repository_lease.group_exists", return_value=True), \
-                self.assertRaisesRegex(inv.FetchError, "cache is quarantined"), cache.locked(oss):
+                self.assertRaisesRegex(StoreBusy, "store is quarantined"), cache.locked(oss):
             self.fail("the quarantine must survive termination and release of the flock")
 
     def test_terminating_merge_base_stops_its_group_before_the_lock_is_released(self):
@@ -396,7 +396,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
             child, group = map(int, marker.read_text().split())
             self.assertNotEqual(group, os.getpgrp())
             cache = SourceCache(root, Runner(), schemes=("file",))
-            with self.assertRaisesRegex(inv.FetchError, "cache .* is busy"), cache.locked(oss):
+            with self.assertRaisesRegex(CacheBusy, "cache .* is busy"), cache.locked(oss):
                 self.fail(f"the inventory does not hold the lock during {command}")
             process.terminate()
             self.assertEqual(process.wait(timeout=20), 128 + signal.SIGTERM, process.stderr.read())
@@ -462,14 +462,14 @@ Path(sys.argv[1]).write_text(str(child.pid))
 
         def runner(args, env=None, **options):
             if "gc" in args:
-                with self.assertRaisesRegex(inv.FetchError, "cache .* is busy"), cache.locked(oss):
+                with self.assertRaisesRegex(CacheBusy, "cache .* is busy"), cache.locked(oss):
                     self.fail("compaction ran outside the lock")
                 return git_reader.Result(128, "", "fatal: gc is already running\nmore detail\n")
             return git_reader.run(args, env, **options)
 
         cache = SourceCache(self.fx.root / "cache", runner, schemes=("file",))
         cache.root.mkdir(mode=0o700)
-        with self.assertRaisesRegex(inv.FetchError, "^could not compact the cache: Git exit 128$"):
+        with self.assertRaisesRegex(FetchError, "^could not compact the cache: Git exit 128$"):
             cache.merge_base(oss, self.fx.u2, oss)
         with cache.locked(oss):
             pass
@@ -481,7 +481,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
                        "https://user:token@git.example.com/a.git", "ext::sh -c touch% /tmp/x"):
             with self.subTest(remote):
                 runner = Runner()
-                with self.assertRaisesRegex(inv.FetchError, "not an allowed remote"):
+                with self.assertRaisesRegex(FetchError, "not an allowed remote"):
                     fetch(remote, self.fx.private, dest, runner, schemes=("https",))
                 self.assertFalse([call for call in runner.calls if remote in " ".join(call)])
 
@@ -523,17 +523,17 @@ Path(sys.argv[1]).write_text(str(child.pid))
         self.assertTrue(any("could not fetch" in line and missing in line for line in report["evidence"]))
         self.assertNotIn(str(fx.subspace_oss), runner.git_paths())
         dest = fx.root / "cache"
-        with self.assertRaisesRegex(inv.FetchError, "could not fetch .* from .*missing.git"):
+        with self.assertRaisesRegex(FetchError, "could not fetch .* from .*missing.git"):
             fetch(missing, fx.private, dest, runner, url(fx.subspace_oss))
-        with self.assertRaisesRegex(inv.FetchError, "not a full"):
+        with self.assertRaisesRegex(FetchError, "not a full"):
             fetch(url(fx.fork), "main", dest, runner)
-        with self.assertRaisesRegex(inv.FetchError, "no remote"):
+        with self.assertRaisesRegex(FetchError, "no remote"):
             fetch("", fx.private, dest, runner)
         oss = url(fx.subspace_oss)
         self.assertEqual(fetch(url(fx.fork), fx.private, dest, runner, oss), fx.u1)
         repository, = dest.glob("*.git")
         # A warm cache already contains the private commit; the wrong remote still cannot prove it.
-        with self.assertRaises(inv.FetchError) as failed:
+        with self.assertRaises(FetchError) as failed:
             fetch(oss, fx.private, dest, runner, oss)
         self.assertRegex(str(failed.exception), f"^could not fetch {fx.private[:12]} from {oss}: Git exit [0-9]+$")
         self.assertEqual(git("--git-dir", str(repository), "rev-parse", PIN_REF), fx.private)
@@ -546,7 +546,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
                              (0o700, 0))
         shutil.rmtree(repository)
         repository.symlink_to(fx.root)  # Never followed, nor removed through.
-        with self.assertRaisesRegex(inv.FetchError, "refused the cache"):
+        with self.assertRaisesRegex(FetchError, "refused the cache"):
             fetch(url(fx.fork), fx.private, dest, runner, oss)
 
     def test_custom_component_without_oss_origin_is_unknown_and_not_fetched(self):
@@ -612,7 +612,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
         self.assertEqual(cache.merge_base(oss, fx.u2, oss), fx.u2)
         with cache.locked(oss) as repo:
             (repo / "shallow").write_text(fx.u1 + "\n")
-        with self.assertRaisesRegex(inv.FetchError, "history is shallow"):
+        with self.assertRaisesRegex(FetchError, "history is shallow"):
             cache.merge_base(oss, fx.u2, oss)
 
     def test_fetch_reports_a_fixed_reason_and_never_uses_transport_stderr(self):
@@ -653,7 +653,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
                 lock.write_text("unfinished\n")
         Path(f"{repo}.lock").write_text("123456 \n")
         with patch("engineer_repository_lease.group_exists", return_value=True), \
-                self.assertRaisesRegex(inv.FetchError, "cache is quarantined"):
+                self.assertRaisesRegex(StoreBusy, "store is quarantined"):
             cache.merge_base(oss, fx.u2, oss)
         self.assertTrue(all(path.exists() for path in locks))
         visited = []
@@ -744,7 +744,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
 
     def test_an_invalid_oss_origin_is_refused_before_any_fetch(self):
         runner = Runner()
-        with self.assertRaisesRegex(inv.FetchError, "not an allowed remote"):
+        with self.assertRaisesRegex(FetchError, "not an allowed remote"):
             fetch(url(self.fx.fork), self.fx.private, self.fx.root / "cache", runner, "ssh://git.example.com/repo")
         self.assertFalse(runner.calls)
 

@@ -17,27 +17,47 @@ from engineer_git import GroupUncertain, Result, Terminated, group_exists
 from engineer_systemd import INVOCATION
 
 
-class FetchError(RuntimeError):
+class SourceError(RuntimeError):
+    """Git source access failed or must wait."""
+
+
+class FetchError(SourceError):
     """The selected source or its upstream history could not be verified."""
 
 
 class StoreNeedsReconciliation(FetchError):
     """The store needs operator verification before it can be used again."""
 
-    def __init__(self, dest, *, repository_failure=None):
+    def __init__(self, dest, *details):
         self.destination = dest
-        if repository_failure is not None:
-            super().__init__(f"Reconcile {dest} without removing it: {repository_failure}. Stop all Git writers, "
-                             f"verify their exit, take the flock on {dest}.lock, and verify and repair the repository "
-                             "before retrying. See the installer README.")
-            return
-        super().__init__(f"Reconcile {intent_path(dest)}: stop all Git writers, verify their exit, take the flock on "
-                         f"{dest}.lock, verify the repository, truncate that lock file without unlinking it, "
-                         "then remove the intent and retry. See the installer README.")
+        super().__init__(self.action(dest, *details))
+
+    @staticmethod
+    def action(dest):
+        return (f"Reconcile {intent_path(dest)}: stop all Git writers, verify their exit, take the flock on "
+                f"{dest}.lock, verify the repository, truncate that lock file without unlinking it, "
+                "then remove the intent and retry. See the installer README.")
 
 
-class StoreQuarantined(FetchError):
-    """The previous Git process group may still be alive."""
+class RepositoryNeedsRepair(StoreNeedsReconciliation):
+    @staticmethod
+    def action(dest, reason):
+        return (f"Reconcile {dest} without removing it: {reason}. Stop all Git writers, verify their exit, take the flock "
+                f"on {dest}.lock, and verify and repair the repository before retrying. See the installer README.")
+
+
+class RetryableStoreError(SourceError):
+    """Git cannot proceed on this attempt but can be retried without operator intervention."""
+
+
+class StoreBusy(RetryableStoreError):
+    """A persistent Git store is locked or its previous Git group may still be alive."""
+
+
+class DisposableStoreRetry(RetryableStoreError):
+    def __init__(self, dest):
+        self.destination = dest
+        super().__init__(f"The temporary Git store {dest.name} is unavailable; retry with a fresh cache")
 
 
 STAMP_BYTES = 256
@@ -58,7 +78,6 @@ def exclusive_repository(dest, busy):
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise busy from None
-        reconcile_intent(dest, handle)
         yield handle
     finally:
         os.close(handle)
@@ -165,7 +184,7 @@ class Owner:
             and self.scope is not None and self.scope.stopped())
 
 
-def reconcile_intent(dest, handle):
+def reconcile_intent(dest, handle, refusal):
     path = intent_path(dest)
     if not os.path.lexists(path):
         return
@@ -180,9 +199,9 @@ def reconcile_intent(dest, handle):
         # The previous installer could die after creating an empty file, before reserving stamp space or running Git.
         abandoned = (not raw and not os.fstat(handle).st_size) or Owner.decode(raw).abandoned()
     except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
-        raise StoreNeedsReconciliation(dest) from error
+        raise refusal() from error
     if not abandoned:
-        raise StoreNeedsReconciliation(dest)
+        raise refusal()
     disarm_intent(dest, handle)
 
 
@@ -237,19 +256,6 @@ def check_stop(signals, error=None, *, pending=None):
         raise Terminated(128 + pending) from error
 
 
-def check_quarantine(handle, cache_root):
-    value = os.pread(handle, STAMP_BYTES, 0)
-    if not value:
-        return
-    record = re.fullmatch(rb"([1-9][0-9]{0,9}) ((?:pin-proof-[a-zA-Z0-9_]+)?)\n", value)
-    if not record or int(record[1]) >= 2**31 or group_exists(int(record[1])):
-        raise StoreQuarantined("the source cache is quarantined: a previous Git group's exit is unknown")
-    if record[2]:
-        with suppress(FileNotFoundError):
-            shutil.rmtree(cache_root / record[2].decode("ascii"))
-    os.ftruncate(handle, 0)
-
-
 @dataclass
 class RepositoryLease:
     """Commands associated with one repository's exact flock, including its explicitly assigned scratch proofs."""
@@ -258,19 +264,46 @@ class RepositoryLease:
     handle: int
     runner: Callable[..., Result]
     signals: list[int]
+    disposable: bool = field(default=False, kw_only=True)
     owner: Owner = field(default_factory=Owner.current)
     quarantined: bool = field(default=False, init=False)
+    unrecorded: bool = field(default=False, init=False)
     closed: bool = field(default=False, init=False)
 
     def close(self):
         self.closed = True
+
+    def refusal(self):
+        return DisposableStoreRetry(self.destination) if self.disposable else StoreNeedsReconciliation(self.destination)
+
+    def uncertain_exit(self, *, unstamped=False):
+        if self.disposable:
+            return DisposableStoreRetry(self.destination)
+        return StoreBusy("A read-only Git group did not confirm exit" if unstamped else
+                         "The Git store is quarantined: a Git group's exit is unknown")
+
+    def admit(self, cache_root):
+        reconcile_intent(self.destination, self.handle, self.refusal)
+        self.check_quarantine(cache_root)
+
+    def check_quarantine(self, cache_root):
+        value = os.pread(self.handle, STAMP_BYTES, 0)
+        if not value:
+            return
+        record = re.fullmatch(rb"([1-9][0-9]{0,9}) ((?:pin-proof-[a-zA-Z0-9_]+)?)\n", value)
+        if not record or int(record[1]) >= 2**31 or group_exists(int(record[1])):
+            raise self.uncertain_exit()
+        if record[2]:
+            with suppress(FileNotFoundError):
+                shutil.rmtree(cache_root / record[2].decode("ascii"))
+        os.ftruncate(self.handle, 0)
 
     def run(self, argv, *args, proof="", read_only=False, **kwargs):
         check_stop(self.signals)
         if self.closed:
             raise FetchError("The Git repository lease has already been released")
         if self.quarantined:
-            raise StoreNeedsReconciliation(self.destination)
+            raise self.refusal() if self.unrecorded else self.uncertain_exit()
         if proof and not PROOF.fullmatch(proof):
             raise ValueError("invalid pin-proof alias")
         kwargs["grouped"] = True
@@ -280,7 +313,7 @@ class RepositoryLease:
                 result = self.runner(argv, *args, **kwargs)
             except GroupUncertain as error:
                 check_stop(self.signals, error)
-                raise
+                raise self.uncertain_exit(unstamped=True) from error
         else:
             with writer_intent(self.destination, self.handle, self.owner) as stamp:
                 check_stop(self.signals)
@@ -291,9 +324,10 @@ class RepositoryLease:
                     try:
                         stamp(error.pgid, proof)
                     except OSError as failure:
+                        self.unrecorded = True
                         check_stop(self.signals, failure, pending=error.pending_signal)
-                        raise StoreNeedsReconciliation(self.destination) from failure
+                        raise self.refusal() from failure
                     check_stop(self.signals, error)
-                    raise
+                    raise self.uncertain_exit() from error
         check_stop(self.signals)
         return result

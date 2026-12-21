@@ -20,15 +20,15 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import (BaseBranchUnavailable, ForgeError, HTTPFailure, NoAnswer, PublicationPrerequisite, Pull, RateLimited,
-                            branch_ref, commit_sha, merge_record)
+from engineer_forge import (BaseBranchUnavailable, ForgeError, PublicationPrerequisite, Pull, branch_ref, commit_sha,
+                            merge_record, retryable)
 from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Terminated, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
 from engineer_plans import digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
-from engineer_source_cache import StoreBusy, StoreNeedsReconciliation
+from engineer_repository_lease import RetryableStoreError, StoreNeedsReconciliation
 from engineer_updates import Outcome, StepContext, fork_inputs
 from git_source import remote_key
 
@@ -313,7 +313,7 @@ class RepairNotConfirmed(IntegrationError):
 def failure(error):
     if isinstance(error, PublicationPrerequisite):
         return Outcome(StepState.BLOCKED, {"action": error.action("fork")})
-    if isinstance(error, (NoAnswer, RateLimited)) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
+    if retryable(error):
         return Outcome(StepState.WAITING, retry_after=60)
     if isinstance(error, RepairNotConfirmed):
         state = error.state
@@ -558,7 +558,7 @@ class Integrator:
         uncertain = False
         try:
             return self._prepare_checkout(preparation)
-        except (GroupUncertain, StoreBusy, StoreNeedsReconciliation, Terminated):
+        except (GroupUncertain, RetryableStoreError, StoreNeedsReconciliation, Terminated):
             uncertain = True
             raise  # Recovery will reclaim the checkout; do not launch cleanup Git during a refusal or cancellation.
         finally:

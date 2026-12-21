@@ -145,8 +145,27 @@ class SurveyTests(InventoryTestCase):
         self.assertEqual(calls, ["--is-bare-repository"])
         self.assertEqual((store.stat().st_ino, sentinel.read_bytes()), before)
         with closing(sqlite3.connect(self.database)) as db:
-            _, action = Journal(db).status(survey.SIGNATURE)["deployment repository"]
+            observed, action = Journal(db).status(survey.SIGNATURE)["deployment repository"]
+        self.assertEqual(observed, "needs repair")
         self.assertIn(f"Reconcile {store} without removing it", action)
+
+    def test_failed_first_deployment_init_leaves_no_store_and_next_survey_succeeds(self):
+        store = self.state / "deployment.git"
+        staged = self.state / "deployment.git.init"
+
+        class BadInit(Runner):
+            def __call__(self, argv, *args, **kwargs):
+                if f"--git-dir={staged}" in argv and "init" in argv:
+                    (staged / "refs").mkdir()
+                    return Result(1, "", "")
+                return super().__call__(argv, *args, **kwargs)
+
+        self.assertIn("Could not initialise", self.check(BadInit())["deploymentRepositoryFetch"])
+        self.assertFalse(store.exists())
+        self.assertTrue((staged / "refs").exists())
+        self.assertIsNone(self.check()["deploymentRepositoryFetch"])
+        self.assertTrue((store / "HEAD").is_file())
+        self.assertFalse(staged.exists())
 
     def test_same_second_survey_is_fresh_only_if_it_started_after_the_fence(self):
         def capture(epoch_ns):

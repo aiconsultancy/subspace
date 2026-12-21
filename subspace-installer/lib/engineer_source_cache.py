@@ -25,9 +25,9 @@ import tempfile
 import threading
 from typing import NamedTuple
 
-from engineer_git import GIT_TIMEOUT, ORIGINAL_OBJECTS, GroupUncertain, Result, Terminated, git, untrusted_objects
-from engineer_repository_lease import (FetchError, RepositoryLease, StoreNeedsReconciliation, StoreQuarantined, check_stop,
-                                       check_quarantine, exclusive_repository)
+from engineer_git import GIT_TIMEOUT, ORIGINAL_OBJECTS, Result, Terminated, git, untrusted_objects
+from engineer_repository_lease import (FetchError, RepositoryLease, RepositoryNeedsRepair, RetryableStoreError, StoreBusy,
+                                       check_stop, exclusive_repository)
 from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
 from git_source import display_url, proof_key
@@ -53,14 +53,8 @@ class StoreUnavailable(RuntimeError):
     """A persistent destination could not be prepared or refreshed."""
 
 
-class StoreBusy(RuntimeError):
-    """Another writer holds the destination, or its exit is unconfirmed."""
-
-
-class CacheBusy(FetchError):
-    """The source cache cannot be used in this run; retry after contention or with fresh scratch."""
-
-
+class CacheBusy(RetryableStoreError):
+    """Another process holds the source cache lock."""
 
 class Store(Enum):
     """A remote's stores, each its own repository and lock, named by its filename prefix: blob-filtered ancestry
@@ -317,38 +311,26 @@ class SourceCache:
         lock with the survey and rollout rather than relying on the planner's updates.lock.
         """
         with self.defer_stop(), exclusive_repository(into, StoreBusy("The persistent Git store is busy")) as handle:
-            try:
-                self.check_quarantine(handle)
-            except FetchError as error:
-                raise StoreBusy("The persistent Git store is quarantined: a previous Git group's exit is unknown") from error
             lease = RepositoryLease(into, handle, self.runner, self.signals)
-
-            def run_destination(*args, **kwargs):
-                try:
-                    return lease.run(*args, **kwargs)
-                except GroupUncertain as error:
-                    raise StoreBusy("The persistent Git store is quarantined: a Git group's exit is unknown") from error
-
-            destination = self.destination_view(lease, run_destination)
+            lease.admit(self.root)
+            destination = self.destination_view(lease)
             try:
                 with self.work_store(repo, pins=pins) as fetched:
                     try:
-                        destination.prepare_destination(into)
-                        if recover_locks:
-                            clear_git_locks(into)
+                        destination.prepare_destination(into, recover_locks=recover_locks)
                         destination.refresh_destination(into, fetched.path)
                     except OSError as error:
                         raise StoreUnavailable("Could not use the destination Git store") from error
-                yield PersistentWorkStore(into, destination.local_objects(into), run_destination)
+                yield PersistentWorkStore(into, destination.local_objects(into), lease.run)
             finally:
                 lease.close()
 
-    def destination_view(self, lease, runner):
+    def destination_view(self, lease):
         """Use the same transport policy and cancellation, not the source cache's proof or lease registry."""
         view = SourceCache(self.root, self.runner, self.schemes)
         view.config = self.config
         view.signals = self.signals
-        view._leases[lease.destination] = (lease, runner)
+        view._leases[lease.destination] = (lease, lease.run)
         return view
 
     @contextmanager
@@ -362,7 +344,10 @@ class SourceCache:
         previous = signal.signal(signal.SIGTERM, lambda sig, _: self.signals.append(sig))
         try:
             try:
-                yield
+                try:
+                    yield
+                finally:
+                    signal.signal(signal.SIGTERM, previous)
             except Terminated:
                 raise
             except BaseException as error:
@@ -370,33 +355,35 @@ class SourceCache:
                 raise
             check_stop(self.signals)
         finally:
-            signal.signal(signal.SIGTERM, previous)
             self.signals.clear()
             self._deferring = False
 
-    def prepare_destination(self, into):
+    def prepare_destination(self, into, *, recover_locks=False):
         def private_directory(path):
             info = path.lstat()
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
                 raise StoreUnavailable("The destination must be the Engineer's private directory")
 
-        existing = os.path.lexists(into)
-        if existing:
-            private_directory(into)
-        if not existing or not any(into.iterdir()):
-            staged = into.with_name(f"{into.name}.init")
-            if os.path.lexists(staged):
-                private_directory(staged)
-                shutil.rmtree(staged)  # Only an unpublished init, under the checked destination lock.
-            staged.mkdir(mode=0o700)
-            staged.chmod(0o700)
-            with self.alias(staged, into):
-                if not self.init(staged).ok:
-                    raise StoreUnavailable("Could not initialise the destination Git store")
-                self.check_destination(staged)
-            staged.rename(into)
-        else:
-            self.check_destination(into)
+        if os.path.lexists(into):
+            try:
+                private_directory(into)
+                self.check_destination(into)
+                if recover_locks:
+                    clear_git_locks(into)
+            except (StoreUnavailable, OSError) as error:
+                raise RepositoryNeedsRepair(into, str(error)) from error
+            return
+        staged = into.with_name(f"{into.name}.init")
+        if os.path.lexists(staged):
+            private_directory(staged)
+            shutil.rmtree(staged)  # Only an unpublished init, under the checked destination lock.
+        staged.mkdir(mode=0o700)
+        staged.chmod(0o700)
+        with self.alias(staged, into):
+            if not self.init(staged).ok:
+                raise StoreUnavailable("Could not initialise the destination Git store")
+            self.check_destination(staged)
+        staged.rename(into)
 
     def check_destination(self, path):
         if private(path):
@@ -420,8 +407,6 @@ class SourceCache:
         try:
             with self.locked(repo, store) as dest:
                 yield dest
-        except GroupUncertain as error:
-            raise FetchError(str(error)) from None
         except OSError as error:
             raise FetchError(f"could not use the source cache: {error.strerror or type(error).__name__}") from error
 
@@ -451,36 +436,22 @@ class SourceCache:
         """Hold the source repository lock, with command-scoped intent and deferred cancellation."""
         dest = self.store_path(oss, store)
         busy = CacheBusy(f"the source cache for {display_url(oss)} is busy")
-        retry = "The temporary source cache was quarantined; retry with a fresh cache"
-        try:
-            with self.defer_stop(), exclusive_repository(dest, busy) as handle:
-                try:
-                    self.check_quarantine(handle)
-                except StoreQuarantined as error:
-                    if self.temporary:
-                        raise CacheBusy(retry) from error
-                    raise
-                lease = RepositoryLease(dest, handle, self.runner, self.signals)
-                self._leases[dest] = (lease, lease.run)
-                try:
-                    yield self.prepare_repository(dest, shared=store is Store.DEPLOYMENT)
-                except GroupUncertain as error:
-                    if self.temporary and lease.quarantined:
-                        raise CacheBusy(retry) from error
-                    raise
-                finally:
-                    del self._leases[dest]
-                    lease.close()
-        except StoreNeedsReconciliation as error:
-            if self.temporary and error.destination == dest:
-                raise CacheBusy(retry) from error
-            raise
+        with self.defer_stop(), exclusive_repository(dest, busy) as handle:
+            lease = RepositoryLease(dest, handle, self.runner, self.signals, disposable=self.temporary)
+            lease.admit(self.root)
+            self._leases[dest] = (lease, lease.run)
+            try:
+                if store is Store.DEPLOYMENT:
+                    self.prepare_destination(dest, recover_locks=True)
+                    yield dest
+                else:
+                    yield self.prepare_repository(dest)
+            finally:
+                del self._leases[dest]
+                lease.close()
 
-    def check_quarantine(self, handle):
-        check_quarantine(handle, self.root)
-
-    def prepare_repository(self, dest, *, shared):
-        """Rebuild an unusable private cache once; never rebuild the shared deployment store."""
+    def prepare_repository(self, dest):
+        """Rebuild an unusable private cache once."""
         for attempt in (1, 2):
             if not os.path.lexists(dest):
                 made = self.init(dest)
@@ -498,8 +469,6 @@ class SourceCache:
                     if probe.ok and probe.stdout.strip() == "true":
                         return dest
                     refused = f"not a readable bare repository (Git exit {probe.returncode})"
-            if shared:
-                raise StoreNeedsReconciliation(dest, repository_failure=refused)
             if attempt == 2 or os.path.islink(dest) or os.lstat(dest).st_uid != os.geteuid():
                 raise FetchError(f"refused the cache {dest}: {refused}")
             shutil.rmtree(dest)  # This account's own cache, which something could change: start again.
