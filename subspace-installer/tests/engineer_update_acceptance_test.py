@@ -223,6 +223,17 @@ class StepTests(PlannerTestCase):
         self.assertEqual(updates.status(self.db), {"updates": []})
         self.assertIsNone(updates.show(self.db, 1))
 
+    def test_configuring_a_fork_withdraws_an_oss_ready_build(self):
+        self.fx.clean_release()
+        first = self.check()["plan"]
+        self.base["forks"] = {"subspace": url(self.fx.fork)}
+        result = self.check()
+        self.assertEqual(result["state"], "blocked")
+        self.assertNotEqual(first, result["plan"])
+        self.assertEqual(self.check(), result)
+        self.assertEqual(updates.show(self.db, first)["state"], "superseded")
+        self.assertEqual(updates.status(self.db)["updates"], [{**result, "scope": SCOPE}])
+
     def test_fork_cannot_be_skipped(self):
         self.fx.clean_release()
         self.base["forks"] = {"subspace": url(self.fx.fork)}
@@ -270,7 +281,9 @@ class DecisionTests(PlannerTestCase):
     def effective(self, base, target, answers):
         self.calls.append(("effective", dict(answers)))
         if QUESTION.key in answers:
-            bundle = "/etc/example/irc.pem" if answers[QUESTION.key] == "certificate" else None
+            if answers[QUESTION.key] == "keep-release":
+                return Outcome(StepState.BLOCKED, {"action": "keep the installed release"})
+            bundle = "/etc/example/irc.pem"
             settings = {"irc.auth": answers[QUESTION.key], "irc.certificateBundle": bundle}
             return done({"selected": {"settings": settings}})
         return done({"question": QUESTION})
@@ -308,7 +321,8 @@ class DecisionTests(PlannerTestCase):
                       if step["name"].startswith("decide:"))
         self.assertIn("Decisions identity", decide["result"]["action"])
         PlanStore(self.db).answer(result["plan"], QUESTION.key, "keep-release")  # a local answer
-        self.assertEqual(self.check()["state"], "ready")
+        self.assertEqual(self.check()["state"], "blocked")
+        self.assertIsNone(updates.show(self.db, result["plan"])["selected"])
 
 
 class ShowTests(PlannerTestCase):

@@ -124,6 +124,7 @@ class Planner:
 
     def check(self, scope, base):
         """Plan the scope's newest candidate and advance its plan in flight: {"plan", "state"}, or no plan."""
+        self.store.invalidate_ready(scope, base)
         try:
             target = self.steps.resolve(base)
         except Exception:
@@ -132,7 +133,12 @@ class Planner:
             target = None  # The pinned release can still progress through a discovery outage.
         installed = {name: entry["commit"] for name, entry in base["components"].items()}
         if target is not None and any(entry["commit"] != installed.get(name) for name, entry in target.items()):
-            self.store.create(scope, target, base)  # Queued behind a plan in flight: never retargets it.
+            # An invalidated build remains immutable. Distinguish the replacement from its historical target.
+            previous = self.store.find(scope, target)
+            while previous and previous.state is PlanState.SUPERSEDED and previous.selected is not None:
+                target = {name: {**entry, "replacesPlan": previous.id} for name, entry in target.items()}
+                previous = self.store.find(scope, target)
+            self.store.create(scope, target, base)
         plan = self.store.active(scope) or self.store.promote(scope)
         if plan is None:
             return {"plan": None, "state": None}
@@ -230,8 +236,13 @@ class Planner:
             if step.state is not StepState.DONE or step.name.startswith("pair-test"):
                 continue
             part = (step.result or {}).get("selected") or {}
-            selected["components"].update(part.get("components", {}))
-            selected.update({key: value for key, value in part.items() if key in ("deployment", "settings") and value})
+            stage, _, component = step.name.partition(":")
+            if stage == "integrate" and component in plan.base.get("forks", {}):
+                selected["components"][component] = part["components"][component]
+            elif stage == "deploy-repo" and plan.base.get("deployment"):
+                selected["deployment"] = part["deployment"]
+            elif stage == "effective" and part.get("settings"):
+                selected["settings"] = part["settings"]
         return selected
 
     def run(self, plan, name, inputs, steps):

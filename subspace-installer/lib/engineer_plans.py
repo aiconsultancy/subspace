@@ -205,6 +205,13 @@ class PlanStore:
                        (PlanState.PREPARING.value, self.now(), row[0]))
         return self.get(row[0])
 
+    def invalidate_ready(self, scope, base):
+        """Retain history and selected receipts, but withdraw readiness after installation drift."""
+        with self.write() as db:
+            db.execute("UPDATE update_plans SET state=?, version=version+1, updated=? "
+                       "WHERE scope=? AND state=? AND base<>?",
+                       (PlanState.SUPERSEDED.value, self.now(), scope, PlanState.READY.value, encoded(base)))
+
     def queued(self, scope):
         return self.plans("WHERE scope=? AND state=? ORDER BY id", scope, PlanState.QUEUED.value)
 
