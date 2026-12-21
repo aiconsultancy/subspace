@@ -130,6 +130,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.cache.merge_base(subspace.as_uri(), sha, subspace.as_uri()), sha, "history still full")
         stores = {store: self.cache.store_path(subspace.as_uri(), store) for store in Store}
         self.assertEqual(len(set(stores.values())), len(Store), "each store has its own repository and lock")
+        self.assertEqual(stores[Store.ANCESTRY].parent, stores[Store.RELEASE].parent)
 
     def test_one_file_is_listed_alone_by_its_literal_path(self):
         repo = self.repo("files")

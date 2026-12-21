@@ -9,6 +9,7 @@ No fetch starts Git's automatic maintenance, which would detach and outlive the 
 Git's thresholds call for it, in the foreground under the lock, after its fetches.
 """
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from enum import Enum
 import fcntl
@@ -21,8 +22,9 @@ import signal
 import stat
 import tempfile
 import threading
+from typing import NamedTuple
 
-from engineer_git import GroupUncertain, Terminated, git, group_exists, untrusted_objects
+from engineer_git import GroupUncertain, Result, Terminated, git, group_exists, untrusted_objects
 from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
 from git_source import display_url, proof_key
@@ -38,10 +40,17 @@ class FetchError(RuntimeError):
 
 class Store(Enum):
     """A remote's stores, each its own repository and lock, named by its filename prefix: blob-filtered ancestry
-    (merge_base) and one-tag-deep releases. The deployment repository has the one store of its own."""
+    (merge_base), one-tag-deep releases and the full-blob integration mirror (work_store). The deployment repository
+    has the one store of its own."""
     ANCESTRY = ""
     RELEASE = "release-"
+    INTEGRATION = "integration-"
     DEPLOYMENT = "deployment"
+
+
+class WorkStore(NamedTuple):
+    path: Path
+    objects: Callable[..., Result]  # The offline reader; only valid inside work_store().
 
 
 def credential_config(directory=None):
@@ -197,6 +206,35 @@ class SourceCache:
         if store is Store.DEPLOYMENT:
             return self.root.parent / "deployment.git"
         return self.root / f"{store.value}{hashlib.sha256(str(proof_key(repo)).encode()).hexdigest()[:24]}.git"
+
+    @contextmanager
+    def work_store(self, repo, *, pins=()):
+        """Refresh a separate full-blob mirror; optionally bring in exact (remote, commit) inputs.
+
+        Remote ref names stay under their own prefix. Pruning never deletes integration branches or plan pins.
+        Hold the store's lock while comparing or starting an integration; the caller must not keep the reader.
+        """
+        self.check_remote(repo)
+        pins = tuple(pins)
+        for remote, commit in pins:
+            self.check_remote(remote)
+            if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
+                raise FetchError("a work store input is not a full commit SHA")
+        with self.fetching(repo, Store.INTEGRATION) as dest:
+            mirrored = self.fetch(dest, "--quiet", "--atomic", "--prune", "--no-tags", "--refmap=", "--", repo,
+                                  "+refs/heads/*:refs/engineer/mirror/heads/*",
+                                  "+refs/tags/*:refs/engineer/mirror/tags/*")
+            if not mirrored.ok:
+                raise FetchError(f"could not mirror {display_url(repo)}: Git exit {mirrored.returncode}")
+            for remote, commit in pins:
+                self._verify_remote_pin(remote, commit)
+                self._fetch_commit(dest, remote, commit, f"refs/engineer/inputs/{commit}",
+                                   f"work store input from {display_url(remote)}", "--refmap=", expected=commit)
+            shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
+            if not shallow.ok or shallow.stdout.strip() != "false":
+                raise FetchError("the work store history is shallow or its completeness is unknown")
+            self.compact(dest)
+            yield WorkStore(dest, self.local_objects(dest))
 
     @contextmanager
     def fetching(self, repo, store=Store.ANCESTRY):
