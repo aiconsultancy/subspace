@@ -189,7 +189,8 @@ class FakeStargate:
         self.failure = failure
         published = [release for release in releases if release[2] in ("lightweight", "annotated")]
         self.routes = {
-            "/releases/latest": {"tag_name": published[0][0], "html_url": f"https://example.com/{published[0][0]}"},
+            "/releases/latest": {"tag_name": published[0][0], "html_url": f"https://example.com/{published[0][0]}",
+                                 "draft": False, "prerelease": False},
             "/releases?per_page=100": [
                 {"tag_name": tag, "html_url": f"https://example.com/{tag}",
                  "draft": kind == "draft", "prerelease": kind == "prerelease"} for tag, _, kind in releases],

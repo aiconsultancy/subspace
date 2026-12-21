@@ -184,9 +184,13 @@ class ScaffoldTest(unittest.TestCase):
         self.assertIn("stargate: v0.10.0 -> v0.9.0", moved.stdout)
         self.assertNotIn("subspace", moved.stdout)
         self.assertEqual(json.loads((target / "pins.json").read_text())["subspace"]["release"], "subspace-desktop-v1.2.0")
+        # Git permits U+2028 inside a tag; only LF separates ref rows. The malformed version must not become v9.0.0.
+        git("tag", "v9.0.0\u2028notes", cwd=self.stargate)
         moved = run("scripts/update-pins.py")
+        self.assertEqual(moved.returncode, 0, moved.stderr)
         self.assertIn("subspace: subspace-desktop-v1.2.0 -> subspace-desktop-v1.10.0", moved.stdout)
         self.assertIn("stargate: v0.9.0 -> v0.10.0", moved.stdout)
+        self.assertEqual(json.loads((target / "pins.json").read_text())["stargate"]["commit"], self.stargate_commits["v0.10.0"])
         self.assertIn("Next: python3 scripts/agent-kit.py sync", moved.stdout)
         stale = run("scripts/agent-kit.py", "check")
         self.assertNotEqual(stale.returncode, 0)

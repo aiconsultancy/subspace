@@ -36,7 +36,7 @@ from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_s
                                 question_record)
 from engineer_plan_model import FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
-from engineer_releases import recommended_pair, release_candidates
+from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, Stream, recommended_stargate, release_candidates
 from engineer_update_policy import Reason, preserve_defaults
 from fleet_validate import COMMIT_SHA
 
@@ -479,15 +479,20 @@ def status(db):
                         for plan in (*store.unfinished(), *store.latest_ready())]}
 
 
-def release_target(cache, stream, stargate_repo, *, today):
-    """The resolve seam for an OSS install: the stream's newest Subspace release and the Stargate its installer
-    recommends, each proved at its remote, as {component: {repository, tag, commit}}; None without a release."""
-    newest = next(release_candidates(cache, stream), None)
-    if newest is None:
-        return None
-    pair = recommended_pair(cache, newest, stargate_repo, today=today)
+def release_target(cache, newest: Release, stargate_source: RecommendedStargate | Stream, *,
+                   catalogue: ReleaseCatalogue):
+    """Resolve the Stargate source for an already proved Subspace release."""
+    match stargate_source:
+        case RecommendedStargate(repo):
+            stargate = recommended_stargate(cache, newest, repo)
+        case Stream() as independent:
+            stargate = next(release_candidates(cache, independent, catalogue=catalogue), None)
+            if stargate is None:
+                return None
+        case _:
+            raise ValueError("Invalid Stargate release source")
     return {name: {"repository": release.repo, "tag": release.tag, "commit": release.commit}
-            for name, release in (("subspace", pair.subspace), ("stargate", pair.stargate))}
+            for name, release in (("subspace", newest), ("stargate", stargate))}
 
 
 def compared(cache, save_detail):

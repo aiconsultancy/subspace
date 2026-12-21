@@ -3175,6 +3175,18 @@ reports while IRC is down. A separate model worker takes novel faults
 and admitted operator requests one at a time. Health checks do not wait
 for model calls. Preparing updates comes in a later release.
 
+The inactive update planner discovers releases through GitHub’s public
+release catalogue and verifies the selected tags with Git. Private and
+non-GitHub catalogues are not supported by this discovery path; a Git
+credential alone does not grant catalogue access. If the catalogue is
+unavailable or rate limited, the planner does not fall back to Git tags.
+It proves the selected installer pin without evaluating Stargate release
+holds. The release tool (`scripts/stargate-pin.py`) evaluates holds against
+GitHub’s published latest release.
+Each full Git transfer has a ten-minute cap. The per-command caps can add
+up to more than the update unit’s twenty-minute limit. A shared deadline
+that reserves time for cleanup is required before enabling the gate.
+
 Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
 `channel` defaults to Starbase. `checkIntervalSeconds` takes 60 to 86,400
 seconds (300). `model` records the model it will use

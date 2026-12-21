@@ -49,6 +49,7 @@ LOOSE_DIRECTORY = re.compile(r"[0-9a-f]{2}")
 REF_PART = re.compile("[A-Za-z0-9_-][A-Za-z0-9._-]*")
 # The largest file blob() reads from a repository.
 MAX_BLOB = MAX_JSON
+GIT_TIMEOUT = 120
 # The tree modes of a regular file, plain or executable.
 REGULAR = ("100644", "100755")
 FILE_MODES = {"100644": 0o644, "100755": 0o755}  # a regular file's Git mode, and the permissions it is written with
@@ -170,7 +171,7 @@ def run_group(args, env, timeout, umask):
             uncertain.pending_signal = pending
 
 
-def run(args, env=None, timeout=120, binary=False, umask=-1, *, grouped=False):
+def run(args, env=None, timeout=GIT_TIMEOUT, binary=False, umask=-1, *, grouped=False):
     """Run a command without a shell or input; launch errors and timeouts are failed Results. With binary, stdout
     is bytes, as Git wrote them."""
     try:
@@ -189,7 +190,7 @@ def run(args, env=None, timeout=120, binary=False, umask=-1, *, grouped=False):
     return Result(done.returncode, stdout, done.stderr.decode("utf-8", "replace"))
 
 
-def git(runner, git_dir, *args, work_tree=None, config=(), env=None, binary=False, umask=-1, grouped=False):
+def git(runner, git_dir, *args, work_tree=None, config=(), env=None, binary=False, umask=-1, grouped=False, timeout=GIT_TIMEOUT):
     """The one way the Engineer runs Git: on exactly git_dir (and work_tree), hardened, with GIT_ENV and env, plus
     the caller's (key, value) config pairs, such as a fetch cache's transport allow-list. binary asks the runner for
     stdout as bytes, umask sets the child's mask (-1 keeps this process's); grouped, for cache commands, runs Git
@@ -199,7 +200,7 @@ def git(runner, git_dir, *args, work_tree=None, config=(), env=None, binary=Fals
     tree = [f"--work-tree={work_tree}", "-c", f"safe.directory={work_tree}"] if work_tree else []
     command = ["git", "--no-optional-locks", f"--git-dir={git_dir}", "-c", f"safe.directory={git_dir}", *tree,
                *GIT_SAFE, *extra, *args]
-    return runner(command, {**GIT_ENV, **(env or {})}, binary=binary, umask=umask, grouped=grouped)
+    return runner(command, {**GIT_ENV, **(env or {})}, binary=binary, umask=umask, grouped=grouped, timeout=timeout)
 
 
 def read_ref(gitdir, trusted):
