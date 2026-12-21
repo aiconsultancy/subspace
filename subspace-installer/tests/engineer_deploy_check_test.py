@@ -356,7 +356,7 @@ class Settle(unittest.TestCase):
         self.assertIs(self.settle(mixed, expected=web), Outcome.SETTLED, "an unavailable runner and a failure")
         self.assertIs(status.check_result(self.db, self.check)["verification"]["healthy"], False)
 
-    def test_contention_on_the_read_is_retryable_and_autocommit_connections_finish_their_own_write(self):
+    def test_contention_on_the_read_is_retryable(self):
         holder = sqlite3.connect(self.path)
         self.addCleanup(holder.close)
         holder.execute("BEGIN EXCLUSIVE")
@@ -365,15 +365,62 @@ class Settle(unittest.TestCase):
         self.assertIs(self.settle(db=quick), Outcome.LOCKED)
         self.assertEqual(self.calls, 0, "nothing probed")
         holder.rollback()
+        self.assertIsNone(status.check_result(self.db, self.check)["verification"])
+
+    def settles_and_finishes(self, db):
+        self.assertIs(self.settle(db=db), Outcome.SETTLED)
+        self.assertFalse(db.in_transaction, "its own transaction ended")
+        self.assertIs(status.check_result(self.db, self.check)["verification"]["healthy"], True, "committed")
+        self.assertEqual(self.report(), (f"Engineer #{self.run}: deploy check {self.check} healthy", "queued"))
+
+    def test_a_connection_without_implicit_transactions_finishes_its_own_write(self):
+        legacy = sqlite3.connect(self.path, isolation_level=None)  # Every supported Python.
+        self.addCleanup(legacy.close)
+        self.settles_and_finishes(legacy)
+
+    @unittest.skipUnless(sys.version_info >= (3, 12), "sqlite3.connect(autocommit=...) is Python 3.12 or later")
+    def test_explicit_autocommit_connections(self):
         automatic = sqlite3.connect(self.path, autocommit=True)
         self.addCleanup(automatic.close)
-        self.assertIs(self.settle(db=automatic), Outcome.SETTLED)
-        self.assertFalse(automatic.in_transaction)
-        self.assertIs(status.check_result(self.db, self.check)["verification"]["healthy"], True, "committed")
+        self.settles_and_finishes(automatic)
         self.setUp()
         manual = sqlite3.connect(self.path, autocommit=False)
         self.addCleanup(manual.close)
         self.assertIs(self.settle(db=manual), Outcome.BUSY, "always in a transaction: refused")
+        self.assertEqual(self.calls, 0, "nothing probed")
+
+    def test_count_changes_does_not_hide_the_write(self):
+        for mode in ({}, {"isolation_level": None}):
+            with self.subTest(mode=mode):
+                self.setUp()
+                counting = sqlite3.connect(self.path, **mode)
+                self.addCleanup(counting.close)
+                counting.execute("PRAGMA count_changes = ON")
+                if counting.execute("PRAGMA count_changes").fetchone() != (1,):
+                    self.skipTest("this SQLite has no count_changes")
+                self.settles_and_finishes(counting)
+                self.assertIs(self.settle(db=counting), Outcome.ALREADY)
+
+    def test_a_check_deleted_or_reissued_during_the_probe_is_not_claimed_as_settled(self):
+        changes = (("DELETE FROM deploy_checks WHERE id=?", Outcome.MISSING),
+                   ("UPDATE deploy_checks SET requested=requested-1 WHERE id=?", Outcome.STALE),
+                   ("UPDATE deploy_checks SET run=run+1 WHERE id=?", Outcome.STALE))
+        for change, outcome in changes:
+            with self.subTest(change=change):
+                self.setUp()
+                other = sqlite3.connect(self.path)
+                self.addCleanup(other.close)
+
+                def changing(change=change, other=other):
+                    found = self.verify()
+                    with other:
+                        other.execute(change, (self.check,))
+                    return found
+                before = self.report()
+                self.assertIs(self.settle(changing), outcome)
+                self.assertEqual(self.report(), before, "no report written")
+                row = self.db.execute("SELECT verification FROM deploy_checks WHERE id=?", (self.check,)).fetchone()
+                self.assertIn(row, (None, (None,)), "no result written")
 
     def test_an_expired_hold_is_not_recorded_by_a_settlement(self):
         deploys.hold(self.db, until=1050, clock=lambda: 1000)  # The fleet hold, expired by now (1100).

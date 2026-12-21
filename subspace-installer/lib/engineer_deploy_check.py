@@ -27,9 +27,12 @@ The rules:
   and again before the write, without probing, writing or rolling anything back. The write is one IMMEDIATE
   transaction of this function's own: an exact compare-and-set on the pending request (id, run, requested time, no
   verification yet) that writes nothing else of the deploy record and records no hold expiry, begun and ended
-  explicitly, so a legacy-control or autocommit=True connection both work (autocommit=False is always in a
-  transaction, so BUSY). Contention, as engineer_journal.contention classifies it, on the read or the write is LOCKED,
-  to retry; any other database error propagates. The check keeps the run check_now gave it.
+  explicitly. Supported connections: the default (legacy) transaction control, isolation_level=None, and on Python
+  3.12 or later autocommit=True; autocommit=False is always in a transaction, so BUSY. The changed-row count is read
+  with changes() once the UPDATE has completed, so PRAGMA count_changes does not hide it. When nothing changed, the
+  row is read again in the same transaction: gone is MISSING, settled is ALREADY, and another run or requested time
+  is STALE, none of them writing. Contention, as engineer_journal.contention classifies it, on the read or the write
+  is LOCKED, to retry; any other database error propagates. The check keeps the run check_now gave it.
 - Reports: check_now queued the run's one report ("requested"). In the same transaction its message becomes the
   result while it is still queued, by Journal.write_update's rule; once sent, it stays as it went.
 - Not delivered here, prerequisites for wiring: evidence collected for this attempt and checked for age (verify()
@@ -61,11 +64,11 @@ REPORT = {True: "healthy", False: "unhealthy", None: "health unknown"}
 class Outcome(str, Enum):
     SETTLED = "settled"  # the result was saved on the pending check
     ALREADY = "already"  # the check is settled, by an earlier attempt or another caller: nothing repeated
-    MISSING = "missing"  # no such check, or a journal without deploy checks
+    MISSING = "missing"  # no such check (or deleted during the probe), or a journal without deploy checks
     BUSY = "busy"  # the caller's connection is in a transaction: nothing probed, written or rolled back
     LOCKED = "locked"  # another writer holds the journal: nothing written, try again
     UNAVAILABLE = "unavailable"  # verify() raised: nothing saved
-    STALE = "stale"  # the result is not of this request's time: nothing saved
+    STALE = "stale"  # the result is not of this request's time, or the request changed under it: nothing saved
     INVALID = "invalid"  # the result is malformed: nothing saved
 
 
@@ -193,8 +196,7 @@ def settle(db, check_id, verify, *, expected, clock=time.time):
 
 def save(db, check_id, run, requested, record):
     """The compare-and-set in a transaction this function begins and ends itself, explicitly, so it neither relies on
-    nor disturbs the connection's transaction handling (legacy control or autocommit=True; an autocommit=False
-    connection is always in a transaction, so it is refused as BUSY)."""
+    nor disturbs the connection's transaction handling (the module docstring lists the supported connections)."""
     text = json.dumps(record, sort_keys=True, separators=(",", ":"))
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -203,12 +205,17 @@ def save(db, check_id, run, requested, record):
             return Outcome.LOCKED
         raise
     try:
-        changed = db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=? AND run=? AND requested=? "
-                             "AND verification IS NULL", (record["at"], text, check_id, run, requested)).rowcount
+        db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=? AND run=? AND requested=? "
+                   "AND verification IS NULL", (record["at"], text, check_id, run, requested)).fetchall()
+        changed = db.execute("SELECT changes()").fetchone()[0]  # Completed above: count_changes cannot hide it.
         if changed == 1:
+            outcome = Outcome.SETTLED
             # Journal.write_update's rule for a report, without rewriting the run check_now recorded.
             db.execute("UPDATE reports SET message=? WHERE run=? AND state='queued'",
-                       (f"Engineer #{run}: deploy check {check_id} {REPORT[record['healthy']]}", run))
+                       (f"Engineer #{run}: deploy check {check_id} {REPORT[record['healthy']]}", run)).fetchall()
+        else:
+            outcome = lost(db.execute("SELECT run, requested, verification FROM deploy_checks WHERE id=?",
+                                      (check_id,)).fetchone(), run, requested)
         db.execute("COMMIT" if changed == 1 else "ROLLBACK")
     except BaseException as error:
         if db.in_transaction:
@@ -216,4 +223,13 @@ def save(db, check_id, run, requested, record):
         if isinstance(error, sqlite3.OperationalError) and contention(error):
             return Outcome.LOCKED
         raise
-    return Outcome.SETTLED if changed == 1 else Outcome.ALREADY  # ALREADY: settled meanwhile; its result stands.
+    return outcome
+
+
+def lost(row, run, requested):
+    """Why the compare-and-set changed nothing, from the row as it is now."""
+    if row is None:
+        return Outcome.MISSING  # Deleted meanwhile.
+    if (row[0], row[1]) != (run, requested):
+        return Outcome.STALE  # Another request under this ID: the result was not of its time.
+    return Outcome.ALREADY  # Settled meanwhile by another caller: its result stands.
