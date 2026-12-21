@@ -28,20 +28,23 @@ Choices the contract leaves open:
 - A first submit counts attempt 1. A submit of a superseded key, or retry of a restored or failed one, reopens the
   same row, one attempt more: phase times, previous, observed, recovery, phase_inputs, verification, failure and
   decision are cleared, and every step but a migration (migrate:*) is pending again, so the new attempt captures and
-  applies afresh while an applied migration is never run again. Any other existing row is returned unchanged.
+  applies afresh while an applied migration is never run again. Any other existing row is returned unchanged. A
+  rollout key is recorded once, and only by an accepted submit.
 - Start state (start_state), the one policy for a new, reopened, released or expired deploy: a held release
   (HOLD_AFTER failures) is refused; a backing-off release starts deferred until next_allowed, never sooner; under the
   fleet hold it starts held, keeping that due.
 - Controls live in deploy_controls, apart from phase's {state: time}: now (skip the maintenance window, never a
-  back-off or hold), a hold's until and reason (apart from the back-off's due), who holds it (by: "fleet", "key"),
-  and a request for the executor ("held" or "superseded").
+  back-off or hold), the holds ({"fleet"|"key": {until?, reason?}}, apart from the back-off's due) and a request for
+  the executor ("held" or "superseded"). A row the revision 3 store held has no controls: it is held by the fleet if
+  the fleet hold is set, else by its key, until its due (holding), so it releases like any other.
 - hold with a key holds that deploy while it is queued or deferred, or records the request while it is quiescing or
   capturing (a hold request replaces a supersede request); without a key it also records the fleet hold (status
-  deployHold), so later submits start held. A second hold joins the first: the longer until wins, and no until (an
-  indefinite hold) beats any. A hold expires at its until: reads report the deploy as released, and the next write
-  releases it. A keyed hold of an ended deploy is refused (False). release with a key ends the key's hold, its
-  request and its held release; without one, the fleet's hold and request and every held release. A deploy no longer
-  held by anyone starts again by start_state, so a back-off and the fleet hold are kept.
+  deployHold), so later submits start held. The fleet's and the key's holds are separate, each with its own until:
+  the deploy stays held until every one has expired or been released. A holder holding again keeps the longer until,
+  and no until (indefinite) beats any. Reads report expired holds as gone; the next write records it. A keyed hold
+  of an ended deploy is refused (False). release with a key ends the key's hold or hold request and its held release;
+  without one, the fleet's and every held release. A deploy held by no one starts again by start_state, so a
+  back-off and the fleet hold are kept.
 - Requests are honoured by the executor through transition, as HONOUR edges, in the same transaction as the check:
   while one is pending, the only steps are to the requested state, to deferred (which becomes the requested state:
   held, or superseded) and to failed (which clears it).
@@ -56,7 +59,7 @@ from engineer_config import COMPONENT_NAME, CONFIG_PATH, read_inventory_config
 from engineer_deploy_model import (EDGES, ENDING, ENDING_SQL, HOLD, HONOUR, RELEASE, REOPEN, REQUESTABLE, RETRY, STEP,
                                    STEP_EDGES, SUPERSEDE, DeployState, Failure, StepState, Trigger)
 from engineer_journal import Journal
-from engineer_model import Action, Fault, clip, observed_settlement, printable
+from engineer_model import clip, printable
 from engineer_plan_model import PlanState
 from engineer_plans import checked_name, digest, encoded, loaded
 
@@ -174,12 +177,25 @@ def with_control(control, **changes):
     return {name: value for name, value in {**control, **changes}.items() if value is not None}
 
 
-def joined(control, who, until, reason):
-    """control holding for who as well: the longer until wins, and no until (indefinite) beats any."""
-    held = "by" in control
-    keep = None if held and control.get("until") is None or until is None else max(until, control.get("until") or 0)
-    return with_control(control, by=sorted({*control.get("by", ()), who}), until=keep,
-                        reason=reason or control.get("reason"))
+def joined(holds, who, until, reason):
+    """holds with who's hold joined: a holder holding again keeps the longer until, and no until beats any."""
+    old = holds.get(who)
+    keep = None if old is not None and old.get("until") is None or until is None else max(until, (old or {}).get(
+        "until") or 0)
+    return {**holds, who: with_control({}, until=keep, reason=reason or (old or {}).get("reason"))}
+
+
+def holding(journal, deploy):
+    """deploy's holds, {"fleet"|"key": {until?, reason?}}. A row held by the revision 3 store has none recorded: it is
+    held by the fleet if the fleet hold is set, else by its key, until its due (which that store set from until)."""
+    control = deploy["control"]
+    if deploy["state"] != S.HELD.value or "holds" in control:
+        return control.get("holds", {})
+    return {"key" if journal.status(FLEET_HOLD) is None else "fleet": with_control({}, until=deploy["due"] or None)}
+
+
+def live(holds, now):
+    return {who: hold for who, hold in holds.items() if hold.get("until") is None or hold["until"] > now}
 
 
 def save_control(journal, deploy, control):
@@ -193,13 +209,10 @@ def save_control(journal, deploy, control):
 
 def report(journal, deploy, old, new, cause=""):
     """In the caller's transaction: a runs row and a queued report for deploy's change from old (None: created)."""
-    before = old.value if old else "submitted"
-    fault = Fault(f"deploy {deploy['scope']}", new.value, f"{deploy['key'][:12]} {before} to {new.value}{cause}",
-                  Action.OBSERVE)
-    run = journal.insert_run(fault, [])
-    line = printable(f"Engineer #{run.id}: deploy {deploy['scope']} {before} to {new.value}{cause}", REPORT_LIMIT)
-    journal.write_settlement(run.id, observed_settlement(run, new.value, {}, line))
-    return run.id
+    change = f"{old.value if old else 'submitted'} to {new.value}{cause}"
+    return journal.write_observation(f"deploy {deploy['scope']}", new.value, f"{deploy['key'][:12]} {change}",
+                                     lambda run: printable(f"Engineer #{run}: deploy {deploy['scope']} {change}",
+                                                           REPORT_LIMIT))
 
 
 def move(journal, deploy, state, via, cause="", control=None, phase=None, **columns):
@@ -213,7 +226,7 @@ def move(journal, deploy, state, via, cause="", control=None, phase=None, **colu
         if state is S.DEFERRED:
             state = S(requested)
         if state is S.FAILED:
-            control = with_control(control, request=None, by=None, until=None, reason=None)
+            control = with_control(control, request=None, holds=None)
         elif state.value != requested:
             raise DeployRefused(f"Deploy {deploy['id']} has a request to become {requested}")
         else:
@@ -255,7 +268,7 @@ def transition(db, id, state, expected=None, *, clock=time.time, **fields):
 def fleet_hold(journal):
     """The fleet hold, unless it has expired, or None."""
     hold = journal.status(FLEET_HOLD)
-    return hold if hold and (hold.get("until") is None or hold["until"] > journal.now()) else None
+    return hold if hold is not None and (hold.get("until") is None or hold["until"] > journal.now()) else None
 
 
 def start_state(journal, target_digest):
@@ -265,7 +278,7 @@ def start_state(journal, target_digest):
     if row and row[0] >= HOLD_AFTER:
         raise DeployRefused("This release is held after repeated failures; release it first")
     due = row[1] if row and row[1] > journal.now() else 0
-    if fleet_hold(journal):
+    if fleet_hold(journal) is not None:
         return S.HELD, due
     return (S.DEFERRED if due else S.QUEUED), due
 
@@ -273,20 +286,21 @@ def start_state(journal, target_digest):
 def starting(journal, control, target_digest):
     """(state, due, control) of a deploy starting by start_state: under the fleet hold, held by the fleet."""
     state, due = start_state(journal, target_digest)
-    control = with_control(control, by=None, until=None, reason=None, request=None)
-    if state is S.HELD:
-        hold = fleet_hold(journal)
-        control = with_control(control, by=["fleet"], until=hold.get("until"), reason=hold.get("reason"))
+    control = with_control(control, holds={"fleet": fleet_hold(journal)} if state is S.HELD else None, request=None)
     return state, due, control
 
 
 def effective(journal, deploy):
-    """deploy as it stands now: once its hold or hold request's until has passed, released (writes nothing)."""
-    control, now = deploy["control"], journal.now()
-    if control.get("until") is None or control["until"] > now:
+    """deploy as it stands now: holds past their until dropped, and released once none is left (writes nothing)."""
+    holds = holding(journal, deploy)
+    kept = live(holds, journal.now())
+    if kept == holds:
         return deploy
+    control = with_control(deploy["control"], holds=kept or None)
+    if kept:
+        return {**deploy, "control": control}
     if deploy["state"] != S.HELD.value:
-        return {**deploy, "control": with_control(control, request=None, by=None, until=None, reason=None)}
+        return {**deploy, "control": with_control(control, request=None)}  # A hold request, expired.
     try:
         state, due, control = starting(journal, control, digest(deploy["target"]))
     except DeployRefused:
@@ -297,9 +311,9 @@ def effective(journal, deploy):
 def expire(journal):
     """In the caller's transaction: release the holds and hold requests whose until has passed."""
     hold = journal.status(FLEET_HOLD)
-    if hold and not fleet_hold(journal):
+    if hold is not None and fleet_hold(journal) is None:
         journal.put_status(FLEET_HOLD, None)
-    for deploy in rows(journal.db, "c.control IS NOT NULL"):
+    for deploy in rows(journal.db, "c.control IS NOT NULL OR d.state=?", S.HELD.value):
         now = effective(journal, deploy)
         if now["state"] != deploy["state"]:
             move(journal, deploy, S(now["state"]), RELEASE, " (hold expired)", now["control"], due=now["due"])
@@ -323,7 +337,7 @@ def make_room(journal, scope):
     if EDGES[state].get(S.SUPERSEDED) != SUPERSEDE:
         return DeployRefused(wait)
     move(journal, current, S.SUPERSEDED, SUPERSEDE, " (a new target)",
-         with_control(control, request=None, by=None, until=None, reason=None))
+         with_control(control, request=None, holds=None))
     return None
 
 
@@ -344,10 +358,10 @@ def submit(db, plan, target_digest, components=None, rollout=None, retry=False, 
         scope = derive_scope(components, fleet, shared, selected)
         key = deploy_key(fleet, scope, target_digest)
         deploy = one(db, "key=?", key)
-        if deploy is not None and rollout is not None and deploy["rollout"] is None:
-            db.execute("UPDATE deploys SET rollout=?, version=version+1 WHERE id=?", (rollout, deploy["id"]))
         kind = deploy and EDGES.get(S(deploy["state"]), {}).get(S.QUEUED)
+        claim = "UPDATE deploys SET rollout=?, version=version+1 WHERE id=? AND rollout IS NULL AND ? IS NOT NULL"
         if deploy is not None and not (kind == REOPEN or kind == RETRY and retry):
+            db.execute(claim, (rollout, deploy["id"], rollout))
             return deploy["id"], key, True
         state, due, control = starting(journal, {"now": bool(now)}, target_digest)
         refused = DeployRefused(f"Deploy {active(db)['id']} is active; a retry never supersedes it") if (
@@ -357,6 +371,7 @@ def submit(db, plan, target_digest, components=None, rollout=None, retry=False, 
                        "WHERE deploy=? AND step NOT LIKE 'migrate:%'", (StepState.PENDING.value, deploy["id"]))
             move(journal, deploy, state, kind, " (retry)" if retry else " (submitted again)", control, {},
                  attempts=deploy["attempts"] + 1, due=due, **FRESH)
+            db.execute(claim, (rollout, deploy["id"], rollout))  # Only once accepted: a refusal never claims it.
             return deploy["id"], key, True
         if refused is None:
             stamp = journal.now()
@@ -381,19 +396,21 @@ def hold(db, key=None, until=None, reason="", *, clock=time.time):
     cause = printable(f" (held: {reason})" if reason else " (held)", REASON_LIMIT + 9)
     with writing(db, clock) as journal:
         if key is None:
-            journal.put_status(FLEET_HOLD, joined(fleet_hold(journal) or {}, who, until, reason))
+            current = fleet_hold(journal)
+            journal.put_status(FLEET_HOLD, joined({} if current is None else {who: current}, who, until, reason)[who])
             deploy = active(db)
         elif (deploy := one(db, "key=?", key)) is None:
             raise LookupError("No deploy with that key")
         if deploy is None:
             return True
-        state, control = S(deploy["state"]), deploy["control"]
+        state, control, holds = S(deploy["state"]), deploy["control"], holding(journal, deploy)
         if state is S.HELD or state in REQUESTABLE and control.get("request") == S.HELD.value:
-            save_control(journal, deploy, joined(control, who, until, reason))
+            save_control(journal, deploy, with_control(control, holds=joined(holds, who, until, reason)))
         elif state in REQUESTABLE:
-            save_control(journal, deploy, joined(with_control(control, request=S.HELD.value), who, until, reason))
+            save_control(journal, deploy, with_control(control, request=S.HELD.value,
+                                                       holds=joined({}, who, until, reason)))
         elif EDGES.get(state, {}).get(S.HELD) == HOLD:
-            move(journal, deploy, S.HELD, HOLD, cause, joined(control, who, until, reason))
+            move(journal, deploy, S.HELD, HOLD, cause, with_control(control, holds=joined({}, who, until, reason)))
         else:
             return key is None
         return True
@@ -413,13 +430,15 @@ def release(db, key=None, *, clock=time.time):
                 raise LookupError("No deploy with that key")
             db.execute("DELETE FROM release_failures WHERE target_digest=? AND failures>=?",
                        (digest(deploy["target"]), HOLD_AFTER))
-        if deploy is None or who not in deploy["control"].get("by", ()):
+        holds = holding(journal, deploy) if deploy else {}
+        if who not in holds:
             return True
-        control = with_control(deploy["control"], by=sorted(set(deploy["control"]["by"]) - {who}) or None)
-        if "by" in control:  # Still held by the other.
+        rest = {holder: hold for holder, hold in holds.items() if holder != who}
+        control = with_control(deploy["control"], holds=rest or None)
+        if rest:  # Still held by the other, until its own until.
             save_control(journal, deploy, control)
         elif deploy["state"] != S.HELD.value:  # A hold request, withdrawn.
-            save_control(journal, deploy, with_control(control, request=None, until=None, reason=None))
+            save_control(journal, deploy, with_control(control, request=None))
         else:
             state, due, control = starting(journal, control, digest(deploy["target"]))
             if state is S.HELD:

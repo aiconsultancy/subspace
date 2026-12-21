@@ -267,7 +267,8 @@ class ActiveTest(Store):
         deploy_id, key, _ = self.submit()
         self.assertTrue(deploys.hold(self.db, key, until=5000, reason="fixture\r\nline", clock=self.clock))
         record = self.get(id=deploy_id)
-        self.assertEqual((record["state"], record["due"], record["control"]["until"]), ("held", 0, 5000))
+        self.assertEqual((record["state"], record["due"], record["control"]["holds"]), ("held", 0, {"key": {
+            "until": 5000, "reason": "fixture\r\nline"}}))
         self.assertFalse([message for message, in self.db.execute("SELECT message FROM reports")
                           if "\r" in message or "\n" in message], "report lines are cleaned")
         with self.assertRaisesRegex(DeployRefused, "by step"):
@@ -350,7 +351,7 @@ class RequestTest(Store):
             self.step(S.APPLYING, S.CAPTURING)
         self.step(S.HELD, S.CAPTURING)
         self.assertEqual((self.state(self.deploy), self.control(self.deploy)),
-                         ("held", {"by": ["key"], "now": False, "until": 9000}))
+                         ("held", {"holds": {"key": {"until": 9000}}, "now": False}))
 
     def test_a_hold_withdrawn_after_the_executor_read_it_is_not_honoured(self):
         self.move(self.deploy, S.QUIESCING)
@@ -365,7 +366,7 @@ class RequestTest(Store):
         self.move(self.deploy, S.QUIESCING)
         self.hold()
         self.step(S.DEFERRED, S.QUIESCING)  # A hold request becomes the hold.
-        self.assertEqual((self.state(self.deploy), self.control(self.deploy)["by"]), ("held", ["key"]))
+        self.assertEqual((self.state(self.deploy), list(self.control(self.deploy)["holds"])), ("held", ["key"]))
         deploys.release(self.db, self.key, clock=self.clock)
         self.move(self.deploy, S.QUIESCING)
         self.hold()
@@ -383,7 +384,7 @@ class RequestTest(Store):
         self.hold()
         deploys.hold(self.db, clock=self.clock)
         deploys.release(self.db, self.key, clock=self.clock)
-        self.assertEqual((self.state(self.deploy), self.control(self.deploy)["by"]), ("held", ["fleet"]))
+        self.assertEqual((self.state(self.deploy), list(self.control(self.deploy)["holds"])), ("held", ["fleet"]))
         deploys.release(self.db, clock=self.clock)
         self.assertEqual(self.state(self.deploy), "queued")
         self.move(self.deploy, S.QUIESCING)
@@ -394,10 +395,38 @@ class RequestTest(Store):
     def test_a_second_hold_joins_the_first(self):
         self.hold(until=2000)
         self.hold(until=1500)
-        self.assertEqual(self.control(self.deploy)["until"], 2000, "the longer wins")
+        self.assertEqual(self.control(self.deploy)["holds"]["key"], {"until": 2000}, "the longer wins")
         self.hold()
         self.hold(until=9000)
-        self.assertNotIn("until", self.control(self.deploy), "an indefinite hold beats a timed one")
+        self.assertEqual(self.control(self.deploy)["holds"]["key"], {}, "an indefinite hold beats a timed one")
+
+    def test_the_fleet_and_key_holds_expire_and_release_independently(self):
+        self.hold(until=3000)
+        deploys.hold(self.db, until=2000, clock=self.clock)
+        self.time = 2500  # The fleet's has expired; the key's still holds it.
+        self.assertEqual((self.state(self.deploy), list(self.control(self.deploy)["holds"])), ("held", ["key"]))
+        self.time = 3100
+        self.assertEqual(self.state(self.deploy), "queued")
+        self.hold()
+        deploys.hold(self.db, clock=self.clock)
+        deploys.release(self.db, clock=self.clock)  # Releasing either one keeps the other.
+        self.assertEqual((self.state(self.deploy), list(self.control(self.deploy)["holds"])), ("held", ["key"]))
+        deploys.release(self.db, self.key, clock=self.clock)
+        self.assertEqual(self.state(self.deploy), "queued")
+
+    def test_a_row_held_by_the_revision_3_store_releases(self):
+        # As #536 left a hold: held, its until in due, and no control row.
+        self.db.execute("UPDATE deploys SET state='held', due=5000, phase=? WHERE id=?",
+                        ('{"held": 1000, "now": false}', self.deploy))
+        self.db.commit()
+        self.assertEqual(self.state(self.deploy), "held")
+        deploys.release(self.db, self.key, clock=self.clock)
+        self.assertEqual(self.state(self.deploy), "queued")
+        self.db.execute("UPDATE deploys SET state='held', due=1500 WHERE id=?", (self.deploy,))
+        self.db.execute("DELETE FROM deploy_controls")
+        self.db.commit()
+        self.time = 1600  # Its until (kept in due) has passed.
+        self.assertEqual(self.state(self.deploy), "queued")
 
     def test_a_keyed_hold_of_an_ended_deploy_is_refused(self):
         self.move(self.deploy, S.QUIESCING, S.CAPTURING, S.APPLYING, S.MIGRATING, S.VERIFYING, S.RESUMING, S.DONE)
@@ -416,7 +445,52 @@ class RequestTest(Store):
         self.assertEqual(self.db.execute("SELECT state FROM deploys").fetchone(), ("queued",))
 
 
+class ReopenTest(Store):
+    def test_a_reopen_resets_every_step_but_migrations_and_clears_the_attempt(self):
+        deploy_id, _, _ = self.submit()
+        self.move(deploy_id, S.QUIESCING, S.CAPTURING, S.APPLYING, recovery={"dump": "a" * 64})
+        for name in ("capture:database", "apply:subspace", "migrate:0001"):
+            deploys.step(self.db, deploy_id, name, clock=self.clock)
+            deploys.mark_step(self.db, deploy_id, name, "done", {"attempt": 1}, clock=self.clock)
+        self.move(deploy_id, S.RECOVERING, S.RESTORED, phase_inputs={"payload": "b" * 64})
+        self.submit(retry=True)
+        record = self.get(id=deploy_id)
+        self.assertEqual((record["recovery"], record["phase_inputs"], record["previous"]), (None, None, None))
+        states = dict(self.db.execute("SELECT step, state FROM deploy_steps WHERE deploy=?", (deploy_id,)))
+        self.assertEqual(states, {"capture:database": "pending", "apply:subspace": "pending", "migrate:0001": "done"})
+        self.move(deploy_id, S.QUIESCING, S.CAPTURING)
+        self.assertTrue(deploys.mark_step(self.db, deploy_id, "capture:database", "running", clock=self.clock))
+
+    def test_a_refused_retry_never_claims_the_rollout(self):
+        first, _, _ = self.submit()
+        self.move(first, S.FAILED)
+        newer = self.ready(selected("b" * 40))
+        second, _, _ = self.submit(newer)
+        with self.assertRaises(DeployRefused):
+            self.submit(retry=True, rollout="rollout-r")
+        self.assertIsNone(self.get(id=first)["rollout"])
+        self.move(second, S.FAILED)
+        self.submit(retry=True, rollout="rollout-r")
+        self.assertEqual(self.get(id=first)["rollout"], "rollout-r")
+
+
 class TransitionTest(Store):
+    def test_a_step_out_of_deferred_waits_for_its_due_and_phase_inputs_round_trip(self):
+        deploy_id, _, _ = self.submit()
+        self.move(deploy_id, S.DEFERRED, due=2000, phase_inputs={"payload": "c" * 64})
+        with self.assertRaisesRegex(DeployRefused, "backs off until 2000"):
+            self.move(deploy_id, S.QUIESCING)
+        self.move(deploy_id, S.FAILED)  # Failing is not leaving early.
+        self.assertEqual(self.get(id=deploy_id)["phase_inputs"], {"payload": "c" * 64})
+        second, _, _ = self.submit(self.ready(selected("b" * 40)))
+        self.move(second, S.DEFERRED, due=2000)
+        self.time = 2000
+        self.move(second, S.QUIESCING)
+
+    def test_components_may_be_any_iterable(self):
+        _, key, _ = self.submit(components=(name for name in ("irc", "hub")))
+        self.assertEqual(self.get(key=key)["scope"], "shared:hub,irc")
+
     def test_illegal_transitions_are_refused_and_write_nothing(self):
         deploy_id, _, _ = self.submit()
         before = self.counts()
@@ -446,7 +520,7 @@ class TransitionTest(Store):
                                                                                                     "capturing"]))
         newer, _, _ = self.submit(self.ready(selected("b" * 40)))
         before = self.counts()
-        with patch.object(deploys, "observed_settlement", side_effect=RuntimeError("fixture")), \
+        with patch.object(deploys, "printable", side_effect=RuntimeError("fixture")), \
                 self.assertRaises(RuntimeError):
             self.move(newer, S.QUIESCING)
         self.assertEqual((self.counts(), self.state(newer)), (before, "queued"), "nothing of a failed transition")
