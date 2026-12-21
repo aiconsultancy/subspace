@@ -64,6 +64,22 @@ class ManifestTests(unittest.TestCase):
         for path in ("bash", "python3", "install.sh", "subspace-installer/install.sh", "src/product.py"):
             self.assertFalse(protected(path), path)
 
+    def test_missing_optional_includes_and_sourced_helpers_are_protected(self):
+        files = {"Makefile": "-include local.rules extra/*.conf\n", "tools/run": ". ./helpers/a\n",
+                 "helpers/a": 'source "helpers/b"\n', "helpers/b": "true\n"}
+        checks = (Check("verify", ("bash", "tools/run"), 30),)
+        guard = protected_paths(checks, included=included_makefiles(files, files.__getitem__),
+                                sources=[(files, files.__getitem__)])
+        for path in ("local.rules", "extra/new.conf", "helpers/a", "helpers/b"):
+            self.assertTrue(guard(path), path)
+        self.assertFalse(guard("src/main.py"))
+        files["helpers/a"] = 'source "$RUNNER"'
+        with self.assertRaises(ValueError):
+            protected_paths(checks, sources=[(files, files.__getitem__)])
+        for flag in ("-C=build", "-f=Rules"):
+            with self.assertRaises(ValueError):
+                makefile_arguments(Check("verify", ("make", flag), 30))
+
     def test_absence_bounded_json_and_duplicate_fields(self):
         with tempfile.TemporaryDirectory() as worktree:
             root = Path(worktree)

@@ -418,6 +418,7 @@ class Integrator:
     def _repair_guard(self, fork, required):
         objects = self.mirror.objects
         included = set()
+        sources = []
         try:
             invocations = tuple(filter(None, (make_invocation(check) for _, check in required)))
         except ValueError as error:
@@ -430,18 +431,19 @@ class Integrator:
                 raise IntegrationError("Could not list pinned makefile definitions")
             paths = tuple(os.fsdecode(path) for path in listed.stdout.split(b"\0") if path)
 
-            def read(path):
+            def read(path, commit=commit):
                 text, why = commit_file(objects, commit, path, LIMIT)
                 if why is not None or text is None:
                     raise IntegrationError("Could not safely read a pinned makefile definition")
                 return text
 
             try:
+                sources.append((paths, read))
                 included.update(included_makefiles(paths, read, roots=roots, directories=directories))
             except ValueError as error:
                 raise IntegrationError(str(error)) from None
         try:
-            return protected_paths((check for _, check in required), included=included)
+            return protected_paths((check for _, check in required), included=included, sources=sources)
         except ValueError as error:
             raise IntegrationError(str(error)) from None
 
@@ -456,6 +458,9 @@ class Integrator:
                 raise IntegrationError("The repair's parent claim was retired before patch import")
             if not isinstance(patch_bytes, bytes) or not 1 <= len(patch_bytes) <= MAX_PATCH:
                 raise IntegrationError("The repair patch is empty or exceeds its bound")
+            if any(line.startswith((b"rename from ", b"rename to ", b"copy from ", b"copy to "))
+                   for line in patch_bytes.splitlines()):
+                raise RepairNotConfirmed(StepState.BLOCKED, "Express a repair rename as a deletion and addition")
             with NamedTemporaryFile(dir=scope) as patch:
                 patch.write(patch_bytes)
                 patch.flush()

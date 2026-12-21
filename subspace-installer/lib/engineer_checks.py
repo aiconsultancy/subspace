@@ -168,6 +168,8 @@ def make_invocation(check):
             break
         flag, equal, value = arg.partition("=")
         if flag in {"-C", "--directory", "-f", "--file", "--makefile"}:
+            if equal and flag in {"-C", "-f"}:
+                raise ValueError("Ambiguous short make option needs independent repair review")
             if not equal:
                 value = next(args, "")
         elif arg.startswith(("-C", "-f")):
@@ -221,7 +223,7 @@ def _interpreter_script(interpreter, args):
     raise ValueError("Unidentified interpreter check code needs independent repair review")
 
 
-def protected_paths(checks, *, included=()):
+def protected_paths(checks, *, included=(), sources=()):
     """Return a path predicate for check definitions, not the product files a syntax check reads."""
     executables = set(included)
     for check in checks:
@@ -238,9 +240,14 @@ def protected_paths(checks, *, included=()):
         elif interpreter not in INPUT_CHECKS:
             raise ValueError("Unidentified check code needs independent repair review")
 
+    for paths, read in sources:
+        executables.update(shell_helpers(executables - set(included), paths, read))
+    patterns = [name for name in included if any(char in name for char in "*?[")]
+
     def protected(path):
         item = Path(path)
         return (any(part in PROTECTED_DIRS for part in item.parts) or item.name in PROTECTED_NAMES
+                or any(fnmatchcase(path, pattern) for pattern in patterns)
                 or makefile_path(path) or item.name.startswith(("test_", "jest.config."))
                 or item.stem.endswith(("_test", ".test", ".spec"))
                 or any(path == script or script.startswith(path + "/") for script in executables))
@@ -248,11 +255,39 @@ def protected_paths(checks, *, included=()):
     return protected
 
 
+def shell_helpers(roots, paths, read):
+    """Follow literal shell sources from pinned check scripts, including optional absent files."""
+    available = set(paths)
+    pending = set(roots) & available
+    found = set()
+    while pending:
+        path = pending.pop()
+        if path in found:
+            continue
+        found.add(path)
+        if len(found) > 128:
+            raise ValueError("Too many check helpers to verify for repair")
+        for line in read(path).splitlines():
+            for match in re.finditer(r"""(?:^|[;&|() \t])(?:source|\.)[ \t]+([^ \t;&|()]+)""", line):
+                name = match[1].strip("'\"")
+                if not re.fullmatch(r"[a-zA-Z0-9._/+@-]+", name):
+                    raise ValueError("Dynamic shell source needs independent repair review")
+                for base in (Path("."), Path(path).parent):
+                    helper = normpath(str(base / name))
+                    if _in_tree(helper):
+                        if helper in available:
+                            pending.add(helper)
+                        else:
+                            found.add(helper)
+    return found
+
+
 def included_makefiles(paths, read, *, roots=(), directories=()):
     """Follow literal, in-tree GNU make includes without evaluating trusted or model-provided code."""
     paths = set(paths)
     remaining = set(filter(makefile_path, paths)) | (paths & set(roots))
     seen = set()
+    declarations = set()
     globs = set()
     while remaining:
         path = remaining.pop()
@@ -273,6 +308,9 @@ def included_makefiles(paths, read, *, roots=(), directories=()):
                 for pattern in {normpath(str(Path(base) / name)) for base in (".", Path(path).parent, *directories)}:
                     if pattern.startswith("../") or pattern == "..":
                         continue
+                    declarations.add(pattern)
+                    if len(declarations) > 256:
+                        raise ValueError("Too many makefile includes to verify for repair")
                     if any(char in pattern for char in "*?[") and pattern not in globs:
                         globs.add(pattern)
                         if len(globs) > 64:
@@ -280,7 +318,7 @@ def included_makefiles(paths, read, *, roots=(), directories=()):
                         remaining.update(item for item in paths if item not in seen and fnmatchcase(item, pattern))
                     elif pattern in paths and pattern not in seen:
                         remaining.add(pattern)
-    return seen
+    return seen | declarations
 
 
 def _unit_properties(check, worktree):
