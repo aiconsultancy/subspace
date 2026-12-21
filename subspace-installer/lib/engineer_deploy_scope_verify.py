@@ -57,6 +57,10 @@ It proves (Proof) only when all of these hold, else it names the first failure a
 Build the named tuples with keywords (Request(check=…, run=…, requested=…)): their fields are all integers, so a
 positional mix-up would still type-check.
 
+Its meaning and identity checks are the canonical ones, reused rather than restated: engineer_plans.digest for the
+target and selection (an encoding failure is RECEIPT or PLAN), engineer_deploy_executor.write_set and frozen for the
+scope, and engineer_deploy_check.checked for the result.
+
 A Proof holds only at now, the moment it was evaluated; nothing here keeps or renews it. A Reason only says the
 deploy is not proved now. It is no evidence of a fault and no authority for a recovery, restore or retry.
 
@@ -134,6 +138,15 @@ class Proof:
     pins: tuple  # ((component, commit), ...), sorted
 
 
+def canonical_digest(value):
+    """digest(value), or None when value has no canonical encoding: a JSON value the reader decoded within its byte
+    limit can still be one json.dumps refuses, such as nesting deeper than the encoder recurses."""
+    try:
+        return digest(value)
+    except (ValueError, RecursionError):
+        return None
+
+
 def identity(value):
     """Whether value is a Request of exact non-negative integers."""
     return type(value) is Request and all(stamp(field) is not None for field in value)
@@ -158,15 +171,17 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
         return Reason.UNREADABLE
     deploy, plan, check = snapshot
     if (type(deploy) is not Deploy or deploy.state is not DeployState.DONE or deploy.scope != "fleet"
-            or deploy.plan != held.plan or digest(deploy.target) != held.digest
-            or stamp(deploy.phase.get("done")) is None):
+            or deploy.plan != held.plan or stamp(deploy.phase.get("done")) is None):
+        return Reason.RECEIPT
+    target_digest = canonical_digest(deploy.target)
+    if target_digest is None or target_digest != held.digest:
         return Reason.RECEIPT
     if (type(plan) is not PlanRow or plan.id != held.plan or plan.state is not PlanState.READY
-            or plan.selected is None or digest(plan.selected) != held.digest):
+            or plan.selected is None or canonical_digest(plan.selected) != held.digest):
         return Reason.PLAN
     if "deployment" in deploy.target or deploy.target.get("settings", {}) != {}:
         return Reason.UNCOVERED  # Refused unread: write_set is never handed values this proof cannot cover.
-    admitted = write_set(deploy._asdict(), config)
+    admitted = write_set(deploy._asdict(), config, target_digest)  # The same target, matched to held and the plan.
     entry, writes = frozen(deploy.phase_inputs)
     if admitted is None or entry is None or writes != admitted:
         return Reason.SCOPE  # A deployment or settings flag frozen for a component-only target included.

@@ -13,11 +13,12 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_deploy_check import expected_checks  # noqa: E402
+from engineer_deploy_check import Outcome, expected_checks, settle  # noqa: E402
 from engineer_deploy_model import DeployState  # noqa: E402
 from engineer_deploy_proof_reader import Refusal, read  # noqa: E402
 import engineer_deploy_scope_verify as scope_verify  # noqa: E402
 from engineer_deploy_scope_verify import Gathered, Held, Proof, Reason, Request, prove  # noqa: E402
+from engineer_deploy_status import check_now  # noqa: E402
 from engineer_deploys import deploy_key  # noqa: E402
 from engineer_journal import Journal  # noqa: E402
 from engineer_model import API_CHECK, GATEWAY_CHECK  # noqa: E402
@@ -195,6 +196,34 @@ class Prove(unittest.TestCase):
         self.store("PRAGMA user_version=1")
         self.assertIs(self.snapshot(), Refusal.UNAVAILABLE)
         self.assertIs(self.prove(), Reason.UNREADABLE)
+
+    def test_a_check_requested_settled_read_and_proved_end_to_end(self):
+        self.store("DELETE FROM deploy_checks")  # check_now coalesces onto a pending check: start with none
+        run, check = check_now(self.db, clock=lambda: REQUESTED)
+        verify = lambda: self.verification()  # noqa: E731 - the settlement's injected verification
+        self.assertIs(settle(self.db, check, verify, expected=EXPECTED, clock=lambda: AT), Outcome.SETTLED)
+        request = Request(check=check, run=run, requested=REQUESTED)
+        proof = self.prove(snapshot=self.snapshot(check=check), request=request, gathered=self.gathered(request))
+        self.assertEqual((proof.check, proof.run, proof.requested, proof.at, proof.pins),
+                         (check, run, REQUESTED, AT, (("subspace", A),)))
+
+    def test_a_target_or_selection_without_a_canonical_encoding_is_refused_before_admission(self):
+        snapshot, real = self.snapshot(), scope_verify.digest
+        for failing, reason in ((1, Reason.RECEIPT), (2, Reason.PLAN)):  # the target's digest, then the selection's
+            calls = []
+
+            def digest(value, failing=failing):
+                calls.append(value)
+                if len(calls) == failing:
+                    raise RecursionError("deeper than the encoder recurses")
+                return real(value)
+            with self.subTest(reason=reason), mock.patch.object(scope_verify, "digest", digest), \
+                    mock.patch.object(scope_verify, "write_set") as rules:
+                self.assertIs(self.prove(snapshot=snapshot), reason)
+                rules.assert_not_called()
+        with mock.patch.object(scope_verify, "write_set", wraps=scope_verify.write_set) as rules:
+            self.assertIsInstance(self.prove(snapshot=snapshot), Proof)
+            self.assertEqual(rules.call_args.args[2], self.held.digest, "the target's own digest, computed once")
 
     def test_a_ready_row_of_another_plan_with_the_same_selection_never_proves(self):
         self.plan(8, selection("subspace"))

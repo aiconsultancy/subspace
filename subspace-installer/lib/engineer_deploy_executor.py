@@ -5,7 +5,7 @@ journal another way.
 
     advance(db, deploy_id, ports, *, config, clock) -> Outcome
     revalidate(db, deploy_id, ports, *, config, clock) -> bool   the apply consumer's check before its first effect
-    write_set(deploy, config) -> WriteSet | None   the admission rules without the plan row (pure, shared)
+    write_set(deploy, config, target_digest) -> WriteSet | None   the admission rules without the plan row (pure)
 
 Admission. A deploy starts only from a plan that is still ready with the same selection, a target that the planner's
 own rules accept (full commits, repositories git_source.remote_key knows, settings that are dotted paths outside the
@@ -182,16 +182,21 @@ def admitted(db, deploy, config):
     row = db.execute("SELECT state, selected FROM update_plans WHERE id=?", (deploy["plan"],)).fetchone() if (
         type(deploy["plan"]) is int) else None
     try:
-        if row is None or row[0] != PlanState.READY.value or digest(json.loads(row[1])) != digest(deploy["target"]):
+        if row is None or row[0] != PlanState.READY.value:
+            return None
+        selected, target_digest = digest(json.loads(row[1])), digest(deploy["target"])
+        if selected != target_digest:
             return None
     except (deploys.DeployRefused, ValueError, TypeError):
         return None
-    return write_set(deploy, config)
+    return write_set(deploy, config, target_digest)
 
 
-def write_set(deploy, config):
+def write_set(deploy, config, target_digest):
     """The WriteSet the admission rules give the deploy's target, scope and key under the Engineer settings config,
-    or None; the plan row is the caller's to check. Pure: admitted() and the scoped re-proof share it."""
+    or None; the plan row is the caller's to check. Pure: admitted() and the scoped re-proof share it.
+    target_digest must be digest(deploy["target"]) as the caller computed it and matched to the ready selection it
+    read; the key is checked against it, so the target is not encoded again."""
     target, scope = deploy["target"], deploy["scope"]
     try:
         if scope != "fleet" or not isinstance(target, dict) or set(target) - {"components", "deployment", "settings"}:
@@ -203,7 +208,7 @@ def write_set(deploy, config):
                 or not all(plain(name, SETTING) and name.split(".")[0] not in GENERATED_ROOTS and not redacted(value)
                            for name, value in settings.items())
                 or not all(pinned(pin) for pin in components.values())
-                or deploys.deploy_key(fleet, scope, digest(target)) != deploy["key"]):
+                or deploys.deploy_key(fleet, scope, target_digest) != deploy["key"]):
             return None
     except (deploys.DeployRefused, ValueError, TypeError):
         return None
