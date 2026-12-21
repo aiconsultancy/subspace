@@ -176,7 +176,7 @@ class FleetVM:
                 else:
                     up = self.gateway_up if args[-1] == engineer.GATEWAY else self.proxy_up
                     output = "LoadState=loaded\nActiveState=" + ("active" if up else "failed") + "\n"
-                    output += "StateChangeTimestampMonotonic=1000000\nNRestarts=0\n"
+                    output += "StateChangeTimestampMonotonic=1000000\nNRestarts=0\nJob=\n"
             elif args[1] == "daemon-reload":
                 self.assert_root(root)
                 if self.reload_repairs:
