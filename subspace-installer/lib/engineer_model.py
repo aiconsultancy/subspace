@@ -242,7 +242,6 @@ class RepairStatus(Enum):
 
 class ModelStatus(str, Enum):
     VERIFIED = "verified"  # The session ended normally and its exported model matches.
-    CHECK_REQUIRED = "check_required"  # The isolated process exited normally; its tree still needs checks.
     UNVERIFIED = "unverified"  # A receipt or model result could not be verified.
     UNAVAILABLE = "unavailable"  # Required settings or credentials were unavailable before inference.
     PROVIDER_UNAVAILABLE = "provider_unavailable"  # The provider failed before any output or tool use.
@@ -752,8 +751,6 @@ class PassResult:
 
 MODEL_AGENT = "engineer"
 MODEL_STEPS = 8
-INTEGRATION_AGENT = "integration"
-INTEGRATION_STEPS = 30
 ENGINEER_USER = "ss-fleet-engineer"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -761,7 +758,6 @@ ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 class JobKind(str, Enum):
     FAULT = "fault"  # an escalated fault, one open job per target
     REQUEST = "request"  # an operator request, one per caller and request ID
-    INTEGRATE = "integrate"  # an isolated fork preparation attempt
 
 
 class JobState(str, Enum):
