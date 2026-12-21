@@ -348,9 +348,10 @@ class StepTests(PlannerTestCase):
             return done(selected={"components": {component: {"repository": url(self.fx.fork), "commit": self.fx.private}},
                                   "settings": {"unrelated": True}})
 
-        def deploy_repo(plan, selected):
+        def deploy_repo(plan, selected, context):
             self.calls.append(("deploy-repo", selected))
-            return done({"selected": {"deployment": {"repository": "example-org/fleet-deployment", "commit": merged}}})
+            self.assertEqual(context.name, "deploy-repo")
+            return done(selected={"deployment": {"repository": "example-org/fleet-deployment", "commit": merged}})
 
         result = self.check(self.steps(integrate=integrate, deploy_repo=deploy_repo))
         self.assertEqual(result["state"], "ready")

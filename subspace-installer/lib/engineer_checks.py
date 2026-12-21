@@ -139,13 +139,14 @@ def parse_checks(data: bytes | str) -> tuple[Check, ...]:
     return tuple(checks.values())
 
 
-def _unit_properties(check, worktree, private_copy=False):
+def _unit_properties(check, worktree, private_copy=False, writable=None):
     properties = (
         "DynamicUser=yes", "CapabilityBoundingSet=",
         "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes",
         "ProtectProc=invisible", "ProtectKernelTunables=yes", "ProtectKernelModules=yes",
         "ProtectControlGroups=yes", "RestrictNamespaces=yes", "RestrictSUIDSGID=yes",
-        "UMask=0077", f"MemoryMax={check.memory_mib}M",
+        # A writable projection keeps what the check makes readable to the Engineer through the shared group.
+        f"UMask={'0007' if writable else '0077'}", f"MemoryMax={check.memory_mib}M",
         # On systemd 252 the mandatory PrivateTmp mounts take precedence over
         # same-path tmpfs mounts. Keep those read-only and bound TMPDIR separately.
         "ReadOnlyPaths=/tmp /var/tmp",
@@ -154,7 +155,7 @@ def _unit_properties(check, worktree, private_copy=False):
         + (f" {PRIVATE_COPY}:mode=1777,size={check.memory_mib}M" if private_copy else ""),
         "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
         "InaccessiblePaths=" + " ".join(f"-{path}" for path in HIDDEN),
-        *(() if private_copy else (f"ReadWritePaths={worktree}", f"WorkingDirectory={worktree}")),
+        *(() if private_copy else (f"ReadWritePaths={writable or worktree}", f"WorkingDirectory={worktree}")),
         f"PrivateNetwork={'no' if check.network else 'yes'}",
     )
     if check.network:
@@ -178,7 +179,7 @@ class _Log:
         return self.tail.decode("utf-8", "replace").encode("utf-8")[-LIMIT:].decode("utf-8", "ignore")
 
 
-def run_check(check: Check, worktree: Path, *, allow_network=False, private_copy=False, spawn=subprocess.Popen,
+def run_check(check: Check, worktree: Path, *, allow_network=False, private_copy=False, writable=None, spawn=subprocess.Popen,
               run=command) -> CheckReceipt:
     """Run from a trusted supervisor, not sudo. The caller provisions an isolated
     checkout writable by the dynamic user and includes no credentials in it.
@@ -191,11 +192,19 @@ def run_check(check: Check, worktree: Path, *, allow_network=False, private_copy
     in the unit's private mount namespace, sized and charged by memoryMiB) and runs
     the check there. Only the check's processes can reach that copy, and it goes
     with the unit.
+
+    With writable, a directory inside worktree, the check may write only there,
+    and what it makes is group-readable (UMask=0007): the caller's projection
+    that it takes back afterwards, as engineer_deploy_repo's scripts do.
     """
     worktree = worktree.resolve(strict=True)
     if (worktree == Path("/") or not worktree.is_dir() or not WORKTREE.fullmatch(str(worktree))
             or any(worktree.is_relative_to(path) for path in (*HIDDEN, "/dev", "/tmp", "/run", "/var/tmp"))):
         raise ValueError("Engineer checks need an accessible, dedicated worktree.")
+    if writable is not None:
+        writable = Path(os.path.normpath(worktree / writable))
+        if writable == worktree or not writable.is_relative_to(worktree):
+            raise ValueError("A writable projection must be a directory inside the worktree.")
     if check.network and allow_network is not True:
         raise ValueError("Network access for this Engineer check was not authorised.")
 
@@ -203,6 +212,6 @@ def run_check(check: Check, worktree: Path, *, allow_network=False, private_copy
     argv = ("/usr/bin/env", "-i", "--", "HOME=/dev/shm", "TMPDIR=/dev/shm", "LANG=C.UTF-8", f"PATH={ENGINEER_PATH}",
             *command_line)
     log = _Log()
-    outcome = run_transient("subspace-engineer-check", _unit_properties(check, worktree, private_copy), argv,
+    outcome = run_transient("subspace-engineer-check", _unit_properties(check, worktree, private_copy, writable), argv,
                             check.timeout_seconds, spawn=spawn, run=run, capture=log.append)
     return CheckReceipt.of(check.name, outcome, tail=log.text(), sha256=log.digest.hexdigest())
