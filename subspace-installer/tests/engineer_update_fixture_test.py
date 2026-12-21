@@ -3,6 +3,7 @@
 
 from functools import partial
 import hashlib
+from http.client import HTTPConnection
 import importlib.util
 import json
 import os
@@ -360,13 +361,40 @@ while not Path("helper-started").exists():
         program = f'''import os, sys
 assert not sys.stdin.read()
 assert os.environ["LANG"] == "C.UTF-8"
-assert os.environ["TMPDIR"] == "/dev/shm"
-assert os.environ["HOME"] == "/dev/shm"
 sys.stdout.buffer.write(b"prefix" + b"x" * {LIMIT})
 '''
         receipt = run_check_locally(Check("log", (sys.executable, "-c", program), 5), work)
         self.assertEqual((receipt.outcome, receipt.exit_code, receipt.tail), ("exited", 0, "x" * LIMIT))
         self.assertEqual(receipt.sha256, hashlib.sha256(b"prefix" + b"x" * LIMIT).hexdigest())
+
+    def test_local_checks_have_private_disposable_home_and_tmp(self):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        setup = '''import os
+from pathlib import Path
+home = Path(os.environ["HOME"])
+assert home == Path(os.environ["TMPDIR"])
+assert home.stat().st_mode & 0o777 == 0o700
+assert not list(home.iterdir())
+'''
+        first = setup + '''import time
+(home / "previous-check").touch()
+print(home, flush=True)
+time.sleep(10)
+'''
+        receipt = run_check_locally(Check("first", (sys.executable, "-c", first), 1), work)
+        self.assertEqual((receipt.outcome, receipt.exit_code), ("exited", 1), receipt.tail)
+        previous = Path(receipt.tail.strip())
+        self.assertEqual(previous.parent, Path(tempfile.gettempdir()))
+        self.assertFalse(previous.exists())
+        second = setup + '''import sys
+previous = Path(sys.argv[1])
+assert home != previous
+assert not (previous / "previous-check").exists()
+print(home)
+'''
+        receipt = run_check_locally(Check("second", (sys.executable, "-c", second, str(previous)), 5), work)
+        self.assertEqual((receipt.outcome, receipt.exit_code), ("exited", 0), receipt.tail)
+        self.assertFalse(Path(receipt.tail.strip()).exists())
 
     def test_squash_does_not_promote_earlier_trailers_into_production_evidence(self):
         branch = "engineer/trailers"
@@ -449,6 +477,24 @@ class DecisionsAPITests(unittest.TestCase):
             self.assertEqual([(r["status"], r["body"]) for r in api.requests], [(400, None), (401, None)])
             route.assert_not_called()
             self.assertEqual(api.created(), [])
+
+    def test_malformed_target_responds_and_records_the_raw_target(self):
+        target = "http://[::1/api/v1/decisions?fixture=bad-target"
+        with FakeDecisionsAPI() as api, patch.object(api, "route") as route:
+            connection = HTTPConnection(*api.server.server_address, timeout=5)
+            try:
+                # Set Host explicitly so the client sends the raw target without parsing its authority.
+                connection.putrequest("GET", target, skip_host=True)
+                connection.putheader("Host", "example.com")
+                connection.putheader("Authorization", f"Bearer {FakeDecisionsAPI.TOKEN}")
+                connection.endheaders()
+                with connection.getresponse() as response:
+                    self.assertEqual(response.status, 400)
+                    self.assertEqual(json.loads(response.read()), {"status": 400, "detail": "Invalid request target."})
+            finally:
+                connection.close()
+            self.assertEqual(api.requests, [{"method": "GET", "path": target, "query": "", "body": None, "status": 400}])
+            route.assert_not_called()
 
     def test_create_search_by_tag_and_answer(self):
         question = {"projectId": "00000000-0000-4000-8000-0000000000aa", "title": "IRC authentication",

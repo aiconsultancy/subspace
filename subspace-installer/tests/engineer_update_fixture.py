@@ -82,21 +82,22 @@ def leader_exited(pid):
 
 
 def run_check_locally(check: Check, cwd: Path) -> CheckReceipt:
-    log = _Log()
-    outcome = run_transient_locally(check, cwd, capture=log.append)
-    return CheckReceipt.of(check.name, outcome, tail=log.text(), sha256=log.digest.hexdigest())
-
-
-def run_transient_locally(check, cwd, *, capture):
     """Run fixture checks whose helpers stay in the leader's process group.
 
     Escaped descendants are outside this fixture's contract. A drained pipe proves only EOF, not containment.
     """
+    log = _Log()
+    with tempfile.TemporaryDirectory(prefix="engineer-check-") as home:
+        outcome = run_transient_locally(check, cwd, home, capture=log.append)
+    return CheckReceipt.of(check.name, outcome, tail=log.text(), sha256=log.digest.hexdigest())
+
+
+def run_transient_locally(check, cwd, home, *, capture):
     started = time.monotonic()
     try:
         child = subprocess.Popen(check.run, cwd=cwd, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, env={"PATH": os.environ["PATH"], "HOME": "/dev/shm",
-                                                                "TMPDIR": "/dev/shm", "LANG": "C.UTF-8",
+                                 stderr=subprocess.STDOUT, env={"PATH": os.environ["PATH"], "HOME": home,
+                                                                "TMPDIR": home, "LANG": "C.UTF-8",
                                                                 "GIT_CONFIG_NOSYSTEM": "1"})
     except OSError:
         return Outcome("launchFailed", None, time.monotonic() - started)
@@ -544,31 +545,37 @@ class FakeDecisionsAPI:
                 except Exception:  # A broken verifier must not drop the connection.
                     return False
 
-            def answer(self, method, parts, authorised, body, invalid_json):
+            def respond(self, method, path, query, authorised, body, malformed):
                 if not authorised:
                     return 401, "The bearer access token is invalid or expired."
-                if invalid_json:
-                    return 400, "Invalid request JSON."
+                if malformed:
+                    return 400, malformed
                 try:
-                    return api.route(method, parts.path, parse_qs(parts.query), body)
+                    return api.route(method, path, parse_qs(query), body)
                 except Exception:
                     return 500, "The fixture could not handle the request."
 
             def handle_request(self, method):
-                parts = urlsplit(self.path)
-                body, invalid_json = None, False
+                body, malformed = None, None
+                try:
+                    parts = urlsplit(self.path)
+                    path, query = parts.path, parts.query
+                except ValueError:
+                    path, query = self.path, ""
+                    malformed = "Invalid request target."
                 try:
                     raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 except ValueError:
-                    raw, invalid_json = b"", True
+                    raw = b""
+                    malformed = malformed or "Invalid request body length."
                 authorised = self.authorised()
                 try:  # Decode even on refusal so the request record retains a valid body.
                     body = json.loads(raw) if raw else None
                 except (ValueError, RecursionError):
-                    invalid_json = True
+                    malformed = malformed or "Invalid request JSON."
                 with api.lock:
-                    status, reply = self.answer(method, parts, authorised, body, invalid_json)
-                    api.requests.append({"method": method, "path": parts.path, "query": parts.query, "body": body, "status": status})
+                    status, reply = self.respond(method, path, query, authorised, body, malformed)
+                    api.requests.append({"method": method, "path": path, "query": query, "body": body, "status": status})
                 return self.reply(status, reply) if status < 400 else self.problem(status, reply)
 
             def do_GET(self):
