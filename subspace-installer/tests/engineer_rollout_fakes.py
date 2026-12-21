@@ -158,9 +158,11 @@ class FakePins:
     def __init__(self):
         self.pulls, self.state, self.opened = {}, {}, 0
 
-    def open_or_find(self, rollout_key, components, selected):
+    def open_or_find(self, rollout_key, components, selected, authorised):
         branch = f"engineer/rollout-{rollout_key[:12]}"
         if branch not in self.pulls:
+            if not authorised():
+                return None
             self.opened += 1
             self.pulls[branch] = {"repository": "example-org/fleet-deployment", "number": self.opened,
                                   "branch": branch}

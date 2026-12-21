@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from enum import Enum
 import json
 import time
-from typing import Protocol
+from typing import Callable, Protocol
 
 from engineer_plans import PlanState, PlanStore, digest
 from engineer_report import rollout_line
@@ -54,8 +54,8 @@ class DeployPort(Protocol):
 class PinsPort(Protocol):
     """The deployment repository's pins pull request for a rollout's pipeline components."""
 
-    def open_or_find(self, rollout_key: str, components: list, selected: dict) -> dict:
-        """The rollout's pull request, found by its branch before one is opened."""
+    def open_or_find(self, rollout_key: str, components: list, selected: dict, authorised: Callable[[], bool]) -> dict | None:
+        """Find by branch. Recheck authorised immediately before any write, returning None on lost ownership."""
 
     def merged(self, pull: dict) -> bool | None:
         """True once merged through the repository's own process, False if closed unmerged, otherwise None."""
@@ -257,7 +257,14 @@ class Rollouts:
             run = self.deploy.get(self.db, key=target.deploy_key) if target.deploy_key else None
             if name == self.settings.fleet and gate(run) is TargetState.HEALTHY and not running_target(
                     plan.selected, snapshot):
-                run = None  # An older successful run for this key cannot certify the current installation.
+                # The snapshot can predate a synchronous submit. A later fresh observation of drift is
+                # a failed rollout gate, not a pending deploy. Never rewrite the deploy receipt.
+                observed = (snapshot.get("health") or {}).get("at")
+                verified = run["verification"].get("at")
+                if self.recent(observed) and isinstance(verified, int) and observed > verified:
+                    run = {**run, "verification": {"at": observed, "healthy": False, "drift": True}}
+                else:
+                    run = None
             if self.record_run(rollout, target, run):
                 target = self.store.target(rollout.id, name)
             published[name] = {"state": target.state.value, "key": target.deploy_key,
@@ -478,6 +485,13 @@ class Rollouts:
             return self.store.record_failure_retry(target, rollout.id, verification)
         return self.store.set_target(rollout.id, target.name, verdict, target.state, verification=verification)
 
+    def owns_rollout(self, rollout):
+        document = self.exchange.read_rollout(self.settings.scope).document or {}
+        lease = document.get("lease") or {}
+        return (document.get("key") == rollout.key and document.get("state") == RolloutState.SHARED.value
+                and lease.get("holder") == self.settings.fleet and lease.get("expires", 0) > self.now()
+                and not self.deferred())
+
     def shared_verdict(self, rollout, item):
         name = SHARED_PREFIX + item["component"]
         target = self.store.target(rollout.id, name)
@@ -504,7 +518,12 @@ class Rollouts:
             return Verdict.FAILED
         if target.state is TargetState.PENDING:
             components = [entry["component"] for entry in rollout.shared if entry["kind"] == SharedKind.PIPELINE.value]
-            pull = self.pins.open_or_find(rollout.key, components, self.plans.get(rollout.plan).selected)
+            if not self.owns_rollout(rollout):
+                return Verdict.WAITING
+            pull = self.pins.open_or_find(rollout.key, components, self.plans.get(rollout.plan).selected,
+                                          lambda: self.owns_rollout(rollout))
+            if pull is None:
+                return Verdict.WAITING
             self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING,
                                   deploy_key=json.dumps(pull, sort_keys=True))
             target = self.store.target(rollout.id, name)

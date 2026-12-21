@@ -179,9 +179,9 @@ class AcceptanceTest(Rollout):
         self.fleets(shared=(*API, {"component": "irc", "kind": "pipeline"}))
         original = self.pins.open_or_find
 
-        def publish(key, components, selected):
+        def publish(key, components, selected, authorised):
             self.assertEqual(components, ["api", "irc"])
-            return original(key, components, selected)
+            return original(key, components, selected, authorised)
 
         self.pins.open_or_find = publish
         self.run_until(lambda: self.pins.opened)
@@ -249,6 +249,21 @@ class LeaseTest(Rollout):
             self.round()
         self.assertEqual(self.pins.opened, 0)
         self.assertEqual(self.submits("fleet-b"), [])
+
+        self.assertEqual(self.state(), S.HALTED.value)
+
+    def test_lease_expiring_during_pins_lookup_cannot_authorise_a_write(self):
+        a = self.fleets()["fleet-a"]
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        original = self.pins.open_or_find
+
+        def delayed(*args):
+            self.time += LEASE
+            return original(*args)
+
+        self.pins.open_or_find = delayed
+        a.rollouts.coordinate()
+        self.assertEqual(self.pins.opened, 0)
 
     def test_unmerged_pins_can_recover_but_merge_alone_is_not_deployment(self):
         self.fleets()
