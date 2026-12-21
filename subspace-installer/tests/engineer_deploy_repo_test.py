@@ -473,10 +473,12 @@ class DeploymentUpdateTest(Fixture):
         git("--git-dir", str(mirror), "tag", "v1", self.fx.base)
         command = (str(setpriv), "--reuid=65534", "--regid=65534", "--clear-groups", "/usr/bin/env", "-i",
                    "HOME=/nonexistent")
-        refused = subprocess.run((*command, "git", "ls-remote", "--tags", str(mirror)), capture_output=True, text=True)
+        # Run from workdir, which UID 65534 can enter, not from the checkout, which may be private.
+        refused = subprocess.run((*command, "git", "ls-remote", "--tags", str(mirror)), capture_output=True, text=True,
+                                 cwd=workdir)
         self.assertIn("dubious ownership", refused.stderr)
         trusted = subprocess.run((*command, trust_file(workdir, "tags-subspace", mirror), "git", "ls-remote",
-                                  "--tags", str(mirror)), capture_output=True, text=True)
+                                  "--tags", str(mirror)), capture_output=True, text=True, cwd=workdir)
         self.assertEqual(trusted.returncode, 0, trusted.stderr)
         self.assertIn("refs/tags/v1", trusted.stdout)
 
