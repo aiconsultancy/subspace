@@ -8,8 +8,10 @@ Three kinds of document travel between fleets, each with one writer:
 
 Every read returns the document and an opaque version. A write names the version it read and is a compare-and-swap:
 it returns False, writing nothing, when the document has moved on since, and the writer reads again and decides
-again. None as a version means the document is absent. Documents are JSON-shaped dicts. The Git branch transport is
-one implementation, still to come; this module holds no transport. Standard library only.
+again. None as a version means nothing has been written yet. Documents are JSON-shaped dicts. When the transport
+itself is down, a read or write raises Unavailable, and the caller makes no progress until it is back: an unreadable
+exchange is never an empty one. engineer_rollout_git.GitExchange is the Git branch transport; this module holds
+none. Standard library only.
 """
 
 from collections import namedtuple
@@ -18,6 +20,10 @@ from typing import Protocol
 # A document as read, None when absent, and the version a write must name.
 Read = namedtuple("Read", "document version")
 ABSENT = Read(None, None)
+
+
+class Unavailable(RuntimeError):
+    """The exchange cannot be reached or used now. The message names the failing step, never remote output."""
 
 
 class Exchange(Protocol):

@@ -21,8 +21,9 @@ result cannot pass after a retry. A member never retries: a retry is a repair, m
 The coordinator holds the document's lease: it takes it when free (the standby only once it has expired) and renews
 it with every write. Taking over from another holder, it first takes on the document's state. Each tick moves the
 rollout at most one step, on the verdict of the step it is in. A failed verdict halts it, and it returns to that step
-once the step no longer fails. The scope's controls defer and resume it. A finished rollout is never written or moved
-again, whatever its key: recovering one is an explicit operator action. Standard library only.
+once the step no longer fails. The scope's controls defer and resume it. A finished rollout never moves again,
+whatever its key, and recovering one is an explicit operator action; a lost final write is republished. When the
+exchange is unavailable a tick stops where it is and says so. Standard library only.
 """
 
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ import time
 from typing import Protocol
 
 from engineer_plans import PlanState, PlanStore, digest
+from engineer_rollout_exchange import Unavailable
 from engineer_report import rollout_line
 from engineer_rollout_model import FINAL, Role, RolloutState, SharedKind, TargetState
 from engineer_rollouts import (SHARED_PREFIX, Resume, RolloutStore, after, checked_shared, checked_waves,
@@ -151,9 +153,14 @@ class Rollouts:
         return int(self.clock())
 
     def tick(self):
-        self.take_part()
-        if self.settings.fleet in (self.settings.coordinator, self.settings.standby):
-            self.coordinate()
+        """One tick: True, or False when the exchange is unavailable, which takes no further step this tick."""
+        try:
+            self.take_part()
+            if self.settings.fleet in (self.settings.coordinator, self.settings.standby):
+                self.coordinate()
+        except Unavailable:
+            return False
+        return True
 
     def deferred(self):
         return (self.exchange.read_controls(self.settings.scope).document or {}).get("defer") is True
@@ -273,11 +280,17 @@ class Rollouts:
         if not self.may_hold(document):
             return
         rollout = self.rollout_for(document)
-        if rollout is None or rollout.state in FINAL:
-            return  # nothing to coordinate, or a finished rollout, which only an explicit recovery reopens
+        if rollout is None:
+            return
         mine = document is not None and document["key"] == rollout.key
-        self.advance(rollout)
-        rollout = self.store.get(rollout.id)
+        if rollout.state in FINAL:
+            # A finished rollout never moves again; only an explicit recovery reopens it. Its shared copy is still
+            # brought to the final state if the write that would have said so was lost.
+            if not mine or document["state"] == rollout.state.value:
+                return
+        else:
+            self.advance(rollout)
+            rollout = self.store.get(rollout.id)
         updated = document_of(rollout, self.store.targets(rollout.id))
         lease = (document or {}).get("lease") or {}
         unchanged = mine and {**document, "lease": None} == {**updated, "lease": None}

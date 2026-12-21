@@ -314,12 +314,32 @@ class FinalTest(Rollout):
         self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
         a = fleet["fleet-a"]
         self.assertTrue(a.store.transition(a.local(), S.ABANDONED))
+        self.round()
+        self.assertEqual(self.state(), S.ABANDONED.value, "the shared copy shows how it ended")
         self.quiet(5)
         del self.exchange.files[f"rollouts/{SCOPE}.json"]
         for _ in range(5):
             self.round()
         self.assertIsNone(self.document(), "the same key is not started again")
         self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")), ([], []))
+
+
+    def test_a_lost_final_write_is_republished(self):
+        self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        write, lost = self.exchange.write_rollout, []
+
+        def drop_done(scope, document, version):
+            if document["state"] == S.DONE.value and not lost:
+                lost.append(document)
+                return False
+            return write(scope, document, version)
+
+        self.exchange.write_rollout = drop_done
+        self.run_until(lambda: lost)
+        self.assertEqual(self.fleet["fleet-a"].local().state, S.DONE)
+        self.assertEqual(self.state(), S.ROLLING.value)
+        self.run_until(lambda: self.state() == S.DONE.value, limit=3)
+        self.quiet()
 
 
 class GateTest(unittest.TestCase):
