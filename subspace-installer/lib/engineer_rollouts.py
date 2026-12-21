@@ -339,6 +339,16 @@ class RolloutStore:
     def target(self, rollout_id, name):
         return next((item for item in self.targets(rollout_id) if item.name == name), None)
 
+    def record_failure_retry(self, target, rollout_id, verification):
+        """Keep the latest failed attempt without changing state or emitting another halt."""
+        states, values = in_clause(FINAL)
+        with self.write() as db:
+            return db.execute("UPDATE rollout_targets SET verification=?, updated=? WHERE rollout=? AND target=? "
+                              "AND state=? AND deploy_key=? AND verification IS ? AND rollout IN "
+                              f"(SELECT id FROM rollouts WHERE state NOT IN {states})",
+                              (encoded(verification), self.now(), rollout_id, target.name, TargetState.FAILED.value,
+                               target.deploy_key, encoded(target.verification), *values)).rowcount > 0
+
     def set_target(self, rollout_id, target, state, expected, deploy_key=None, verification=None, report=None):
         """Move a target from expected, the state it was read in, to state, if TARGET_ALLOWED permits it and its
         rollout is not final. deploy_key is the key stream A's submit returned (B never makes one); once recorded it

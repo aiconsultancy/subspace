@@ -88,7 +88,9 @@ class Verdict(str, Enum):
 def gate(run):
     """HEALTHY only for a run done with verification.healthy, FAILED at any other ending state or held with a
     decision, otherwise None."""
-    if not isinstance(run, dict):
+    if not isinstance(run, dict) or not isinstance(run.get("state"), str):
+        return None
+    if run.get("verification") is not None and not isinstance(run["verification"], dict):
         return None
     if run.get("state") == "done" and (run.get("verification") or {}).get("healthy") is True:
         return TargetState.HEALTHY
@@ -101,10 +103,10 @@ def accepted(target, run):
     """What run settles target as: its gate, only for the target's deploy key and from its latest attempt, never the
     failed attempt itself again; None when it settles nothing."""
     verdict = gate(run)
-    if not target.deploy_key or verdict is None or verdict is target.state or run.get("key") != target.deploy_key:
+    if not target.deploy_key or verdict is None or (verdict is target.state and verdict is not TargetState.FAILED) or run.get("key") != target.deploy_key:
         return None
     attempt, seen = run.get("attempts"), (target.verification or {}).get("attempt")
-    if not isinstance(attempt, int) or seen is not None and (
+    if type(attempt) is not int or attempt < 1 or seen is not None and (
             attempt < seen or attempt == seen and target.state is TargetState.FAILED):
         return None
     return verdict
@@ -204,10 +206,13 @@ class Rollouts:
     def fresh(self, fleet, rollout):
         """fleet's own status for rollout, published within stale_seconds, else None."""
         status = self.exchange.read_status(fleet).document
-        if not isinstance(status, dict) or not isinstance(status.get("health"), dict) or status.get("fleet") != fleet or status.get("rollout") != rollout.key:
+        if not isinstance(status, dict) or status.get("fleet") != fleet or status.get("rollout") != rollout.key:
             return None
         at = status.get("at")
-        return status if self.recent(at) else None
+        if not self.recent(at):
+            return None
+        # A fresh failure still counts when the health survey was unavailable.
+        return status if isinstance(status.get("health"), dict) else {**status, "health": {}}
 
     def recent(self, at):
         return type(at) is int and 0 <= self.now() - at <= self.settings.stale_seconds
@@ -259,10 +264,7 @@ class Rollouts:
             if name == self.settings.fleet and gate(run) is TargetState.HEALTHY and not running_target(
                     plan.selected, snapshot):
                 run = None  # An older successful run for this key cannot certify the current installation.
-            verdict = accepted(target, run)
-            if verdict is not None:
-                self.store.set_target(rollout.id, name, verdict, target.state,
-                                      verification={**(run.get("verification") or {}), "attempt": run["attempts"]})
+            if self.record_run(rollout, target, run):
                 target = self.store.target(rollout.id, name)
             published[name] = {"state": target.state.value, "key": target.deploy_key,
                                "run": None if run is None else {field: run.get(field) for field in RUN_FIELDS}}
@@ -338,7 +340,7 @@ class Rollouts:
             if not mine or lease.get("holder") != self.settings.fleet:
                 return
         else:
-            self.advance(rollout)
+            self.advance(rollout, document["targets"] if mine else {})
         rollout = self.store.get(rollout.id)
         updated = document_of(rollout, self.store.targets(rollout.id))
         unchanged = mine and {**document, "lease": None} == {**updated, "lease": None}
@@ -375,7 +377,7 @@ class Rollouts:
             rollout = self.store.get(rollout.id)
         return rollout
 
-    def advance(self, rollout):
+    def advance(self, rollout, published):
         """Move rollout at most one step, on the verdict of the step it is in."""
         deferred, state = self.deferred(), rollout.state
         if state is RolloutState.DEFERRED:
@@ -386,7 +388,9 @@ class Rollouts:
         elif state is RolloutState.PLANNED:
             self.move(rollout, RolloutState.CANARY, "canary started", "verify the canary")
         elif state is RolloutState.HALTED:
-            failed = [t.name for t in self.store.targets(rollout.id) if t.state is TargetState.FAILED]
+            # The member tick can settle our retry before this tick sees the local failure.
+            failed = [t.name for t in self.store.targets(rollout.id)
+                      if t.state is TargetState.FAILED or published.get(t.name) == TargetState.FAILED.value]
             verdict = self.verdict(rollout, rollout.halted_in)
             if verdict is Verdict.PASSED or (verdict is Verdict.WAITING and failed and all(
                     self.store.target(rollout.id, name).state is TargetState.HEALTHY for name in failed)):
@@ -448,19 +452,23 @@ class Rollouts:
         entry = targets.get(name, {}) if isinstance(targets, dict) else {}
         if not isinstance(entry, dict):
             return target.state
-        if target.state is TargetState.PENDING and entry.get("key"):
+        if target.state is TargetState.PENDING and isinstance(entry.get("key"), str) and entry["key"]:
             self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=entry["key"])
             target = self.store.target(rollout.id, name)
         run = entry.get("run")
-        verdict = accepted(target, run) if run else None
-        if verdict is not None:
-            self.store.set_target(rollout.id, name, verdict, target.state,
-                                  verification={**(run.get("verification") or {}), "attempt": run["attempts"]})
-        elif target.state is TargetState.PENDING and name == fleet and \
-                self.recent((status.get("health") or {}).get("at")) and running_target(self.plans.get(rollout.plan).selected, status):
-            self.store.set_target(rollout.id, name, TargetState.HEALTHY, TargetState.PENDING,
-                                  verification={"at": status["health"]["at"], "healthy": True})
+        if (not self.record_run(rollout, target, run) and target.state is TargetState.PENDING
+                and name == fleet and self.recent(status["health"].get("at"))):
+            self.store.resume_from_observed(rollout.id, name, status)
         return self.store.target(rollout.id, name).state
+
+    def record_run(self, rollout, target, run):
+        verdict = accepted(target, run)
+        if verdict is None:
+            return False
+        verification = {**(run.get("verification") or {}), "attempt": run["attempts"]}
+        if verdict is target.state is TargetState.FAILED:
+            return self.store.record_failure_retry(target, rollout.id, verification)
+        return self.store.set_target(rollout.id, target.name, verdict, target.state, verification=verification)
 
     def shared_verdict(self, rollout, item):
         name = SHARED_PREFIX + item["component"]
@@ -474,7 +482,12 @@ class Rollouts:
                 run = entry.get("run") if isinstance(entry, dict) else None
                 if gate(run) is not TargetState.HEALTHY:
                     return Verdict.WAITING
-                revision = (run["verification"].get("revisions") or {}).get(item["component"])
+                current = self.store.target(rollout.id, name)
+                if current.deploy_key and (run.get("key") != current.deploy_key or
+                                           run.get("attempts") != (current.verification or {}).get("attempt")):
+                    return Verdict.WAITING
+                revisions = run["verification"].get("revisions")
+                revision = revisions.get(item["component"]) if isinstance(revisions, dict) else None
                 if not status or not revision or not self.recent(status["health"].get("at")) or not running_target(
                         {"components": {item["component"]: {"commit": revision}}}, status):
                     return Verdict.WAITING
