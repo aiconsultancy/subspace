@@ -24,10 +24,12 @@ git pushes the commit by the remote's name, so the hooks see that name and the c
 PRE_COMMIT_REMOTE_NAME and _URL), through a pre-push hook that refuses any other URL and then runs the checkout's
 own. The checkout lock covers one thing: another `fleet-job push` from that checkout, which waits for it (or exits
 75 with --no-wait). It does not stop anything else in the checkout, such as an edit, a commit or a checkout; the
-hooks run there, so do not change it while a push from it runs. A push whose checkout (HEAD, its branch, the
-index, tracked or untracked files) differs from the snapshot when the push ends is recorded `failed`
-(`checkout-changed-during-push`) with the remote SHA it read back: its hooks did not check that commit, so run
-them again.
+hooks run there, so do not change it while a push from it runs. Once the checkout's own pre-push hook has passed
+(or when it has none), the guard asks the supervisor to compare the checkout (HEAD, its branch, the index,
+tracked or untracked files) with the snapshot: if it differs, the guard refuses the push before anything is
+sent, recorded `failed` (`checkout-changed-during-hooks`). One that differs only when the push ends is recorded
+`failed` (`checkout-changed-during-push`) with the remote SHA it read back: its hooks may not have checked that
+commit, so run them again.
 
 The URL check reads the URL, not the network: it cannot see where SSH really connects, as the officer's SSH
 configuration (Host mappings, core.sshCommand, GIT_SSH_COMMAND) is trusted and used as it is.
@@ -87,7 +89,9 @@ HELPER = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*::")  # git's `<helper>::<address>`
 SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
 # The pre-push hook of a push: refuse a URL other than the one checked, then run the checkout's own hook, by its
 # own path so that it finds what sits beside it (prek's pre-push.legacy), with the caller's own
-# GIT_ALLOW_PROTOCOL (or none), as the push's allowlist is the push's alone.
+# GIT_ALLOW_PROTOCOL (or none), as the push's allowlist is the push's alone. A failing hook's status is the
+# guard's. Then ask the supervisor whether the checkout is still the snapshot it read before the push
+# (Supervisor.answer_guard()), and refuse the push, before anything is sent, if it is not.
 GUARD_HOOK = """#!/bin/sh
 if [ "$2" != "$FLEET_JOB_PUSH_URL" ]; then
     echo "fleet-job: refused a push to a URL other than the checked one" >&2
@@ -102,7 +106,18 @@ else
 fi
 unset FLEET_JOB_CALLER_ALLOW_PROTOCOL
 if [ -x "$FLEET_JOB_PRE_PUSH" ]; then
-    exec "$FLEET_JOB_PRE_PUSH" "$@"
+    "$FLEET_JOB_PRE_PUSH" "$@" || exit
+fi
+: > "$FLEET_JOB_CHECK"
+waited=0
+while [ ! -e "$FLEET_JOB_CHECK.answer" ]; do
+    [ "$waited" -lt 3000 ] || exit 1
+    waited=$((waited + 1))
+    sleep 0.1
+done
+if [ "$(cat "$FLEET_JOB_CHECK.answer")" != unchanged ]; then
+    echo "fleet-job: refused the push: the checkout changed while the hooks ran" >&2
+    exit 1
 fi
 """
 
@@ -275,6 +290,7 @@ class Supervisor:
         self.directory = self.root / spec["record"]["officer"]
         self.record = dict(spec["record"])
         self.child = None
+        self.changed_during_hooks = False
         self.destination = None  # The checked push URL, as git push takes it and the reads name it.
         self.redirect_rules = None  # A private config file with the checked URL's own redirect rule.
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
@@ -487,8 +503,22 @@ class Supervisor:
         refused.unlink(missing_ok=True)
         caller = self.spec["env"].get("GIT_ALLOW_PROTOCOL")
         return hooks, {"FLEET_JOB_PUSH_URL": self.destination, "FLEET_JOB_PRE_PUSH": str(original / "pre-push"),
-                       "FLEET_JOB_REFUSED": str(refused),
+                       "FLEET_JOB_REFUSED": str(refused), "FLEET_JOB_CHECK": str(hooks / "fleet-job-check"),
                        **({} if caller is None else {"FLEET_JOB_CALLER_ALLOW_PROTOCOL": caller})}
+
+    def answer_guard(self, guard, baseline):
+        """Answer the guard hook, which asks (FLEET_JOB_CHECK) once the checkout's own hooks have passed: is the
+        checkout still the snapshot read before the push? This process reads it, as it read the baseline, from
+        the same directory with the same environment, so none of the variables git sets for its hooks (GIT_DIR,
+        GIT_INDEX_FILE, the push's -c options) can change the reading."""
+        request = Path(guard["FLEET_JOB_CHECK"])
+        answer = request.with_name(f"{request.name}.answer")
+        if not request.exists() or answer.exists():
+            return
+        self.changed_during_hooks = self.snapshot()[1] != baseline
+        written = request.with_name(f"{request.name}.written")
+        written.write_text("changed" if self.changed_during_hooks else "unchanged")
+        os.replace(written, answer)
 
     def push_command(self, hooks):
         """The push of exactly the checked head and nothing else: git pushes the commit itself, by the remote's
@@ -581,6 +611,8 @@ class Supervisor:
                                           stdout=log, stderr=subprocess.STDOUT, preexec_fn=job_session)
         while (status := self.child.poll()) is None:
             self.follow_step(events)
+            if baseline is not None:
+                self.answer_guard(extra_env, baseline)
             time.sleep(POLL)
         self.follow_step(events)
         terminate(self.child)  # What the job left behind in its group, before the locks are released.
@@ -589,7 +621,10 @@ class Supervisor:
             if Path(extra_env["FLEET_JOB_REFUSED"]).exists():
                 Path(extra_env["FLEET_JOB_REFUSED"]).unlink()
                 return self.end("failed", "push-destination-changed")
-            # The hooks ran in this checkout: changed meanwhile, they did not check the commit that was pushed.
+            # The hooks ran in this checkout: changed meanwhile, they did not check the commit to be pushed, and
+            # the guard refused it; changed after the guard's question, they may not have checked what was pushed.
+            if self.changed_during_hooks:
+                return self.end("failed", "checkout-changed-during-hooks")
             if self.snapshot()[1] != baseline:
                 return self.end("failed", "checkout-changed-during-push")
             if status == 0 and self.record["remoteSha"] != self.record["head"]:

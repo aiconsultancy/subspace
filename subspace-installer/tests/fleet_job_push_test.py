@@ -170,7 +170,7 @@ echo ended >> "{self.base}/hook-runs"
         self.addCleanup(lambda: (self.base / "release").touch())
         return pusher
 
-    def test_a_checkout_changed_while_the_hooks_run_fails_the_push_and_keeps_the_remote_sha(self):
+    def test_a_checkout_changed_while_the_hooks_run_is_refused_before_anything_is_sent(self):
         head = self.slow_hook()
         pusher = self.start_push(head)
         wait_for(lambda: self.hook_runs() == ["started"], message="the hook")
@@ -179,11 +179,70 @@ echo ended >> "{self.base}/hook-runs"
         (self.base / "release").touch()
         output = pusher.communicate(timeout=60)[0]
         self.assertEqual(pusher.returncode, 1, output)
-        self.assertIn("failed (checkout-changed-during-push)", output)
+        self.assertIn("refused the push: the checkout changed while the hooks ran", output)
+        self.assertIn("failed (checkout-changed-during-hooks)", output)
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["reason"], record["remoteSha"]),
+                         ("failed", "checkout-changed-during-hooks", None))
+        self.assertIsNone(self.remote_head())
+
+    def test_a_pre_push_hook_that_changes_the_checkout_has_its_push_refused(self):
+        for change, script in (("tracked", 'echo "edited by the hook" > tracked.txt'),
+                               ("untracked", "echo new > added-by-the-hook.txt")):
+            with self.subTest(change=change):
+                self.setUp()
+                hooks = self.base / "hooks"
+                hooks.mkdir()
+                (hooks / "pre-push").write_text(f"#!/bin/sh\n{script}\n")
+                (hooks / "pre-push").chmod(0o755)
+                self.git(self.work, "config", "core.hooksPath", str(hooks))
+                head = self.tracked()
+                completed = self.push(head)
+                self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+                record = self.fleet.record("alpha")
+                self.assertEqual((record["reason"], record["remoteSha"]), ("checkout-changed-during-hooks", None))
+                self.assertIsNone(self.remote_head())
+
+    def test_a_change_after_the_guard_is_still_caught_when_the_push_ends(self):
+        head = self.tracked()
+        # Once git push has returned, so after the guard's question: the check after the push is the backstop.
+        extra = self.stub_git("push", f"Path({str(self.work / 'tracked.txt')!r}).write_text('late')", after=True)
+        completed = self.push(head, extra=extra)
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
         record = self.fleet.record("alpha")
         self.assertEqual((record["state"], record["reason"], record["remoteSha"]),
                          ("failed", "checkout-changed-during-push", head))
-        self.assertEqual(self.remote_head(), head)
+
+    def test_a_step_the_checkouts_hook_reports_is_the_pushs_step(self):
+        hooks = self.base / "hooks"
+        hooks.mkdir()
+        (hooks / "pre-push").write_text('#!/bin/sh\necho check:demo >> "$FLEET_JOB_EVENTS"\n')
+        (hooks / "pre-push").chmod(0o755)
+        self.git(self.work, "config", "core.hooksPath", str(hooks))
+        completed = self.push(self.commit("one"))
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual(self.fleet.record("alpha")["step"], "check:demo")
+
+    def test_the_guard_keeps_a_failing_hooks_status_and_asks_only_after_the_hook_passed(self):
+        guard = self.base / "guard"
+        guard.write_text(fleet_job.GUARD_HOOK)
+        hook = self.base / "pre-push"
+        check = self.base / "check"
+        url = str(self.remote)
+        for status, answer, expected in ((7, None, 7), (0, "unchanged", 0), (0, "changed", 1)):
+            with self.subTest(status=status, answer=answer):
+                hook.write_text(f"#!/bin/sh\nexit {status}\n")
+                hook.chmod(0o755)
+                check.unlink(missing_ok=True)
+                Path(f"{check}.answer").unlink(missing_ok=True)
+                if answer:
+                    Path(f"{check}.answer").write_text(answer)
+                env = {**os.environ, "FLEET_JOB_PUSH_URL": url, "FLEET_JOB_PRE_PUSH": str(hook),
+                       "FLEET_JOB_REFUSED": str(self.base / "refused"), "FLEET_JOB_CHECK": str(check)}
+                completed = subprocess.run(["sh", str(guard), "origin", url], env=env, stdin=subprocess.DEVNULL,
+                                           capture_output=True, text=True, timeout=60)
+                self.assertEqual(completed.returncode, expected, completed.stderr)
+                self.assertEqual(check.exists(), status == 0)
 
     def test_a_checkout_left_alone_while_the_hooks_run_pushes_as_before(self):
         head = self.slow_hook()
@@ -244,16 +303,18 @@ sys.exit(status)
     def configure(self, *args):
         return f"subprocess.run(['/usr/bin/git', '-C', {str(self.work)!r}, 'config', *{list(args)!r}], check=True)"
 
-    def test_a_change_right_after_the_snapshot_is_caught_when_the_push_ends(self):
+    def test_a_change_right_after_the_snapshot_is_refused_before_anything_is_sent(self):
         head = self.tracked()
-        # Once the snapshot's last read has returned, before any check of it: nothing in between is missed.
+        # Once the snapshot's last read has returned, before any check of it: nothing in between is missed, and
+        # the guard asks with no pre-push hook of the checkout's own.
         extra = self.stub_git("--porcelain=v2", f"Path({str(self.work / 'tracked.txt')!r}).write_text('late')",
                               after=True)
         completed = self.push(head, extra=extra)
         self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
         record = self.fleet.record("alpha")
         self.assertEqual((record["state"], record["reason"], record["remoteSha"]),
-                         ("failed", "checkout-changed-during-push", head))
+                         ("failed", "checkout-changed-during-hooks", None))
+        self.assertIsNone(self.remote_head())
 
     def test_a_destination_changed_at_launch_is_refused_before_anything_is_sent(self):
         head = self.commit("one")
@@ -315,7 +376,7 @@ sys.exit(status)
         (self.base / "release").touch()
         self.assertEqual(pusher.wait(timeout=60), 1)
         [second] = [record for record in self.fleet.records("alpha") if record["job"] != first["job"]]
-        self.assertEqual(second["reason"], "checkout-changed-during-push")
+        self.assertEqual(second["reason"], "checkout-changed-during-hooks")
 
     def test_a_path_that_is_not_utf8_is_read_without_breaking_the_supervisor(self):
         head = self.slow_hook()
@@ -334,7 +395,7 @@ sys.exit(status)
         (self.base / "release").touch()
         self.assertEqual(pusher.wait(timeout=60), 1)
         [second] = [record for record in self.fleet.records("alpha") if record["job"] != first["job"]]
-        self.assertEqual(second["reason"], "checkout-changed-during-push")
+        self.assertEqual(second["reason"], "checkout-changed-during-hooks")
 
     def test_a_remote_path_with_spaces_works(self):
         head = self.commit("one")
@@ -552,7 +613,8 @@ sys.exit(status)
         supervisor.remote_sha = lambda: None
         supervisor.snapshot = lambda: (None, "baseline")
         with mock.patch.object(fleet_job.subprocess, "Popen", wraps=subprocess.Popen) as popen:
-            supervisor.execute(["true"], {"FLEET_JOB_REFUSED": str(self.base / "refused")}, "baseline")
+            supervisor.execute(["true"], {"FLEET_JOB_REFUSED": str(self.base / "refused"),
+                                          "FLEET_JOB_CHECK": str(self.base / "check")}, "baseline")
         command = supervisor.push_command(Path("/hooks"))
         commands.append((command[:command.index("push")], popen.call_args.kwargs["env"]))
         self.assertEqual(len(commands), 3)
