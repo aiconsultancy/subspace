@@ -10,12 +10,12 @@ import shutil
 from tempfile import TemporaryDirectory
 
 from engineer_checks import Check, CheckReceipt
-from engineer_model import APP, ENGINEER_PATH, STATE
+from engineer_model import APP, ENGINEER_PATH, PAIR_MEMORY_CEILING_MIB, STATE, UPDATE_SCRATCH
 
 
 LIVE_ROOTS = (APP, Path("/opt/subspace"), Path("/etc"), Path("/run"), STATE)
 SHARED_MOUNTS = frozenset(map(Path, ("/dev", "/dev/shm", "/run", "/tmp", "/var/tmp")))
-MAX_SCRATCH_BYTES = 8 * 1024**3
+MAX_SCRATCH_BYTES = PAIR_MEMORY_CEILING_MIB << 20
 MOUNT_ESCAPE = re.compile(rb"\\([0-7]{3})")
 INSTALLER_TESTS = (
     "policy", "agentsview", "headscale", "private_network", "sessions", "crew_mapping",
@@ -26,6 +26,8 @@ INSTALLER_TESTS = (
 def offline_path(path):
     """Resolve a workspace or input and refuse known live paths."""
     resolved = path.resolve(strict=True)
+    if resolved.is_relative_to(UPDATE_SCRATCH):
+        return resolved  # bounded_scratch verifies the dedicated mount before any write.
     if resolved == Path("/") or any(resolved.is_relative_to(root) for root in LIVE_ROOTS):
         raise ValueError("An offline workspace cannot use a live installer path.")
     return resolved
