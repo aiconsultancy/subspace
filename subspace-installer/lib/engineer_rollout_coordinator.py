@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from enum import Enum
 import json
 import time
-from typing import Protocol
+from typing import Callable, Protocol
 
 from engineer_plans import PlanState, PlanStore, digest
 from engineer_report import rollout_line
@@ -56,8 +56,8 @@ class DeployPort(Protocol):
 class PinsPort(Protocol):
     """The deployment repository's pins pull request for a rollout's pipeline components."""
 
-    def open_or_find(self, rollout_key: str, components: list, selected: dict) -> dict:
-        """The rollout's pull request, found by its branch before one is opened."""
+    def open_or_find(self, rollout_key: str, components: list, selected: dict, authorised: Callable[[], bool]) -> dict | None:
+        """Find by branch. Recheck authorised immediately before any write, returning None on lost ownership."""
 
     def merged(self, pull: dict) -> bool | None:
         """True once merged through the repository's own process, False if closed unmerged, otherwise None."""
@@ -116,6 +116,7 @@ def well_formed(document, waves):
     """Whether a rollout document's step fields have the shapes document_of writes."""
     return (document["state"] in STATES and {document["haltedIn"], document["deferredFrom"]} <= {*STATES, None}
             and isinstance(document["wave"], int) and 0 <= document["wave"] < len(waves)
+            and (document["state"] != RolloutState.CANARY.value or document["wave"] == 0)
             and isinstance(document["targets"], dict) and isinstance(document.get("lease") or {}, dict)
             and (document["sharedAt"] is None or isinstance(document["sharedAt"], int)))
 
@@ -263,7 +264,14 @@ class Rollouts:
             run = self.deploy.get(self.db, key=target.deploy_key) if target.deploy_key else None
             if name == self.settings.fleet and gate(run) is TargetState.HEALTHY and not running_target(
                     plan.selected, snapshot):
-                run = None  # An older successful run for this key cannot certify the current installation.
+                # The snapshot can predate a synchronous submit. A later fresh observation of drift is
+                # a failed rollout gate, not a pending deploy. Never rewrite the deploy receipt.
+                observed = (snapshot.get("health") or {}).get("at")
+                verified = run["verification"].get("at")
+                if self.recent(observed) and isinstance(verified, int) and observed > verified:
+                    run = {**run, "verification": {"at": observed, "healthy": False, "drift": True}}
+                else:
+                    run = None
             if self.record_run(rollout, target, run):
                 target = self.store.target(rollout.id, name)
             published[name] = {"state": target.state.value, "key": target.deploy_key,
@@ -329,7 +337,7 @@ class Rollouts:
         # A crash can separate a successful lease write from the local import.
         # Repeat that import before acting until publication clears the marker.
         adopting = lease.get("adopting") is True
-        rollout = self.rollout_for(document, adopt=adopting)
+        rollout = self.rollout_for(document, adopt=adopting, version=read.version)
         if rollout is None:
             return
         mine = document is not None and document["key"] == rollout.key
@@ -351,17 +359,31 @@ class Rollouts:
         updated["lease"] = {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}
         self.exchange.write_rollout(self.settings.scope, updated, read.version)
 
-    def rollout_for(self, document, adopt=False):
+    def rollout_for(self, document, adopt=False, version=None):
         """The local rollout to coordinate: on the designated coordinator, the newest ready plan's, which supersedes
         another document; otherwise the document's, taking on its state from a previous holder."""
         plan = self.ready_plan()
         if not adopt and plan is not None and self.settings.fleet == self.settings.coordinator:
             waves = checked_waves(self.settings.waves)
             shared = checked_shared(self.settings.shared, [fleet for wave in waves for fleet in wave])
-            if document is None or document["key"] != rollout_key(self.settings.scope, digest(plan.selected),
-                                                                  waves, shared):
+            key = rollout_key(self.settings.scope, digest(plan.selected), waves, shared)
+            if document is None:
                 return self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
                                          role=Role.COORDINATOR)
+            if document["key"] != key and self.store.find(key) is None:
+                # The exchange owns supersession. Until it accepts this replacement, keep serving the old rollout.
+                names = [name for wave in waves for name in wave]
+                names.extend(SHARED_PREFIX + item["component"] for item in shared)
+                replacement = {"key": key, "scope": self.settings.scope, "targetDigest": digest(plan.selected),
+                               "waves": [list(wave) for wave in waves], "shared": list(shared),
+                               "state": RolloutState.PLANNED.value, "wave": 0, "haltedIn": None,
+                               "deferredFrom": None, "sharedAt": None, "failedAttempts": {},
+                               "targets": dict.fromkeys(names, TargetState.PENDING.value),
+                               "lease": {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}}
+                if self.exchange.write_rollout(self.settings.scope, replacement, version):
+                    self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
+                                      role=Role.COORDINATOR)
+                return None
         found = self.trusted(document) if document else None
         if found is None:
             return None
@@ -470,6 +492,13 @@ class Rollouts:
             return self.store.record_failure_retry(target, rollout.id, verification)
         return self.store.set_target(rollout.id, target.name, verdict, target.state, verification=verification)
 
+    def owns_rollout(self, rollout):
+        document = self.exchange.read_rollout(self.settings.scope).document or {}
+        lease = document.get("lease") or {}
+        return (document.get("key") == rollout.key and document.get("state") == RolloutState.SHARED.value
+                and lease.get("holder") == self.settings.fleet and lease.get("expires", 0) > self.now()
+                and not self.deferred())
+
     def shared_verdict(self, rollout, item):
         name = SHARED_PREFIX + item["component"]
         target = self.store.target(rollout.id, name)
@@ -496,7 +525,12 @@ class Rollouts:
             return Verdict.FAILED
         if target.state is TargetState.PENDING:
             components = [entry["component"] for entry in rollout.shared if entry["kind"] == SharedKind.PIPELINE.value]
-            pull = self.pins.open_or_find(rollout.key, components, self.plans.get(rollout.plan).selected)
+            if not self.owns_rollout(rollout):
+                return Verdict.WAITING
+            pull = self.pins.open_or_find(rollout.key, components, self.plans.get(rollout.plan).selected,
+                                          lambda: self.owns_rollout(rollout))
+            if pull is None:
+                return Verdict.WAITING
             self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING,
                                   deploy_key=json.dumps(pull, sort_keys=True))
             target = self.store.target(rollout.id, name)

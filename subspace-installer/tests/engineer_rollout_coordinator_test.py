@@ -179,9 +179,9 @@ class AcceptanceTest(Rollout):
         self.fleets(shared=(*API, {"component": "irc", "kind": "pipeline"}))
         original = self.pins.open_or_find
 
-        def publish(key, components, selected):
+        def publish(key, components, selected, authorised):
             self.assertEqual(components, ["api", "irc"])
-            return original(key, components, selected)
+            return original(key, components, selected, authorised)
 
         self.pins.open_or_find = publish
         self.run_until(lambda: self.pins.opened)
@@ -250,6 +250,21 @@ class LeaseTest(Rollout):
         self.assertEqual(self.pins.opened, 0)
         self.assertEqual(self.submits("fleet-b"), [])
 
+        self.assertEqual(self.state(), S.HALTED.value)
+
+    def test_lease_expiring_during_pins_lookup_cannot_authorise_a_write(self):
+        a = self.fleets()["fleet-a"]
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        original = self.pins.open_or_find
+
+        def delayed(*args):
+            self.time += LEASE
+            return original(*args)
+
+        self.pins.open_or_find = delayed
+        a.rollouts.coordinate()
+        self.assertEqual(self.pins.opened, 0)
+
     def test_unmerged_pins_can_recover_but_merge_alone_is_not_deployment(self):
         self.fleets()
         self.run_until(lambda: self.pins.opened)
@@ -315,6 +330,37 @@ class LeaseTest(Rollout):
         a.deploy.rows[key].update(state="done", verification={"healthy": True})
         self.round()
         self.assertEqual(self.state(), S.HALTED.value)
+
+    def test_rejected_replacement_keeps_serving_the_shared_rollout(self):
+        from unittest.mock import patch
+        a = self.fleets()["fleet-a"]
+        self.round()
+        old = a.local()
+        plans = PlanStore(a.db, self.clock)
+        selected = {**SELECTED, "settings": {"changed": True}}
+        plan = plans.create(SCOPE, selected, {})
+        plans.transition(plan, PlanState.READY, selected=selected)
+        with patch.object(self.exchange, "write_rollout", return_value=False):
+            a.rollouts.coordinate()
+        self.assertEqual(a.local(), old)
+        self.assertEqual(self.document()["key"], old.key)
+        a.rollouts.coordinate()
+        self.assertNotEqual(a.local().key, old.key)
+        self.assertEqual(self.document()["key"], a.local().key)
+
+    def test_reverting_to_a_retired_key_keeps_the_current_rollout_moving(self):
+        from dataclasses import replace
+        a = self.fleets()["fleet-a"]
+        self.round()
+        original = a.rollouts.settings
+        a.rollouts.settings = replace(original, shared=())
+        a.rollouts.coordinate()
+        current = a.local()
+        self.assertEqual(current.state, S.PLANNED)
+        a.rollouts.settings = original
+        a.rollouts.coordinate()
+        self.assertEqual(a.local().key, current.key)
+        self.assertEqual(self.state(), S.CANARY.value)
 
     def test_only_the_holder_writes_and_a_stale_write_is_refused(self):
         self.fleets()
