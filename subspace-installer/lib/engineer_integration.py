@@ -183,7 +183,7 @@ class AttemptRecord:
             raise ValueError("Oversized integration receipt")
         row = json.loads(raw)
         status = row.get("status")
-        return cls(row["claim"], row["digest"], None if status is None else IntegrationResult(status),
+        return cls(row["claim"], row["digest"], None if status in (None, "unrecorded") else IntegrationResult(status),
                    row.get("handoff"))
 
     def save(self, path):
@@ -261,7 +261,10 @@ class IntegrationWorker:
             phase = "recipe"
             argv = prepare(attempt)
             preflight_argv(argv)
-        except (OSError, ValueError) as error:
+        except Exception as error:
+            # A broken recipe is a failed attempt too. Never classify an uncertain launch as preparation.
+            if phase != "recipe" and not isinstance(error, (OSError, ValueError)):
+                raise
             status = IntegrationResult.PREPARATION_FAILED
             # The journal owns the result before fallible cleanup. Keep the null receipt until then, so a restart
             # retries the cleanup, not the failed launch. Its old claim can no longer requeue or settle a step.

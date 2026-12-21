@@ -160,7 +160,7 @@ class IntegrationTests(unittest.TestCase):
         worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd)
 
         def bad_recipe(_):
-            raise OSError("could not prepare fixture checkout")
+            raise RuntimeError("could not prepare fixture checkout")
 
         with patch("engineer_integration.allocate", side_effect=OSError("fixture allocation failed")):
             self.assertIs(worker.step(self.plan.id, STEP, self.fail, self.handoff), IntegrationResult.PREPARATION_FAILED)
@@ -176,12 +176,18 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual([args[0] for args in self.calls], ["/usr/bin/rm"] * 4)
         self.assertFalse(self.attempt.record_path(self.state).exists())
 
-    def test_legacy_null_result_requeues_without_charging(self):
+    def test_legacy_unrecorded_result_requeues_without_charging(self):
+        self.assert_pending_recovery("unrecorded")
+
+    def test_null_result_requeues_without_charging(self):
+        self.assert_pending_recovery(None)
+
+    def assert_pending_recovery(self, status):
         step = self.plans.step(self.plan.id, STEP)
         claim = self.plans.start_step(self.plan.id, STEP, step.input_digest)
         path = self.attempt.record_path(self.state)
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"claim": claim.token, "digest": step.input_digest, "status": None}))
+        path.write_text(json.dumps({"claim": claim.token, "digest": step.input_digest, "status": status}))
         self.assertIsNone(AttemptRecord.load(path).status)
         self.assertIsNone(self.step())
         step = self.plans.step(self.plan.id, STEP)
