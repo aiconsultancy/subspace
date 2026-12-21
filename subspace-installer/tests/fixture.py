@@ -716,6 +716,11 @@ def check_shape(phase):
         assert ({"action": "edit", "resource": "*", "effect": "allow"} in permissions) == (role == "captain" and not delegate)
         assert ({"action": "shell", "resource": "*", "effect": "allow"} in permissions) == delegate
         assert ({"action": "shell", "resource": "*git push *", "effect": "deny"} in permissions) == delegate
+        if delegate:
+            # fleet-job push runs git push for its caller, so the installed policy refuses it too; run stays.
+            push = f"/opt/subspace-fleet/bin/fleet-job push --repo sample --branch crew/example --head {'a' * 40}"
+            assert opencode_decision(permissions, "shell", [push]) == "deny"
+            assert opencode_decision(permissions, "shell", ["fleet-job run --label check:sample -- make test"]) == "allow"
     ref = Path("/var/lib/subspace-fleet/references/atlas/sample")
     assert subprocess.check_output(["runuser", "-u", "ss-atlas", "--", "git", "-C", ref, "show", "HEAD:README.md"], text=True).strip() == "sample"
     for user in ("ss-atlas", "ss-ouzel"):
