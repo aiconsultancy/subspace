@@ -1,6 +1,7 @@
 """Production update adapters with local release remotes and fixture check boundaries."""
 
-from contextlib import closing, redirect_stdout
+from contextlib import closing, nullcontext, redirect_stdout
+from dataclasses import replace
 from datetime import date
 import json
 from io import StringIO
@@ -21,10 +22,12 @@ from engineer_git import run  # noqa: E402
 from engineer_inventory import InventorySnapshot, LocalReport, provenance, proved_revision  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 from engineer_observe import Observation, Observed  # noqa: E402
+from engineer_plan_model import StepState  # noqa: E402
 from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_fixture import FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
+from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
 
 
 class ProductionTests(unittest.TestCase):
@@ -61,7 +64,10 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(inputs.fixture_secrets, {"proxyKey": "fixture-only"})
         self.assertEqual(scratch, self.scratch)
         validate = load_runtime(mirror, commit)["validate"]
-        return validate(inputs.config, inputs.fixture_secrets, check_files=False)
+        try:
+            return validate(inputs.config, inputs.fixture_secrets, check_files=False)
+        except ValueError:
+            return None
 
     def pair(self, sources, inputs, scratch, **kwargs):
         self.calls.append(("pair", sources.subspace, sources.stargate.ref))
@@ -71,10 +77,142 @@ class ProductionTests(unittest.TestCase):
             self.assertEqual(git("cat-file", "-t", commit, cwd=mirror), "commit")
         return [CheckReceipt.of("installer-plan", Outcome("exited", 0, 0))]
 
-    def production(self, **kwargs):
-        return runner.Production(self.cache, self.snapshot(), self.inputs, self.scratch, self.state, "fixture-fleet",
-                                 effective_runner=self.effective, pair_runner=self.pair,
+    def production(self, *, snapshot=None, pair_runner=None, **kwargs):
+        return runner.Production(self.cache, snapshot or self.snapshot(), self.inputs, self.scratch, self.state, "fixture-fleet",
+                                 effective_runner=self.effective, pair_runner=pair_runner or self.pair,
                                  today=lambda: date(2026, 12, 21), **kwargs)
+
+    def integrated_fork(self, upstream):
+        """A fixture landing with a changed default the merged runtime won't accept explicitly."""
+        with TemporaryDirectory(dir=self.root) as directory:
+            checkout = Path(directory)
+            git("clone", "--quiet", str(self.fixture.fork), str(checkout))
+            git("fetch", "--quiet", str(self.fixture.subspace_oss), upstream, cwd=checkout)
+            git("merge", "--quiet", "--no-ff", "--no-commit", "FETCH_HEAD", cwd=checkout)
+            runtime = checkout / "subspace-installer/lib/runtime.py"
+            runtime.write_text(runtime.read_text() + """
+
+base_validate = validate
+def validate(config, *args, **kwargs):
+    if config.get('stargate', {}).get('exampleTimeout') == 30:
+        raise Invalid('the integrated fork no longer accepts timeout 30')
+    return base_validate(config, *args, **kwargs)
+""")
+            git("add", "subspace-installer/lib/runtime.py", cwd=checkout)
+            git("commit", "--quiet", "-m", "Fixture integrated fork", cwd=checkout)
+            git("push", "--quiet", "origin", "HEAD:main", cwd=checkout)
+            return git("rev-parse", "HEAD", cwd=checkout)
+
+    def exercise_fork_choice(self, answer, *, fail_candidate=False, legacy_key=False, changed_pair=False, config_only=False):
+        upstream = self.fixture.default_change_release()
+        integrated = self.integrated_fork(upstream)
+        fork_repo = self.fixture.fork.as_uri()
+        snapshot = self.snapshot()
+        snapshot.components["subspace"] = self.report(fork_repo, self.fixture.private, "",
+            oss=self.fixture.subspace_oss.as_uri())._replace(incorporated=self.fixture.base)
+        self.inputs = replace(self.inputs, fork_branches={"subspace": "main"})
+        fixture_inputs = json.dumps(self.inputs.wire(), sort_keys=True)
+        attempts, pairs, posted = [], [], []
+
+        def integrate(plan, component, context):
+            attempts.append(component)
+            self.assertEqual(context.name, f"integrate:{component}")
+            self.assertEqual(plan.target[component]["commit"], upstream)
+            if len(attempts) == 1:
+                return PlannerOutcome(StepState.WAITING)
+            return done(selected={"components": {component: {"repository": fork_repo, "commit": integrated}}})
+
+        def pair(sources, inputs, scratch, **kwargs):
+            pairs.append((sources.subspace, sources.stargate.ref))
+            posted.append(len(api.created()))
+            receipts = self.pair(sources, inputs, scratch, **kwargs)
+            if fail_candidate and sources.subspace == integrated:
+                return [CheckReceipt.of("installer-plan", Outcome("exited", 1, 0))]
+            return receipts
+
+        with FakeDecisionsAPI() as api:
+            decisions = runner.Decisions(runner.DecisionsClient(api.base_url, lambda: "fixture-only"),
+                                        "fixture-project", "fixture-admin", ("Fixture Engineer", "fixture-model"),
+                                        lambda: "2026-12-21")
+            production = self.production(snapshot=snapshot, pair_runner=pair, integrate=integrate, decisions=decisions)
+            first = production.run(self.db)
+            self.assertEqual(first["state"], "waiting")
+            self.assertEqual((self.calls, pairs, api.created()), ([], [], []))
+
+            question_type = runner.Question
+
+            def legacy_question(*args, **kwargs):
+                question = question_type(*args, **kwargs)
+                return replace(question, proposed="Prepare the candidate with the listed settings changes")
+
+            original = patch.object(runner, "Question", side_effect=legacy_question) if legacy_key else nullcontext()
+            with original:
+                deciding = production.run(self.db)
+            plan = first["plan"]
+            options = [(self.fixture.private, self.fixture.st1), (integrated, self.fixture.st2)]
+            self.assertEqual(pairs, options)
+            self.assertEqual(posted, [0, 0])
+            if fail_candidate:
+                self.assertEqual(deciding, {"plan": plan, "state": "blocked"})
+                self.assertFalse(api.created())
+                self.assertIsNone(runner.read_plan(self.db_path, plan)["selected"])
+                return
+            self.assertEqual(deciding, {"plan": plan, "state": "deciding"})
+            [question] = api.created()
+            self.assertEqual([option["id"] for option in question["body"]["choices"]["options"]], ["prepare", "keep"])
+            shown = runner.read_plan(self.db_path, plan)
+            self.assertEqual([step["name"] for step in shown["steps"][:4]],
+                             ["resolve", "compare", "integrate:subspace", "effective"])
+            self.assertNotIn(("effective", upstream), self.calls)
+            self.assertIn(("effective", integrated), self.calls)
+
+            api.answer("D-1", answer)
+            if changed_pair or config_only:
+                # The outstanding reply was for the old pair. A base refresh selects a different integration.
+                if not config_only:
+                    integrated = self.fixture.commit(self.fixture.fork, "new-fixture.md", "Replacement pair.\n")
+                production.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "fixtureRevision": 2})
+                self.assertEqual(production.run(self.db), {"plan": plan, "state": "deciding"})
+                shown = runner.read_plan(self.db_path, plan)
+                self.assertIsNone(shown["selected"])
+                self.assertEqual(pairs, [*options, options[0], (integrated, self.fixture.st2)])
+                self.assertEqual(posted, [0, 0, 1, 1])
+                self.assertEqual(len({tuple(item["body"]["tags"]) for item in api.created()}), 2)
+                return
+            final = production.run(self.db)
+            shown = runner.read_plan(self.db_path, plan)
+            self.assertEqual(shown["decisions"][0]["answer"], answer)
+            self.assertEqual(attempts, ["subspace", "subspace"], "answer must not reset integration")
+            self.assertEqual(len(api.created()), 1)
+            if answer == "prepare":
+                self.assertEqual(final, {"plan": plan, "state": "ready"})
+                self.assertEqual(pairs, [*options, options[-1]])
+                self.assertEqual(shown["selected"]["components"]["subspace"], {"repository": fork_repo, "commit": integrated})
+            else:
+                self.assertEqual(final, {"plan": plan, "state": "blocked"})
+                self.assertIsNone(shown["selected"])
+                self.assertEqual(pairs, options)
+                self.assertNotIn("pair-test", [step["name"] for step in shown["steps"]])
+            self.assertEqual(json.dumps(self.inputs.wire(), sort_keys=True), fixture_inputs)
+            self.assertEqual(snapshot.components["subspace"].installed.commit, self.fixture.private)
+
+    def test_ac2_ac3b_prepare_selects_the_integrated_pair_after_both_tests(self):
+        self.exercise_fork_choice("prepare")
+
+    def test_ac2_ac3b_keep_leaves_the_installed_pair_unchanged(self):
+        self.exercise_fork_choice("keep")
+
+    def test_ac3b_does_not_ask_if_the_integrated_candidate_fails_its_pair_test(self):
+        self.exercise_fork_choice(None, fail_candidate=True)
+
+    def test_pending_question_with_legacy_key_keeps_its_answer_without_asking_again(self):
+        self.exercise_fork_choice("prepare", legacy_key=True)
+
+    def test_pending_answer_does_not_cover_changed_settings_at_the_same_commits(self):
+        self.exercise_fork_choice("prepare", config_only=True)
+
+    def test_pending_legacy_answer_cannot_settle_a_rebuilt_pair(self):
+        self.exercise_fork_choice("prepare", legacy_key=True, changed_pair=True)
 
     def test_ac1a_runs_real_production_steps_and_ac4_reads_the_saved_plan(self):
         candidate = self.fixture.clean_release()

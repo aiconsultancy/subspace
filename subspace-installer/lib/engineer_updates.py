@@ -8,8 +8,8 @@ state that says what it waits on. It never deploys: SUB-175 deploys a READY plan
     status(db)                                                       the plans in flight and the latest ready ones
     target_digest(selected)                                          what a rollout pins a READY plan by
 
-Steps, in the plan store's stage order: resolve (the target), compare, effective (settings kept or a question),
-integrate:<component> for a fork, decide:<key> for a question, deploy-repo for a deployment repository, and
+Steps, in the plan store's stage order: resolve (the target), compare, integrate:<component> for a fork,
+effective (settings kept or a question), decide:<key> for a question, deploy-repo for a deployment repository, and
 pair-test. Each is a callable seam (Steps) returning an Outcome; integrate and deploy-repo are those of PRs 8 and 9,
 and stay None until they land. A step is re-run only when what it reads changes (PlanStore.evaluate), started and
 settled under a claim, so a step interrupted by a restart is requeued once (recover_running) and never settled twice.
@@ -84,7 +84,7 @@ class Steps:
     """The planner's seams, each with typed inputs: base and target are the plan's, answers {key: option}."""
     resolve: Callable[[dict], dict | None]  # base -> target {component: {repository, tag, commit}}, or None
     compare: Callable[[dict, dict], dict]  # (base, target) -> the bounded comparison
-    effective: Callable[[dict, dict, dict], Outcome]  # (base, target, answers) -> settings kept, or a question
+    effective: Callable[[dict, dict, dict], Outcome]  # (base, candidate revisions, answers) -> settings or question
     pair_test: Callable[[dict], Outcome]  # selected -> the pair test's receipts
     integrate: Callable[[object, str, StepContext], Outcome] | None = None
     deploy_repo: Callable[[object, dict], Outcome] | None = None  # (plan, selected): PR 9's deployment update
@@ -128,7 +128,27 @@ def question_json(question):
 
 
 def selected_revision(entry, repository):
-    return entry.get("repository") == repository and COMMIT_SHA.fullmatch(entry.get("commit") or "")
+    return (isinstance(entry, dict) and isinstance(repository, str) and bool(repository)
+            and entry.get("repository") == repository and isinstance(entry.get("commit"), str)
+            and COMMIT_SHA.fullmatch(entry["commit"]))
+
+
+class UnprovedRevision(ValueError):
+    """The planner cannot use this step's revision as a checked candidate."""
+
+
+def integrated_revision(selection, component, repository):
+    components = selection.get("components") if isinstance(selection, dict) else None
+    entry = components.get(component) if isinstance(components, dict) else None
+    if not selected_revision(entry, repository):
+        raise UnprovedRevision(f"Integration must select the fork repository and an exact commit for {component}")
+    return {"repository": entry["repository"], "commit": entry["commit"]}
+
+
+def tested_behaviour_choice(question):
+    """A production prepare/keep choice records its effective settings before asking, not in its answer."""
+    return (question.reason is Reason.BEHAVIOUR_CHOICE
+            and {option.id for option in question.options} == {"prepare", "keep"})
 
 
 def fork_inputs(base):
@@ -222,7 +242,8 @@ class Planner:
     def wanted(self, plan, steps):
         """{step: digest of what it reads}, in order, for each step whose earlier steps are done."""
         def ok(name):
-            return name in steps and steps[name].state is StepState.DONE
+            return (name in steps and steps[name].state is StepState.DONE
+                    and steps[name].input_digest == wanted[name])
 
         wanted = {"resolve": digest(plan.target)}
         if not ok("resolve"):
@@ -230,16 +251,29 @@ class Planner:
         wanted["compare"] = digest([plan.base, plan.target])
         if not ok("compare"):
             return wanted
-        wanted["effective"] = digest([plan.base, plan.target, self.answers(plan)])
+        for component in sorted(fork_inputs(plan.base)):
+            if component in plan.target:
+                name = f"integrate:{component}"
+                wanted[name] = digest([plan.base, plan.target, name])
+                if not ok(name):
+                    return wanted
+        try:
+            candidate = self.effective_candidate(plan, steps)
+        except UnprovedRevision as error:
+            wanted["effective"] = digest([plan.base, plan.target, str(error)])
+            return wanted  # Record the refusal at the effective step and stop there.
+        wanted["effective"] = self.effective_inputs(plan, candidate, steps.get("effective"))
         if not ok("effective"):
             return wanted
-        later = [f"integrate:{name}" for name in sorted(fork_inputs(plan.base)) if name in plan.target]
         question = (steps["effective"].result or {}).get("question")
         if question is not None:
-            later.append(decide_step(question_from(question).key))
-        for name in later:
-            wanted[name] = digest([plan.base, plan.target, question if name.startswith("decide:") else name])
-            if not ok(name):
+            asked = question_from(question)
+            decision = decide_step(asked.key)
+            inputs = [plan.base, plan.target, question]
+            if tested_behaviour_choice(asked):
+                inputs.append("keep-holds-installation")  # Re-evaluate an older settled decision under this rule.
+            wanted[decision] = digest(inputs)
+            if not ok(decision):
                 return wanted
         partial = self.deployment_inputs(plan, steps)
         if plan.base.get("deployment"):
@@ -250,6 +284,36 @@ class Planner:
         wanted["pair-test"] = digest(partial)
         return wanted
 
+    def effective_inputs(self, plan, candidate, previous):
+        answers = self.answers(plan)
+        if previous is not None and previous.state is StepState.DONE:
+            saved = (previous.result or {}).get("question")
+            if saved is not None:
+                question = question_from(saved)
+                if tested_behaviour_choice(question):
+                    before_answer = {key: value for key, value in answers.items() if key != question.key}
+                    recorded = digest([plan.base, candidate, before_answer])
+                    if recorded == previous.input_digest:
+                        # The tested pair is unchanged. Keep the pending question (including a pre-pair-key tag)
+                        # and its tested settings. Decide applies the answer without re-running effective.
+                        return recorded
+        return digest([plan.base, candidate, answers])
+
+    def effective_candidate(self, plan, steps):
+        """Only completed fork integration steps can replace a candidate's upstream pins."""
+        candidate = dict(plan.target)
+        for name, entry in plan.target.items():
+            repository = entry.get("repository") if isinstance(entry, dict) else None
+            if not selected_revision(entry, repository):
+                raise UnprovedRevision(f"Candidate must select a repository and an exact commit for {name}")
+        for name, fork in fork_inputs(plan.base).items():
+            step = steps.get(f"integrate:{name}")
+            if name in candidate and step is not None and step.state is StepState.DONE:
+                revision = integrated_revision(step.selected or (step.result or {}).get("selected"), name, fork.repository)
+                if any(candidate[name][key] != value for key, value in revision.items()):
+                    candidate[name] = revision  # An upstream release tag does not identify this fork commit.
+        return candidate
+
     def deployment_inputs(self, plan, steps):
         """The deployment step reads upstream and integrated commits, never its own output."""
         return self.selected(plan, {name: step for name, step in steps.items() if name != "deploy-repo"})
@@ -259,14 +323,15 @@ class Planner:
         commit, with the deployment repository's merged commit and the explicit settings when there are any."""
         selected = {"components": {name: {"repository": entry["repository"], "commit": entry["commit"]}
                                    for name, entry in sorted(plan.target.items())}}
+        forks = fork_inputs(plan.base)
         for step in steps.values():
             if step.state is not StepState.DONE or step.name.startswith("pair-test"):
                 continue
             # Previously settled steps stored the same selection in their result.
             part = step.selected or (step.result or {}).get("selected") or {}
             stage, _, component = step.name.partition(":")
-            if stage == "integrate" and component in fork_inputs(plan.base):
-                selected["components"][component] = part["components"][component]
+            if stage == "integrate" and component in forks:
+                selected["components"][component] = integrated_revision(part, component, forks[component].repository)
             elif stage == "deploy-repo" and plan.base.get("deployment"):
                 selected["deployment"] = part["deployment"]
             elif stage == "effective" and part.get("settings"):
@@ -282,6 +347,8 @@ class Planner:
             outcome = self.perform(plan, StepContext(name, inputs, claim.token, steps[name]), steps)
         except DecisionsUnavailable as error:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": str(error)[:256]})
+        except UnprovedRevision as error:
+            outcome = Outcome(StepState.BLOCKED, {"action": str(error)}, backoff=True)
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
             outcome = Outcome(StepState.FAILED, {"error": type(error).__name__})
         due = int(self.clock()) + outcome.retry_after if outcome.state is StepState.WAITING and outcome.retry_after else 0
@@ -299,7 +366,7 @@ class Planner:
         if stage == "compare":
             return done({"comparison": self.steps.compare(plan.base, plan.target)})
         if stage == "effective":
-            outcome = self.steps.effective(plan.base, plan.target, self.answers(plan))
+            outcome = self.steps.effective(plan.base, self.effective_candidate(plan, steps), self.answers(plan))
             question = (outcome.result or {}).get("question")
             if isinstance(question, Question):
                 outcome = replace(outcome, result={**outcome.result, "question": question_json(question)})
@@ -310,9 +377,7 @@ class Planner:
                 return Outcome(StepState.BLOCKED, {"action": "configure fork integration"})
             outcome = self.steps.integrate(plan, qualifier, context)
             if outcome.state is StepState.DONE:
-                component = (outcome.selected or {}).get("components", {}).get(qualifier, {})
-                if not selected_revision(component, fork_inputs(plan.base)[qualifier].repository):
-                    return Outcome(StepState.BLOCKED, {"action": "verify the integrated fork revision"})
+                component = integrated_revision(outcome.selected, qualifier, fork_inputs(plan.base)[qualifier].repository)
                 return replace(outcome, selected={"components": {qualifier: component}})
             return outcome
         if stage == "decide":
@@ -334,13 +399,22 @@ class Planner:
         """Ask once, find the answer: a standing answer, a local one, or the Decisions API's."""
         key = question.key
         record = {**question_record(question), "key": key}
+
+        def answered(option, external=None):
+            result = {**record, "answer": option}
+            if option not in record["options"]:
+                return Outcome(StepState.BLOCKED, {**result, "action": "verify the recorded decision answer"}, external)
+            if tested_behaviour_choice(question) and option == "keep":
+                return Outcome(StepState.BLOCKED, {**result, "action": "the administrator kept the current installation"},
+                               external)
+            return done(result, external)
         decision = self.store.ask(plan.id, key)
         standing = self.store.standing_answer(key)
         if decision.answer is None and standing is not None and standing.answer in record["options"]:
             self.store.answer(plan.id, key, standing.answer)
             decision = self.store.decision(plan.id, key)
         if decision.answer is not None:
-            return done({**record, "answer": decision.answer})
+            return answered(decision.answer)
         if self.decisions is None:
             return Outcome(StepState.BLOCKED, {**record, "action": "give the Engineer a Subspace Decisions identity"})
         if decision.decision_id is None:
@@ -357,7 +431,7 @@ class Planner:
         if answer.option is None:
             return Outcome(StepState.BLOCKED, {**record, "action": "the decision was rejected; ask again"}, external)
         self.store.answer(plan.id, key, answer.option)
-        return done({**record, "answer": answer.option}, external)
+        return answered(answer.option, external)
 
 
 def check(db, steps, *, scope, base, state_dir, decisions=None, clock=time.time):
