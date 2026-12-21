@@ -149,6 +149,30 @@ class CleanUpdateTests(PlannerTestCase):
 
 
 class StepTests(PlannerTestCase):
+    def test_changed_installation_rechecks_settings_even_during_discovery_outage(self):
+        self.fx.clean_release()
+        self.pair = Outcome(StepState.WAITING, {})
+        plan = self.check()["plan"]
+        self.base["settings"] = {"changed": True}
+        self.pair = done({})
+
+        def offline(base):
+            raise OSError("offline")
+
+        self.assertEqual(self.check(self.steps(resolve=offline)), {"plan": plan, "state": "ready"})
+        self.assertEqual(PlanStore(self.db).get(plan).base, self.base)
+        self.assertEqual(sum(name == "effective" for name, _ in self.calls), 2)
+
+    def test_large_comparisons_are_saved_by_digest_before_step_settlement(self):
+        from unittest.mock import patch
+        self.fx.clean_release()
+        record = {"base": "a", "candidate": "b", "fork": False, "changes": ["x" * 20000]}
+        with patch.object(updates, "compare", return_value=record):
+            result = self.check()
+        self.assertEqual(result["state"], "ready")
+        for item in self.step(result["plan"], "compare").result["comparison"].values():
+            self.assertEqual(json.loads((self.state / item["detailSha256"]).read_bytes()), record)
+
     def test_a_newer_release_queues_behind_the_plan_in_flight_and_never_retargets_it(self):
         v110 = self.fx.clean_release()
         self.pair = Outcome(StepState.WAITING, {"receipts": []})

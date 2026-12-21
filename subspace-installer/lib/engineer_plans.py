@@ -203,6 +203,13 @@ class PlanStore:
                        (PlanState.PREPARING.value, self.now(), row[0]))
         return self.get(row[0])
 
+    def refresh_base(self, plan, base):
+        """Under updates.lock, keep the target and external references. The compare digest invalidates later work."""
+        with self.write() as db:
+            if not db.execute("UPDATE update_plans SET base=?, version=version+1, updated=? "
+                              "WHERE id=? AND version=?", (encoded(base), self.now(), plan.id, plan.version)).rowcount:
+                raise RuntimeError("The plan changed during baseline refresh")
+
     def evaluate(self, plan_id, input_digests):
         """Record each step's input digest. A step whose digest is new or changed becomes pending, and so does every
         recorded step of a later stage. A reset drops the step's result and attempts but keeps its external

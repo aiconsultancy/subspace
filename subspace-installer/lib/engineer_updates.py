@@ -36,7 +36,7 @@ from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_s
 from engineer_journal import Journal
 from engineer_model import Action, Fault, observed_settlement
 from engineer_plan_model import FINAL, UNFINISHED_SQL, PlanState, StepState
-from engineer_plans import PlanStore, digest
+from engineer_plans import VALUE_LIMIT, PlanStore, digest
 from engineer_releases import recommended_pair, release_candidates
 from engineer_update_policy import Reason, preserve_defaults
 from fleet_validate import COMMIT_SHA
@@ -124,13 +124,20 @@ class Planner:
 
     def check(self, scope, base):
         """Plan the scope's newest candidate and advance its plan in flight: {"plan", "state"}, or no plan."""
-        target = self.steps.resolve(base)
+        try:
+            target = self.steps.resolve(base)
+        except Exception:
+            if self.store.active(scope) is None:
+                raise
+            target = None  # The pinned release can still progress through a discovery outage.
         installed = {name: entry["commit"] for name, entry in base["components"].items()}
         if target is not None and any(entry["commit"] != installed.get(name) for name, entry in target.items()):
             self.store.create(scope, target, base)  # Queued behind a plan in flight: never retargets it.
         plan = self.store.active(scope) or self.store.promote(scope)
         if plan is None:
             return {"plan": None, "state": None}
+        if plan.base != base:
+            self.store.refresh_base(plan, base)
         self.store.recover_running(plan.id)
         state, selected = self.advance(self.store.get(plan.id))
         plan = self.store.get(plan.id)  # Evaluation moves the version: transition from what is stored now.
@@ -231,7 +238,7 @@ class Planner:
         try:
             outcome = self.perform(plan, name, steps)
         except DecisionsUnavailable as error:
-            outcome = Outcome(StepState.WAITING, {"error": str(error)})
+            outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": str(error)[:256]})
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
             outcome = Outcome(StepState.FAILED, {"error": type(error).__name__})
         attempts = next(step.attempts for step in self.store.steps(plan.id) if step.name == name)
@@ -360,7 +367,8 @@ def compared(cache, save_detail):
             if before == entry["commit"]:
                 continue
             with cache.work_store(entry["repository"]) as store:
-                result[name] = bounded_record(compare(store.objects, before, entry["commit"]), save_detail)
+                result[name] = bounded_record(compare(store.objects, before, entry["commit"]), save_detail,
+                                              limit=(VALUE_LIMIT - 1024) // len(target))
         return result
     return run
 
