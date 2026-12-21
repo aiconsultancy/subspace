@@ -50,14 +50,12 @@ import uuid
 
 from typing import NamedTuple
 
-from engineer_journal import Journal, prepare
+from engineer_journal import Journal
 from engineer_plan_model import EXPECTED_OBJECTS as PLAN_OBJECTS
 from engineer_plan_model import IN_FLIGHT, IN_FLIGHT_SQL, UNFINISHED_SQL, PlanState, StepState
 
-# The steps a plan records, in order: the planner's, and the fork integration's (integrate, pr, merged).
-STAGES = ("resolve", "compare", "effective", "integrate", "decide", "pr", "merged", "deploy-repo", "pair-test")
-# Earlier journals may hold a checks step: read in its old place, never recorded again.
-ORDER = (*STAGES[:4], "checks", *STAGES[4:])
+# Stage order, including the read-only legacy checks stage at its historical position.
+STAGES = ("resolve", "compare", "effective", "integrate", "checks", "decide", "pr", "merged", "deploy-repo", "pair-test")
 # A selection's sections a later step adds to, key by key; a later step replaces any other section whole.
 MERGED_SECTIONS = frozenset({"components"})
 NAME_LIMIT = 200  # bytes: a scope, step name or decision key
@@ -114,7 +112,9 @@ def merged(selection, part):
     """selection with part's sections: a MERGED_SECTIONS section is merged key by key, any other replaced whole."""
     result = dict(selection)
     for key, value in part.items():
-        result[key] = {**result.get(key, {}), **value} if key in MERGED_SECTIONS else value
+        previous = result.get(key, {})
+        result[key] = ({**previous, **value} if key in MERGED_SECTIONS and isinstance(previous, dict)
+                       and isinstance(value, dict) else value)
     return result
 
 
@@ -158,19 +158,12 @@ def checked_name(value):
     return value
 
 
-def stage(step):
+def stage(step, *, writing=False):
     """The position of step's stage, a legacy stored one included; ValueError for a step no stage names."""
     name = checked_name(step).partition(":")[0]
-    if name not in ORDER:
+    if name not in STAGES or (writing and name == "checks"):
         raise ValueError("A step must name a stage")
-    return ORDER.index(name)
-
-
-def recorded(step):
-    """step, if a plan may record it now: a stage of STAGES."""
-    if checked_name(step).partition(":")[0] not in STAGES:
-        raise ValueError("A step must name a stage")
-    return step
+    return STAGES.index(name)
 
 
 def in_clause(states):
@@ -194,11 +187,14 @@ class PlanStore:
     def now(self):
         return int(self.clock())
 
+    def _require_writer(self):
+        if self.read_only:
+            raise PermissionError("A plan reader cannot write")
+
     @contextmanager
     def write(self):
         """One IMMEDIATE transaction, so each read and write in it happens under SQLite's writer lock."""
-        if self.read_only:
-            raise PermissionError("A plan reader cannot write")
+        self._require_writer()
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             yield self.db
@@ -239,6 +235,7 @@ class PlanStore:
 
     def report(self, plan_id, scope, state, report):
         """In the caller's transaction: the observation of a plan's change of state, if report is given."""
+        self._require_writer()
         if report is not None:
             self.journal.write_observation(f"update {scope}", state.value, f"plan {plan_id}", report)
 
@@ -299,7 +296,7 @@ class PlanStore:
 
     def evaluate(self, plan_id, input_digests):
         """Record each step's input digest. A step whose digest is new or changed becomes pending, and so does every
-        recorded step of a later stage. A reset drops the step's result and attempts but keeps its external
+        recorded step of a later stage. A reset drops the result, attempts, failures and selection but keeps its external
         reference, so a pull request or decision is found again, never made twice. The reset steps, in stage order."""
         with self.write() as db:
             return self._evaluate(db, plan_id, input_digests)
@@ -307,12 +304,12 @@ class PlanStore:
     def _evaluate(self, db, plan_id, input_digests):
         """evaluate, in the caller's IMMEDIATE transaction."""
         for name, value in input_digests.items():
-            recorded(name)
+            stage(name, writing=True)
             if not isinstance(value, str) or len(value) != 64:
                 raise ValueError("A step's input must be a SHA-256 digest")
         stored = dict(db.execute("SELECT step, input_digest FROM plan_steps WHERE plan=?", (plan_id,)))
         moved = {name: value for name, value in input_digests.items() if stored.get(name) != value}
-        first = min(map(stage, moved), default=len(ORDER))
+        first = min(map(stage, moved), default=len(STAGES))
         if moved:
             # A plan read before this reset can no longer be declared ready.
             if not db.execute("UPDATE update_plans SET version=version+1, updated=? WHERE id=?",
@@ -379,6 +376,9 @@ class PlanStore:
         failed or blocked result counts one failure; a done one may select build inputs."""
         if state not in SETTLED or (selected is not None and state is not StepState.DONE):
             raise ValueError("A step settles as waiting, done, failed or blocked, and only a done step selects")
+        if selected is not None and (not isinstance(selected, dict) or
+                                     any(key in selected and not isinstance(selected[key], dict) for key in MERGED_SECTIONS)):
+            raise ValueError("A plan selection and its mergeable sections must be objects")
         with self.write() as db:
             changed = db.execute("UPDATE plan_steps SET state=:state, result=:result, "
                                  "external=coalesce(:external, external), due=:due "
