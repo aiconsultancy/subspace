@@ -25,9 +25,16 @@ HOST = re.compile(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?|\b\S+://\S+|\b(?
 
 
 def observed(text):
-    """text for a check's observed field: no URL or host name, one line, at most OBSERVED bytes."""
-    text = HOST.sub("<redacted>", redact(" ".join(str(text).split())))
-    return text.encode()[:OBSERVED].decode(errors="ignore")
+    """text for a check's observed field: no URL or host name, one line, at most OBSERVED bytes. Clipping can leave
+    trailing space or a fragment that reads as a host, so it is applied until nothing changes: observed() of its own
+    output is that output, which a consumer can check."""
+    text = " ".join(str(text).split())
+    for _ in range(4):
+        clipped = " ".join(HOST.sub("<redacted>", redact(text)).encode()[:OBSERVED].decode(errors="ignore").split())
+        if clipped == text:
+            return text
+        text = clipped
+    return "<redacted>"
 
 
 def check(name, ok, text, at):

@@ -1882,7 +1882,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
     operators = linux_users(cfg.get("operatorUsers", []), "operatorUsers")
     github_policy = fields(cfg.get("githubPolicy", {}), "githubPolicy",
-                           "protectedBranches captainMergeRepositories captainMergeTargets workflowRepositories crewSignedPublicationRepositories")
+                           "protectedBranches captainMergeRepositories captainMergeTargets peerMergeAuthors "
+                           "workflowRepositories crewSignedPublicationRepositories")
     protected = github_policy.get("protectedBranches", ["main", "master", "release/*"])
     require(isinstance(protected, list) and all(isinstance(branch, str) for branch in protected),
             "githubPolicy.protectedBranches must be an array of branch patterns.")
@@ -1891,6 +1892,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     merge_targets = captain_merge_targets(github_policy, repositories)
     require(not merge_targets.keys() & merge_checkouts.keys(),
             "Use only one captain merge policy per repository.")
+    peer_authors = peer_merge_authors(github_policy, repositories, merge_checkouts.keys() | merge_targets.keys(),
+                                     applications)
     workflow_repos = sorted(set(policy_repositories(github_policy, "workflowRepositories", repositories).values()))
     signed_repos = policy_repositories(github_policy, "crewSignedPublicationRepositories", repositories)
 
@@ -2009,6 +2012,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "captainMergeRepositories": sorted(set(merge_checkouts.values())),
         "captainMergeTargets": {github_repository(repositories[key]["url"]): target
                                 for key, target in merge_targets.items()},
+        **({"peerMergeAuthors": peer_authors} if peer_authors else {}),
         "workflowRepositories": workflow_repos,
         "toolchains": tools,
         "systemPackages": toolchains.package_config(cfg.get("systemPackages", [])),
@@ -2437,6 +2441,33 @@ def captain_merge_targets(github_policy, repositories):
     return {key: branches[repository.lower()] for key, repository in names.items()}
 
 
+def peer_merge_authors(github_policy, repositories, merge_keys, applications):
+    field = "peerMergeAuthors"
+    label = f"githubPolicy.{field}"
+    authors = github_policy.get(field, {})
+    require(isinstance(authors, dict), f"{label} must map GitHub repositories to author lists.")
+    names = policy_repositories({field: list(authors)}, field, repositories)
+    by_name = {name.lower(): entries for name, entries in authors.items()}
+    require(len(by_name) == len(authors), f"{label} must name each repository once.")
+    require(names.keys() <= merge_keys, f"{label} may only name repositories enabled for captain merges.")
+    local_apps = {app["botLogin"].removesuffix("[bot]").lower() for app in applications}
+    for entries in by_name.values():
+        require(isinstance(entries, list) and len(entries) <= 20, f"{label} must list at most 20 authors per repository.")
+        slugs, ids = set(), set()
+        for author in entries:
+            fields(author, f"{label} author", "app botUserId", ("app", "botUserId"))
+            slug, bot_id = author["app"], author["botUserId"]
+            require(isinstance(slug, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,99}", slug),
+                    f"{label} app must be a lowercase GitHub App slug without [bot].")
+            require(type(bot_id) is int and 0 < bot_id <= 2**53 - 1,
+                    f"{label} botUserId must be a positive safe integer.")
+            require(slug not in local_apps, f"{label} app must not name a local officer's GitHub App.")
+            require(slug not in slugs and bot_id not in ids, f"{label} app and botUserId must each be unique per repository.")
+            slugs.add(slug)
+            ids.add(bot_id)
+    return {name: by_name[name.lower()] for name in sorted(set(names.values())) if by_name[name.lower()]}
+
+
 def configure_git(person, user, home, prune, protected, workflow_repos=()):
     settings = {"user.name": person["name"]}
     git = person.get("git", {})
@@ -2494,6 +2525,7 @@ def configure_github_officer_tools(cfg, source, homes):
     registry = {}
     repositories = officer_github_repositories(cfg)
     workflow_repos = {repository.lower() for repository in cfg.get("workflowRepositories", [])}
+    peer_authors = cfg.get("peerMergeAuthors", {})
     for person in cfg["members"]:
         app = person.get("githubApp")
         if not app or not repositories:
@@ -2511,6 +2543,8 @@ def configure_github_officer_tools(cfg, source, homes):
                 row["mergeTarget"] = {"checkout": str(home / "workspace" / key), "base": branch}
             elif person.get("mergeCheckouts", {}).get(key) == f"{owner}/{name}":
                 row["mergeCheckout"] = str(home / "workspace" / key)
+            if ("mergeTarget" in row or "mergeCheckout" in row) and repository in peer_authors:
+                row["trustedRemoteAuthors"] = peer_authors[repository]
             repos[key] = row
         registry["ss-" + person["id"]] = {
             "home": str(home), "role": person["role"], "login": app["botLogin"],
@@ -2708,6 +2742,9 @@ STARGATE_FEATURES = {
     "usage_collector": Feature("src/backends/quota/collector-snapshot.ts"),
     "officer_model": Feature(IRC_SCHEMA, "officerModel: Schema.optional"),
     "pr_close": Feature("scripts/github-officer.ts", '"pr-close": ['),
+    "peer_merge_authors": Feature("plugins/opencode/github/local-app.ts",
+                                  "trustedRemoteAuthors: Schema.optionalKey", also=(
+                                      ("plugins/opencode/github/local-app.ts", "policy.trustedRemoteAuthors ="),)),
     "fleet_api": Feature("src/**/api/v1/server.ts"),
     "pull_request_repositories": Feature("src/**/api/v1/config.ts", "pullRequestRepositories"),
     "assignment_requests": Feature(COMPOSITION, ASSIGNMENT_REQUESTS_MARKER),
@@ -2822,6 +2859,8 @@ def stargate_requirements(cfg):
                     "crewScheduling requires a compatible Stargate revision."),
         Requirement(any(p.get("signedPublicationRepos") for p in members), "signed_publication",
                     "Signed crew publication requires a compatible Stargate revision."),
+        Requirement(bool(cfg.get("peerMergeAuthors")), "peer_merge_authors",
+                    "githubPolicy.peerMergeAuthors needs a Stargate adapter with trustedRemoteAuthors support."),
         Requirement(bool(status), "channel_status", "Channel status needs a compatible Stargate revision.",
                     "Omit api.channelStatus or choose a compatible pin."),
         Requirement(bool(independent), "independent_status_fleet", "Channel status needs a compatible Stargate revision.",
@@ -6197,6 +6236,8 @@ def print_plan(cfg, saved_config, bundles, source, managed):
     for repo, branch in cfg["captainMergeTargets"].items():
         print(f"Captain squash merges enabled for {repo} into {branch}. "
               "Each captain needs a GitHub App with Contents write.")
+    for repo, authors in cfg.get("peerMergeAuthors", {}).items():
+        print(f"Trusted remote captain Apps for {repo}: {', '.join(author['app'] for author in authors)}.")
     for person in cfg["members"]:
         if repos := person.get("signedPublicationRepos"):
             print(f"Signed crew publication for {person['id']} in {', '.join(repos.values())}. "

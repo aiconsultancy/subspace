@@ -33,12 +33,11 @@ from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRep
 from engineer_forge import Forge, ForgeError, NoAnswer, PublicationPrerequisite, Unconfirmed, require_commit
 from engineer_plan_model import StepState
 from engineer_plans import digest
-from engineer_updates import Outcome, done
+from engineer_updates import Outcome, done, error_text
 from fleet_validate import COMMIT_SHA
 
 STEP = "deploy-repo"
 REPAIR_ROUNDS = 2
-ERROR_TEXT = 256  # characters of an error message kept in the step's result
 TAIL = 1000  # characters of a failed check's output kept in the step's result
 SUPERSEDED = 5  # earlier pull requests a checkpoint remembers
 PASSED = {"success", "neutral", "skipped"}  # check run conclusions that pass the head
@@ -76,11 +75,6 @@ class Checkpoint:
 
     def wire(self):
         return {**asdict(self), "superseded": list(self.superseded)}
-
-
-def error_text(error):
-    """An error's message, bounded, as a step's result keeps it."""
-    return str(error)[:ERROR_TEXT]
 
 
 def brief(receipt):
