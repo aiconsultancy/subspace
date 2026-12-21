@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Effect } from "effect";
-import { isAdministrator, keyOnlySubject, type Member } from "../../identity";
+import { isAdministrator, keyOnlySubject } from "../../identity";
+import { type Caller, confirmCallerWith } from "../../people";
 import { problem } from "../../problems";
 import {
   assignmentFields,
@@ -8,7 +9,9 @@ import {
   insertRegistration,
   profileFields,
 } from "../agent-catalogue/policy";
-import { readCertificate, registerCertificate } from "../credential-management/policy";
+import { isUuid } from "../../validation";
+import { addAgentCredential, readCertificate } from "../credential-management/policy";
+import { validateAssignee } from "../decision-writes/proposal-routing";
 import type { ServiceAgentStore } from "./contract";
 
 /** An administrator's enrolment of a service identity, before it is checked. */
@@ -25,6 +28,9 @@ export interface ServiceEnrolment {
   readonly label?: string | null;
 }
 
+const adminOnly = () =>
+  problem(403, "Service identities are enrolled by an organisation administrator.");
+
 export interface ServiceEnrolled {
   readonly agentId: string;
   readonly credentialId: string;
@@ -33,41 +39,37 @@ export interface ServiceEnrolled {
   readonly assigneeId: string;
 }
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-
 /**
  * Registers a service identity under the organisation's lock: a new key-only agent of the rank
  * `crew` in the named fleet, with no ship and no IRC nick, confined to one project, with one key
- * credential of scope `api` only. Only a person who administers the organisation may enrol one.
- * The agent, its confinement, its credential and the audit rows commit together or not at all.
+ * credential of the scope `decisions` alone. Only a person who administers the organisation may
+ * enrol one, as they stand under the lock, and its assignee must be able to answer in the project,
+ * as decision creation requires. The agent, its confinement, its credential and the audit rows
+ * commit together or not at all.
  */
 export function enrolServiceAgentWith(
   store: ServiceAgentStore,
-  member: Member,
+  member: Caller,
   payload: ServiceEnrolment,
 ) {
   return Effect.gen(function* () {
-    if (!isAdministrator(member))
-      return yield* Effect.fail(
-        problem(403, "Service identities are enrolled by an organisation administrator."),
-      );
+    if (!isAdministrator(member)) return yield* Effect.fail(adminOnly());
     const certificate = yield* readCertificate(payload.certificate);
     const organisationId = member.organisationId;
-    return yield* store.transaction(organisationId, (tx) =>
+    return yield* store.transaction(member, (tx) =>
       Effect.gen(function* () {
+        const caller = yield* confirmCallerWith(tx.recheck, member);
+        if (!isAdministrator(caller)) return yield* Effect.fail(adminOnly());
         const fleet = yield* tx.agents.lockFleet(
           organisationId,
-          uuid.test(payload.fleet) ? { id: payload.fleet } : { slug: payload.fleet },
+          isUuid(payload.fleet) ? { id: payload.fleet } : { slug: payload.fleet },
         );
         if (!fleet) return yield* Effect.fail(problem(404, "Fleet not found."));
         const project = yield* tx.project(organisationId, payload.projectId);
         if (!project) return yield* Effect.fail(problem(404, "Project not found."));
         if (project.archived) return yield* Effect.fail(problem(409, "The project is archived."));
-        const assigneeId = payload.assigneeId ?? member.id;
-        if (!(yield* tx.activePerson(organisationId, assigneeId)))
-          return yield* Effect.fail(
-            problem(404, "The assignee must be an active person of this organisation."),
-          );
+        const assigneeId = (payload.assigneeId ?? caller.id).toLowerCase();
+        yield* validateAssignee(tx.assignees, caller, project, assigneeId);
 
         const id = randomUUID();
         const registration = {
@@ -80,24 +82,16 @@ export function enrolServiceAgentWith(
           ...registration,
           id,
           organisationId,
-          registeredById: member.id,
+          registeredById: caller.id,
         });
         yield* tx.confine({
           organisationId,
           userId: agent.id,
           projectId: project.id,
           assigneeId,
-          createdById: member.id,
+          createdById: caller.id,
         });
-        const credential = yield* registerCertificate(tx.credentials, {
-          organisationId,
-          userId: agent.id,
-          certificate,
-          scopes: ["api"],
-          label: payload.label ?? null,
-          createdById: member.id,
-        });
-        yield* tx.agents.audit(member, {
+        yield* tx.agents.audit(caller, {
           action: "serviceAgentEnrolled",
           entityType: "Agent",
           entityId: agent.id,
@@ -105,17 +99,19 @@ export function enrolServiceAgentWith(
           summary: "Enrolled a service identity confined to one project's decisions.",
           changes: { fleetId: fleet.id, projectId: project.id, assigneeId, rank: "crew" },
         });
-        yield* tx.agents.audit(member, {
-          action: "agentCredentialAdded",
-          entityType: "AgentCredential",
-          entityId: credential.id,
-          summary: "Added a key credential to a service identity.",
-          changes: {
-            agentId: agent.id,
-            fingerprint: credential.fingerprint,
-            scopes: credential.scopes,
+        const credential = yield* addAgentCredential(
+          tx.credentials,
+          caller,
+          {
+            organisationId,
+            userId: agent.id,
+            certificate,
+            scopes: ["decisions"],
+            label: payload.label ?? null,
+            createdById: caller.id,
           },
-        });
+          "Added a key credential to a service identity.",
+        );
         const enrolled: ServiceEnrolled = {
           agentId: agent.id,
           credentialId: credential.id,

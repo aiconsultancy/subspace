@@ -4,6 +4,7 @@ import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { agentReadsSqlite, publishingAgentEditsSqlite } from "../agent-catalogue/sqlite";
 import { recordAuditSqlite } from "../audit/sqlite";
+import { credentialReadsSqlite } from "../credential-management/sqlite";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { placeShipSqlite } from "../ship-placement/sqlite";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
@@ -21,6 +22,7 @@ export function agentAdministrationEditsSqlite(
   return {
     ...publishingAgentEditsSqlite(tx, accessChanged),
     reads: (organisationId) => agentReadsSqlite(tx, organisationId),
+    isServiceAgent: credentialReadsSqlite(tx).isServiceAgent,
     lockOrganisation: () => Effect.void,
     signupProvider: (organisationId) =>
       tx

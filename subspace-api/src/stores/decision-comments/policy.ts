@@ -13,6 +13,7 @@ import {
 } from "../comment-lifecycle";
 import { decisionMember } from "../decision-reads/contract";
 import type { DecisionWriteStore } from "../decision-writes/contract";
+import { confirmService } from "../decision-writes/creation-rules";
 import { decisionMissingWith } from "../decision-access/policy";
 import type { CommentRow, CommentScope, decisionCommentStatements } from "./query";
 
@@ -22,7 +23,10 @@ export type CommentChange =
   | { action: "edit"; version: number; body: string }
   | { action: "remove"; version: number };
 
-export type CommentStore = Pick<DecisionWriteStore, "decision" | "authorisation" | "audit"> &
+export type CommentStore = Pick<
+  DecisionWriteStore,
+  "decision" | "authorisation" | "audit" | "recheck"
+> &
   ReturnType<typeof decisionCommentStatements<EffectDrizzleQueryError>> & {
     mentionPeople: (ids: string[]) => Query<readonly Member[]>;
   };
@@ -135,6 +139,8 @@ export function createDecisionCommentWith(
   payload: typeof DecisionCommentInput.Type,
 ) {
   return Effect.gen(function* () {
+    // A service identity's credential, as well as its membership, as they stand under the lock.
+    if (member.service) yield* confirmService(store.recheck, member);
     const decision = yield* requireDecision(store, member, reference, true);
     const scope = { org: member.organisationId, decisionId: decision.id };
     const root = payload.parentCommentId?.toLowerCase() ?? null;

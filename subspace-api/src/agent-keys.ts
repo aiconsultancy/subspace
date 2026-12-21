@@ -53,8 +53,21 @@ const tokenKinds: ReadonlyMap<unknown, TokenKind> = new Map([
 export const maxCertificateLength = 16_384;
 export const fingerprintPattern = /^[0-9a-f]{64}$/u;
 
-export const CredentialScope = Schema.Literals(["api", "irc"]);
+/**
+ * What a key credential signs for: `api` the API, `irc` IRC sign-in, and `decisions` a service
+ * identity's API requests (`service-identity.ts`). A service identity's key has the scope
+ * `decisions` alone, and only its key has it: an API from before service identities refuses it,
+ * so neither an older instance during a rolling deploy nor a rollback can take its key for an
+ * unconfined agent's.
+ */
+export const CredentialScope = Schema.Literals(["api", "irc", "decisions"]);
 export type CredentialScope = typeof CredentialScope.Type;
+
+/** Whether a credential with these scopes, of a service identity or not, signs API requests. */
+export const signsApiRequests = (scopes: readonly CredentialScope[], service: boolean) =>
+  service
+    ? scopes.length === 1 && scopes[0] === "decisions"
+    : scopes.includes("api") && !scopes.includes("decisions");
 export const CredentialScopes = Schema.Array(CredentialScope).check(
   Schema.isMinLength(1),
   Schema.isMaxLength(2),
@@ -296,7 +309,12 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
     }
     const { credential, member, provider, fleet, ship, serviceProjectId, serviceAssigneeId } =
       rows[0]!;
-    if (!credential.scopes.includes("api")) return yield* refuse("scope", fingerprint);
+    const service =
+      serviceProjectId && serviceAssigneeId
+        ? { projectId: serviceProjectId, assigneeId: serviceAssigneeId }
+        : null;
+    if (!signsApiRequests(credential.scopes, service !== null))
+      return yield* refuse("scope", fingerprint);
     if (credential.algorithm !== header.alg) return yield* refuse("algorithm", fingerprint);
 
     const checked = yield* checkToken({
@@ -338,8 +356,7 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
         ...member,
         agentFleet: fleet ?? member.agentFleet,
         agentShip: ship ?? member.agentShip,
-        serviceProjectId,
-        serviceAssigneeId,
+        service,
       },
       credential: { id: credential.id, scopes: credential.scopes },
       expiresAt: payload.exp!,
@@ -354,7 +371,7 @@ const isRefusal = (error: unknown): error is Refusal => isProblem(error);
 /**
  * The member an agent or device token names, if every rule of the contract holds, in this order:
  * the header (`typ` of either kind, an allowed `alg`, a fingerprint `kid`); one active credential
- * with that fingerprint and scope `api`, whose key's algorithm is the header's; the signature
+ * with that fingerprint that signs API requests (`signsApiRequests`), whose key's algorithm is the header's; the signature
  * under that key; the kind's issuer, the audience, the subject, the times and the lifetime; an
  * agent record for an agent token, or a person's for a device token, of an organisation this
  * deployment serves; an active member (403 otherwise); and a `jti` not seen before, recorded so

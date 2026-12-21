@@ -1,8 +1,12 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import * as sqlite from "../../db/sqlite-schema";
 import { agentAdministrationEditsSqlite } from "../agent-administration/sqlite";
+import type { Member } from "../../identity";
 import { credentialEditsSqlite } from "../credential-management/sqlite";
+import { decisionApprovalReadsSqlite } from "../decision-access/sqlite";
+import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
+import { callerRecheckSqlite } from "../people/sqlite";
 import type { SqliteIssueActivity } from "../issue-activity/sqlite";
 import type { ServiceAgentEdits, ServiceAgentStore } from "./contract";
 
@@ -15,13 +19,23 @@ const canonical = (id: string) => id.toLowerCase();
 function serviceAgentEditsSqlite(
   tx: SqliteTransaction,
   accessChanged: SqliteIssueActivity["publishAccessChanged"],
+  member: Member,
 ): ServiceAgentEdits {
   return {
     agents: agentAdministrationEditsSqlite(tx, accessChanged),
     credentials: credentialEditsSqlite(tx),
+    recheck: callerRecheckSqlite(tx),
+    assignees: {
+      approvals: decisionApprovalReadsSqlite(tx, member),
+      authorisation: sqliteInitiativeAuthorisation(tx),
+    },
     project: (organisationId, projectId) =>
       tx
-        .select({ id: sqlite.projects.id, archivedAt: sqlite.projects.archivedAt })
+        .select({
+          id: sqlite.projects.id,
+          initiativeId: sqlite.projects.initiativeId,
+          archivedAt: sqlite.projects.archivedAt,
+        })
         .from(sqlite.projects)
         .where(
           and(
@@ -29,20 +43,16 @@ function serviceAgentEditsSqlite(
             eq(sqlite.projects.id, canonical(projectId)),
           ),
         )
-        .pipe(Effect.map(([row]) => row && { id: row.id, archived: row.archivedAt !== null })),
-    activePerson: (organisationId, userId) =>
-      tx
-        .select({ id: sqlite.users.id })
-        .from(sqlite.users)
-        .where(
-          and(
-            eq(sqlite.users.organisationId, canonical(organisationId)),
-            eq(sqlite.users.id, canonical(userId)),
-            eq(sqlite.users.active, true),
-            isNull(sqlite.users.agentRank),
+        .pipe(
+          Effect.map(
+            ([row]) =>
+              row && {
+                id: row.id,
+                initiativeId: row.initiativeId,
+                archived: row.archivedAt !== null,
+              },
           ),
-        )
-        .pipe(Effect.map((rows) => rows.length > 0)),
+        ),
     confine: (row) =>
       Effect.asVoid(
         tx.insert(sqlite.serviceAgents).values({
@@ -58,9 +68,9 @@ function serviceAgentEditsSqlite(
 
 export function serviceAgentStoreSqlite(activity: SqliteIssueActivity): ServiceAgentStore {
   return {
-    transaction: (_organisationId, work) =>
+    transaction: (member, work) =>
       activity.db.transaction((tx) =>
-        work(serviceAgentEditsSqlite(tx, activity.publishAccessChanged)),
+        work(serviceAgentEditsSqlite(tx, activity.publishAccessChanged, member)),
       ),
   };
 }

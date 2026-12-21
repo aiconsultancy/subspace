@@ -63,6 +63,8 @@ export interface AgentAdministrationEdits extends AgentCatalogueEdits {
     name: string,
   ) => Query<AgentShip | undefined>;
   readonly agentById: (organisationId: string, id: string) => Query<AgentRow | undefined>;
+  /** Whether the agent is a service identity (`service-identity.ts`). */
+  readonly isServiceAgent: (organisationId: string, agentId: string) => Query<boolean>;
   /** Revokes the agent's active credentials and returns the ones it revoked. */
   readonly revokeCredentials: (
     organisationId: string,

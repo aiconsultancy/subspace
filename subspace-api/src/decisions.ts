@@ -15,6 +15,7 @@ import { sqliteReadSnapshot } from "./db/sqlite";
 import { AgentRank, CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
+import { ServiceAccess } from "./service-access";
 import { endpointErrors } from "./problems";
 import { decisionStatuses, evidenceKinds } from "./schema";
 import {
@@ -55,11 +56,6 @@ import {
   queueDocumentApprovalSqlite,
   supersedePendingApprovalsSqlite,
 } from "./stores/decision-writes/sqlite";
-import {
-  requireServiceProject,
-  serviceDecisionQuery,
-  serviceDecisionVisible,
-} from "./service-identity";
 import {
   DateOnly,
   Line,
@@ -510,7 +506,7 @@ export const decisionGroup = HttpApiGroup.make("decisions")
       query: Query,
       success: pageOf(Decision),
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
     HttpApiEndpoint.get("decisionCounts", "/decisions/counts", {
       query: CountQuery,
       success: DecisionCounts,
@@ -520,7 +516,7 @@ export const decisionGroup = HttpApiGroup.make("decisions")
       params: { id: DecisionRef },
       success: Detail,
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
     HttpApiEndpoint.put("updateDecision", "/decisions/:id", {
       params: { id: DecisionRef },
       payload: DecisionEdit,
@@ -554,7 +550,7 @@ export const decisionGroup = HttpApiGroup.make("decisions")
       payload: NewDecision,
       success: Detail.pipe(HttpApiSchema.status(201)),
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
   )
   .prefix(versionedApi)
   .middleware(BearerAuth)
@@ -565,25 +561,13 @@ export const decisionHandlers = (
 ) =>
   handlers
     .handle("decisions", ({ query }) =>
-      handleDb(
-        Effect.flatMap(CurrentMember, (member) =>
-          Effect.flatMap(serviceDecisionQuery(member, query), (scoped) =>
-            listDecisions(member, scoped),
-          ),
-        ),
-      ),
+      handleDb(Effect.flatMap(CurrentMember, (member) => listDecisions(member, query))),
     )
     .handle("decisionCounts", ({ query }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => countDecisions(member, query))),
     )
     .handle("decision", ({ params }) =>
-      handleDb(
-        Effect.flatMap(CurrentMember, (member) =>
-          Effect.flatMap(getDecision(member, params.id), (decision) =>
-            serviceDecisionVisible(member, decision),
-          ),
-        ),
-      ),
+      handleDb(Effect.flatMap(CurrentMember, (member) => getDecision(member, params.id))),
     )
     .handle("updateDecision", ({ params, payload }) =>
       handleDb(
@@ -613,12 +597,5 @@ export const decisionHandlers = (
       ),
     )
     .handle("logDecision", ({ payload }) =>
-      handleDb(
-        Effect.flatMap(CurrentMember, (member) =>
-          Effect.andThen(
-            requireServiceProject(member, payload.projectId),
-            createDecision(member, payload),
-          ),
-        ),
-      ),
+      handleDb(Effect.flatMap(CurrentMember, (member) => createDecision(member, payload))),
     );

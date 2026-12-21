@@ -1,52 +1,125 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { Effect, Exit, Layer, Scope } from "effect";
-import { server } from "../src/api";
+import { signsApiRequests } from "../src/agent-keys";
+import { documentedApi, server } from "../src/api";
 import { config } from "../src/config";
 import { sqliteRuntimeLayer } from "../src/db/sqlite-runtime";
+import type { Member } from "../src/identity";
 import { bootstrapOwner, deviceChoice } from "../src/pairing-owner";
-import { serviceRouteAllowed, serviceRouteRefusal } from "../src/service-identity";
+import type { Caller } from "../src/people";
+import { serviceMayCall, serviceRouteRefusal } from "../src/service-access";
 import { storage } from "../src/storage";
+import { serviceProposalRules } from "../src/stores/decision-writes/creation-rules";
+import type { ServiceAgentEdits } from "../src/stores/service-agents/contract";
+import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
 import { agentKey, agentToken, deviceToken, type AgentKey } from "./certificates";
 import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
 const audience = "https://api.example.com";
 
-describe("service identity routes", () => {
-  test("only searching, reading and creating decisions and their comments are allowed", () => {
-    const id = "D-00127-SUB";
-    for (const [method, path] of [
-      ["GET", "/api/v1/decisions"],
-      ["GET", "/api/v1/decisions?project=x&tag=engineer-abc"],
-      ["POST", "/api/v1/decisions"],
-      ["GET", `/api/v1/decisions/${id}`],
-      ["GET", `/api/v1/decisions/${id}/comments`],
-      ["POST", `/api/v1/decisions/${id}/comments`],
-      ["GET", `/api/v1/decisions/${id}/comments/c1`],
-      ["GET", `/api/v1/decisions/${id}/comments/c1/replies`],
-    ] as const)
-      expect([method, path, serviceRouteAllowed(method, path)]).toEqual([method, path, true]);
-    for (const [method, path] of [
-      ["GET", "/api/v1/decisions/counts"],
-      ["PUT", `/api/v1/decisions/${id}`],
-      ["PUT", `/api/v1/decisions/${id}/status`],
-      ["PUT", `/api/v1/decisions/${id}/answer`],
-      ["GET", `/api/v1/decisions/${id}/revisions`],
-      ["PUT", `/api/v1/decisions/${id}/comments/c1`],
-      ["POST", `/api/v1/decisions/${id}/comments/c1/delete`],
-      ["GET", "/api/v1/issues"],
-      ["POST", "/api/v1/issues/SUB-1/comments"],
-      ["GET", "/api/v1/fleets"],
-      ["GET", "/api/v1/fleets/alpha/ships"],
-      ["POST", "/api/v1/agents/enrol"],
-      ["POST", "/api/v1/service-identities"],
-      ["GET", "/api/v1/agents"],
-      ["GET", "/api/v1/me"],
-      ["POST", "/mcp"],
-      ["GET", "/decisions"],
-    ] as const)
-      expect([method, path, serviceRouteAllowed(method, path)]).toEqual([method, path, false]);
+describe("service identity rules", () => {
+  test("only the decision search, read and create endpoints and their comments are marked", () => {
+    const marked = Object.values(documentedApi.groups)
+      .flatMap((group) => Object.values(group.endpoints))
+      .filter(serviceMayCall)
+      .map((endpoint) => `${endpoint.method} ${endpoint.path}`)
+      .sort();
+    expect(marked).toEqual([
+      "GET /api/v1/decisions",
+      "GET /api/v1/decisions/:id",
+      "GET /api/v1/decisions/:id/comments",
+      "GET /api/v1/decisions/:id/comments/:commentId",
+      "GET /api/v1/decisions/:id/comments/:root/replies",
+      "POST /api/v1/decisions",
+      "POST /api/v1/decisions/:id/comments",
+    ]);
+  });
+
+  test("a service key signs with decisions alone, which no other key may use", () => {
+    expect(signsApiRequests(["decisions"], true)).toBe(true);
+    expect(signsApiRequests(["api"], true)).toBe(false);
+    // Read without its service row, as an API from before service identities reads it.
+    expect(signsApiRequests(["decisions"], false)).toBe(false);
+    expect(signsApiRequests(["api", "decisions"], false)).toBe(false);
+    expect(signsApiRequests(["api", "irc"], false)).toBe(true);
+  });
+
+  const organisationId = crypto.randomUUID();
+  const recheck = (standing: {
+    active: boolean;
+    role: "admin" | "member";
+    credential: boolean;
+  }) => ({
+    membership: () =>
+      Effect.succeed({ active: standing.active, role: standing.role, tokenRole: null }),
+    credentialActive: () => Effect.succeed(standing.credential),
+  });
+
+  test("a service write is refused once its credential is revoked or it is deactivated", async () => {
+    const projectId = crypto.randomUUID();
+    const member = {
+      id: crypto.randomUUID(),
+      organisationId,
+      agentRank: "crew",
+      displayName: "Engineer",
+      agentModel: "example-model",
+      keyCredential: { id: crypto.randomUUID(), scopes: ["decisions"] },
+    } as unknown as Member;
+    const service = { projectId, assigneeId: crypto.randomUUID() };
+    const input = {
+      projectId,
+      title: "Update?",
+      decidedOn: "2026-12-21",
+      decision: "Choose.",
+    };
+    for (const [standing, detail] of [
+      [{ active: true, role: "member", credential: false }, "revoked"],
+      [{ active: false, role: "member", credential: true }, "active organisation membership"],
+    ] as const) {
+      const rules = serviceProposalRules({ recheck: recheck(standing) }, member, service);
+      const refused = await Effect.runPromise(Effect.flip(rules.admit(input)));
+      expect(refused).toMatchObject({ status: 403 });
+      expect(refused).toMatchObject({ detail: expect.stringContaining(detail) });
+    }
+    const rules = serviceProposalRules(
+      { recheck: recheck({ active: true, role: "member", credential: true }) },
+      member,
+      service,
+    );
+    await Effect.runPromise(rules.admit(input));
+  });
+
+  test("enrolment re-reads the administrator under the lock", async () => {
+    const admin = {
+      id: crypto.randomUUID(),
+      organisationId,
+      role: "admin",
+      agentRank: null,
+      roleSource: "provisioned",
+      tokenGrant: null,
+      tokenExpiresAt: 0,
+    } as unknown as Caller;
+    const store = {
+      transaction: <A, E>(_member: Member, work: (tx: ServiceAgentEdits) => Effect.Effect<A, E>) =>
+        work({
+          recheck: recheck({ active: true, role: "member", credential: true }),
+        } as unknown as ServiceAgentEdits),
+    };
+    const refused = await Effect.runPromise(
+      Effect.flip(
+        enrolServiceAgentWith(store, admin, {
+          name: "Engineer",
+          model: "example-model",
+          fleet: "alpha",
+          projectId: crypto.randomUUID(),
+          certificate: agentKey().certificate,
+        }),
+      ),
+    );
+    expect(refused).toMatchObject({ status: 403 });
   });
 });
 
@@ -124,6 +197,25 @@ describe.skipIf(!testDatabase)("service identities over HTTP", () => {
       ...extra,
     });
   const as = async (key: AgentKey) => agentToken(key, audience);
+  /** A GET whose path goes on the wire as written, which `fetch` would normalise. */
+  const raw = (path: string, token: string) =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const { hostname, port } = new URL(api.origin);
+      const socket = connect(Number(port), hostname, () =>
+        socket.write(
+          `GET ${path} HTTP/1.1\r\nHost: ${hostname}\r\nAuthorization: Bearer ${token}\r\nConnection: close\r\n\r\n`,
+        ),
+      );
+      let text = "";
+      socket.on("data", (chunk) => (text += chunk.toString()));
+      socket.on("end", () =>
+        resolve({
+          status: Number(/^HTTP\/1\.1 (\d{3})/u.exec(text)?.[1] ?? 0),
+          body: text.slice(text.indexOf("\r\n\r\n") + 4),
+        }),
+      );
+      socket.on("error", reject);
+    });
 
   test("only an administrator enrols a service identity, in a known fleet and project", async () => {
     const key = agentKey();
@@ -131,13 +223,28 @@ describe.skipIf(!testDatabase)("service identities over HTTP", () => {
     expect((await enrol(admin, key, { projectId: crypto.randomUUID() })).status).toBe(404);
     expect((await enrol(admin, key, { fleet: "nowhere" })).status).toBe(404);
     expect((await enrol(admin, key, { rank: "captain" })).status).toBe(400);
+    expect((await enrol(admin, key, { assigneeId: crypto.randomUUID() })).status).toBe(400);
   });
+
+  const proposal = (extra: Record<string, unknown> = {}) => ({
+    projectId: own,
+    title: "Update the fleet to the next release?",
+    decidedOn: "2026-12-21",
+    decision: "Choose how to update.",
+    ...extra,
+  });
+  const enrolled = async (name: string) => {
+    const key = agentKey();
+    const response = await enrol(admin, key, { name });
+    expect(response.status).toBe(201);
+    return { key, ...((await response.json()) as { agentId: string; credentialId: string }) };
+  };
 
   test("a service identity uses its project's decisions and nothing else", async () => {
     const key = agentKey();
-    const enrolled = await enrol(admin, key);
-    expect(enrolled.status).toBe(201);
-    const identity = (await enrolled.json()) as {
+    const enrolledResponse = await enrol(admin, key);
+    expect(enrolledResponse.status).toBe(201);
+    const identity = (await enrolledResponse.json()) as {
       agentId: string;
       credentialId: string;
       fingerprint: string;
@@ -154,50 +261,56 @@ describe.skipIf(!testDatabase)("service identities over HTTP", () => {
     const credentials = await (
       await api.call(`/api/v1/agents/${identity.agentId}/credentials`, admin)
     ).json();
-    expect(credentials.items.map((item: { scopes: string[] }) => item.scopes)).toEqual([["api"]]);
+    expect(credentials.items.map((item: { scopes: string[] }) => item.scopes)).toEqual([
+      ["decisions"],
+    ]);
 
-    // Create, search and read in its own project, with the administrator as assignee.
-    const created = await api.call("/api/v1/decisions", await as(key), "POST", {
+    // Create, search and read in its own project, with the administrator as assignee, in the
+    // body the Engineer sends.
+    const created = await api.call(
+      "/api/v1/decisions",
+      await as(key),
+      "POST",
+      proposal({
+        tags: ["engineer-0123456789abcdef01234567"],
+        status: "proposed",
+        assigneeId: adminId,
+        madeByType: "agent",
+        madeByAgentName: "Engineer",
+        madeByAgentRank: "crew",
+        madeByAgentModel: "example-model",
+        choices: {
+          recommendedOptionId: "update",
+          options: [
+            { id: "update", label: "Update now" },
+            { id: "defer", label: "Defer" },
+          ],
+        },
+      }),
+    );
+    expect([created.status, created.status === 201 ? "" : await created.text()]).toEqual([201, ""]);
+    const decision = (await created.json()) as { id: string };
+    expect(await (await api.call(`/api/v1/decisions/${decision.id}`, admin)).json()).toMatchObject({
       projectId: own,
-      title: "Update the fleet to the next release?",
-      decidedOn: "2026-12-21",
-      decision: "Choose how to update.",
-      tags: ["engineer-0123456789abcdef01234567"],
-      status: "proposed",
       assigneeId: adminId,
+      status: "proposed",
       madeByType: "agent",
       madeByAgentName: "Engineer",
       madeByAgentRank: "crew",
-      madeByAgentModel: "example-model",
-      choices: {
-        recommendedOptionId: "update",
-        options: [
-          { id: "update", label: "Update now" },
-          { id: "defer", label: "Defer" },
-        ],
-      },
     });
-    expect([created.status, created.status === 201 ? "" : await created.text()]).toEqual([201, ""]);
-    const decision = (await created.json()) as {
-      id: string;
-      projectId: string;
-      assigneeId: string;
-    };
-    expect(decision).toMatchObject({ projectId: own, assigneeId: adminId });
 
-    const search = await api.call(
-      `/api/v1/decisions?project=${own}&tag=engineer-0123456789abcdef01234567`,
-      await as(key),
-    );
-    expect(search.status).toBe(200);
-    expect((await search.json()).items.map((item: { id: string }) => item.id)).toEqual([
+    const ids = async (query: string) => {
+      const response = await api.call(`/api/v1/decisions${query}`, await as(key));
+      expect([query, response.status]).toEqual([query, 200]);
+      return (await response.json()).items.map((item: { id: string }) => item.id);
+    };
+    expect(await ids(`?project=${own}&tag=engineer-0123456789abcdef01234567`)).toEqual([
       decision.id,
     ]);
-    const unnamed = await api.call("/api/v1/decisions", await as(key));
-    expect(unnamed.status).toBe(200);
-    expect(
-      (await unnamed.json()).items.map((item: { projectId: string }) => item.projectId),
-    ).toEqual([own]);
+    // By key as well as by ID; another project's decisions are not there to find.
+    expect(await ids("?project=UPD&tag=engineer-0123456789abcdef01234567")).toEqual([decision.id]);
+    expect(await ids("")).not.toContain(otherDecision);
+    expect(await ids(`?project=${other}`)).toEqual([]);
     expect((await api.call(`/api/v1/decisions/${decision.id}`, await as(key))).status).toBe(200);
 
     // Comments on its own project's decisions.
@@ -213,33 +326,26 @@ describe.skipIf(!testDatabase)("service identities over HTTP", () => {
     expect((await comments.json()).items).toHaveLength(1);
 
     // Without an assignee, a proposal goes to the configured one; no one else may be named.
-    const unassigned = await api.call("/api/v1/decisions", await as(key), "POST", {
-      projectId: own,
-      title: "A second question",
-      decidedOn: "2026-12-21",
-      decision: "Assigned by default.",
-    });
+    const unassigned = await api.call("/api/v1/decisions", await as(key), "POST", proposal());
     expect(unassigned.status).toBe(201);
     expect(await unassigned.json()).toMatchObject({ assigneeId: adminId });
-    const misassigned = await api.call("/api/v1/decisions", await as(key), "POST", {
-      projectId: own,
-      title: "A third question",
-      decidedOn: "2026-12-21",
-      decision: "Refused.",
-      assigneeId: identity.agentId,
-    });
+    const misassigned = await api.call(
+      "/api/v1/decisions",
+      await as(key),
+      "POST",
+      proposal({ assigneeId: identity.agentId }),
+    );
     expect(misassigned.status).toBe(400);
 
-    // Another project is refused or hidden.
-    const elsewhere = await api.call("/api/v1/decisions", await as(key), "POST", {
-      projectId: other,
-      title: "Out of scope",
-      decidedOn: "2026-12-21",
-      decision: "Refused.",
-    });
-    expect(elsewhere.status).toBe(403);
-    expect((await api.call(`/api/v1/decisions?project=${other}`, await as(key))).status).toBe(403);
-    expect((await api.call(`/api/v1/decisions/${otherDecision}`, await as(key))).status).toBe(404);
+    // Another project's decision is missing, exactly as one that does not exist is.
+    const missing = await api.call(`/api/v1/decisions/${crypto.randomUUID()}`, await as(key));
+    const hidden = await api.call(`/api/v1/decisions/${otherDecision}`, await as(key));
+    expect(hidden.status).toBe(404);
+    const problemOf = async (response: Response) => {
+      const { type, title, status, detail } = await response.json();
+      return { type, title, status, detail };
+    };
+    expect(await problemOf(hidden)).toEqual(await problemOf(missing));
     expect(
       (await api.call(`/api/v1/decisions/${otherDecision}/comments`, await as(key))).status,
     ).toBe(404);
@@ -250,14 +356,23 @@ describe.skipIf(!testDatabase)("service identities over HTTP", () => {
         })
       ).status,
     ).toBe(404);
+    const elsewhere = await api.call(
+      "/api/v1/decisions",
+      await as(key),
+      "POST",
+      proposal({ projectId: other }),
+    );
+    expect(elsewhere.status).toBe(404);
 
-    // Every other route is refused before its handler runs.
+    // Every other route is refused before its handler runs, including spellings that a URL
+    // parser and the router might read differently.
     for (const [path, method, body] of [
       ["/api/v1/me", "GET"],
       ["/api/v1/issues", "GET"],
       ["/api/v1/fleets", "GET"],
       ["/api/v1/agents", "GET"],
       ["/api/v1/decisions/counts", "GET"],
+      [`/api/v1/decisions/${decision.id}`, "PUT", { title: "Edited" }],
       [`/api/v1/decisions/${decision.id}/status`, "PUT", { status: "accepted" }],
       [`/api/v1/decisions/${decision.id}/revisions`, "GET"],
       ["/api/v1/fleets/alpha/enrolment-tokens", "POST", {}],
@@ -267,13 +382,224 @@ describe.skipIf(!testDatabase)("service identities over HTTP", () => {
       expect([path, response.status]).toEqual([path, 403]);
       expect((await response.json()).detail).toBe(serviceRouteRefusal);
     }
+    // The router decides which endpoint a raw path is. Each spelling is refused, or reaches the
+    // confined decision search; none reaches the counts, which search every project, or issues.
+    for (const path of [
+      `/api/v1/decisions/%63ounts?project=${other}`,
+      `/api/v1/decisions/count%73?project=${other}`,
+      `/api/v1/decisions/counts;?project=${other}`,
+      `/api/v1/decisions/counts/?project=${other}`,
+      `/api/v1//decisions/counts?project=${other}`,
+      `/api/v1/decisions//counts?project=${other}`,
+      "/api/v1/decisions/../issues",
+      "/api/v1/decisions/%2e%2e/issues",
+      "/api/v1/issues;/../decisions",
+      "/api/v1/issues/..%2fdecisions",
+      "/api/v1/decisions%2f..%2fissues",
+      "/api/v1/decisions/",
+      "/api/v1//decisions",
+    ]) {
+      const { status, body } = await raw(path, await as(key));
+      if (status < 400) {
+        const page = JSON.parse(body) as { items?: { projectId: string }[] };
+        expect([path, Array.isArray(page.items)]).toEqual([path, true]);
+        expect(page.items!.every((item) => item.projectId === own)).toBe(true);
+      } else expect([path, status]).toEqual([path, status === 404 ? 404 : 403]);
+    }
+  });
 
-    // Its credentials have the scope api only.
-    const irc = await api.call(`/api/v1/agents/${identity.agentId}/credentials`, admin, "POST", {
-      certificate: agentKey().certificate,
-      scopes: ["api", "irc"],
+  test("a service identity only proposes decisions of its own", async () => {
+    const { key } = await enrolled("Engineer-proposals");
+    const accepted = await api.call(
+      "/api/v1/decisions",
+      admin,
+      "POST",
+      proposal({ status: "accepted" }),
+    );
+    expect(accepted.status).toBe(201);
+    const earlier = (await accepted.json()) as { id: string };
+    const issue = await api.call("/api/v1/issues", admin, "POST", {
+      projectId: own,
+      title: "Release the next version",
+      summary: "Linked work.",
     });
-    expect(irc.status).toBe(409);
+    expect(issue.status).toBe(201);
+    const issueId = ((await issue.json()) as { id: string }).id;
+    const approval = (field: string, approve: string) => ({
+      choices: {
+        [field]: { issueId, documentId: crypto.randomUUID(), documentRevision: 1 },
+        options: [
+          { id: approve, label: "Approve" },
+          { id: "request-changes", label: "Request changes" },
+        ],
+        recommendedOptionId: approve,
+      },
+    });
+    for (const [label, extra, status] of [
+      ["accepted", { status: "accepted" }, 403],
+      ["rejected", { status: "rejected" }, 403],
+      ["supersedes", { supersedesId: earlier.id }, 403],
+      [
+        "a person as maker",
+        {
+          madeByType: "human",
+          madeByUserId: adminId,
+          evidenceKind: "meeting",
+          evidenceReference: "standup",
+        },
+        403,
+      ],
+      ["madeByUserId", { madeByUserId: adminId }, 403],
+      ["evidence", { evidenceKind: "meeting", evidenceReference: "standup" }, 403],
+      [
+        "another agent's name",
+        {
+          madeByType: "agent",
+          madeByAgentName: "Someone",
+          madeByAgentRank: "crew",
+          madeByAgentModel: "m",
+        },
+        403,
+      ],
+      [
+        "an officer's rank",
+        {
+          madeByType: "agent",
+          madeByAgentName: "Engineer-proposals",
+          madeByAgentRank: "captain",
+          madeByAgentModel: "m",
+        },
+        403,
+      ],
+      ["issues", { issueIds: [issueId] }, 403],
+      ["a primary issue", { primaryIssueId: issueId }, 403],
+      ["a chat window", { chatAnswerWindowMinutes: 5 }, 403],
+      ["a document approval", approval("documentApproval", "approve-document"), 403],
+      ["a design approval", approval("designApproval", "approve-design"), 403],
+    ] as const) {
+      const response = await api.call("/api/v1/decisions", await as(key), "POST", proposal(extra));
+      expect([label, response.status]).toEqual([label, status]);
+    }
+    const after = await (await api.call(`/api/v1/decisions/${earlier.id}`, admin)).json();
+    expect(after.status).toBe("accepted");
+
+    // The Engineer's maker fields name itself, or are left out; either way it is the maker.
+    const own_ = await api.call(
+      "/api/v1/decisions",
+      await as(key),
+      "POST",
+      proposal({
+        madeByType: "agent",
+        madeByAgentName: "engineer-PROPOSALS",
+        madeByAgentRank: "crew",
+        madeByAgentModel: "other-model",
+      }),
+    );
+    expect(own_.status).toBe(201);
+    expect(await own_.json()).toMatchObject({
+      status: "proposed",
+      madeByType: "agent",
+      madeByAgentName: "Engineer-proposals",
+      madeByAgentModel: "other-model",
+    });
+  });
+
+  test("a service identity sees no issues, even its project's", async () => {
+    const { key } = await enrolled("Engineer-issues");
+    const issue = await api.call("/api/v1/issues", admin, "POST", {
+      projectId: own,
+      title: "Linked to a decision",
+      summary: "The decision links it.",
+    });
+    expect(issue.status).toBe(201);
+    const issueId = ((await issue.json()) as { id: string }).id;
+    const linked = await api.call(
+      "/api/v1/decisions",
+      admin,
+      "POST",
+      proposal({ issueIds: [issueId], assigneeId: adminId }),
+    );
+    expect(linked.status).toBe(201);
+    const decision = (await linked.json()) as { id: string };
+    expect(
+      (await (await api.call(`/api/v1/decisions/${decision.id}`, admin)).json()).issues.count,
+    ).toBe(1);
+
+    const read = await (await api.call(`/api/v1/decisions/${decision.id}`, await as(key))).json();
+    expect(read.issues).toEqual({ items: [], count: 0 });
+    expect(read.primaryIssueId).toBeNull();
+    const listed = await (await api.call(`/api/v1/decisions?project=${own}`, await as(key))).json();
+    const item = listed.items.find((entry: { id: string }) => entry.id === decision.id);
+    expect(item.issues).toEqual({ items: [], count: 0 });
+    const byIssue = await (
+      await api.call(`/api/v1/decisions?issue=${issueId}`, await as(key))
+    ).json();
+    expect(byIssue.items).toEqual([]);
+  });
+
+  test("a service identity keeps its rank, fleet and no ship or IRC nick, and only its own key", async () => {
+    const { key, agentId } = await enrolled("Engineer-fixed");
+    const agent = await (await api.call(`/api/v1/agents/${agentId}`, admin)).json();
+    const edit = (change: Record<string, unknown>) =>
+      api.call(`/api/v1/agents/${agentId}`, admin, "PUT", {
+        name: agent.name,
+        rank: agent.rank,
+        fleet: agent.fleet,
+        defaultModel: agent.defaultModel,
+        serviceTokenClientId: agent.serviceTokenClientId,
+        ...change,
+      });
+    for (const change of [
+      { rank: "captain", ship: "Vanguard" },
+      { rank: "rearAdmiral" },
+      { ircNick: "engineer-fixed" },
+      { ship: "Vanguard" },
+    ]) {
+      const response = await edit(change);
+      expect([change, response.status]).toEqual([change, 409]);
+    }
+    const renamed = await edit({ defaultModel: "next-model" });
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toMatchObject({ rank: "crew", ship: null, ircNick: null });
+
+    // A fleet's enrolment token cannot take it over as an officer with an IRC key.
+    const token = await api.call("/api/v1/fleets/alpha/enrolment-tokens", admin, "POST", {});
+    expect(token.status).toBe(201);
+    const enrolment = await api.call(
+      "/api/v1/agents/enrol",
+      ((await token.json()) as { token: string }).token,
+      "POST",
+      {
+        name: "Engineer-fixed",
+        rank: "captain",
+        ship: "Vanguard",
+        model: "example-model",
+        ircNick: "engineer-fixed",
+        certificate: agentKey().certificate,
+        scopes: ["api", "irc"],
+      },
+    );
+    expect(enrolment.status).toBe(409);
+
+    // Its keys have the scope decisions alone, and no other agent's may.
+    const add = (id: string, scopes: string[]) =>
+      api.call(`/api/v1/agents/${id}/credentials`, admin, "POST", {
+        certificate: agentKey().certificate,
+        scopes,
+      });
+    expect((await add(agentId, ["api"])).status).toBe(409);
+    expect((await add(agentId, ["irc"])).status).toBe(409);
+    const rotated = await add(agentId, ["decisions"]);
+    expect(rotated.status).toBe(201);
+    expect((await api.call("/api/v1/decisions", await as(key))).status).toBe(200);
+  });
+
+  test("enrolment refuses an assignee who cannot answer in the project", async () => {
+    const response = await enrol(admin, agentKey(), {
+      name: "Engineer-assignee",
+      assigneeId: crypto.randomUUID(),
+    });
+    expect(response.status).toBe(400);
   });
 
   test("revoking its credential or deactivating it ends its access", async () => {
@@ -402,7 +728,7 @@ test("a service identity is enrolled and confined on SQLite too", async () => {
       decidedOn: "2026-12-21",
       decision: "Refused.",
     });
-    expect(refused.status).toBe(403);
+    expect(refused.status).toBe(404);
     const me = await asService("/me");
     expect(me.status).toBe(403);
     expect((await me.json()).detail).toBe(serviceRouteRefusal);

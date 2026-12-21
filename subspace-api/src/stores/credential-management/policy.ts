@@ -60,11 +60,23 @@ const activeConflict = () => problem(409, "This certificate is already registere
  * transaction, which holds the organisation's lock and has checked that the member belongs to it.
  * A certificate that is active anywhere, or was revoked in this organisation, is refused (409): a
  * fingerprint names one active credential, because a token names no organisation, and a revoked
- * key stays revoked.
+ * key stays revoked. A service identity's key has the scope `decisions` alone, and no other key
+ * has it (`CredentialScope`), whichever route registers it (409).
  */
 export function registerCertificate(edits: CredentialEdits, values: CertificateRegistration) {
   return Effect.gen(function* () {
     const { certificate } = values;
+    const scopes = [...new Set(values.scopes)].sort();
+    const service = yield* edits.isServiceAgent(values.organisationId, values.userId);
+    if (service ? scopes.join() !== "decisions" : scopes.includes("decisions"))
+      return yield* Effect.fail(
+        problem(
+          409,
+          service
+            ? "A service identity's key has the scope decisions only."
+            : "Only a service identity's key has the scope decisions.",
+        ),
+      );
     if (yield* edits.activeCredential(certificate.fingerprint))
       return yield* Effect.fail(activeConflict());
     if (yield* edits.revokedInOrganisation(values.organisationId, certificate.fingerprint))
@@ -78,13 +90,33 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
       algorithm: certificate.algorithm,
       certificate: certificate.pem,
       publicKey: certificate.publicKey,
-      scopes: [...new Set(values.scopes)].sort(),
+      scopes,
       label: values.label ?? null,
       createdById: values.createdById ?? null,
       enrolmentTokenId: values.enrolmentTokenId ?? null,
       pairingInviteId: values.pairingInviteId ?? null,
     });
     if (!row) return yield* Effect.fail(activeConflict());
+    return row;
+  });
+}
+
+/** Registers an administrator's certificate for an agent and records it in the audit log. */
+export function addAgentCredential(
+  edits: CredentialEdits,
+  actor: Member,
+  values: CertificateRegistration,
+  summary = "Added a key credential to an agent.",
+) {
+  return Effect.gen(function* () {
+    const row = yield* registerCertificate(edits, values);
+    yield* edits.audit(actor, {
+      action: "agentCredentialAdded",
+      entityType: "AgentCredential",
+      entityId: row.id,
+      summary,
+      changes: { agentId: values.userId, fingerprint: row.fingerprint, scopes: row.scopes },
+    });
     return row;
   });
 }
@@ -125,28 +157,13 @@ export function addCredentialWith(
         Effect.gen(function* () {
           if (!(yield* tx.agentExists(member.organisationId, agentId)))
             return yield* Effect.fail(agentNotFound());
-          // A service identity signs API requests only: an IRC credential would reach IRC.
-          if (
-            payload.scopes.some((scope) => scope !== "api") &&
-            (yield* tx.isServiceAgent(member.organisationId, agentId))
-          )
-            return yield* Effect.fail(
-              problem(409, "A service identity's credentials have the scope api only."),
-            );
-          const row = yield* registerCertificate(tx, {
+          const row = yield* addAgentCredential(tx, member, {
             organisationId: member.organisationId,
             userId: agentId,
             certificate,
             scopes: payload.scopes,
             label: payload.label,
             createdById: member.id,
-          });
-          yield* tx.audit(member, {
-            action: "agentCredentialAdded",
-            entityType: "AgentCredential",
-            entityId: row.id,
-            summary: "Added a key credential to an agent.",
-            changes: { agentId, fingerprint: row.fingerprint, scopes: row.scopes },
           });
           return credentialDto(row);
         }),

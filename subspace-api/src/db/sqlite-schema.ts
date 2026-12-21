@@ -622,7 +622,8 @@ export const agentCredentials = sqliteTable(
     algorithm: text({ enum: credentialAlgorithms }).notNull(),
     certificate: text().notNull(),
     publicKey: text("public_key").notNull(),
-    scopes: json<("api" | "irc")[]>("scopes").notNull(),
+    /** `decisions` is a service identity's, alone (`CredentialScope`). */
+    scopes: json<("api" | "irc" | "decisions")[]>("scopes").notNull(),
     label: text(),
     createdById: uuid("created_by_id"),
     enrolmentTokenId: uuid("enrolment_token_id"),
@@ -683,7 +684,7 @@ export const agentCredentials = sqliteTable(
     ),
     check(
       "agent_credentials_scopes",
-      sql`json_valid(${t.scopes}) and json_type(${t.scopes}) = 'array' and json_array_length(${t.scopes}) between 1 and 2 and json_type(${t.scopes}, '$[0]') = 'text' and json_extract(${t.scopes}, '$[0]') in ('api', 'irc') and (json_array_length(${t.scopes}) < 2 or (json_type(${t.scopes}, '$[1]') = 'text' and json_extract(${t.scopes}, '$[1]') in ('api', 'irc')))`,
+      sql`json_valid(${t.scopes}) and json_type(${t.scopes}) = 'array' and json_array_length(${t.scopes}) between 1 and 2 and json_type(${t.scopes}, '$[0]') = 'text' and json_extract(${t.scopes}, '$[0]') in ('api', 'irc', 'decisions') and (json_array_length(${t.scopes}) < 2 or (json_type(${t.scopes}, '$[1]') = 'text' and json_extract(${t.scopes}, '$[0]') <> 'decisions' and json_extract(${t.scopes}, '$[1]') in ('api', 'irc')))`,
     ),
   ],
 );

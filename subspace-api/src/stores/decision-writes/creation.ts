@@ -16,6 +16,7 @@ import {
   validateAssignee,
 } from "./proposal-routing";
 import { predecessor, supersede, supersedePendingApprovalsWith } from "./supersession";
+import { type CreationRules, serviceProposalRules, type WantedAssignee } from "./creation-rules";
 
 export type NewDecisionInput = typeof NewDecision.Type;
 
@@ -63,12 +64,7 @@ function resolveMaker(store: DecisionWriteStore, member: Member, input: NewDecis
       );
     const relayed = member.relayedCrew;
     const rank = input.madeByAgentRank ?? (relayed ? "crew" : member.agentRank);
-    // A service identity, a crew agent of its own, records its own decisions; any other crew
-    // decision is a relay, an officer recording a crew member's.
-    const relay =
-      rank === "crew" &&
-      !member.serviceProjectId &&
-      (input.madeByAgentRank === "crew" || relayed != null);
+    const relay = rank === "crew" && (input.madeByAgentRank === "crew" || relayed != null);
     if (relay && member.agentRank !== "captain" && member.agentRank !== "rearAdmiral")
       return yield* Effect.fail(
         problem(
@@ -103,18 +99,30 @@ function resolveMaker(store: DecisionWriteStore, member: Member, input: NewDecis
   });
 }
 
+/** The rules of `creation-rules.ts`: a service identity's, or everyone else's. */
+function creationRules(store: DecisionWriteStore, member: Member): CreationRules {
+  return member.service
+    ? serviceProposalRules(store, member, member.service)
+    : {
+        admit: () => Effect.void,
+        maker: (input) => resolveMaker(store, member, input),
+        assignee: (requested) => ({ requested }),
+      };
+}
+
 function initialAssignment(
   store: DecisionWriteStore,
   member: Member,
   project: Pick<ProjectRow, "id" | "initiativeId">,
-  fields: Pick<NewDecisionInput, "assigneeId" | "primaryIssueId">,
+  fields: Pick<NewDecisionInput, "primaryIssueId">,
+  { requested, fallback }: WantedAssignee,
   links: readonly string[],
   ordinaryProposal: boolean,
 ) {
   return Effect.gen(function* () {
     const ids = [...new Set(links.map((id) => id.toLowerCase()))];
     if (!ordinaryProposal) {
-      if (fields.primaryIssueId || fields.assigneeId)
+      if (fields.primaryIssueId || requested)
         return yield* Effect.fail(problem(400, "Only ordinary proposals have an assignment."));
       return {};
     }
@@ -125,19 +133,8 @@ function initialAssignment(
       fields.primaryIssueId,
       !!member.agentRank,
     );
-    // A service identity's proposals go to its configured assignee unless a linked issue's owner
-    // takes them; it may name that assignee, and no one else.
-    const service = member.serviceAssigneeId ?? null;
-    if (service && fields.assigneeId && fields.assigneeId.toLowerCase() !== service.toLowerCase())
-      return yield* Effect.fail(
-        problem(400, "A service identity's decisions are assigned to its configured assignee."),
-      );
-    const assigneeId =
-      member.agentRank && primary ? primary.ownerId : (service ?? fields.assigneeId);
-    if (
-      member.agentRank &&
-      ((fields.assigneeId !== undefined && !service) || (primary && !assigneeId))
-    )
+    const assigneeId = member.agentRank && primary ? primary.ownerId : (fallback ?? requested);
+    if (member.agentRank && (requested !== undefined || (primary && !assigneeId)))
       return yield* Effect.fail(
         problem(400, "Link an issue with a human owner and let the API assign the decision."),
       );
@@ -153,8 +150,10 @@ export function createDecisionWith(
 ) {
   return Effect.gen(function* () {
     yield* store.lockIssues();
+    const rules = creationRules(store, member);
+    yield* rules.admit(input);
     const { issueIds, chatAnswerWindowMinutes, primaryIssueId, assigneeId, ...fields } = input;
-    const provenance = yield* resolveMaker(store, member, input);
+    const provenance = yield* rules.maker(input);
     const project = yield* store.project(fields.projectId);
     if (!project) return yield* Effect.fail(problem(404, "Project not found."));
     yield* store.authorisation.requireProjectWrite(member, project);
@@ -204,7 +203,8 @@ export function createDecisionWith(
       store,
       member,
       project,
-      { primaryIssueId, assigneeId },
+      { primaryIssueId },
+      rules.assignee(assigneeId),
       linkedIssueIds,
       status === "proposed" && !approval,
     );

@@ -9,9 +9,14 @@ type Tables = Pick<
   "decisions" | "decisionRevisions" | "projects" | "users" | "issues" | "decisionIssues"
 >;
 
-/** Scalar reads share SQL; full decision and revision rows keep native codecs. */
-export function decisionQueries(tables: Tables, organisationId: string) {
+/**
+ * Scalar reads share SQL; full decision and revision rows keep native codecs. A service identity's
+ * reads (`serviceProjectId`, from `Member.service`) see its project's decisions only, and no issues.
+ */
+export function decisionQueries(tables: Tables, organisationId: string, serviceProjectId?: string) {
   const { decisions, decisionRevisions, projects, users, issues, decisionIssues } = tables;
+  const confined = serviceProjectId ? eq(decisions.projectId, serviceProjectId) : undefined;
+  const issuesHidden = serviceProjectId ? sql`false` : undefined;
   const issueJoin = and(
     eq(issues.organisationId, organisationId),
     eq(issues.id, decisionIssues.issueId),
@@ -34,6 +39,7 @@ export function decisionQueries(tables: Tables, organisationId: string) {
     ) =>
       and(
         eq(decisions.organisationId, organisationId),
+        confined,
         visibleProject,
         project
           ? "id" in project
@@ -48,6 +54,7 @@ export function decisionQueries(tables: Tables, organisationId: string) {
               where ${and(
                 eq(decisionIssues.organisationId, organisationId),
                 eq(decisionIssues.decisionId, decisions.id),
+                issuesHidden,
                 visibleIssue,
                 "id" in issue
                   ? eq(issues.id, issue.id.toLowerCase())
@@ -62,6 +69,7 @@ export function decisionQueries(tables: Tables, organisationId: string) {
     ) =>
       and(
         eq(decisions.organisationId, organisationId),
+        confined,
         visible,
         Array.isArray(reference)
           ? inArray(decisions.id, reference)
@@ -79,6 +87,7 @@ export function decisionQueries(tables: Tables, organisationId: string) {
       where ${and(
         eq(decisionIssues.organisationId, organisationId),
         inArray(decisionIssues.decisionId, [...ids]),
+        issuesHidden,
         visible,
       )}
       order by ${identifierOrder}, ${issues.id}
@@ -90,12 +99,13 @@ export function decisionQueries(tables: Tables, organisationId: string) {
       where ${and(
         eq(decisions.organisationId, organisationId),
         inArray(decisions.id, [...ids]),
+        confined,
         visible,
       )}
     `,
     visibleIssueIds: (ids: readonly string[], visibleProjects: SQL | undefined) => sql`
       select ${issues.id} as id from ${issues}
-      where ${and(eq(issues.organisationId, organisationId), inArray(issues.id, [...ids]), visibleProjects)}
+      where ${and(eq(issues.organisationId, organisationId), inArray(issues.id, [...ids]), issuesHidden, visibleProjects)}
     `,
   };
 }

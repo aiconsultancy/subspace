@@ -440,7 +440,8 @@ export const agentCredentials = pgTable(
     certificate: text().notNull(),
     /** The certificate's public key as SPKI PEM. */
     publicKey: text("public_key").notNull(),
-    scopes: text({ enum: ["api", "irc"] })
+    /** `decisions` is a service identity's, alone (`CredentialScope`). */
+    scopes: text({ enum: ["api", "irc", "decisions"] })
       .array()
       .notNull(),
     label: text(),
@@ -492,7 +493,7 @@ export const agentCredentials = pgTable(
     check("agent_credentials_algorithm", sql`${table.algorithm} in ('EdDSA', 'ES256')`),
     check(
       "agent_credentials_scopes",
-      sql`cardinality(${table.scopes}) between 1 and 2 and ${table.scopes} <@ array['api', 'irc']::text[]`,
+      sql`cardinality(${table.scopes}) between 1 and 2 and ${table.scopes} <@ array['api', 'irc', 'decisions']::text[] and (cardinality(${table.scopes}) = 1 or not 'decisions' = any(${table.scopes}))`,
     ),
   ],
 );

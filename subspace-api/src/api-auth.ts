@@ -10,7 +10,7 @@ import { isMcpRequest } from "./mcp-access";
 import { BearerAuth, databaseFailure } from "./middleware";
 import { problem } from "./problems";
 import { signedInMember, type SignInPolicy } from "./registration";
-import { serviceRouteAllowed, serviceRouteRefusal } from "./service-identity";
+import { serviceMayCall, serviceRouteRefusal } from "./service-access";
 
 const noStore = HttpServerResponse.setHeader("Cache-Control", "private, no-store");
 
@@ -36,7 +36,7 @@ export function bearerAuthLayer(config: Config, verify: ReturnType<typeof jwtVer
           : (member: Member, status: number) =>
               recordActiveMemberSqlite(database.db, member, status);
       return BearerAuth.of({
-        bearer: (next, { credential }) =>
+        bearer: (next, { credential, endpoint }) =>
           Effect.gen(function* () {
             const request = yield* HttpServerRequest.HttpServerRequest;
             if (!/^Bearer [^\s]+$/i.test(request.headers.authorization ?? "")) {
@@ -48,11 +48,8 @@ export function bearerAuthLayer(config: Config, verify: ReturnType<typeof jwtVer
               const signedIn = yield* verifyKeyToken(token, keyTokens).pipe(
                 Effect.provideService(SelectedDatabase, database),
               );
-              // A service identity reaches its project's decisions and nothing else.
-              if (
-                signedIn.member.serviceProjectId &&
-                !serviceRouteAllowed(request.method, request.url)
-              )
+              // A service identity calls the endpoints marked for it, as the router matched them.
+              if (signedIn.member.service && !serviceMayCall(endpoint))
                 return yield* Effect.fail(problem(403, serviceRouteRefusal));
               return yield* next.pipe(
                 Effect.provideService(CurrentMember, {

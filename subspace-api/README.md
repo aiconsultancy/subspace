@@ -1619,7 +1619,8 @@ The API accepts a token when all of these hold, and the caller is then that agen
 1. The header has that `typ`, an `alg` of `EdDSA` or `ES256`, and a `kid` of 64
    hexadecimal digits, compared without regard to case.
 2. The `kid` names an active, unrevoked credential with scope `api` whose key
-   signs with the header's `alg`.
+   signs with the header's `alg`, or a service identity's credential with the
+   scope `decisions` alone (see [Service identities](#service-identities)).
 3. The signature verifies with that certificate's public key.
 4. `iss`, `aud` and `sub` are as above. `exp` has not passed and `iat` is not in
    the future, each with the five seconds' tolerance the providers' tokens have,
@@ -1755,29 +1756,49 @@ confined to the decisions of one project:
   - `fleet` is the installation's fleet, by slug or ID.
   - `assigneeId` is the person its proposals are assigned to, by default the
     administrator who enrols it.
-  - Its one credential has the scope `api` only, and no IRC credential can be
-    added to it later (409).
-  - 404 for an unknown fleet, project or assignee; 409 for an archived
-    project, a name another account holds, or a certificate registered
-    elsewhere or revoked.
+  - The administrator's role is read again under the organisation's lock.
+  - The assignee must be an active person who can answer in the project, by
+    the rule decision creation applies (400 otherwise).
+  - Its credential has the scope `decisions` alone. Only a service identity's
+    key may have it, and its keys may have no other (409), whichever route
+    registers them: an administrator can add another `decisions` key to
+    rotate it. An API from before service identities refuses that scope, so
+    neither an older instance during a rolling deploy nor a rollback takes
+    its key for an ordinary agent's.
+  - 404 for an unknown fleet or project; 409 for an archived project, a name
+    another account holds, or a certificate registered elsewhere or revoked.
 - It signs short-lived agent tokens with its own key, exactly as an enrolled
   officer does (above). The agent listener never resolves it.
-- With those tokens it may only:
-  - search its project's decisions (`GET /api/v1/decisions`, confined to its
-    project; naming another project is 403);
-  - read one (`GET /api/v1/decisions/{reference}`; another project's is 404);
-  - create one in its project (`POST /api/v1/decisions`; another project is 403);
-  - read and add comments on its project's decisions
+- With those tokens it may only call the endpoints marked for it, as the
+  router matched them:
+  - search decisions (`GET /api/v1/decisions`);
+  - read one (`GET /api/v1/decisions/{reference}`);
+  - propose one (`POST /api/v1/decisions`);
+  - read and add comments on a decision
     (`GET` and `POST /api/v1/decisions/{reference}/comments`, and reading one
     comment or its replies).
 
-  Every other route, including issues, fleets and ships, enrolment, `/me`,
-  the administrator routes and MCP, answers 403 before its handler runs.
+  Every other endpoint, including the decision counts, issues, fleets and
+  ships, enrolment, `/me`, the administrator routes and MCP, answers 403
+  before its handler runs.
 
-- It records its own decisions as the agent maker. A proposal goes to its
-  configured assignee unless a linked issue's owner takes it; it may name that
-  assignee and no one else. It cannot open a chat answer window, which is a
-  captain's.
+- Its reads see its project's decisions only, and no issues: another
+  project's decision is missing (404, as one that does not exist), a search
+  finds nothing there, and linked issues are left out.
+- It only proposes decisions of its own, in its project (404 for another):
+  - the status is `proposed`; it cannot accept, reject or supersede a
+    decision, request a document or design approval, link issues, open a chat
+    answer window, or name a person as the maker or give evidence (403);
+  - the maker is itself: its maker fields may be left out, or name it with the
+    rank `crew` (403 otherwise);
+  - the proposal goes to its configured assignee; it may name that assignee
+    and no one else (400).
+- Its credential and membership are read again under the write lock when it
+  proposes or comments, so a revocation or deactivation that committed first
+  refuses the write.
+- Its rank, fleet, ship and IRC nick cannot be edited (409): deactivate it and
+  enrol another. So it never gains officer powers, and fleet enrolment cannot
+  register an officer key for it.
 - In an organisation with scoped initiative access, it also needs the
   project's initiative access granted, as any agent does, before it can write
   there.

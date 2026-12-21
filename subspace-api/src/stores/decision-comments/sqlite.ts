@@ -12,6 +12,7 @@ import type {
   SqliteIssueTransaction,
 } from "../issue-activity/sqlite";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
+import { callerRecheckSqlite } from "../people/sqlite";
 import type { CommentStore } from "./policy";
 import { decisionCommentStatements, type RawCommentRow } from "./query";
 
@@ -23,6 +24,7 @@ function sqliteStore(
   const authorisation = sqliteInitiativeAuthorisation(db);
   return {
     authorisation,
+    recheck: callerRecheckSqlite(db),
     decision: (reference) =>
       Effect.gen(function* () {
         const policy = yield* authorisation.scoped(member);

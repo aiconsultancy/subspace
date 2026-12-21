@@ -132,6 +132,23 @@ function changeAgentIn(
       return yield* Effect.fail(
         problem(409, "Register a new agent to bind a different account subject."),
       );
+    // A service identity stays a crew agent of its fleet with no ship or IRC nick, which is what
+    // keeps it from officer powers, fleet enrolment and IRC (`service-identity.ts`).
+    if (
+      registration &&
+      old &&
+      (registration.agentRank !== old.agentRank ||
+        registration.agentFleetId !== old.agentFleetId ||
+        registration.agentShipId !== old.agentShipId ||
+        (registration.agentIrcNick ?? null) !== old.agentIrcNick) &&
+      (yield* edits.isServiceAgent(member.organisationId, old.id))
+    )
+      return yield* Effect.fail(
+        problem(
+          409,
+          "A service identity's rank, fleet, ship and IRC nick cannot change. Deactivate it and enrol another.",
+        ),
+      );
     if (registration)
       yield* catalogue.checkAgentNames(edits, member.organisationId, registration, old);
     const saved = old

@@ -9,6 +9,7 @@ import {
   agentScopePostgres,
 } from "../agent-catalogue/postgres";
 import { recordAuditPostgres } from "../audit/postgres";
+import { credentialReadsPostgres } from "../credential-management/postgres";
 import { placeShipPostgres } from "../ship-placement/postgres";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
@@ -19,6 +20,7 @@ export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdi
   return {
     ...agentEditsPostgres(tx),
     reads: (organisationId) => agentReadsPostgres(tx, organisationId),
+    isServiceAgent: credentialReadsPostgres(tx).isServiceAgent,
     lockOrganisation: (organisationId) => Effect.asVoid(lockOrganisation(tx, organisationId)),
     signupProvider: (organisationId) =>
       tx

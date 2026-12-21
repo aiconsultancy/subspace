@@ -2579,7 +2579,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description An organisation administrator enrols a service identity, such as the Chief Engineer, with its certificate: an agent of the rank crew in the fleet named by slug or ID, with no ship or IRC nick, whose one key credential has the scope api. It may only create, read and search the decisions of the project projectId and comment on them; every other route refuses it. Revoke its credential or deactivate it with the agent routes. 403 for anyone but a person who administers the organisation; 404 for an unknown fleet or project; 409 for an archived project, a name or IRC nick another account holds, or a certificate registered elsewhere or revoked. */
+        /** @description An organisation administrator enrols a service identity, such as the Chief Engineer, with its certificate: an agent of the rank crew in the fleet named by slug or ID, with no ship or IRC nick, whose key credential has the scope decisions alone. It may only propose, read and search the decisions of the project projectId and comment on them; every other route refuses it. Revoke its credential or deactivate it with the agent routes. 403 for anyone but a person who administers the organisation; 400 for an assignee who cannot answer in the project; 404 for an unknown fleet or project; 409 for an archived project, a name or IRC nick another account holds, or a certificate registered elsewhere or revoked. */
         post: operations["serviceIdentities.enrolServiceIdentity"];
         delete?: never;
         options?: never;
@@ -3356,7 +3356,7 @@ export interface components {
             fingerprint: string;
             /** @enum {string} */
             algorithm: "EdDSA" | "ES256";
-            scopes: ("api" | "irc")[];
+            scopes: ("api" | "irc" | "decisions")[];
             label: string | null;
             createdAt: string;
             pairingInviteId: string | null;
@@ -3390,7 +3390,7 @@ export interface components {
             /** Format: uuid */
             credentialId: string;
             fingerprint: string;
-            scopes: ("api" | "irc")[];
+            scopes: ("api" | "irc" | "decisions")[];
             deviceToken: components["schemas"]["DeviceTokenProfile"];
         };
         DeviceTokenProfile: {
@@ -3469,7 +3469,7 @@ export interface components {
             model: string;
             ircNick?: string | null;
             certificate: string;
-            scopes: ("api" | "irc")[];
+            scopes: ("api" | "irc" | "decisions")[];
         };
         EnrolmentToken: {
             /** Format: uuid */
@@ -3504,7 +3504,7 @@ export interface components {
             fingerprint: string;
             /** @enum {string} */
             algorithm: "EdDSA" | "ES256";
-            scopes: ("api" | "irc")[];
+            scopes: ("api" | "irc" | "decisions")[];
             label: string | null;
             certificate: string;
             createdAt: string;
@@ -3516,7 +3516,7 @@ export interface components {
         };
         NewAgentCredential: {
             certificate: string;
-            scopes: ("api" | "irc")[];
+            scopes: ("api" | "irc" | "decisions")[];
             label?: string | null;
         };
         IssueEvidence: {
