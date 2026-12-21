@@ -8,9 +8,11 @@ from pathlib import Path
 import sys
 from types import MappingProxyType, SimpleNamespace
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_deploy_check import expected_checks  # noqa: E402
+import engineer_deploy_scope_verify as scope_verify  # noqa: E402
 from engineer_deploy_scope_verify import Gathered, Plan, Proof, Reason, Request, Row, prove  # noqa: E402
 from engineer_deploys import deploy_key  # noqa: E402
 from engineer_model import API_CHECK, GATEWAY_CHECK  # noqa: E402
@@ -192,18 +194,33 @@ class Prove(unittest.TestCase):
                     self.assertIs(self.prove(request=early, found=found, gathered=self.gathered(early)),
                                   Reason.REUSED)
 
-    def test_repository_or_settings_writes_never_prove(self):
+    def test_repository_or_settings_writes_never_prove_and_are_never_classified(self):
         verification = self.verification()
-        both = selection("subspace", deployment=True, settings={"subspace.mode": "x"})
-        cases = [({}, Reason.SCOPE), ({"deployment": True}, Reason.SCOPE),  # a flag left out hides a write
-                 ({"settings": ["subspace.mode"]}, Reason.SCOPE),
-                 ({"deployment": True, "settings": ["subspace.mode"]}, Reason.UNCOVERED)]
-        for frozen, reason in cases:
+        nested = {"subspace.limits": {"workers": 4, "queues": [{"name": "default", "weight": 2}]}, "subspace.mode": "x"}
+        targets = [(selection("subspace", deployment=True, settings=nested), {"deployment": True,
+                                                                             "settings": sorted(nested)}),
+                   (selection("subspace", deployment=True, settings=nested), {}),  # flags left out: still refused
+                   (selection("subspace", settings=nested), {"settings": sorted(nested)}),
+                   (selection("irc", deployment=True), {"deployment": True})]  # the repository only
+        for selected, frozen in targets:
+            with self.subTest(selected=selected, frozen=frozen), mock.patch.object(scope_verify, "write_set") as rules:
+                self.use(selected, shared={"irc": "fleet-b"}, **frozen)
+                self.assertIs(self.prove(verification), Reason.UNCOVERED)
+                rules.assert_not_called()
+        for frozen in ({"deployment": True}, {"settings": ["subspace.mode"]}):  # a component-only target
             with self.subTest(frozen=frozen):
-                self.use(both, **frozen)
-                self.assertIs(self.prove(verification), reason)
-        self.use(selection("irc", deployment=True), configured=(), shared={"irc": "fleet-b"}, deployment=True)
-        self.assertIs(self.prove(verification), Reason.UNCOVERED, "repository only: unsupported, not success")
+                self.use(selection("subspace", settings={}), **frozen)
+                self.assertIs(self.prove(verification), Reason.SCOPE)
+
+    def test_a_named_site_check_needs_its_own_gather_time(self):
+        receipts = [SimpleNamespace(name="web", outcome="exited", exit_code=0)]
+        expected = expected_checks(sites=["web"])
+        verification = self.verification(sites=lambda: receipts)
+        gathered = Gathered(request=ADMITTED, checks=dict.fromkeys(expected, GATHERED),
+                            pins=dict.fromkeys(self.local, GATHERED))
+        self.assertIsInstance(self.prove(verification, expected=expected, gathered=gathered), Proof)
+        missing = gathered._replace(checks={name: time for name, time in gathered.checks.items() if name != "site:web"})
+        self.assertIs(self.prove(verification, expected=expected, gathered=missing), Reason.EVIDENCE_MISSING)
 
     def test_a_reused_request_or_stale_evidence_fails_whatever_the_verifiers_at(self):
         for drift in (REQUESTED, AT):
@@ -312,6 +329,7 @@ class Prove(unittest.TestCase):
 
     def test_the_callers_own_inputs_raise_when_malformed(self):
         cases = [{"max_age": None}, {"now": 1.5}, {"drift": -1}, {"expected": {"api"}},
+                 {"expected": EXPECTED | {"Site Check"}}, {"expected": EXPECTED | {1}},
                  {"plan": (7, "ready", {}, "d" * 64)}, {"plan": self.plan._replace(digest="d" * 12)},
                  {"plan": self.plan._replace(id=True)}, {"config": None}, {"config": {"fleet": "fleet-a"}},
                  {"config": {**self.config, "stateDir": "relative"}}, {"config": {**self.config, "fleet": None}},

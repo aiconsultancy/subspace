@@ -14,7 +14,8 @@ raises ValueError:
   them (check_inventory, engineer_deploys.settings), for engineer_deploy_executor.write_set, the admission's rules.
 - request: Request(check, run, requested), the re-proof's identity: the pair check_now gave and the caller's own
   record of its requested time, not a copy from the row.
-- expected: the check names a complete result holds (engineer_deploy_check.expected_checks).
+- expected: the check names a complete result holds (engineer_deploy_check.expected_checks), each a valid check
+  name.
 - drift: when the drift this proof answers was seen, or None when there is none; max_age: the caller's own bound in
   seconds (there is no default); now: one clock reading.
 
@@ -38,10 +39,11 @@ It proves (Proof) only when all of these hold, else it names the first failure a
 - RECEIPT: the receipt is a done fleet-scope deploy of this plan, its target a JSON object with the digest, with a
   valid phase["done"] time.
 - PLAN: the plan is still READY, and its selection is still a JSON object with the digest.
+- UNCOVERED: the target selects the deployment repository or any settings, which a §3 result has no evidence for (a
+  gap, not a pass). It is decided from the target's keys alone, before write_set or anything reads those values.
 - SCOPE: the frozen write set and its entry decode, and the write set is exactly what the admission rules give the
-  receipt under config (an unclassified component gives none).
-- UNCOVERED: it writes the deployment repository or settings, which a §3 result has no evidence for (a gap, not a
-  pass).
+  receipt under config (an unclassified component gives none). Shared classification is the admission's own
+  (engineer_deploys.settings, write_set), inherited as is and not normalized again here.
 - REQUEST: found is a row whose request is exactly this one.
 - REUSED: requested is not strictly after the receipt's done time and after drift: a check asked before the deploy
   completed, or before the drift, cannot answer it, settled or still pending (check_now coalesces onto a pending
@@ -60,9 +62,13 @@ It proves (Proof) only when all of these hold, else it names the first failure a
 Build the named tuples with keywords (Request(check=…, run=…, requested=…)): their fields are all integers, so a
 positional mix-up would still type-check.
 
+A Reason only says the deploy is not proved now. It is no evidence of a fault and no authority for a recovery,
+restore or retry.
+
 Not delivered here, for wiring, each needing an agreed source before this can be used live:
-- a trusted producer of gather times: samples collected first and handed to the verifier, or honest per-probe
-  completion stamps, never the time verify() ran;
+- a trusted producer of gather times. engineer_verify.verify stamps every check with the time it ran, so today a gather
+  time exists only for samples collected first and handed to it; honest per-probe completion stamps would be a
+  producer change;
 - an admission that supplies request independently (check_now's pair and its own record of the requested time), not
   a copy from the result row, and a coherent read of the receipt, its scope and that row;
 - where the caller keeps the Engineer settings the deploy was admitted under (config), which nothing records today;
@@ -76,7 +82,7 @@ from enum import Enum
 from typing import NamedTuple
 
 from engineer_config import check_inventory
-from engineer_deploy_check import BASELINE, Outcome, checked, stamp
+from engineer_deploy_check import BASELINE, CHECK_NAME, Outcome, checked, stamp
 from engineer_deploy_executor import DIGEST, frozen, plain, write_set
 from engineer_deploy_model import DeployState
 import engineer_deploys as deploys
@@ -160,7 +166,8 @@ def prove(*, receipt, plan, config, request, found, expected, gathered, drift, m
     """Proof, or the Reason it fails (the module docstring). Only the caller's own inputs raise, ValueError."""
     if stamp(max_age) is None or stamp(now) is None or drift is not None and stamp(drift) is None:
         raise ValueError("max_age, now and drift are times in epoch seconds")
-    if type(expected) is not frozenset or not BASELINE <= expected:
+    if (type(expected) is not frozenset or not BASELINE <= expected
+            or not all(type(name) is str and CHECK_NAME.fullmatch(name) for name in expected)):
         raise ValueError("expected must be the trusted check names, BASELINE included (expected_checks)")
     if type(plan) is not Plan or stamp(plan.id) is None or not plain(plan.digest, DIGEST):
         raise ValueError("plan must be a Plan with an id and a full target digest")
@@ -178,11 +185,11 @@ def prove(*, receipt, plan, config, request, found, expected, gathered, drift, m
         return Reason.RECEIPT
     if plan.state != PlanState.READY.value or object_digest(plan.selected) != plan.digest:
         return Reason.PLAN
+    if "deployment" in receipt["target"] or receipt["target"].get("settings", {}) != {}:
+        return Reason.UNCOVERED  # Refused unread: write_set is never handed values this proof cannot cover.
     entry, writes = frozen(receipt.get("phase_inputs"))
     if entry is None or writes is None or writes != write_set(receipt, config):
-        return Reason.SCOPE
-    if writes.deployment or writes.settings:
-        return Reason.UNCOVERED  # Also when it writes components too: part of the write set would go unproved.
+        return Reason.SCOPE  # A deployment or settings flag frozen for a component-only target included.
     pins = {name: receipt["target"]["components"][name]["commit"] for name in writes.components}
     if found is None or found.request != request or not identity(found.request):
         return Reason.REQUEST
