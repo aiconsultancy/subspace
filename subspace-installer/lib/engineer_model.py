@@ -140,6 +140,11 @@ def clip(text, limit):
     return None if text is None else text.encode()[:limit].decode("utf-8", errors="ignore")
 
 
+def printable(text, limit):
+    """text for one IRC line: each unprintable character (CR, LF, NUL among them) a space, cut to limit bytes."""
+    return clip("".join(char if char.isprintable() else " " for char in text), limit)
+
+
 class Action(str, Enum):
     """What the Engineer does about a fault. The journal stores the value."""
     RELOAD = "reload"
