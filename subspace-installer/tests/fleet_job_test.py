@@ -315,26 +315,34 @@ class FleetJobTests(unittest.TestCase):
             copied = stdout.buffer.getvalue()
         self.assertEqual(copied, b"first line\nfinal child output\n")
 
+    @unittest.skipIf(os.geteuid() == 0, "root writes to a read-only directory")
     def test_a_step_the_ledger_cannot_take_leaves_the_job_running(self):
-        """Only the step is advisory: the ledger refuses the step's save (here a read-only directory, as a full
-        disk would), the job runs on to its end, and the record keeps its previous step."""
-        script = (f'while [ ! -e "{self.base}/step" ]; do sleep 0.05; done; echo build-a >> "$FLEET_JOB_EVENTS"; '
-                  f'while [ ! -e "{self.base}/go" ]; do sleep 0.05; done')
+        """Only the step is advisory: the ledger refuses a step's save (here a read-only directory, as a full disk
+        would), the job runs on to its end, and the record keeps its last step. A later step is tried again, the
+        failed one too when the job comes back to it."""
+        def at(gate):
+            return f'while [ ! -e "{self.base}/{gate}" ]; do sleep 0.05; done'
+        script = (f'{at("a")}; echo build-a >> "$FLEET_JOB_EVENTS"; {at("b")}; echo build-b >> "$FLEET_JOB_EVENTS"; '
+                  f'{at("a-again")}; echo build-a >> "$FLEET_JOB_EVENTS"; {at("go")}')
         self.fleet.run("alpha", "run", "--label", "build:desktop", "--detach", "--", "sh", "-c", script)
         record = wait_for(lambda: self.fleet.record("alpha", "started"), message="the job to start")
         ledger = self.fleet.root / "alpha"
         ledger.chmod(0o550)
         self.addCleanup(ledger.chmod, 0o750)
-        (self.base / "step").touch()
-        log = Path(record["log"])
-        job_lock = ledger / f"{record['job']}.lock"
+        (self.base / "a").touch()
+        log, job_lock = Path(record["log"]), ledger / f"{record['job']}.lock"
         wait_for(lambda: "the step build-a was not recorded" in log.read_text() or fleet_job.lock_free(job_lock),
                  message="the note in the log, or the supervisor's end")
         ledger.chmod(0o750)
         self.assertFalse(fleet_job.lock_free(job_lock), f"the supervisor ended:\n{log.read_text()}")
+        self.assertIsNone(self.fleet.record("alpha")["step"])
+        (self.base / "b").touch()
+        wait_for(lambda: self.fleet.record("alpha")["step"] == "build-b", message="the next step")
+        (self.base / "a-again").touch()
+        wait_for(lambda: self.fleet.record("alpha")["step"] == "build-a", message="the failed step, again")
         (self.base / "go").touch()
         ended = wait_for(lambda: self.fleet.record("alpha", "finished"), message="the job to finish")
-        self.assertEqual((ended["exitStatus"], ended["step"], ended["reason"]), (0, None, None))
+        self.assertEqual((ended["exitStatus"], ended["step"], ended["reason"]), (0, "build-a", None))
         self.assertEqual(log.read_text().count("was not recorded"), 1)
 
     def test_the_log_directory_is_made_exactly_0700(self):
@@ -351,6 +359,34 @@ class FleetJobTests(unittest.TestCase):
                 completed = self.fleet.run("alpha", "run", "--label", "check:demo", "--", "true")
                 self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
                 self.assertEqual(stat.S_IMODE(logs.stat().st_mode), 0o700)
+
+    def test_a_log_directory_that_is_a_symbolic_link_is_left_alone(self):
+        target = self.base / "elsewhere"
+        target.mkdir()
+        target.chmod(0o750)
+        logs = self.base / "home-alpha" / ".local" / "state" / "subspace" / "fleet-jobs"
+        logs.parent.mkdir(parents=True)
+        logs.symlink_to(target)
+        completed = self.fleet.run("alpha", "run", "--label", "check:demo", "--", "true")
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual((logs.is_symlink(), stat.S_IMODE(target.stat().st_mode)), (True, 0o750))
+
+    def test_a_record_written_in_short_writes_is_whole(self):
+        directory = self.fleet.root / "alpha"
+        record = {"job": "20261221T000000Z-0123abcd", "state": "started", "step": "x" * 4000}
+        real_write, calls = os.write, []
+
+        def short(fd, data):
+            calls.append(len(data))
+            return real_write(fd, bytes(data[:len(data) // 2]) if len(calls) == 1 else data)
+
+        written = directory / f"{record['job']}.json"
+        with mock.patch.object(fleet_job.os, "write", short), mock.patch.object(fleet_job.os, "fsync") as fsync:
+            fleet_job.write_record(directory, record)
+            self.assertEqual(json.loads(written.read_text()), record)  # The first write wrote half of it.
+            fleet_job.write_record(directory, {**record, "step": "y"}, durable=False)
+        self.assertEqual(json.loads(written.read_text()), {**record, "step": "y"})
+        self.assertEqual(fsync.call_count, 1)  # Only the durable write synced.
 
     def test_a_label_outside_the_pattern_is_refused(self):
         for label in ("check:Desktop", "deploy:api", "check:api --token=x", "check:", "check:a/b", "push:a b"):

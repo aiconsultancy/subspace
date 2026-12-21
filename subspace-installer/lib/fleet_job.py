@@ -154,15 +154,22 @@ def share(fd, directory):
         os.fchown(fd, -1, group)
 
 
-def write_record(directory, record):
-    """Rewrite <job>.json atomically, shared with the fleet's officers."""
+def write_record(directory, record, durable=True):
+    """Rewrite <job>.json atomically, shared with the fleet's officers: the whole record into a temporary file,
+    synced to disk unless not durable (a step, which only informs), then renamed over the record."""
     target = directory / f"{record['job']}.json"
     temporary = directory / f".{record['job']}.{os.getpid()}.tmp"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
     try:
         share(fd, directory)
-        os.write(fd, (json.dumps(record, sort_keys=True) + "\n").encode())
-        os.fsync(fd)
+        data = memoryview((json.dumps(record, sort_keys=True) + "\n").encode())
+        while data:
+            written = os.write(fd, data)
+            if written <= 0:
+                raise OSError(f"writing {temporary} made no progress")
+            data = data[written:]
+        if durable:
+            os.fsync(fd)
     finally:
         os.close(fd)
     os.replace(temporary, target)
@@ -275,7 +282,7 @@ class Supervisor:
         self.directory = self.root / spec["record"]["officer"]
         self.record = dict(spec["record"])
         self.child = None
-        self.unsaved_step = None
+        self.attempted_step = None
         self.destination = None  # The checked push URL, as git push takes it and the reads name it.
         self.redirect_rules = None  # A private config file with the checked URL's own redirect rule.
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
@@ -605,19 +612,22 @@ class Supervisor:
         except OSError:
             return
         step = next((line for line in reversed(lines) if STEP.fullmatch(line)), None)
-        if step and step not in (self.record.get("step"), self.unsaved_step):
-            previous = self.record.get("step")
+        if not step or step == self.attempted_step:
+            return
+        # A step only informs, so its save is not synced to disk, and one the ledger cannot take (a full disk) is
+        # noted in the job's own log, tried once, and leaves the record's last step; the job runs on. Every other
+        # save still ends the job if it fails.
+        self.attempted_step = step
+        try:
+            write_record(self.directory, {**self.record, "step": step}, durable=False)
+        except OSError as error:
             try:
-                self.save(step=step)
-            except OSError as error:
-                # A step only informs: one the ledger cannot take (a full disk) leaves its last one and the job
-                # runs on, noted once in the job's own log. Every other save still ends the job if it fails.
-                self.record["step"], self.unsaved_step = previous, step
-                try:
-                    with open(self.record["log"], "a") as log:
-                        log.write(f"{COMMAND}: the step {step} was not recorded: {error}\n")
-                except Exception:
-                    pass
+                with open(self.record["log"], "a") as log:
+                    log.write(f"{COMMAND}: the step {step} was not recorded: {error}\n")
+            except Exception:
+                pass
+        else:
+            self.record["step"] = step
 
 
 def transport(url):
@@ -714,6 +724,24 @@ def job_spec(args, config, env):
             "root": str(config["root"]), "fleetLock": str(config["fleetLock"])}
 
 
+def private_directory(path):
+    """Make the log directory exactly 0700, whatever umask, inherited setgid or group bits it has, through a
+    descriptor: the events file in it is the job's alone (scripts/check-push.py writes only there). A symbolic link
+    (ELOOP), a directory of another user's, or any error leaves it as it is and the launch goes on; the hook
+    then warns once."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return
+    try:
+        if os.fstat(fd).st_uid == os.getuid():
+            os.fchmod(fd, 0o700)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def launch(args, config, env):
     if env.get("FLEET_JOB_ID"):
         # The outer job holds the locks an inner one would wait for, forever: refuse, never run it inline.
@@ -721,10 +749,7 @@ def launch(args, config, env):
                        "run the command directly")
     spec = job_spec(args, config, env)
     config["logs"].mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not config["logs"].is_symlink():
-        # Exactly 0700, whatever umask, inherited setgid or group bits an existing directory has: the events file
-        # in it is the job's alone (scripts/check-push.py writes only there). A symbolic link is left as it is.
-        os.chmod(config["logs"], 0o700)
+    private_directory(config["logs"])
     log = Path(spec["record"]["log"])
     log.touch(mode=0o600)
     record_path = config["root"] / config["officer"] / f"{spec['record']['job']}.json"
