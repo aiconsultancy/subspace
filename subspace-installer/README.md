@@ -4362,6 +4362,37 @@ the timer stopped, and rerun the installer. Existing Git checkouts and
 worktrees need separate manual removal. Stop the checkout timer and remove
 the `fleetCheckout` block before reverting to an older installer.
 
+## Fleet jobs
+
+The installer adds `fleet-job` to `/opt/subspace-fleet/bin`. It runs a heavy
+check, build or push under the fleet lock, the same `flock` on
+`/opt/subspace-fleet` as `flock -n -E 75 --close /opt/subspace-fleet`, and
+records it in a job ledger:
+
+- `fleet-job run --label check:desktop [--ship-lock NAME] [--wait | --no-wait]
+  [--timeout SECONDS] [--detach] -- COMMAND…` takes the ship lock, if named,
+  then the fleet lock, so a job never holds the fleet lock while it waits for
+  its ship. A job that times out or stops before it starts releases every lock
+  it took. A busy lock waits under `sharedBuildCapacity` `flock` and exits 75
+  under `coordinated`, unless `--wait` or `--no-wait` says otherwise.
+- `fleet-job push --repo KEY --branch NAME --head SHA [--signed]` skips a head
+  that already landed, refuses a remote that has moved elsewhere, and pushes
+  with the normal hooks from a clean checkout of the branch at that head.
+  `--signed` pushes through `subspace-github-officer push`.
+- `fleet-job status [--json]` shows the running job, then the waiting jobs in
+  the order they joined the queue, then jobs that left the queue, were refused
+  or were interrupted. The rear admiral may run only this verb.
+
+A detached supervisor runs each job, so the job finishes if the shell that
+started it ends. Its output goes to a private log in the officer's home. A job
+can report its current step by appending a step name to the file
+`FLEET_JOB_EVENTS` names. Each officer writes its own directory under
+`/var/lib/subspace-fleet/jobs/`, owned by it in the `ss-fleet-jobs` group
+that every officer's engine, or Claude Agent SDK gateway, joins: directories
+0750, files 0640. The ledger records labels, repository keys, branches,
+heads, steps, exit statuses and times, never command lines, environment or
+output.
+
 ## Verification
 
 On a fleet with the Stargate Fleet API enabled, an OpenCode rear admiral can
@@ -4389,6 +4420,7 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/private_network_test.py`,
 `python3 -B subspace-installer/tests/sessions_test.py`,
 `python3 -B subspace-installer/tests/crew_mapping_test.py`,
+`python3 -B subspace-installer/tests/fleet_job_test.py`,
 `python3 -B subspace-installer/tests/fleet_checkout_test.py`,
 `python3 -B subspace-installer/tests/setup_test.py`,
 `python3 -B subspace-installer/tests/memory_test.py`,

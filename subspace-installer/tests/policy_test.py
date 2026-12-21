@@ -47,6 +47,12 @@ from stargate_source import StagedStargate
 import workspaces
 
 
+def fleet_job_status(person):
+    """The rear admiral's read-only fleet-job grants (runtime.FLEET_JOB_STATUS); other officers get none."""
+    return [{"action": "shell", "resource": command, "effect": "allow"}
+            for command in runtime.FLEET_JOB_STATUS] if person["role"] == "rear_admiral" else []
+
+
 def officer_tools(cfg):
     features = stargate_features(cfg)
     require_feature(cfg, features, "channel_status", "independent_status_fleet", "crew_scheduling",
@@ -264,6 +270,60 @@ class CrewMappingPolicyTests(unittest.TestCase):
         self.assertEqual(len(units), 2)
         self.assertIn("SocketMode=0600", sock.args[1])
         self.assertIn("serve 8484 /var/lib/subspace-fleet/gateway/data/api-token", service.args[1])
+
+
+class FleetJobPolicyTests(unittest.TestCase):
+    def test_only_the_rear_admiral_may_run_the_read_only_status_verb(self):
+        cfg = validate(example_config(), officer_secrets(), check_files=False)
+        rear, captain = cfg["members"]
+        rear_grants = runtime.harness_permissions(cfg, stargate_features(cfg), rear)
+        self.assertEqual([rule for rule in rear_grants if rule["resource"].startswith("fleet-job")],
+                         [{"action": "shell", "resource": command, "effect": "allow"}
+                          for command in ("fleet-job status", "fleet-job status *")])
+        self.assertEqual(fixture.opencode_decision(rear_grants, "shell", ["fleet-job status --json"]), "allow")
+        for command in ("fleet-job run --label check:api -- bun test", "fleet-job push --repo r --branch b --head x"):
+            self.assertNotEqual(fixture.opencode_decision(rear_grants, "shell", [command]), "allow")
+        self.assertFalse(any(str(rule["resource"]).startswith("fleet-job")
+                             for rule in runtime.harness_permissions(cfg, stargate_features(cfg), captain)))
+
+    def test_the_ledger_is_shared_by_group_and_each_directory_owned_by_its_officer(self):
+        cfg = validate(example_config(), officer_secrets(), check_files=False)
+        owners = SimpleNamespace(officer=lambda agent_id: f"ss-{agent_id}")
+        with patch.object(runtime, "job_ledger_group", return_value=4242), \
+                patch.object(runtime, "directory") as directories, patch.object(runtime, "write") as write:
+            runtime.job_ledger(cfg, owners)
+        self.assertEqual([call.args for call in directories.call_args_list],
+                         [(runtime.STATE / "jobs", 0o750, "root", 4242),
+                          *((runtime.STATE / "jobs" / person["id"], 0o2750, f"ss-{person['id']}", 4242)
+                            for person in cfg["members"])])
+        path, script, mode = write.call_args.args
+        self.assertEqual((path, mode), (runtime.APP / "bin/fleet-job", 0o755))
+        self.assertIn(f"FLEET_JOB_POLICY={cfg['sharedBuildCapacity']} ", script)
+        for override in ("FLEET_JOB_STATE", "FLEET_JOB_OFFICER", "FLEET_JOB_FLEET_LOCK"):
+            self.assertIn(f"-u {override} ", script)
+
+    def test_the_group_is_created_once_with_no_members(self):
+        with patch.object(runtime.grp, "getgrnam", side_effect=[KeyError(runtime.fleet_job.GROUP),
+                                                                 SimpleNamespace(gr_gid=4242)]), \
+                patch.object(runtime, "run") as run:
+            self.assertEqual(runtime.job_ledger_group(), 4242)
+        run.assert_called_once_with("groupadd", "--system", "--", "ss-fleet-jobs")
+
+    def test_each_engine_joins_the_group_and_writes_only_its_own_directory(self):
+        config = example_config()
+        cfg = validate(config, officer_secrets())
+        captain = cfg["members"][1]
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
+        documents = roles.role_documents(cfg, captain, None, home)
+        with patch.object(runtime, "directory"), \
+                patch.object(runtime, "save_settings", return_value=Path("/etc/subspace-fleet/x.json")), \
+                patch.object(runtime, "serve_unit", return_value="unit") as serve:
+            runtime.render_engine(cfg, stargate_features(cfg), captain, home, home / "workspace", 4097, b"seed",
+                                  documents, None, ownership=ENGINE_OWNERSHIP)
+        options = serve.call_args.kwargs
+        self.assertIn(runtime.STATE / "jobs" / captain["id"], options["user_paths"])
+        self.assertNotIn(runtime.STATE / "jobs", options["user_paths"])
+        self.assertIn("SupplementaryGroups=ss-fleet-jobs", options["service_options"])
 
 
 class OfficerCodeTests(unittest.TestCase):
@@ -1452,7 +1512,7 @@ class FleetPolicyTests(unittest.TestCase):
                 rule = {"action": action, "resource": "*", "effect": effect}
                 operator = dict(person, harness=dict(person["harness"], permissions=[*base, rule]))
                 granted = runtime.harness_permissions(cfg, stargate_features(cfg), operator)
-                self.assertEqual(granted, [*base, rule])
+                self.assertEqual(granted, [*base, *fleet_job_status(person), rule])
                 self.assertNotIn(runtime.SUBSPACE_MCP_GRANT, granted)
         # The agent listener has no REST command of its own; a hosted API's is granted to every officer.
         self.assertNotIn(runtime.SUBSPACE_REQUEST_GRANT, runtime.harness_permissions(cfg, stargate_features(cfg), person))
@@ -1472,7 +1532,7 @@ class FleetPolicyTests(unittest.TestCase):
 
         for person, granted in hosted():
             self.assertEqual(granted, [*person["harness"]["permissions"], runtime.SUBSPACE_REQUEST_GRANT,
-                                       runtime.SUBSPACE_MCP_GRANT])
+                                       *fleet_job_status(person), runtime.SUBSPACE_MCP_GRANT])
             self.assertEqual(request(granted), "allow")
         # After the starter policy and before the operator's own rules, which win under last-match-wins, a
         # wildcard included: a role's deny of subspace-* or of every command holds.
@@ -1483,8 +1543,9 @@ class FleetPolicyTests(unittest.TestCase):
             self.assertEqual((request(rear[1]), request(captain[1])), ("allow", "deny"))
         # An explicit harness.permissions is the operator's too, so the grant comes first and the policy decides.
         own = [{"action": "*", "resource": "*", "effect": "allow"}]
-        for _, granted in hosted({"permissions": own}):
-            self.assertEqual(granted, [runtime.SUBSPACE_REQUEST_GRANT, *own, runtime.SUBSPACE_MCP_GRANT])
+        for person, granted in hosted({"permissions": own}):
+            self.assertEqual(granted, [runtime.SUBSPACE_REQUEST_GRANT, *fleet_job_status(person), *own,
+                                       runtime.SUBSPACE_MCP_GRANT])
             self.assertEqual(request(granted), "allow")
         closed = [{"action": "*", "resource": "*", "effect": "deny"}, {"action": "read", "resource": "*", "effect": "allow"}]
         for _, granted in hosted({"permissions": closed}):

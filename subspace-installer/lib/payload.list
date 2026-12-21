@@ -80,6 +80,7 @@ lib/mockups.py lib/mockups.py 0755
 lib/officer_code.py lib/officer_code.py 0755
 lib/web.py lib/web.py 0755
 lib/crew_mapping.py lib/crew_mapping.py 0755
+lib/fleet_job.py lib/fleet_job.py 0755
 lib/fleet_checkout.py lib/fleet_checkout.py 0755
 lib/fleet_proxy.py lib/fleet_proxy.py 0755
 # The paired CLIProxyAPI panel's sign-in script, which the web server serves for a management site.

@@ -461,6 +461,8 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.start(patch.object(runtime.people, "Accounts", FixtureAccounts))
         self.start(patch.object(runtime, "account", side_effect=self.fixture_account))
 
+        # The job ledger's group, which this host lacks: policy_test.py covers its creation.
+        self.start(patch.object(runtime, "job_ledger_group", return_value=2900))
         # The migration needs the web server's group, which this host lacks: web_test.py covers it.
         self.start(patch.object(runtime.web, "migrate", return_value=[]))
         self.start(patch.object(runtime.web, "adapt", side_effect=lambda caddy, text: {"adapted": len(text)}))
@@ -1637,7 +1639,9 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
             self.assertNotIn("--socket", document["instructions"])
         for officer in ("atlas", "ouzel"):
             rules = json.loads((self.etc / f"opencode-{officer}.json").read_text())["permissions"]
-            self.assertEqual(rules[-2:], [runtime.SUBSPACE_REQUEST_GRANT, runtime.SUBSPACE_MCP_GRANT])
+            # The rear admiral's read-only fleet-job grants (policy_test.py) come between them.
+            self.assertEqual([rule for rule in rules if not rule["resource"].startswith("fleet-job")][-2:],
+                             [runtime.SUBSPACE_REQUEST_GRANT, runtime.SUBSPACE_MCP_GRANT])
             self.assertEqual(fixture.opencode_decision(rules, "shell", ["subspace-request /api/v1/me"]), "allow")
         script = self.request.read_text()
         self.assertEqual(script.splitlines()[-1], f'exec {bridge[0]} {bridge[1]} subspace request --socket "$socket" "$@"')
@@ -2188,6 +2192,8 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
                                                   "MemorySwapMax=0", "TasksMax=4096"])
         # A Claude Agent SDK captain's work runs in its own gateway, which takes the captain's limits.
         self.assertIn("MemoryMax=24G", service("subspace-fleet-gateway-agent-vireo.service"))
+        # It runs the officer's tools, so it joins the job ledger's group as an engine does.
+        self.assertIn("SupplementaryGroups=ss-fleet-jobs", service("subspace-fleet-gateway-agent-vireo.service"))
         self.assertIn("MemoryHigh=21G", service("subspace-fleet-gateway-agent-vireo.service"))
         self.assertIn("TasksMax=1024", service("subspace-fleet-engine-atlas.service"))
         self.assertIn("MemoryMax=4G", service("subspace-fleet-engine-atlas.service"))

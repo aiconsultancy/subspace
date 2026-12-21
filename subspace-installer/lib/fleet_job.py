@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""fleet-job: run a heavy check, build or push under the fleet lock, recorded in a shared job ledger.
+
+    fleet-job run --label KIND:NAME [--ship-lock NAME] [--wait | --no-wait] [--timeout SECONDS] [--detach]
+                  [--crew ID] [--repo KEY] [--branch NAME] [--head SHA] -- COMMAND...
+    fleet-job push --repo KEY --branch NAME --head SHA [--remote NAME] [--signed] [same lock options]
+    fleet-job status [--json] [--since HOURS]
+
+A detached supervisor (setsid) takes the ship lock, if any, then the fleet lock (flock on /opt/subspace-fleet, the
+same lock as `flock -n -E 75 --close /opt/subspace-fleet`), runs the job in its own process group and records how
+it ended, so the job outlives the shell that started it. It holds <job>.lock for as long as it lives: a reader
+that finds that lock free and no recorded end derives `interrupted` (it had started) or `left-queue` (it had not),
+and the owning officer's next call writes that down.
+
+The ledger is /var/lib/subspace-fleet/jobs/<officer>/<job>.json: owned by the officer, in the group every officer
+shares (GROUP), directories 0750 and files 0640. It records what job ran where and how it ended, never a command
+line, environment or output; each job's output goes to a private log in the officer's home. A job may report its
+current step by appending a step name as a line to the file FLEET_JOB_EVENTS names.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import time
+
+COMMAND = "fleet-job"
+GROUP = "ss-fleet-jobs"
+ROOT = Path("/var/lib/subspace-fleet/jobs")
+FLEET_LOCK = Path("/opt/subspace-fleet")
+EXIT_BUSY = 75
+POLICIES = ("coordinated", "flock")
+
+LABEL = re.compile(r"(push|check|build|suite):[a-z0-9][a-z0-9._-]{0,63}")
+NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+BRANCH = re.compile(r"(?!.*\.\.)(?!.*\.lock$)[A-Za-z0-9][A-Za-z0-9._/-]{0,180}(?<!/)")
+SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+STEP = re.compile(r"[a-z0-9][a-z0-9._:/-]{0,79}")
+JOB = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{8}")
+
+ACTIVE = ("queued", "started")
+ENDED = ("finished", "failed", "skipped", "refused", "left-queue", "interrupted")
+SHOWN_ENDED = ("left-queue", "refused", "interrupted")
+# The exit status of a job that ended without its own (an interrupted job's derived ending among them).
+EXIT = {"finished": 0, "skipped": 0, "refused": EXIT_BUSY, "left-queue": EXIT_BUSY, "interrupted": 1, "failed": 1}
+POLL = 0.2
+
+
+class JobError(Exception):
+    pass
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def seconds_since(stamp, at=None):
+    then = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return max(0, int(((at or datetime.now(timezone.utc)) - then).total_seconds()))
+
+
+def checked(value, pattern, what):
+    if value is not None and not (isinstance(value, str) and pattern.fullmatch(value)):
+        raise JobError(f"{COMMAND}: invalid {what}")
+    return value
+
+
+def settings(env):
+    """The ledger root, fleet lock, policy and officer. FLEET_JOB_STATE moves the ledger for tests, which may then
+    also name the officer; a real officer is always the Linux user that runs the command (ss-<id>)."""
+    root = Path(env.get("FLEET_JOB_STATE") or ROOT)
+    officer = env.get("FLEET_JOB_OFFICER") if env.get("FLEET_JOB_STATE") else None
+    if officer is None:
+        user = pwd.getpwuid(os.getuid()).pw_name
+        officer = user[3:] if user.startswith("ss-") else None
+    policy = env.get("FLEET_JOB_POLICY") or "coordinated"
+    return {
+        "root": root, "officer": checked(officer, NAME, "officer (run it as a fleet officer)") if officer else None,
+        "fleetLock": Path(env.get("FLEET_JOB_FLEET_LOCK") or FLEET_LOCK),
+        "policy": policy if policy in POLICIES else "coordinated",
+        "logs": Path(env.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/subspace/fleet-jobs",
+    }
+
+
+# --- The ledger ----------------------------------------------------------------------------------------------------
+
+
+def share(fd, directory):
+    """0640 in the directory's group, the one every officer shares, whatever the caller's umask and group."""
+    os.fchmod(fd, 0o640)
+    group = os.stat(directory).st_gid
+    if os.fstat(fd).st_gid != group:
+        os.fchown(fd, -1, group)
+
+
+def write_record(directory, record):
+    """Rewrite <job>.json atomically, shared with the fleet's officers."""
+    target = directory / f"{record['job']}.json"
+    temporary = directory / f".{record['job']}.{os.getpid()}.tmp"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+    try:
+        share(fd, directory)
+        os.write(fd, (json.dumps(record, sort_keys=True) + "\n").encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temporary, target)
+
+
+def lock_free(path):
+    """Whether nobody holds path's lock. A shared, non-blocking probe never waits and never blocks a holder."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def derive(record, directory):
+    """The record as a reader should see it: an active job whose supervisor is gone ended there."""
+    if record.get("state") in ACTIVE and lock_free(directory / f"{record['job']}.lock"):
+        return {**record, "state": "interrupted" if record.get("startedAt") else "left-queue",
+                "reason": "supervisor-gone", "derived": True}
+    return record
+
+
+def read_records(root, officer=None):
+    """Every readable job record (or one officer's), derived, with the directory it came from."""
+    records = []
+    try:
+        officers = [root / officer] if officer else sorted(root.iterdir())
+    except OSError:
+        return records
+    for directory in officers:
+        if not NAME.fullmatch(directory.name):
+            continue
+        try:
+            paths = sorted(directory.glob("*.json"))
+        except OSError:
+            continue
+        for path in paths:
+            try:
+                record = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(record, dict) and JOB.fullmatch(str(record.get("job", ""))) and record["job"] == path.stem:
+                records.append((derive(record, directory), directory))
+    return records
+
+
+def persist_derived(config):
+    """Write down the derived endings of the calling officer's own jobs, which only it may write."""
+    if config["officer"] is None:
+        return
+    for record, directory in read_records(config["root"], config["officer"]):
+        if record.pop("derived", False):
+            write_record(directory, {**record, "endedAt": now()})
+
+
+def fleet_lock_held(path):
+    """Whether /proc/locks lists an flock on path's inode: read without taking the lock or seeing any process."""
+    try:
+        inode, locks = os.stat(path).st_ino, Path("/proc/locks").read_text()
+    except OSError:
+        return None
+    return any(re.search(rf"\bFLOCK\b.*:{inode} ", line) and "->" not in line for line in locks.splitlines())
+
+
+def holder(root, lock):
+    """The recorded running job that holds lock, if any."""
+    for record, _ in read_records(root):
+        if record.get("state") in ACTIVE and lock in record.get("holding", []):
+            return {key: record.get(key) for key in ("job", "officer", "crew", "label")}
+    return None
+
+
+# --- The supervisor ------------------------------------------------------------------------------------------------
+
+
+class Supervisor:
+    """Holds the job's lock, the ship and fleet locks and the job itself; records every change."""
+
+    def __init__(self, spec):
+        self.spec, self.root = spec, Path(spec["root"])
+        self.directory = self.root / spec["record"]["officer"]
+        self.record = dict(spec["record"])
+        self.child = None
+        self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
+
+    def save(self, **changes):
+        self.record.update(changes)
+        write_record(self.directory, self.record)
+
+    def say(self, message):
+        print(f"{COMMAND}: {message}", file=sys.stderr, flush=True)
+
+    def end(self, state, reason=None, code=None):
+        """Record how the job ended; returns its exit status."""
+        code = EXIT[state] if code is None else code
+        self.save(state=state, reason=reason, exitStatus=code, endedAt=now(), waitingOn=None)
+        self.say(f"{self.record['job']} {state}" + (f" ({reason})" if reason else ""))
+        return code
+
+    def acquire(self, name, path):
+        """Take one lock, waiting as the job asked. Returns an exit status when the job ends here."""
+        if name == "fleet":
+            fd = os.open(path, os.O_RDONLY)
+        else:
+            if not path.parent.is_dir():
+                path.parent.mkdir(mode=0o750)
+                os.chmod(path.parent, 0o750)
+                os.chown(path.parent, -1, self.directory.stat().st_gid)
+            fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o640)
+            share(fd, path.parent)
+        announced = False  # The descriptor stays open, and so the lock held, until the supervisor exits.
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.record["holding"] = [*self.record.get("holding", []), name]
+                return None
+            except BlockingIOError:
+                pass
+            if not self.spec["wait"]:
+                held_by = holder(self.root, name)
+                self.save(holder=held_by or {"job": None})
+                self.say(f"the {name} lock is held by " + (f"job {held_by['job']} ({held_by['officer']}, "
+                         f"{held_by['label']})" if held_by else "a job outside the ledger"))
+                return self.end("refused", "lock-busy")
+            if not announced:
+                self.save(waitingOn=name)
+                self.say(f"queued for the {name} lock")
+                announced = True
+            if self.deadline is not None and time.monotonic() >= self.deadline:
+                return self.end("left-queue", "timed-out")
+            time.sleep(POLL)
+
+    def git(self, *args, check=True):
+        result = subprocess.run(["git", *args], cwd=self.spec["cwd"], capture_output=True, text=True)
+        if check and result.returncode:
+            raise JobError(f"git {args[0]} failed")
+        return result
+
+    def remote_sha(self):
+        out = self.git("ls-remote", "--heads", self.spec["remote"], f"refs/heads/{self.record['branch']}").stdout
+        return next((line.split("\t")[0] for line in out.splitlines()
+                     if line.endswith(f"\trefs/heads/{self.record['branch']}")), None)
+
+    def remote_check(self):
+        """None to push, or an exit status: the head already landed, or the remote moved elsewhere."""
+        self.save(step="remote-check")
+        remote, head = self.remote_sha(), self.record["head"]
+        self.save(remoteSha=remote)
+        if remote == head:
+            return self.end("skipped", "already-landed")
+        if remote is None:
+            return None
+        if self.git("cat-file", "-e", f"{remote}^{{commit}}", check=False).returncode:
+            self.git("fetch", "--quiet", "--no-tags", self.spec["remote"], f"refs/heads/{self.record['branch']}",
+                     check=False)
+        if self.git("merge-base", "--is-ancestor", remote, head, check=False).returncode:
+            return self.end("refused", "remote-diverged", 1)
+        return None
+
+    def push_command(self):
+        """The push, only from a checkout of the branch at the intended head, so its hooks check that commit."""
+        branch, head = self.record["branch"], self.record["head"]
+        current = self.git("symbolic-ref", "--quiet", "--short", "HEAD", check=False).stdout.strip()
+        if current != branch or self.git("rev-parse", "HEAD").stdout.strip() != head:
+            return None, "checkout-mismatch"
+        if self.git("status", "--porcelain").stdout.strip():
+            return None, "worktree-dirty"
+        if self.spec["signed"]:
+            return ["subspace-github-officer", "push", "--repo", self.record["repository"],
+                    "--directory", self.spec["cwd"], "--branch", branch], None
+        return ["git", "push", self.spec["remote"], f"refs/heads/{branch}:refs/heads/{branch}"], None
+
+    def stop(self, signum, _frame):
+        if self.child is not None and self.child.poll() is None:
+            terminate(self.child)
+        self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
+        sys.exit(128 + signum)
+
+    def run(self):
+        try:
+            return self.supervise()
+        except (JobError, OSError):
+            return self.end("failed", "supervisor-error")
+
+    def supervise(self):
+        job_lock = os.open(self.directory / f"{self.record['job']}.lock", os.O_RDONLY | os.O_CREAT, 0o640)
+        share(job_lock, self.directory)
+        fcntl.flock(job_lock, fcntl.LOCK_EX)
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(signum, self.stop)
+        self.save(state="queued", queuedAt=now(), holding=[], waitingOn=None)
+        is_push = self.record["kind"] == "push"
+        if is_push and (status := self.remote_check()) is not None:
+            return status
+        # Always the ship lock first: a job never holds the fleet lock while it waits for its ship.
+        locks = [("fleet", Path(self.spec["fleetLock"]))]
+        if ship := self.spec.get("shipLock"):
+            locks.insert(0, (f"ship:{ship}", self.directory / "locks" / f"{ship}.lock"))
+        for name, path in locks:
+            if (status := self.acquire(name, path)) is not None:
+                return status
+        self.save(state="started", startedAt=now(), waitingOn=None, step=None)
+        self.say(f"{self.record['job']} started")
+        command = self.spec["command"]
+        if is_push:
+            if (status := self.remote_check()) is not None:
+                return status
+            command, problem = self.push_command()
+            if problem:
+                return self.end("refused", problem, 1)
+            self.save(step="push")
+        return self.execute(command, is_push)
+
+    def execute(self, command, is_push):
+        events = Path(self.record["log"]).with_suffix(".events")
+        events.touch(mode=0o600)
+        env = {**self.spec["env"], "FLEET_JOB_EVENTS": str(events), "FLEET_JOB_ID": self.record["job"]}
+        with open(self.record["log"], "ab") as log:
+            self.child = subprocess.Popen(command, cwd=self.spec["cwd"], env=env, stdin=subprocess.DEVNULL,
+                                          stdout=log, stderr=subprocess.STDOUT, preexec_fn=job_session)
+        while (status := self.child.poll()) is None:
+            self.follow_step(events)
+            time.sleep(POLL)
+        self.follow_step(events)
+        if is_push:
+            self.save(remoteSha=self.remote_sha())
+            if status == 0 and self.record["remoteSha"] != self.record["head"]:
+                return self.end("failed", "remote-unchanged")
+        if status == 0:
+            return self.end("finished")
+        return self.end("failed", "signal" if status < 0 else "exit-status", status if status > 0 else 128 - status)
+
+    def follow_step(self, events):
+        try:
+            lines = events.read_text(errors="replace").split()
+        except OSError:
+            return
+        step = next((line for line in reversed(lines) if STEP.fullmatch(line)), None)
+        if step and step != self.record.get("step"):
+            self.save(step=step)
+
+
+def job_session():
+    """In the job, before it starts: a process group of its own, and SIGTERM if the supervisor dies first, so a
+    killed supervisor does not leave its job running unrecorded (descendants it starts may outlive it)."""
+    os.setsid()
+    try:
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    except (OSError, AttributeError):
+        pass
+
+
+def terminate(process, grace=10):
+    """SIGTERM the job's process group, then SIGKILL whatever is left after grace seconds."""
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + grace
+        while process.poll() is None and time.monotonic() < deadline:
+            time.sleep(POLL)
+        if process.poll() is not None:
+            return
+
+
+def supervise():
+    spec = json.loads(sys.stdin.read())
+    sys.stdin.close()
+    return Supervisor(spec).run()
+
+
+# --- The launcher --------------------------------------------------------------------------------------------------
+
+
+def job_spec(args, config, env):
+    officer = config["officer"]
+    if officer is None:
+        raise JobError(f"{COMMAND}: run it as a fleet officer (ss-<id>)")
+    if not (config["root"] / officer).is_dir():
+        raise JobError(f"{COMMAND}: there is no job ledger for {officer} at {config['root'] / officer}")
+    push = args.verb == "push"
+    label = checked(args.label or (f"push:{args.repo}" if push else None), LABEL, "label (push|check|build|suite:NAME)")
+    if label is None:
+        raise JobError(f"{COMMAND}: run needs --label KIND:NAME")
+    if push and not (args.repo and args.branch and args.head):
+        raise JobError(f"{COMMAND}: push needs --repo, --branch and --head")
+    command = list(args.command[1:] if args.command[:1] == ["--"] else args.command) if not push else []
+    if not push and not command:
+        raise JobError(f"{COMMAND}: run needs a command after --")
+    job = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(4)}"
+    log = config["logs"] / f"{job}.log"
+    record = {
+        "version": 1, "job": job, "kind": args.verb, "officer": officer,
+        "crew": checked(args.crew, NAME, "crew ID"), "label": label,
+        "repository": checked(args.repo, NAME, "repository key"), "branch": checked(args.branch, BRANCH, "branch"),
+        "head": checked(args.head, SHA, "head (a full commit SHA)"), "log": str(log),
+        "state": "queued", "step": None, "exitStatus": None, "remoteSha": None,
+    }
+    wait = config["policy"] == "flock" if args.wait is None else args.wait
+    return {"record": record, "command": command, "cwd": os.getcwd(), "env": dict(env), "wait": wait,
+            "timeout": args.timeout, "shipLock": checked(args.ship_lock, NAME, "ship lock name"),
+            "remote": args.remote, "signed": bool(getattr(args, "signed", False)),
+            "root": str(config["root"]), "fleetLock": str(config["fleetLock"])}
+
+
+def launch(args, config, env):
+    spec = job_spec(args, config, env)
+    config["logs"].mkdir(mode=0o700, parents=True, exist_ok=True)
+    log = Path(spec["record"]["log"])
+    log.touch(mode=0o600)
+    record_path = config["root"] / config["officer"] / f"{spec['record']['job']}.json"
+    with open(log, "ab") as output:
+        supervisor = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_supervise"],
+                                      stdin=subprocess.PIPE, stdout=output, stderr=output, start_new_session=True,
+                                      env=env)
+    supervisor.stdin.write(json.dumps(spec).encode())
+    supervisor.stdin.close()
+    deadline = time.monotonic() + 30
+    while not record_path.exists():
+        if supervisor.poll() is not None or time.monotonic() > deadline:
+            raise JobError(f"{COMMAND}: the supervisor did not start; see {log}")
+        time.sleep(POLL)
+    if args.detach:
+        print(spec["record"]["job"])
+        return 0
+    return follow(supervisor, record_path, log)
+
+
+def follow(supervisor, record_path, log):
+    """Copy the job's log to standard output until it ends, then return its exit status."""
+    with open(log, "rb") as source:
+        while True:
+            chunk = source.read(65536)
+            if chunk:
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+                continue
+            if supervisor.poll() is not None:
+                break
+            time.sleep(POLL)
+    record = derive(json.loads(record_path.read_text()), record_path.parent)
+    if record.get("derived") or record.get("exitStatus") is None:
+        return EXIT.get(record["state"], 1)
+    return record["exitStatus"]
+
+
+# --- Status --------------------------------------------------------------------------------------------------------
+
+
+def status(config, since_hours):
+    at = datetime.now(timezone.utc)
+    running, waiting, ended = [], [], []
+    for record, _ in read_records(config["root"]):
+        entry = {key: record.get(key) for key in ("job", "officer", "crew", "label", "repository", "branch", "head",
+                                                    "state", "step", "waitingOn", "reason", "exitStatus",
+                                                    "remoteSha", "holder", "queuedAt", "startedAt", "endedAt")}
+        if record["state"] == "started":
+            entry["elapsedSeconds"] = seconds_since(record["startedAt"], at)
+            running.append(entry)
+        elif record["state"] == "queued":
+            entry["waitedSeconds"] = seconds_since(record["queuedAt"], at) if record.get("queuedAt") else 0
+            waiting.append(entry)
+        elif record["state"] in SHOWN_ENDED:
+            last = record.get("endedAt") or record.get("startedAt") or record.get("queuedAt")
+            if last is None or seconds_since(last, at) <= since_hours * 3600:
+                ended.append(entry)
+    waiting.sort(key=lambda entry: entry.get("queuedAt") or "")
+    ended.sort(key=lambda entry: entry.get("endedAt") or entry.get("queuedAt") or "")
+    held = fleet_lock_held(config["fleetLock"])
+    return {"running": running, "waiting": waiting, "ended": ended, "fleetLockHeld": held,
+            "unrecordedHolder": bool(held) and not running}
+
+
+def duration(seconds):
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m" if hours else f"{minutes}m{seconds:02d}s"
+
+
+def who(entry):
+    return entry["officer"] + (f"/{entry['crew']}" if entry.get("crew") else "")
+
+
+def status_text(report):
+    lines = ["Running:"]
+    lines += [f"  {e['job']}  {who(e)}  {e['label']}  for {duration(e['elapsedSeconds'])}"
+              + (f"  step {e['step']}" if e.get("step") else "") for e in report["running"]] or ["  none"]
+    if report["unrecordedHolder"]:
+        lines.append("  the fleet lock is held by a job outside the ledger")
+    lines.append("Waiting, in the order they joined the queue:")
+    lines += [f"  {e['job']}  {who(e)}  {e['label']}  waited {duration(e['waitedSeconds'])}"
+              + (f"  for the {e['waitingOn']} lock" if e.get("waitingOn") else "") for e in report["waiting"]] \
+        or ["  none"]
+    lines.append("Left the queue, refused or interrupted:")
+    lines += [f"  {e['job']}  {who(e)}  {e['label']}  {e['state']}" + (f" ({e['reason']})" if e.get("reason") else "")
+              + (f"  at step {e['step']}" if e["state"] == "interrupted" and e.get("step") else "")
+              + (f"  held by {e['holder']['job']}" if e["state"] == "refused" and (e.get("holder") or {}).get("job")
+                 else "") for e in report["ended"]] or ["  none"]
+    return "\n".join(lines) + "\n"
+
+
+# --- Command line --------------------------------------------------------------------------------------------------
+
+
+def parser():
+    top = argparse.ArgumentParser(prog=COMMAND, description="Run heavy checks and pushes under the fleet lock.")
+    verbs = top.add_subparsers(dest="verb", required=True)
+    for verb in ("run", "push"):
+        sub = verbs.add_parser(verb)
+        sub.add_argument("--label")
+        sub.add_argument("--crew")
+        sub.add_argument("--ship-lock")
+        sub.add_argument("--repo")
+        sub.add_argument("--branch")
+        sub.add_argument("--head")
+        waiting = sub.add_mutually_exclusive_group()
+        waiting.add_argument("--wait", dest="wait", action="store_true", default=None)
+        waiting.add_argument("--no-wait", dest="wait", action="store_false")
+        sub.add_argument("--timeout", type=float)
+        sub.add_argument("--detach", action="store_true")
+        if verb == "run":
+            sub.add_argument("command", nargs=argparse.REMAINDER)
+        else:
+            sub.add_argument("--remote", default="origin")
+            sub.add_argument("--signed", action="store_true", help="push through subspace-github-officer")
+    show = verbs.add_parser("status")
+    show.add_argument("--json", action="store_true")
+    show.add_argument("--since", type=float, default=24, help="hours of ended jobs to show (default 24)")
+    return top
+
+
+def main(argv=None, env=None):
+    env = dict(os.environ if env is None else env)
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv[:1] == ["_supervise"]:
+        return supervise()
+    args = parser().parse_args(argv)
+    config = settings(env)
+    try:
+        persist_derived(config)
+        if args.verb == "status":
+            report = status(config, args.since)
+            sys.stdout.write(json.dumps(report, indent=2) + "\n" if args.json else status_text(report))
+            return 0
+        if args.timeout is not None and args.timeout <= 0:
+            raise JobError(f"{COMMAND}: --timeout must be positive")
+        if args.verb == "run":
+            args.remote = "origin"
+        return launch(args, config, env)
+    except JobError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
