@@ -4414,6 +4414,21 @@ including that a workflow step's `with: version:` belongs to that step's
 rendered Caddy configuration against local fixtures when `caddy` is on
 `PATH` or `CADDY` names it, preferably the pinned release.
 
+The two real-Bun cases in `stargate_source_test.py` look for a native Linux
+Bun matching the version in `lib/releases.tsv`: if `STARGATE_TEST_BUN` is
+set, it must name the pinned executable or the tests fail. Otherwise they
+search the fleet installation, then `PATH`. They reject shims and wrong
+versions, use a fresh home and cache, and do not download dependencies.
+If the pinned executable is missing, verify the release archive against
+`lib/releases.tsv`, unpack it, and point the suite at the binary:
+
+```sh
+STARGATE_TEST_BUN=/absolute/path/to/bun python3 -B subspace-installer/tests/stargate_source_test.py -v
+```
+
+When none of the candidates qualifies, the tests report skips with the
+required version and the paths they tried (use `-v` to see the reasons).
+
 ## Licence
 
 The Subspace fleet installer is licensed under the

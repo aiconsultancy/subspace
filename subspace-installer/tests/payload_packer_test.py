@@ -10,9 +10,10 @@ import subprocess
 import tarfile
 import unittest
 
-from payload_fixtures import (BSDTAR, EXECUTABLES, LISTS, NON_ASCII_ORIGIN, ORIGIN, ORIGINS, PACKER, PATHS,
-                              PS_PACKER, RECEIVER, RECEIVER_TOOLS, REPO, SANITISED, PayloadFixture,
-                              listed_paths, receiver_tools, run_by_path)
+from payload_fixtures import (BSDTAR, EXECUTABLES, INVALID_LISTS, LIST_ENTRIES, LISTS, NON_ASCII_ORIGIN, ORIGIN,
+                              ORIGINS, PACKER, PATHS, PS_PACKER, RECEIVER, RECEIVER_TOOLS, REPO, SANITISED,
+                              SHELL_LIST_ERRORS, VALID_LIST, PayloadFixture, listed_paths, receiver_tools,
+                              run_by_path)
 
 
 class PackerTests(PayloadFixture):
@@ -347,25 +348,48 @@ exec {git} "$@"
         self.assertIn("release payload receiver is not a regular file", self.archive(fails=True))
         self.assertFalse(self.capture.exists())
 
-    @unittest.skipUnless(shutil.which("pwsh") and shutil.which("iconv"), "requires pwsh and iconv")
-    def test_host_lists_have_the_same_on_disk_grammar(self):
+    def assert_list_grammar(self, command, decode, errors):
         path = self.root / "subspace-installer/host-payload/excludes"
+        path.write_bytes(VALID_LIST)
+        self.assertEqual(listed_paths(path), LIST_ENTRIES)
+        result = subprocess.run(command, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(decode(result.stdout), LIST_ENTRIES)
+        for data, kind in INVALID_LISTS.items():
+            with self.subTest(data=data):
+                path.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    listed_paths(path)
+                result = subprocess.run(command, capture_output=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(errors[kind], result.stderr)
+
+    def test_shell_lists_match_python_grammar(self):
+        lists = self.root / "subspace-installer/host-payload"
+        self.assert_list_grammar(["sh", lists / "lines.sh", lists / "excludes"],
+                                 lambda output: output.decode("utf-8").split("\n")[:-1], SHELL_LIST_ERRORS)
+        excluded = "subspace-irc/excluded fixture.txt"
+        (self.root / excluded).touch()
+        (lists / "excludes").write_bytes(VALID_LIST + b"\n" + excluded.encode())
+        with tarfile.open(fileobj=io.BytesIO(self.archive()), mode="r:gz") as payload:
+            self.assertNotIn(excluded, payload.getnames())
+        for data, kind in INVALID_LISTS.items():
+            with self.subTest(packer_input=data):
+                (lists / "excludes").write_bytes(data)
+                error = self.archive(fails=True)
+                self.assertIn("payload excludes list", error)
+                self.assertIn(SHELL_LIST_ERRORS[kind].decode(), error)
+                self.assertEqual(list(self.output.iterdir()), [])
+
+    @unittest.skipUnless(shutil.which("pwsh"), "needs PowerShell (pwsh)")
+    def test_powershell_lists_match_python_grammar(self):
         fixture = self.work / "read-list.ps1"
         fixture.write_text("param($Packager, $Tree)\n$ErrorActionPreference = 'Stop'\n. $Packager\n"
                            "ConvertTo-Json -Compress -InputObject @(Read-PayloadList $Tree 'excludes')\n")
-        out = self.work / "output"
-        out.mkdir()
-        for data, valid in ((b"# ignored\r\n\r\n # literal\r\ncaf\xc3\xa9", True),
-                            (b"\xff", False), (b"a\r\r\n", False), (b"#\x00", False),
-                            (b"#\xc2\x85", False), (b"a\tb", False), (b"\xef\xbb\xbfthing", False)):
-            with self.subTest(data=data):
-                path.write_bytes(data)
-                shell = subprocess.run(["sh", PACKER, out, self.root], capture_output=True)
-                ps = subprocess.run(["pwsh", "-NoProfile", "-File", fixture, PS_PACKER, self.root], capture_output=True)
-                self.assertEqual(shell.returncode == 0, valid, shell.stderr)
-                self.assertEqual(ps.returncode == 0, valid, ps.stderr)
-                if valid:
-                    self.assertEqual(json.loads(ps.stdout), listed_paths(path))
+        self.assert_list_grammar(["pwsh", "-NoProfile", "-File", fixture, PS_PACKER, self.root], json.loads,
+                                 {"control": b"Control character in payload list: excludes",
+                                  "bom": b"Byte-order mark in payload list: excludes",
+                                  "encoding": b"Invalid UTF-8 in payload list: excludes"})
 
     def assert_windows_checkout_modes(self, archive):
         """Without executable bits on disk (core.fileMode false), a tracked file keeps its index mode and a new one,
@@ -600,21 +624,41 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         commit = self.init()
         self.assertEqual(self.metadata(self.archive())["commit"], commit)
 
-    def test_missing_or_partially_read_excludes_send_nothing(self):
+    def test_missing_excludes_send_nothing(self):
         excludes = self.root / "subspace-installer/host-payload/excludes"
         excludes.unlink()
         self.assertIn("Could not read the payload excludes list", self.archive(fails=True))
-        self.assertFalse(self.capture.exists())
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_partially_read_excludes_send_nothing(self):
+        excludes = self.root / "subspace-installer/host-payload/excludes"
         excludes.write_text("fail-this-read\n")
+        tr = self.tools / "tr"
+        tr.write_text(f'''#!/bin/sh
+IFS= read -r line || :
+if [ "$line" = fail-this-read ]; then printf 'node_modules\\n'; exit 1; fi
+{{ printf '%s\\n' "$line"; cat; }} | {shlex.quote(shutil.which("tr"))} "$@"
+''')
+        tr.chmod(0o755)
+        error = self.archive(fails=True)
+        self.assertIn("Could not read the list bytes", error)
+        self.assertIn("Could not read the payload excludes list", error)
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_failed_utf8_validator_sends_nothing(self):
+        excludes = self.root / "subspace-installer/host-payload/excludes"
+        excludes.write_text("fail-this-validation\n")
         iconv = self.tools / "iconv"
         iconv.write_text(f'''#!/bin/sh
 input=$(cat)
-case $input in fail-this-read) printf 'node_modules\\n'; exit 1 ;; esac
+case $input in fail-this-validation) exit 1 ;; esac
 printf '%s\\n' "$input" | {shlex.quote(shutil.which("iconv"))} "$@"
 ''')
         iconv.chmod(0o755)
-        self.assertIn("Could not read the payload excludes list", self.archive(fails=True))
-        self.assertFalse(self.capture.exists())
+        error = self.archive(fails=True)
+        self.assertIn("Invalid UTF-8 in the list", error)
+        self.assertIn("Could not read the payload excludes list", error)
+        self.assertEqual(list(self.output.iterdir()), [])
 
     def test_a_dangling_git_link_or_unreadable_head_is_refused(self):
         commit = self.init()
