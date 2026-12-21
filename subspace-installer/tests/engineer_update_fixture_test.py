@@ -139,7 +139,7 @@ class ForkTests(FixtureTestCase):
         self.write(work, RESOLUTION)
         git("commit", "--quiet", "-am", "resolve", cwd=work)
         self.assertEqual([(result["name"], result["exit"]) for result in run_checks(work)],
-                         [("local rule", 0), ("upstream", 0)])
+                         [("local-rule", 0), ("upstream", 0)])
 
     def test_breaking_release_merges_cleanly_but_fails_only_the_fork_test(self):
         candidate = self.fx.breaking_release()
@@ -148,7 +148,7 @@ class ForkTests(FixtureTestCase):
         work = self.clone(self.fx.fork)
         self.assertEqual(self.merge(work, candidate), (0, []))
         self.assertEqual([(result["name"], result["exit"] != 0) for result in run_checks(work)],
-                         [("local rule", True), ("upstream", False)])
+                         [("local-rule", True), ("upstream", False)])
         self.write(work, PORT)
         self.assertTrue(passed(run_checks(work)))
 

@@ -184,7 +184,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{origin_for, request_path, same_origin, serve};
+    use super::{origin_for, overloaded, request_path, same_origin, serve};
 
     fn app() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
@@ -233,6 +233,13 @@ mod tests {
             serve(root.path(), "notes", "POST", "subspace://notes/").status,
             405
         );
+    }
+
+    #[test]
+    fn a_full_asset_queue_is_answered_as_unavailable() {
+        let served = overloaded();
+        assert_eq!(served.status, 503);
+        assert!(served.body.is_empty());
     }
 
     #[test]

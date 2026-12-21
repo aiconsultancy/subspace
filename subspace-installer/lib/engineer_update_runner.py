@@ -24,7 +24,7 @@ from engineer_inventory import COMPONENTS, host_for
 from engineer_model import APP, ENGINEER_CONFIG, STATE, SUDO
 from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
 from engineer_plan_model import StepState
-from engineer_plans import digest
+from engineer_plans import PlanStore, digest
 from engineer_releases import Stream, release_candidates, release_stream
 from engineer_source_cache import credential_config, source_cache
 from engineer_survey import collect_snapshot
@@ -207,7 +207,7 @@ class Production:
         if not paths:
             return outcome
         # The planner supplies the integrated fork revisions here, not the upstream source candidates.
-        selection = getattr(outcome, "selected", None) or outcome.result.get("selected", {})
+        selection = outcome.selected or {}
         candidate_inputs = {"components": target, "settings": selection.get("settings", {})}
         # An answer is about these two options, not a later installation or a rebuilt integration.
         pair_key = digest([base["components"], candidate_inputs])
@@ -222,7 +222,7 @@ class Production:
             return Outcome(StepState.BLOCKED, {"action": "the administrator kept the current installation"})
         if answer == "prepare":
             return outcome  # The planner's pair-test checks the selected candidate, not the question again.
-        if not all(self.pair(selection).state is StepState.DONE for selection in (base, candidate_inputs)):
+        if not all(self.pair(option).state is StepState.DONE for option in (base, candidate_inputs)):
             return Outcome(StepState.BLOCKED, {"action": "both options must pass pair checks before asking"})
         return replace(outcome, result={**outcome.result, "question": question})
 
@@ -331,7 +331,8 @@ def check_installation(config_path, *, integrate=None, deploy_repo=None):
     scratch = bounded_scratch(UPDATE_SCRATCH, state)
     credentials = credential_config()
     host = host_for(config, credentials=credentials)
-    snapshot, deployment_failure = collect_snapshot(config, host)
+    with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
+        snapshot, deployment_failure = collect_snapshot(config, host, plans=PlanStore.reader(db))
     if deployment_failure:
         raise ValueError("No verified deployment repository inventory")
     with scratch.tempdir("engineer-update-") as work:
