@@ -29,6 +29,7 @@ if UNIT_PROPERTIES & MANAGED_LIMITS:
     raise RuntimeError("An allowlisted unit property would override the transient unit baseline.")
 ATTEMPT_PREFIX = "subspace-fleet-engineer"
 UPDATE_WRITER = "subspace-engineer-update-writer"
+UPDATE_SLICE = "subspace_engineer_update_writers"
 INVOCATION = re.compile(r"[0-9a-f]{32}")
 
 
@@ -40,7 +41,7 @@ def writer_prefix(invocation):
 
 def writer_slice(invocation):
     writer_prefix(invocation)  # Apply the same strict invocation identifier validation.
-    return f"subspace_engineer_update_writers_{invocation}.slice"
+    return f"{UPDATE_SLICE}_{invocation}.slice"
 
 
 def update_writers(invocation, run=None):
@@ -63,18 +64,6 @@ def update_writers(invocation, run=None):
             if len(fields) > column and (fields[column] == slice_unit or exact.fullmatch(fields[column])):
                 units.add(fields[column])
     return sorted(units)
-
-
-def stop_update_writers(invocation, run=None):
-    """Stop active and queued writers of this invocation, including after the supervisor is killed."""
-    run = run or command
-    if units := update_writers(invocation, run):
-        run(SYSTEMCTL, "stop", "--job-mode=replace", "--", *units, timeout=12)
-        if units := update_writers(invocation, run):
-            run(SYSTEMCTL, "kill", "--signal=SIGKILL", "--", *units, timeout=4)
-            run(SYSTEMCTL, "stop", "--job-mode=replace", "--", *units, timeout=6)
-            if update_writers(invocation, run):
-                raise OSError("Could not confirm all update writers stopped")
 
 
 def pair_lifetime(path):
@@ -227,9 +216,10 @@ def _wait(child, launch, deadline, timeout, capture):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["stop-update-writers"]:
+    if sys.argv[1:] != ["verify-update-writers-stopped"]:
         sys.exit(2)
     try:
-        stop_update_writers(os.environ.get("INVOCATION_ID"))
+        if update_writers(os.environ.get("INVOCATION_ID")):
+            raise OSError("Could not confirm all update writers stopped")
     except (OSError, ValueError) as error:
         sys.exit(str(error))

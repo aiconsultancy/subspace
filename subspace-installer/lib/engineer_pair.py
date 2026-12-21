@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 
 from engineer_checks import CheckReceipt, read_checks, run_check
@@ -159,6 +160,18 @@ def _plan_command():
             APP / "inputs/fleet.json", APP / "inputs/secrets.json", "false")
 
 
+def copy_writable_cache(source, target):
+    """The seed may be read-only; only private copies should receive dependency cache writes."""
+    shutil.copytree(source, target, symlinks=True)
+    for root, _, files in os.walk(target):
+        Path(root).chmod(0o700)
+        for name in files:
+            path = Path(root) / name
+            mode = path.lstat().st_mode
+            if stat.S_ISREG(mode):
+                path.chmod(0o600 | (mode & stat.S_IXUSR))
+
+
 def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, state_dir: Path, check_workspace,
              spawn=subprocess.Popen, check_runner=run_check, run=systemd_command,
              probe: Probe = Probe()) -> list[CheckReceipt]:
@@ -208,7 +221,7 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         plan = _phase("installer-plan", plan_app, plan_mounts, _plan_command(), PLAN_TIMEOUT, spawn, run)
         # The dry plan imports the clean staged checkout and therefore runs
         # before dependencies make it dirty. A failed plan does not hide test results.
-        shutil.copytree(sources.bun_cache, app / BUN_CACHE, symlinks=True)
+        copy_writable_cache(sources.bun_cache, app / BUN_CACHE)
         deps = _phase("stargate-dependencies", app, (helper, (sources.bun, BUN_INPUT)),
                       _isolated_helper("install-deps"), STAGING_TIMEOUT, spawn, run)
         receipts = [staged, plan, deps]

@@ -411,6 +411,49 @@ class PairTests(unittest.TestCase):
               self.assertRaisesRegex(stargate_source.Invalid, "lockfile changed")):
             stage.install_deps()
 
+    def test_dependency_stage_uses_writable_private_cache_and_bundle_output(self):
+        app = self.root / "app"
+        checkout = app / "stargate"
+        checkout.mkdir(parents=True)
+        seed = self.sources.bun_cache
+        (seed / "fixture").chmod(0o400)
+        seed.chmod(0o500)
+        try:
+            pair.copy_writable_cache(seed, app / stage.BUN_CACHE)
+            (app / stage.BUN_CACHE / "fixture").write_text("private cache\n")
+            self.assertEqual((seed / "fixture").read_bytes(), b"")
+            self.assertEqual(seed.stat().st_mode & 0o777, 0o500)
+            self.assertEqual((app / stage.BUN_CACHE).stat().st_mode & 0o777, 0o700)
+            with (patch.object(stage, "APP", app), patch.object(stargate_source, "frozen_install") as install,
+                  patch.object(stargate_source, "check_bundle") as build,
+                  patch.object(stargate_source, "inspect_generation")):
+                stage.install_deps()
+            install.assert_called_once_with(stage.BUN_INPUT, checkout, app / stage.BUN_CACHE)
+            build.assert_called_once_with(stage.BUN_INPUT, checkout, app)
+        finally:
+            seed.chmod(0o700)
+
+    @unittest.skipUnless(BWRAP.is_file() and os.environ.get("ENGINEER_PAIR_TEST_BUN"),
+                         "needs bubblewrap and explicitly staged Bun on a disposable VM")
+    def test_guest_pair_build_writes_only_in_private_projection(self):
+        bun = Path(os.environ["ENGINEER_PAIR_TEST_BUN"]).resolve(strict=True)
+        stargate_source.verify_bun(bun, os.environ["ENGINEER_PAIR_TEST_BUN_SHA256"])
+        export = self.root / "private-export"
+        export.mkdir(mode=0o750)
+        (export / "main.ts").write_text("export const fixture = 42;\n")
+        pair.copy_writable_cache(self.sources.bun_cache, export / stage.BUN_CACHE)
+        scratch_module.share_check_export(export, gid=os.getegid())
+        probe = ("from pathlib import Path; import subprocess; "
+                 "Path('bun-cache/fixture').write_text('private write'); "
+                 "subprocess.run(['/inputs/bun','--config=/dev/null','--no-env-file','--no-macros','--no-install',"
+                 "'build','main.ts','--target=bun','--outdir','dist'],check=True)")
+        argv = pair._sandbox(export, ((bun, stage.BUN_INPUT),), ("/usr/bin/python3", "-I", "-B", "-c", probe))
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((export / "dist/main.js").is_file())
+        self.assertEqual((export / stage.BUN_CACHE / "fixture").read_text(), "private write")
+        self.assertEqual((self.sources.bun_cache / "fixture").read_bytes(), b"")
+
     def test_plan_passwd_contains_only_root_and_synthetic_requesters(self):
         etc = self.root / "plan-etc"
         config = {"engineer": {"requestUsers": ["fixture-reader", "root", "fixture-admin", "fixture-reader"]}}

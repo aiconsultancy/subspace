@@ -1285,6 +1285,13 @@ def engineer_config(value, irc, agents, medical):
     decisions = engineer_install.decisions_options(value["decisions"]) if "decisions" in value else None
     if update:
         require(not update["loadDecisionsKey"] or decisions is not None, "engineer.update.loadDecisionsKey needs engineer.decisions.")
+        if endpoints := update["httpsEndpoints"]:
+            expected = {"api.github.com", "github.com"}
+            if decisions:
+                origin = urlsplit(decisions["baseUrl"])
+                require(origin.port in (None, 443), "The Engineer Decisions HTTPS endpoint must use port 443.")
+                expected.add(origin.hostname)
+            require(set(endpoints) == expected, "Engineer HTTPS endpoints must name GitHub's API and Git hosts and the configured Decisions host.")
         if repository and update["forgeRepositories"]:
             from git_source import remote_key
 

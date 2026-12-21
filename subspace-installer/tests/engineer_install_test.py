@@ -537,6 +537,43 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(Invalid):
             enabled(LOCAL_IRC, update={**update, "forgeRepositories": [*repos, "example-org/extra"]})
 
+    def test_update_cleanup_never_elevates_the_staged_python(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            program = root / "fixture-systemctl"
+            program.touch(mode=0o777)
+            program.chmod(0o777)
+            render = lambda: engineer_install.update_unit(root, root / "config", enabled=True, user="fixture",
+                    home=root, scratch=root / "scratch", memory_mib=1024, credentials=())
+            with patch.object(engineer_install, "SYSTEMCTL", str(program)), \
+                    self.assertRaisesRegex(Invalid, "protected root-owned systemctl"):
+                render()
+            if os.geteuid() == 0:
+                os.chown(program, 65534, 65534)
+            program.chmod(0o755)
+            with patch.object(engineer_install, "SYSTEMCTL", str(program)), \
+                    self.assertRaisesRegex(Invalid, "protected root-owned systemctl"):
+                render()
+            lines = render().splitlines()
+            privileged = [line for line in lines if line.startswith("ExecStopPost=-+")]
+            self.assertEqual(privileged, ["ExecStopPost=-+/usr/bin/systemctl --system --no-ask-password stop --job-mode=replace -- "
+                                          "subspace_engineer_update_writers_${INVOCATION_ID}.slice"])
+            self.assertIn(f"ExecStopPost=/usr/bin/python3 -EsB {root}/lib/engineer_systemd.py verify-update-writers-stopped", lines)
+
+    def test_update_namespace_allows_only_declared_dns_and_https_addresses(self):
+        decisions = {"baseUrl": "https://decisions.example.test", "projectId": "00000000-0000-4000-8000-000000000001",
+                     "assigneeId": "00000000-0000-4000-8000-000000000002", "agentName": "Fixture", "agentModel": "Fixture"}
+        update = {"networkNamespace": "fixture", "dnsResolvers": ["192.0.2.53"],
+                  "httpsEndpoints": {"api.github.com": ["192.0.2.10"], "github.com": ["192.0.2.11"],
+                                     "decisions.example.test": ["2001:db8::12"]}}
+        options = enabled(LOCAL_IRC, decisions=decisions, update=update)["engineer"]["update"]
+        self.assertEqual(set(engineer_install.update_network(options)), {
+            "NetworkNamespacePath=/run/netns/fixture", "BindReadOnlyPaths=/etc/netns/fixture/resolv.conf:/etc/resolv.conf",
+            "IPAddressDeny=any", "IPAddressAllow=192.0.2.53", "IPAddressAllow=192.0.2.10",
+            "IPAddressAllow=192.0.2.11", "IPAddressAllow=2001:db8::12"})
+        with self.assertRaisesRegex(Invalid, "must name GitHub"):
+            enabled(LOCAL_IRC, decisions=decisions, update={**update, "httpsEndpoints": {"extra.example.test": ["192.0.2.15"]}})
+
     def test_scoped_app_files_render_only_in_the_enabled_update_unit(self):
         with tempfile.TemporaryDirectory() as directory:
             etc = Path(directory)
