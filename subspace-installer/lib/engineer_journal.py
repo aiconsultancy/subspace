@@ -38,6 +38,7 @@ record, including every attempt count, backoff and due time.
 
 A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, per target and
 action, how often it was tried, when it may be tried again, and the outcome and ID of the run that owns it.
+The update plan tables (PLAN_SCHEMA) extend version 2 without changing its existing records.
 Standard library only.
 """
 
@@ -46,6 +47,7 @@ from dataclasses import dataclass, fields
 from engineer_model import LastPass, ReportState
 from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
                             Job, JobKind, JobState, Outcome, Receipt, Request, clip, valid_request_number)
+from engineer_plan_model import PLAN_MARKER, PLAN_SCHEMA
 from fleet_validate import UNIT_NAME_LIMIT
 BUSY_MS = 5000  # How long a connection waits for another writer's lock (prepare), at most once per lock.
 
@@ -108,37 +110,46 @@ CREATE INDEX IF NOT EXISTS started_runs ON runs (id) WHERE {started};
 """.format(awaiting=AWAITING, started=STARTED)
 VERSION = 2
 RECENT_RUN_LIMIT = 6
+JOB_MARKER = ("index", "model_job_identity")
 JOB_SCHEMA = ("""CREATE TABLE IF NOT EXISTS model_jobs (
     id INTEGER PRIMARY KEY, kind TEXT NOT NULL, caller TEXT NOT NULL DEFAULT '', key TEXT NOT NULL, target TEXT,
     request TEXT, state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
     due INTEGER NOT NULL DEFAULT 0, started INTEGER, answer TEXT, cause TEXT, scan_failures INTEGER NOT NULL DEFAULT 0,
     version INTEGER NOT NULL DEFAULT 0
-)""", """CREATE UNIQUE INDEX IF NOT EXISTS model_job_identity ON model_jobs(kind, caller, key)
+)""", f"""CREATE UNIQUE INDEX IF NOT EXISTS {JOB_MARKER[1]} ON model_jobs(kind, caller, key)
     WHERE kind='request' OR state NOT IN ('done', 'failed')""")
+# The markers are the last objects created in each additive group.
+SCHEMA_MARKERS = (JOB_MARKER, PLAN_MARKER)
 RUN_COLUMNS = "id, started, units, target, observed, cause, action, launch_boot_id, launch_boottime"
 Ladder = namedtuple("Ladder", "attempts after outcome run")
 
 
 def prepare(db, *, create=True):
+    """Prepare additive tables atomically. Read-only opens never change the schema."""
     db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
     version, = db.execute("PRAGMA user_version").fetchone()
-    if create and version == VERSION and db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='model_job_identity'").fetchone():
+    if not create:
+        if version != VERSION:
+            raise ValueError("Unsupported Engineer journal schema")
         return
-    if create and version in (0, VERSION):
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            version, = db.execute("PRAGMA user_version").fetchone()
-            if version == 0:
-                for statement in SCHEMA.split(";"):
-                    db.execute(statement)
-                db.execute(f"PRAGMA user_version={VERSION}")
-                version = VERSION
-            if version == VERSION:
-                for statement in JOB_SCHEMA:
-                    db.execute(statement)
-    if version != VERSION:
+    if version not in (0, VERSION):
         raise ValueError("Unsupported Engineer journal schema")
+    if version == VERSION:
+        placeholders = ", ".join("(?, ?)" for _ in SCHEMA_MARKERS)
+        markers = tuple(value for marker in SCHEMA_MARKERS for value in marker)
+        count, = db.execute(f"SELECT count(*) FROM sqlite_master WHERE (type, name) IN (VALUES {placeholders})",
+                            markers).fetchone()
+        if count == len(SCHEMA_MARKERS):
+            return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        version, = db.execute("PRAGMA user_version").fetchone()
+        if version not in (0, VERSION):
+            raise ValueError("Unsupported Engineer journal schema")
+        for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA):
+            db.execute(statement)
+        if version == 0:
+            db.execute(f"PRAGMA user_version={VERSION}")
 
 
 JOB_COLUMNS = ", ".join(field.name for field in fields(Job))
