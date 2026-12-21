@@ -121,6 +121,8 @@ class PairTests(unittest.TestCase):
         self.filesystem = SimpleNamespace(f_blocks=scratch_module.MAX_SCRATCH_BYTES // 4096, f_frsize=4096)
         self.fstype = "tmpfs"
         self.mount_id = 22
+        self.mount_root = "/"
+        self.mount_options = "rw,noswap"
         self.switched_prefix = None
         self.inputs = pair.PlanInputs({"stargate": {"ref": "old"}}, {"proxyKey": "fictional-plan-only"})
         for name in ("subspace.git", "stargate.git", "cache"):
@@ -141,12 +143,17 @@ class PairTests(unittest.TestCase):
     def mountinfo(self):
         device = self.devices[self.root]
         path = str(self.root).replace(" ", r"\040")
-        return (f"21 20 0:1 / / rw - ext4 /dev/fixture rw\n22 21 {os.major(device)}:{os.minor(device)} / {path} rw "
-                f"- {self.fstype} fixture rw\n").encode()
+        return (f"21 20 0:1 / / rw - ext4 /dev/fixture rw\n"
+                f"22 21 {os.major(device)}:{os.minor(device)} {self.mount_root} {path} rw "
+                f"- {self.fstype} fixture {self.mount_options}\n").encode()
+
+    def host_mountinfo(self):
+        return self.mountinfo().replace(b"\n22 21 ", b"\n32 31 ")
 
     @property
     def probe(self):
-        return scratch_module.Probe(self.mountinfo, lambda fd: self.mount_id, self.stat, lambda _: self.filesystem)
+        return scratch_module.Probe(self.mountinfo, lambda fd: self.mount_id, self.stat, lambda _: self.filesystem,
+                                    self.host_mountinfo, lambda: "max")
 
     def run_pair(self, **overrides):
         return pair.run_pair(overrides.pop("sources", self.sources), self.inputs, self.root,
@@ -180,6 +187,27 @@ class PairTests(unittest.TestCase):
             with self.subTest(fstype=fstype), self.assertRaisesRegex(ValueError, "size-capped tmpfs"):
                 self.run_pair()
         self.assertEqual(self.vm.launches, [])
+
+    def test_refuses_private_or_bind_subtree_mounts(self):
+        for data in (b"", self.host_mountinfo().replace(b"0:3 /", b"0:42 /"),
+                     self.host_mountinfo().replace(b"0:3 / ", b"0:3 /subtree ")):
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, "same dedicated scratch mount"):
+                scratch_module.bounded_scratch(self.root, self.state_dir, replace(self.probe, host_mountinfo=lambda: data))
+        self.mount_root = "/subtree"
+        with self.assertRaisesRegex(ValueError, "dedicated mount point"):
+            self.run_pair()
+        self.mount_root = "/"
+        with self.assertRaisesRegex(ValueError, "manager's namespace"):
+            with patch.object(self, "host_mountinfo", side_effect=PermissionError):
+                self.run_pair()
+        self.assertEqual(self.vm.launches, [])
+
+    def test_older_tmpfs_needs_a_supervisor_cgroup_that_cannot_swap(self):
+        self.mount_options = "rw"
+        with self.assertRaisesRegex(ValueError, "memory.swap.max=0"):
+            self.run_pair()
+        scratch = scratch_module.bounded_scratch(self.root, self.state_dir, replace(self.probe, swap_max=lambda: "0"))
+        self.assertEqual(scratch.path, self.root)
 
     def test_the_mount_is_the_opened_directory_s_not_the_deepest_path(self):
         # A hidden submount at the same path, or a deeper mount listed later, does not stand in for the scratch's.

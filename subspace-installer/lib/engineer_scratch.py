@@ -14,6 +14,7 @@ from engineer_model import APP, ENGINEER_PATH, STATE
 
 
 LIVE_ROOTS = (APP, Path("/opt/subspace"), Path("/etc"), Path("/run"), STATE)
+SHARED_MOUNTS = frozenset(map(Path, ("/dev", "/dev/shm", "/run", "/tmp", "/var/tmp")))
 MAX_SCRATCH_BYTES = 8 * 1024**3
 MOUNT_ESCAPE = re.compile(rb"\\([0-7]{3})")
 INSTALLER_TESTS = (
@@ -34,6 +35,19 @@ def _read_mountinfo():
     return Path("/proc/self/mountinfo").read_bytes()
 
 
+def _host_mountinfo():
+    return Path("/proc/1/mountinfo").read_bytes()
+
+
+def _swap_max():
+    for line in Path("/proc/self/cgroup").read_text().splitlines():
+        if line.startswith("0::"):
+            path = Path(line[3:])
+            if path.is_absolute() and ".." not in path.parts:
+                return (Path("/sys/fs/cgroup") / path.relative_to("/") / "memory.swap.max").read_text().strip()
+    raise OSError("The supervisor's memory cgroup is unavailable.")
+
+
 def _mount_id(fd):
     for line in Path(f"/proc/self/fdinfo/{fd}").read_text(encoding="ascii").splitlines():
         name, _, value = line.partition(":")
@@ -50,6 +64,8 @@ class Probe:
     mount_id: Callable[[int], int] = _mount_id
     stat: Callable = os.stat
     statvfs: Callable = os.statvfs
+    host_mountinfo: Callable[[], bytes] = _host_mountinfo
+    swap_max: Callable[[], str] = _swap_max
 
 
 @dataclass(frozen=True)
@@ -57,31 +73,37 @@ class Mount:
     device: str
     filesystem: str
     target: Path
+    root: Path = Path("/")
+    noswap: bool = False
 
 
 def _unescape(field):
     return os.fsdecode(MOUNT_ESCAPE.sub(lambda match: bytes([int(match[1], 8)]), field))
 
 
-def _mount(contents, mount_id):
-    """Find the opened directory's mount; split on the kernel's ASCII delimiters."""
-    found = None
+def _mounts(contents):
+    """Read mount rows using the kernel's ASCII delimiters."""
     for record in contents.split(b"\n"):
         if not record:
             continue
         fields = record.split(b" ")
         try:
             separator = fields.index(b"-", 6)
-            identity, device, target, filesystem = int(fields[0]), fields[2], fields[4], fields[separator + 1]
+            identity, device, root, target = int(fields[0]), fields[2], fields[3], fields[4]
+            filesystem, options = fields[separator + 1], fields[separator + 3]
         except (ValueError, IndexError):
             raise ValueError("The scratch mount information is malformed.") from None
-        if identity == mount_id:
-            if found is not None:
-                raise ValueError("The scratch mount ID appears more than once.")
-            found = Mount(device.decode("ascii"), _unescape(filesystem), Path(_unescape(target)))
-    if found is None:
+        yield identity, Mount(device.decode("ascii"), _unescape(filesystem), Path(_unescape(target)),
+                              Path(_unescape(root)), b"noswap" in options.split(b","))
+
+
+def _mount(contents, mount_id):
+    found = [mount for identity, mount in _mounts(contents) if identity == mount_id]
+    if not found:
         raise ValueError("The scratch directory's mount is not in the mount information.")
-    return found
+    if len(found) != 1:
+        raise ValueError("The scratch mount ID appears more than once.")
+    return found[0]
 
 
 @dataclass(frozen=True)
@@ -106,7 +128,7 @@ class Scratch:
 
 
 def bounded_scratch(path, state_dir, probe=Probe()):
-    """Verify a tmpfs of at most MAX_SCRATCH_BYTES, separate from / and state_dir."""
+    """Verify a host-visible, non-swapping tmpfs, separate from / and state_dir."""
     path = offline_path(path)
     if not path.is_dir():
         raise ValueError("Engineer scratch must be a directory on a dedicated tmpfs.")
@@ -131,6 +153,21 @@ def bounded_scratch(path, state_dir, probe=Probe()):
     if device in shared or not 0 < filesystem.f_blocks * filesystem.f_frsize <= MAX_SCRATCH_BYTES:
         raise ValueError(f"Engineer scratch must be on a dedicated tmpfs of at most "
                          f"{MAX_SCRATCH_BYTES // 1024**3} GiB, separate from / and the Engineer state filesystem.")
+    if path in SHARED_MOUNTS or mount.target != path or mount.root != Path("/"):
+        raise ValueError("Engineer scratch must be a dedicated mount point, not a shared mount or subdirectory.")
+    try:
+        host = [row for _, row in _mounts(probe.host_mountinfo()) if row.target == path]
+    except OSError:
+        raise ValueError("Cannot verify the Engineer scratch mount in the system manager's namespace.") from None
+    # Mount IDs are local to the namespace. The manager must see the same whole filesystem at this path.
+    if len(host) != 1 or (host[0].device, host[0].filesystem, host[0].root) != (mount.device, "tmpfs", Path("/")):
+        raise ValueError("The system manager does not see the same dedicated scratch mount.")
+    try:
+        no_swap = (mount.noswap and host[0].noswap) or probe.swap_max() == "0"
+    except OSError:
+        no_swap = False
+    if not no_swap:
+        raise ValueError("Engineer scratch needs a noswap tmpfs or a supervisor cgroup with memory.swap.max=0.")
     return Scratch(path, device, probe.stat)
 
 

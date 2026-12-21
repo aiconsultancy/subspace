@@ -127,7 +127,8 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
     Supply a dedicated host tmpfs visible at scratch_parent to both the supervisor
     and the system manager's phase and check services. A supervisor-private mount
     cannot be used. Size it for available memory up to 8 GiB and bound the
-    supervisor's memory as well as each writer's.
+    supervisor's memory as well as each writer's. Use noswap or a no-swap
+    supervisor memory cgroup.
     """
     selected = sources.stargate
     if (not stargate_source.COMMIT_SHA.fullmatch(sources.subspace) or not stargate_source.COMMIT_SHA.fullmatch(selected.ref)
