@@ -4562,10 +4562,12 @@ class PayloadInstallTests(unittest.TestCase):
         render = script.index('python3 "$app/lib/runtime.py" render ')
         check = script.index('python3 "$app/lib/runtime.py" check\n', render)
         activate = script[render:script.index('\n', check + 1)]
-        # The daily check, survey and update preparation units have no [Install].
-        files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
-                                                    Path("/etc/subspace-fleet/engineer.json"),
-                                                    Path("/opt/subspace-fleet"), owner=(990, 990), memory_mib=4096, kernel="6.1")
+        # Exercise retirement even with a mount left by an enabled build. The shipped dormant build does not
+        # emit that mount. The daily check, survey, update preparation and mount units have no [Install].
+        with patch.object(runtime.engineer_install, "UPDATE_ENABLED", True):
+            files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
+                                                        Path("/etc/subspace-fleet/engineer.json"),
+                                                        Path("/opt/subspace-fleet"), owner=(990, 990), memory_mib=4096, kernel="6.1")
         service, worker, daily, timer, survey, update, mount = units = list(files)
         self.maxDiff = None
         program = r"""
