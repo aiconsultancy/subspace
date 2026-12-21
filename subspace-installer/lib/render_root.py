@@ -33,6 +33,7 @@ import argparse
 from contextlib import suppress
 import builtins
 import errno
+import fcntl
 import grp
 import hashlib
 import hmac
@@ -75,7 +76,9 @@ class Refused(Exception):
 
 def checked_root(path):
     """(DIR, its parent's descriptor, DIR's, whether the preview made DIR). Refused inside a live system path, below a
-    link or a directory another account could change (walk), or if DIR is a link or not an empty directory of ours."""
+    link or a directory another account could change (walk), if DIR is a link or not an empty directory of ours, or
+    while another preview holds DIR's lock: an exclusive flock on DIR, held until its descriptor closes, after
+    publishing and cleanup."""
     path = Path(os.path.abspath(path))
     resolved = path.resolve()
     if resolved == Path("/") or any(resolved == live or resolved.is_relative_to(live) for live in LIVE):
@@ -91,6 +94,11 @@ def checked_root(path):
     except OSError as error:
         os.close(parent)
         raise Refused(f"{path} is a symbolic link or not a directory: {error.strerror}.") from None
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(directory), os.close(parent)
+        raise Refused(f"Another render --root is publishing into {path}.") from None
     info = os.fstat(directory)
     if os.listdir(directory) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
         os.close(directory), os.close(parent)
@@ -380,16 +388,19 @@ def render_root(options):
     os.umask(0o077)  # install.sh's.
     import runtime
     root, parent, directory, made = checked_root(options.root)
-    stage = Path(tempfile.mkdtemp(prefix=".render-", dir=root.parent))  # 0700, with an unguessable name.
-    staged, published = os.open(stage.name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent), []
-    mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    stage = staged = None
+    published = []
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)  # Held back until the stage is known to cleanup.
     try:
+        stage = Path(tempfile.mkdtemp(prefix=".render-", dir=root.parent))  # 0700, with an unguessable name.
+        staged = os.open(stage.name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         render_stage(stage, options, runtime)
         [UNDO.pop()() for _ in tuple(UNDO)]
         signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)  # Held back until DIR is complete, or as it was.
         for name in sorted(os.listdir(stage), key=lambda name: (name == MANIFEST, name)):  # The manifest last.
-            published.append(name)  # Before the move: cleanup tolerates a name that did not move.
             move(name, staged, directory)
+            published.append(name)  # Only once moved (signals are held back): cleanup removes only this render's.
         os.rmdir(stage.name, dir_fd=parent)
     except BaseException as error:
         # Each step of the cleanup is attempted, none replaces the error that ended the render, and no signal stops it.
@@ -398,7 +409,8 @@ def render_root(options):
         for name in published:  # Directories (make), and the manifest.
             with suppress(OSError):
                 os.unlink(name, dir_fd=directory) if name == MANIFEST else shutil.rmtree(name, dir_fd=directory)
-        shutil.rmtree(stage.name, dir_fd=parent, ignore_errors=True)
+        if stage is not None:
+            shutil.rmtree(stage.name, dir_fd=parent, ignore_errors=True)
         if made:
             with suppress(OSError):
                 os.rmdir(root.name, dir_fd=parent)
@@ -407,7 +419,8 @@ def render_root(options):
         raise
     finally:
         for descriptor in (staged, directory, parent):
-            os.close(descriptor)
+            if descriptor is not None:
+                os.close(descriptor)
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)  # A signal held back is handled now: its exit code stays.
 
 

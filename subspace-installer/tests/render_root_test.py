@@ -238,6 +238,44 @@ class RenderRootTest(unittest.TestCase):
         config["irc"]["compose"]["ref"] = "1" * 40
         self.assertEqual(private("other-config"), first)
 
+    def test_a_second_render_into_the_same_root_is_refused_while_the_first_holds_it(self):
+        root, go = self.work / "out", self.work / "go"
+        code = (f"import time\nreal = runtime.render_mockups\ndef wait(*args, **kwargs):\n"
+                f"    print('mid-render', flush=True)\n    while not os.path.exists({str(go)!r}):\n"
+                f"        time.sleep(0.05)\n    return real(*args, **kwargs)\nruntime.render_mockups = wait\n")
+        first = self.preview("local-api", root, entry=self.seam(code), popen=True)
+        self.addCleanup(first.kill)
+        self.assertEqual(first.stdout.readline().strip(), "mid-render")
+        second = self.preview("local-api", root)
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn("Another render --root is publishing", second.stderr)
+        go.touch()
+        self.assertEqual(first.wait(timeout=120), 0, first.stderr.read())
+        self.assertTrue((root / MANIFEST).is_file())
+        self.assertEqual(list(self.work.glob(".render-*")), [], "no stage")
+
+    def test_a_failed_move_removes_only_what_this_render_published(self):
+        root = self.work / "out"
+        # The third name is published by someone else first, so this render's move of it fails.
+        code = ("moved = []\nreal = render_root.move\ndef move(name, source, target):\n    moved.append(name)\n"
+                "    if len(moved) == 3:\n        os.mkdir(name, dir_fd=target)\n"
+                "        raise FileExistsError(f'fixture: {name} is there')\n    real(name, source, target)\n"
+                "render_root.move = move\n")
+        result = self.preview("local-api", root, entry=self.seam(code))
+        self.assertIn("fixture:", result.stderr)
+        foreign = result.stderr.split("fixture: ")[1].split(" is there")[0]
+        self.assertEqual([path.name for path in root.iterdir()], [foreign], "only the name it did not move is left")
+        self.assertEqual(list(self.work.glob(".render-*")), [], "no stage")
+
+    def test_a_fault_right_after_the_stage_is_made_removes_it(self):
+        code = ("real = os.open\ndef fault(path, flags, *args, **kwargs):\n"
+                "    if str(path).startswith('.render-') and flags & os.O_PATH:\n"
+                "        raise OSError('fixture fault')\n    return real(path, flags, *args, **kwargs)\n"
+                "os.open = fault\n")
+        result = self.preview("local-api", self.work / "out", entry=self.seam(code))
+        self.assertIn("fixture fault", result.stderr)
+        self.assertEqual((list(self.work.glob(".render-*")), (self.work / "out").exists()), ([], False))
+
     def test_a_signal_during_publishing_leaves_the_tree_complete_or_the_root_as_it_was(self):
         code = ("moved = []\nreal = render_root.move\ndef move(*args):\n    moved.append(args[0])\n"
                 "    if len(moved) == 2:\n        os.kill(os.getpid(), __import__('signal').SIGTERM)\n"
