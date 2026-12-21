@@ -5,16 +5,22 @@ remotes, a loopback HTTP server and a stub opencode, with fictional organisation
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+from types import MappingProxyType
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_inventory_fixture import GIT_ENV, MAIN, Host, git, url  # noqa: E402
+from engineer_checks import CheckReceipt  # noqa: E402
+from engineer_systemd import Outcome  # noqa: E402
 
 TAG_PATTERN = "subspace-desktop-v*"
 CHECKS = ".subspace/engineer-checks.json"
@@ -62,24 +68,29 @@ def load_runtime(remote, commit):
 
 
 def run_checks(directory):
-    """Run directory's .subspace/engineer-checks.json checks there: [{"name", "exit", "output"}], and "timedOut"
-    for a check stopped at its timeoutSeconds, whose exit is None, as the check runner records a timeout."""
+    """Run the fixture's checks locally, with the production receipt shape and group-wide timeout cleanup."""
     results = []
     for check in json.loads((Path(directory) / CHECKS).read_text())["checks"]:
-        try:
-            done = subprocess.run(check["run"], cwd=directory, capture_output=True, text=True,
-                                  timeout=check["timeoutSeconds"])
-        except subprocess.TimeoutExpired as expired:
-            output = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part or ""
-                             for part in (expired.stdout, expired.stderr))
-            results.append({"name": check["name"], "exit": None, "timedOut": True, "output": output[-4096:]})
-            continue
-        results.append({"name": check["name"], "exit": done.returncode, "output": (done.stdout + done.stderr)[-4096:]})
+        started = time.monotonic()
+        with subprocess.Popen(check["run"], cwd=directory, start_new_session=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace") as child:
+            try:
+                output, _ = child.communicate(timeout=check["timeoutSeconds"])
+                state, code = "exited", child.returncode
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass  # The group has already gone.
+                output, _ = child.communicate()
+                state, code = "timedOut", None
+        results.append(CheckReceipt.of(check["name"], Outcome(state, code, time.monotonic() - started),
+                                       tail=output[-4096:]).wire())
     return results
 
 
 def passed(results):
-    return bool(results) and all(result["exit"] == 0 for result in results)
+    return bool(results) and all(result["exitCode"] == 0 for result in results)
 
 
 def checks_file(*checks, timeout=60):
@@ -130,15 +141,30 @@ assert api.handle({"path": "/", "role": "banned"}) == 403
 '''
 # Upstream's conflicting release edits the line the local rule sits on: a suspended member is refused everywhere,
 # so its test refuses a suspended administrator too, which the local /admin rule would otherwise let in.
-CONFLICTING_RULES = RULES.replace('not in BLOCKED_ROLES\n', 'not in BLOCKED_ROLES and not request.get("suspended")\n')
+CONFLICTING_RULES = '''"""Who may make a request."""
+
+BLOCKED_ROLES = {"banned"}
+
+
+def authorise(request):
+    return request.get("role") not in BLOCKED_ROLES and not request.get("suspended")
+'''
 CONFLICTING_TEST = UPSTREAM_TEST + (
     'assert api.handle({"role": "member", "suspended": True}) == 403\n'
     'assert api.handle({"path": "/admin", "role": "admin", "suspended": True}) == 403\n')
 # The scripted model's resolution: both upstream's change and the local rule, a suspended administrator included.
-RESOLUTION = {"policy/rules.py": LOCAL_RULES.replace(
-    '    if request.get("path", "").startswith("/admin"):\n',
-    '    if request.get("suspended"):\n        return False\n    if request.get("path", "").startswith("/admin"):\n')
-    .replace('not in BLOCKED_ROLES\n', 'not in BLOCKED_ROLES and not request.get("suspended")\n')}
+RESOLUTION = {"policy/rules.py": '''"""Who may make a request."""
+
+BLOCKED_ROLES = {"banned"}
+
+
+def authorise(request):
+    if request.get("suspended"):
+        return False
+    if request.get("path", "").startswith("/admin"):
+        return request.get("role") == "admin"  # example-org: only administrators reach /admin
+    return request.get("role") not in BLOCKED_ROLES
+'''}
 # Upstream's breaking release moves handling to api/route.py, checking the roles inline: Git merges it cleanly, but
 # nothing calls the local rule any more.
 ROUTE = '''"""Request handling: routing and the built-in access rules."""
@@ -160,8 +186,9 @@ def handle(request):
 '''}
 # An ambient egress proxy, as systemd's DefaultEnvironment gives the installer: unreachable here, so anything that
 # used it instead of the fixture's file:// remotes and loopback API would fail. Loopback is exempt, as it should be.
-AMBIENT_PROXY = {"HTTP_PROXY": "http://proxy.invalid:3128", "HTTPS_PROXY": "http://proxy.invalid:3128",
-                 "ALL_PROXY": "http://proxy.invalid:3128", "NO_PROXY": "127.0.0.1,localhost"}
+AMBIENT_PROXY = {spelling: value for key, value in (("http_proxy", "http://proxy.invalid:3128"),
+                  ("https_proxy", "http://proxy.invalid:3128"), ("all_proxy", "http://proxy.invalid:3128"),
+                  ("no_proxy", "127.0.0.1,localhost")) for spelling in (key, key.upper())}
 # The deployment repository's own kit check: every helper in scripts/ is in its file list.
 KIT_FILES = "update-pins.py\ncheck-kit.py\n"
 CHECK_KIT = '''import sys
@@ -276,7 +303,7 @@ class UpdateFixture(Host):
 
     def update_pins_env(self):
         """update-pins.py's per-repository URL overrides, pointing at the fixture's upstream remotes."""
-        return {**GIT_ENV, **AMBIENT_PROXY, "UPDATE_PINS_URL_SUBSPACE": url(self.subspace_oss),
+        return {**GIT_ENV, "UPDATE_PINS_URL_SUBSPACE": url(self.subspace_oss),
                 "UPDATE_PINS_URL_STARGATE": url(self.stargate_oss)}
 
 
@@ -288,49 +315,41 @@ class ResponseLost(Exception):
     """The forge applied a write but its response was lost."""
 
 
-# Each forge repository's post-receive hook: record every ref update it accepted, however it was pushed.
-PUSH_HOOK = r'''
-import json, sys
-zero = "0" * 40
-with open(LOG, "a") as pushes:
-    for line in sys.stdin:
-        old, new, ref = line.split()
-        if ref.startswith("refs/heads/"):
-            pushes.write(json.dumps({"repo": REPO, "branch": ref.removeprefix("refs/heads/"),
-                                     "old": None if old == zero else old, "new": None if new == zero else new}) + "\n")
-'''
-
-
 class LocalForge:
     """A forge over local bare repositories with a JSON pull request store. Like a protected forge, each repository
     refuses every non-fast-forward and every branch deletion, whoever pushes, and records every update it accepts
-    (pushes), its own merges included. It finds a pull request by head branch, runs a pull request's checks as CI and
+    in the Git reflog, its own merges included. It finds a pull request by head branch, runs a pull request's checks as CI and
     merges by merge commit or squash. With lose_next_create, the next create succeeds and then raises ResponseLost,
     as a lost HTTPS response would."""
 
     def __init__(self, root, repositories):
-        self.root, self.repositories = Path(root), dict(repositories)
-        self.store, self.push_log = self.root / "forge.json", self.root / "pushes.jsonl"
+        self.root, self._repositories = Path(root), {}
+        self.repositories = MappingProxyType(self._repositories)
+        self.store = self.root / "forge.json"
         self.root.mkdir(parents=True, exist_ok=True)
-        self.push_log.touch()
         self.lose_next_create = False
-        for repo, path in self.repositories.items():
-            git("config", "receive.denyNonFastForwards", "true", cwd=path)
-            git("config", "receive.denyDeletes", "true", cwd=path)
-            hook = Path(path) / "hooks" / "post-receive"
-            hook.parent.mkdir(exist_ok=True)
-            hook.write_text(f"#!{sys.executable}\nREPO, LOG = {repo!r}, {str(self.push_log)!r}\n" + PUSH_HOOK)
-            hook.chmod(0o755)
+        for repo, path in repositories.items():
+            self.add(repo, path)
         if not self.store.exists():
             self.save({"pulls": []})
 
     def load(self):
-        """{"pushes": every accepted ref update, oldest first, "pulls": the pull requests}."""
-        pushes = [json.loads(line) for line in self.push_log.read_text().splitlines()]
-        return {"pushes": pushes, **json.loads(self.store.read_text())}
+        return json.loads(self.store.read_text())
 
     def save(self, state):
         self.store.write_text(json.dumps({"pulls": state["pulls"]}, indent=2))
+
+    def add(self, repo, path):
+        """Apply receive policy before exposing the repository for publication."""
+        if repo in self.repositories:
+            raise ValueError(f"{repo} is already registered")
+        for key in ("receive.denyNonFastForwards", "receive.denyDeletes", "core.logAllRefUpdates"):
+            git("config", key, "true", cwd=path)
+        self._repositories[repo] = path
+
+    def pushed_heads(self, repo, branch):
+        """Accepted ref changes, newest first. The bare repository itself records them, not the caller."""
+        return git("reflog", "show", "--format=%H", f"refs/heads/{branch}", cwd=self.repositories[repo]).splitlines()
 
     def ref(self, repo, branch):
         listed = git("ls-remote", str(self.repositories[repo]), f"refs/heads/{branch}")
@@ -426,20 +445,9 @@ class LocalForge:
 
 
 def squash_message(work, title):
-    """A squash merge's message, as GitHub writes one: the title, then each squashed commit's message without its
-    trailers as a list, then one terminal block of every commit's trailers, each once, in the order first seen. Git
-    reads trailers from a message's last paragraph only, so a trailer of an earlier commit still counts."""
+    """List the original commit messages without promoting a body trailer into a terminal claim."""
     commits = git("rev-list", "--reverse", "HEAD..FETCH_HEAD", cwd=work).split()
-    trailers, items = [], []
-    for commit in commits:
-        own = git("log", "-1", "--format=%(trailers:only,unfold)", commit, cwd=work).splitlines()
-        trailers += [line for line in own if line and line not in trailers]
-        text = git("log", "-1", "--format=%B", commit, cwd=work).rstrip().splitlines()
-        if own:
-            while text and (not text[-1].strip() or text[-1] in own):
-                text.pop()
-        items.append("* " + "\n".join(text).rstrip())
-    return "\n\n".join([title, *items, *(["\n".join(trailers)] if trailers else [])])
+    return "\n\n".join([title, *("* " + git("log", "-1", "--format=%B", commit, cwd=work) for commit in commits)])
 
 
 class FakeDecisionsAPI:
@@ -547,7 +555,7 @@ class FakeDecisionsAPI:
     def created(self):
         """The POSTs the API accepted (201), not the ones it refused."""
         with self.lock:
-            return [request for request in self.requests if request["method"] == "POST" and request["status"] == 201]
+            return [request for request in self.requests if request["method"] == "POST" and request.get("status") == 201]
 
 
 SCRIPTED_MODEL = r'''
@@ -556,7 +564,6 @@ from pathlib import Path
 
 here = Path(__file__).resolve().parent
 args = sys.argv[1:]
-sid = "ses_scripted"  # the form of an OpenCode session ID: ses_ and letters or digits
 with (here / "calls.jsonl").open("a") as calls:
     calls.write(json.dumps({"args": args, "cwd": os.getcwd()}) + "\n")
 if "run" in args:
@@ -595,7 +602,7 @@ class ScriptedModel:
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / "opencode"
-        self.path.write_text(f"#!{sys.executable}\n" + SCRIPTED_MODEL)
+        self.path.write_text(f"#!{sys.executable}\nsid = {self.SESSION!r}\n" + SCRIPTED_MODEL)
         self.path.chmod(0o755)
 
     def script(self, *steps):

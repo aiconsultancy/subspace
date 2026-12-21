@@ -12,6 +12,7 @@ from pathlib import Path
 import os
 import re
 import stat
+import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
@@ -88,7 +89,7 @@ class LocalGitHub:
                     for check in ci["checks"]]
             value = {"total_count": len(runs), "check_runs": [
                 {"id": number, "head_sha": match[1], "name": check["name"], "status": "completed",
-                 "conclusion": self.verdicts.get(match[1], "success" if check["exit"] == 0 else "failure")}
+                 "conclusion": self.verdicts.get(match[1], "success" if check["exitCode"] == 0 else "failure")}
                 for number, check in enumerate(runs, 1)]}
         elif match := re.fullmatch(r"/commits/([0-9a-f]{40})/status", path):
             value = {"sha": match[1], "total_count": 0, "statuses": []}
@@ -123,13 +124,13 @@ class DeployStepTestCase(PlannerTestCase):
         self.drop_push = False  # the next push never reaches the forge
         self.die_after_push = False  # the process dies as soon as the next push lands
 
-    def deployment_remote(self, fixed=True):
+    def deployment_remote(self, fixed=True, *, inputs=None):
         """The fixture's deployment repository, with its kit file list already naming the synced helper (fixed) or
         not, so that its kit check fails; the plan's base records it at its default head."""
-        remote = self.fx.fleet_deployment()
+        remote = self.fx.fleet_deployment(inputs=inputs)
         if fixed:
             self.fx.commit_files(remote, KIT_FIX, "chore(kit): list the new helper")
-        self.forge.repositories[REPO] = remote
+        self.forge.add(REPO, remote)
         self.base["deployment"] = {"repository": REPO, "commit": git("rev-parse", "main", cwd=remote)}
         return remote
 
@@ -310,8 +311,16 @@ class ForgeCheckTests(DeployStepTestCase):
         self.assertEqual(self.plan()["state"], "waiting", "the repaired pull request is followed, not refused")
         self.assertEqual(len(self.forge.commits(REPO, number)), 2, "never repaired again")
         self.assertEqual(self.deploy(plan).external["repairs"], 1)
+        branch = self.forge.find_number(REPO, number)["head"]
+        self.assertEqual(self.forge.pushed_heads(REPO, branch), [repaired, first])
+        with self.forge.worktree(REPO, branch) as checkout:
+            for refspec in (f"+{first}:refs/heads/{branch}", f":refs/heads/{branch}"):
+                with self.subTest(refspec=refspec), self.assertRaises(subprocess.CalledProcessError):
+                    git("push", "origin", refspec, cwd=checkout)
+        self.assertEqual(self.forge.pushed_heads(REPO, branch), [repaired, first])
         self.forge.run_ci(REPO, number)
         merged = self.forge.merge(REPO, number, "squash")
+        self.assertEqual(self.forge.pushed_heads(REPO, "main"), [merged])
         self.assertEqual(self.plan()["state"], "ready")
         self.assertEqual(updates.show(self.db, plan)["selected"]["deployment"]["commit"], merged)
 
@@ -611,6 +620,19 @@ class ProductionSelectionTests(unittest.TestCase):
 
 
 class PreservedDefaultTests(DeployStepTestCase):
+    def test_explicit_settings_are_written_to_a_deployment_that_started_empty(self):
+        self.fx.clean_release()
+        self.deployment_remote(inputs={})
+
+        def exact_settings(*_):
+            return updates.done(selected={"settings": {"stargate.exampleTimeout": 30}})
+
+        result = self.check(self.steps(effective=exact_settings, deploy_repo=self.deploy_step()))
+        self.assertEqual(result["state"], "waiting")
+        pull, = self.forge.pulls(REPO)
+        head = self.forge.ref(REPO, pull["head"])
+        self.assertEqual(json.loads(self.shown(head, "fleet/fleet.json")), {"stargate": {"exampleTimeout": 30}})
+
     def test_ac3a_a_changed_default_is_made_explicit_in_the_deployment_inputs_without_a_decision(self):
         self.fx.default_change_release()
         self.deployment_remote()

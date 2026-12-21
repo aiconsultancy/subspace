@@ -32,18 +32,18 @@ from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
 from engineer_forge import ForgeError  # noqa: E402
-from engineer_update_fixture import FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
+from engineer_update_fixture import AMBIENT_PROXY, FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
 from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
 
 
+def decode_segment(text):
+    return urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
-def unpack_claims(token):
-    """A signed agent token's claims, unverified; {} for anything else."""
-    try:
-        text = token.split(".")[1]
-        return json.loads(urlsafe_b64decode(text + "=" * (-len(text) % 4)))
-    except (IndexError, ValueError):
-        return {}
+
+def token_object(text):
+    value = json.loads(decode_segment(text))
+    return value if isinstance(value, dict) else {}
+
 
 class ProductionTests(unittest.TestCase):
     def setUp(self):
@@ -319,12 +319,25 @@ class InputTests(unittest.TestCase):
 
     def test_decisions_use_only_the_separate_service_credential(self):
         self.assertIsNone(runner.configured_decisions({}))
-        # The API accepts the service identity's signed agent token, which names the API as its audience.
+
         def signed(token):
-            return unpack_claims(token).get("aud") == api.base_url
+            try:
+                header, claims, signature = token.split(".")
+                if token_object(claims).get("aud") != api.base_url:
+                    return False
+                raw_signature = decode_segment(signature)
+            except ValueError:
+                return False
+            with TemporaryDirectory() as checking:
+                data, sig = (Path(checking) / name for name in ("data", "signature"))
+                data.write_bytes(f"{header}.{claims}".encode("ascii"))
+                sig.write_bytes(raw_signature)
+                checked = subprocess.run(("/usr/bin/openssl", "pkeyutl", "-verify", "-rawin", "-certin", "-inkey",
+                                          certificate, "-in", data, "-sigfile", sig), capture_output=True, timeout=10)
+                return checked.returncode == 0
 
         with FakeDecisionsAPI(token=signed) as api, TemporaryDirectory() as directory:
-            with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": directory}):
+            with patch.dict(os.environ, {**AMBIENT_PROXY, "CREDENTIALS_DIRECTORY": directory}):
                 decisions = runner.configured_decisions({"decisions": {"baseUrl": api.base_url, "projectId": "fixture-project",
                     "assigneeId": "fixture-admin", "agentName": "Fixture Engineer", "agentModel": "fixture-model"}})
                 with self.assertRaises(runner.DecisionsUnavailable):
@@ -335,13 +348,13 @@ class InputTests(unittest.TestCase):
                                 "-out", certificate, "-subj", "/CN=Fixture"), check=True, capture_output=True)
                 signer = decisions.client.credential
                 first, second = (token.split(".") for token in (signer(), signer()))
-                unpack = lambda text: json.loads(urlsafe_b64decode(text + "=" * (-len(text) % 4)))
-                self.assertEqual(unpack(first[0])["typ"], "subspace-agent+jwt")
-                claims, later = unpack(first[1]), unpack(second[1])
+                self.assertEqual(token_object(first[0])["typ"], "subspace-agent+jwt")
+                claims, later = token_object(first[1]), token_object(second[1])
                 self.assertEqual((claims["aud"], claims["exp"] - claims["iat"]), (api.base_url, 180))
                 self.assertNotEqual(claims["jti"], later["jti"])
                 self.assertIsNone(decisions.client.find(decisions.project_id, "engineer-fixture"))
                 self.assertEqual(len(api.requests), 1)
+                self.assertFalse(signed(".".join([*first[:2], ""])))
 
     def test_publication_tokens_are_cached_per_owner_and_bound_to_explicit_repositories(self):
         calls = []
