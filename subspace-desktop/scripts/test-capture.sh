@@ -163,6 +163,14 @@ jq -e '."fleet-api:aurora" | fromjson | .endpoint == "https://aurora-old.example
 if TMPDIR="$fixture/tmp" CAPTURE_FLEET_TOKEN=other bash "$fixture/scripts/capture.sh" "$fixture/shots" 'wait:10;shot:main' >/dev/null 2>&1; then
     fail "an unknown fleet token scenario was accepted"
 fi
+if TMPDIR="$fixture/tmp" CAPTURE_FLEET_API=1 CAPTURE_FLEET_ENGINEER=live \
+    bash "$fixture/scripts/capture.sh" "$fixture/shots" 'wait:10;shot:main' >/dev/null 2>&1; then
+    fail "an unknown Engineer state was accepted"
+fi
+if TMPDIR="$fixture/tmp" CAPTURE_FLEET_ENGINEER=healthy \
+    bash "$fixture/scripts/capture.sh" "$fixture/shots" 'wait:10;shot:main' >/dev/null 2>&1; then
+    fail "an Engineer state without the Fleet API fixture was accepted"
+fi
 # Packages capture refuses before it reads a header: a short prefix, a
 # header past the end of the file, a header over nsh's 16 MiB cap.
 printf 'NSHP\001\000' >"$fixture/short.nshpkg"

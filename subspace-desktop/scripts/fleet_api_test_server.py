@@ -17,6 +17,12 @@ ordinary fleet, ship and crew reads and --snapshot keep their old shapes.
   python3 scripts/fleet_api_test_server.py --port 0 --refuse-events  # 503, as with eight streams open
   python3 scripts/fleet_api_test_server.py --port 0 --log-requests   # one line per request
   python3 scripts/fleet_api_test_server.py --snapshot   # one JSON document
+  python3 scripts/fleet_api_test_server.py --port 0 --engineer halted  # with a fictional Engineer status
+
+--engineer adds the fleet document's optional `engineer` field, a fictional
+version 1 Engineer status (healthy, canary, halted or deferred), to
+GET /api/v1/fleet and every `fleet` event. The default, omitted, sends no
+field, as an older gateway does, so the fleet keeps its old shape.
 
 --log-requests prints each request's method, path and status with a
 fingerprint of its Authorization header (`auth=none`, or `auth=` and the
@@ -605,10 +611,51 @@ def officer_activity(agent, backend, started, query):
                      turns=[turn], cursor=dict(generation='fixture-activity', seq=5))
 
 
+ENGINEER_STATES = ('omitted', 'healthy', 'canary', 'halted', 'deferred')
+
+
+def engineer_status(state, fleet, now_ms):
+    """The fleet's Engineer status (SUB-DOC-11 §5) for a capture state: a fictional version 1 document in the shape
+    subspace-installer/lib/engineer_status_publish.py builds, or None for 'omitted', an older gateway that sends no
+    field. Fictional commits, fleets and decision identifiers only. Timestamps follow the fixture clock."""
+    if state == 'omitted':
+        return None
+    at = now_ms // 1000
+    running, proposed, gateway = 'a1' * 20, 'b2' * 20, 'c3' * 20
+    components = {'subspace-api': dict(running=running, desired=running, proposed=None, drift='none'),
+                  'stargate': dict(running=gateway, desired=gateway, proposed=None, drift='none')}
+    document = dict(version=1, at=at, error=None, fleet=fleet, components=components,
+                    health=dict(state='ok', at=at - 60, ok=True, failing=[]), activeRun=None,
+                    lastRun=dict(id=3, key='d4' * 32, state='verified', failure=None, at=at - 3600), recent=[],
+                    releaseHolds=[], window=dict(open=True, next=None), paused=None, pendingDecisions=[],
+                    rollout=None, nextUpdate=None, reports=dict(queued=0, uncertain=0), redacted=0, truncated=False)
+    if state == 'healthy':
+        return document
+    components['subspace-api']['proposed'] = proposed
+    rollout = dict(key='e5' * 32, state='canary-deploy', wave=0, role='coordinator',
+                   targets=[dict(target=fleet, state='deploying'), dict(target='fleet-b', state='pending')])
+    document.update(rollout=rollout, nextUpdate=dict(plan='plan-7', state='ready'))
+    if state == 'canary':
+        document.update(health=dict(state='unknown', at=None, ok=None, failing=[]),
+                        activeRun=dict(id=4, key='f6' * 32, state='applying', since=at - 120))
+    elif state == 'halted':
+        components['subspace-api']['drift'] = 'drift'
+        rollout.update(state='halted', targets=[dict(target=fleet, state='failed'), dict(target='fleet-b', state='pending')])
+        document.update(health=dict(state='failing', at=at - 30, ok=False, failing=['subspace-api']),
+                        lastRun=dict(id=4, key='f6' * 32, state='failed', failure='health', at=at - 60), nextUpdate=None)
+    elif state == 'deferred':
+        rollout.update(state='deferred', wave=1, role='member', targets=[dict(target=fleet, state='pending')])
+        document.update(paused=dict(by='control', until=None), pendingDecisions=['D-00042-FIX'])
+    return document
+
+
 class Fleet:
     """The aurora fleet and a small simulation that keeps it working."""
 
-    def __init__(self, now=None, seed=7, crew_detail_mode='full', overview_stale=False):
+    def __init__(self, now=None, seed=7, crew_detail_mode='full', overview_stale=False, engineer='omitted'):
+        if engineer not in ENGINEER_STATES:
+            raise ValueError(f'engineer must be one of {", ".join(ENGINEER_STATES)}')
+        self.engineer = engineer
         self.overview_stale = overview_stale
         now = int(now if now is not None else time.time() * 1000)
         self.clock = Clock(now)
@@ -707,6 +754,8 @@ class Fleet:
                         longestIdle=dict(ship=longest[1], member=longest[2], since=longest[0]) if longest else None)
         if self.overview_stale:
             overview['overviewStale'] = True
+        if self.engineer != 'omitted':
+            overview['engineer'] = engineer_status(self.engineer, self.name, self.now)
         return copy.deepcopy(overview)
 
     def ship(self, ship_id):
@@ -1048,12 +1097,12 @@ class FleetServer(ThreadingHTTPServer):
     request_queue_size = 128
 
     def __init__(self, port, token, tick=5.0, now=None, refuse_events=False, log_requests=False,
-                 crew_detail_mode='full', *, refuse_diff_pages=False, overview_stale=False):
+                 crew_detail_mode='full', *, refuse_diff_pages=False, overview_stale=False, engineer='omitted'):
         if not token:
             raise ValueError('A non-empty fixture token is required.')
         self.token = token
         self.log_requests = log_requests
-        self.fleet = Fleet(now, crew_detail_mode=crew_detail_mode, overview_stale=overview_stale)
+        self.fleet = Fleet(now, crew_detail_mode=crew_detail_mode, overview_stale=overview_stale, engineer=engineer)
         self.lock = threading.RLock()
         self.subscribers = set()
         self.closing = threading.Event()
@@ -1122,17 +1171,22 @@ def main():
                         'route, a 20-member partial roster and oversized Quill reply, or a scripted checkout update.')
     parser.add_argument('--refuse-diff-pages', action='store_true',
                         help='Answer valid crew file continuations with 503 and Retry-After: 30.')
+    parser.add_argument('--engineer', choices=ENGINEER_STATES, default='omitted',
+                        help="The fleet's fictional Engineer status: left out, as an older gateway does (the "
+                        'default), or healthy, a running canary, a halted canary or a deferred rollout.')
     parser.add_argument('--log-requests', action='store_true',
                         help="Print each request's method, path, status and Authorization fingerprint.")
     parser.add_argument('--snapshot', action='store_true',
                         help='Print the fleet, every ship and every crew member as one JSON document and exit.')
     options = parser.parse_args()
     if options.snapshot:
-        print(json.dumps(Fleet(crew_detail_mode=options.crew_detail_mode, overview_stale=options.stale_overview).snapshot(), indent=2))
+        print(json.dumps(Fleet(crew_detail_mode=options.crew_detail_mode, overview_stale=options.stale_overview,
+                               engineer=options.engineer).snapshot(), indent=2))
         return
     server = FleetServer(options.port, options.token, options.tick, refuse_events=options.refuse_events,
                          log_requests=options.log_requests, crew_detail_mode=options.crew_detail_mode,
-                         refuse_diff_pages=options.refuse_diff_pages, overview_stale=options.stale_overview)
+                         refuse_diff_pages=options.refuse_diff_pages, overview_stale=options.stale_overview,
+                         engineer=options.engineer)
     try:
         print(f'Stargate Fleet API fixture on {server.origin}', flush=True)
         server.serve_forever()

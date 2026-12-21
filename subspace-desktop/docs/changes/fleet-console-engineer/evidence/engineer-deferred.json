@@ -1,0 +1,16 @@
+{
+  "title": "Update deferred for a decision",
+  "background": "#212730",
+  "layout": "stacked",
+  "crop": [
+    1184,
+    790,
+    1598,
+    1350
+  ],
+  "panels": [
+    {
+      "image": "deferred.png"
+    }
+  ]
+}
