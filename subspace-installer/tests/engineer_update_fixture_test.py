@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prove each update fixture shows the behaviour it claims, so the update tests can rely on it."""
 
+from functools import partial
 import importlib.util
 import json
 import os
@@ -8,23 +9,35 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_update_fixture import (  # noqa: E402
-    AMBIENT_PROXY, CHECKS, KIT_FIX, LOCAL_RULES, PORT, RESOLUTION, RUNTIME, TEMPLATE_HELPER, FakeDecisionsAPI,
+    AMBIENT_PROXY, CHECKS, KIT_FIX, PORT, RESOLUTION, RUNTIME, TEMPLATE_HELPER, FakeDecisionsAPI,
     LocalForge, ResponseLost, ScriptedModel, UPDATE_PINS, UpdateFixture, checks_file, load_runtime, passed, run_checks,
     tag)
 from engineer_inventory_fixture import GIT_ENV, git, url  # noqa: E402
-from engineer_deploy_repo import DeploymentStore, Move, Pin  # noqa: E402
+from engineer_deploy_repo import DeploymentStore, Move, Pin, ScratchCopy  # noqa: E402
 from engineer_forge import Pull, merge_record  # noqa: E402
-from engineer_git import run  # noqa: E402
+from engineer_git import git as engineer_git, run  # noqa: E402
 from engineer_launcher import Completed, classify  # noqa: E402
 from engineer_model import ModelStatus  # noqa: E402
+
+
+INCOMPLETE_RESOLUTION = '''"""Who may make a request."""
+
+BLOCKED_ROLES = {"banned"}
+
+
+def authorise(request):
+    if request.get("path", "").startswith("/admin"):
+        return request.get("role") == "admin"
+    return request.get("role") not in BLOCKED_ROLES and not request.get("suspended")
+'''
 
 
 def load(name, path):
@@ -116,9 +129,12 @@ class DeploymentTests(FixtureTestCase):
         remote = self.fx.fleet_deployment()
         work = self.clone(remote)
         candidate = self.fx.clean_release()
-        store = DeploymentStore(run, self.fail, remote, {"subspace": self.fx.subspace_oss},
-                                ("Fixture User", "fixture@example.com"), self.fx.root, os.getgid())
-        store.refresh_templates(self.fx.base, Move(Pin(candidate), Pin(self.fx.st2)), SimpleNamespace(tree=Path(work)))
+        private = self.fx.root / "template-fixture-private"
+        private.mkdir(mode=0o700)
+        store = DeploymentStore(runner=run, run_check=self.fail, store=remote, sources={"subspace": self.fx.subspace_oss},
+                                identity=("Fixture User", "fixture@example.com"), private=private, check_group=os.getgid())
+        copy = ScratchCopy(workdir=self.fx.root, tree=Path(work), index=private / "index")
+        store.refresh_templates(self.fx.base, Move(Pin(candidate), Pin(self.fx.st2)), copy)
         failed = run_checks(work)
         self.assertFalse(passed(failed))
         self.assertIn("new-helper.sh", failed[0]["tail"])
@@ -151,8 +167,7 @@ class ForkTests(FixtureTestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(conflicted, ["policy/rules.py"])
         # Applying only the upstream's return-line change leaves the local /admin override too permissive.
-        incomplete = LOCAL_RULES.replace('not in BLOCKED_ROLES\n', 'not in BLOCKED_ROLES and not request.get("suspended")\n')
-        self.write(work, {"policy/rules.py": incomplete})
+        self.write(work, {"policy/rules.py": INCOMPLETE_RESOLUTION})
         self.assertEqual([(result["name"], result["exitCode"] != 0) for result in run_checks(work)],
                          [("local-rule", False), ("upstream", True)])
         self.write(work, RESOLUTION)
@@ -265,26 +280,70 @@ class ForgeTests(FixtureTestCase):
         self.assertEqual(self.forge.find_number("example-org/subspace", 1)["ci"], [run])
 
     def test_a_timed_out_check_cannot_write_into_the_next_check(self):
+        self.assert_no_background_writer(timed_out=True)
+
+    def test_an_exited_check_cannot_write_into_the_next_check(self):
+        self.assert_no_background_writer(timed_out=False)
+
+    def assert_no_background_writer(self, *, timed_out):
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         helper = '''from pathlib import Path
 import time
 Path("helper-started").touch()
-for _ in range(250):
+for _ in range(800):
     if Path("next-check").exists():
         Path("late-write").touch()
         break
     time.sleep(0.01)
 '''
-        slow = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {helper!r}]); time.sleep(5)"
-        next_check = 'from pathlib import Path; import time; Path("next-check").touch(); time.sleep(0.3)'
+        leader = f'''from pathlib import Path
+import subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", {helper!r}], stdin=subprocess.DEVNULL,
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+while not Path("helper-started").exists():
+    time.sleep(0.01)
+time.sleep({5 if timed_out else 0})
+'''
+        next_check = 'from pathlib import Path; import time; Path("next-check").touch(); time.sleep(0.5)'
         manifest = work / CHECKS
         manifest.parent.mkdir()
-        manifest.write_text(checks_file(("slow", (sys.executable, "-c", slow)),
+        manifest.write_text(checks_file(("leader", (sys.executable, "-c", leader)),
                                         ("next", (sys.executable, "-c", next_check)), timeout=1))
-        self.assertEqual([row["outcome"] for row in run_checks(work)], ["timedOut", "exited"])
+        self.assertEqual([row["outcome"] for row in run_checks(work)], ["timedOut" if timed_out else "exited", "exited"])
         self.assertTrue((work / "helper-started").exists())
         self.assertTrue((work / "next-check").exists())
         self.assertFalse((work / "late-write").exists())
+
+    def test_an_escaped_output_pipe_aborts_after_the_bounded_drain(self):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.addCleanup((work / "release-helper").touch)
+        helper = '''from pathlib import Path
+import time
+Path("helper-started").touch()
+for _ in range(300):
+    if Path("release-helper").exists():
+        Path("helper-released").touch()
+        break
+    time.sleep(0.01)
+'''
+        leader = f'''from pathlib import Path
+import subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", {helper!r}], start_new_session=True)
+while not Path("helper-started").exists():
+    time.sleep(0.01)
+'''
+        manifest = work / CHECKS
+        manifest.parent.mkdir()
+        manifest.write_text(checks_file(("holder", (sys.executable, "-c", leader)), timeout=1))
+        with patch("engineer_update_fixture.CHECK_DRAIN_SECONDS", 0.15), \
+                self.assertRaisesRegex(RuntimeError, "Incomplete local check cleanup: holder left its output pipe open"):
+            run_checks(work)
+        self.assertTrue((work / "helper-started").exists())
+        (work / "release-helper").touch()
+        deadline = time.monotonic() + 2
+        while not (work / "helper-released").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue((work / "helper-released").exists())
 
     def test_squash_does_not_promote_earlier_trailers_into_production_evidence(self):
         branch = "engineer/trailers"
@@ -300,8 +359,7 @@ for _ in range(250):
         self.assertIn(f"* feat: one\n\n{claims}\n\n* fix: two", message)
         self.assertEqual(message.count("Upstream-Commit:"), 2)
         head = git("rev-parse", "HEAD", cwd=work)
-        evidence = merge_record(Pull(1, head, "merged", merged),
-                                lambda *args: run(["git", "-C", str(self.fx.fork), *args]),
+        evidence = merge_record(Pull(1, head, "merged", merged), partial(engineer_git, run, self.fx.fork),
                                 default_head=merged, tested_head=head, plan_upstream=self.fx.base)
         self.assertEqual(evidence["upstreamEvidence"], "plan")
 
@@ -331,6 +389,28 @@ class DecisionsAPITests(unittest.TestCase):
                                    **({"Authorization": f"Bearer {token}"} if token else {})})
         with build_opener().open(request, timeout=5) as response:
             return response.status, json.loads(response.read())
+
+    def test_verifier_and_route_errors_record_refusals(self):
+        unlocked = []
+
+        def verify(_token):
+            acquired = api.lock.acquire(blocking=False)
+            unlocked.append(acquired)
+            if acquired:
+                api.lock.release()
+            raise subprocess.TimeoutExpired("fixture verifier", 10)
+
+        with FakeDecisionsAPI(token=verify) as api:
+            with self.assertRaises(HTTPError) as refused:
+                self.call(api, "POST", "/api/v1/decisions", {})
+            self.assertEqual(refused.exception.code, 401)
+            self.assertEqual(unlocked, [True])
+            api.accepts = lambda token: True
+            with patch.object(api, "route", side_effect=ValueError("fixture failure")), self.assertRaises(HTTPError) as failed:
+                self.call(api, "POST", "/api/v1/decisions", {})
+            self.assertEqual(failed.exception.code, 500)
+            self.assertEqual([request["status"] for request in api.requests], [401, 500])
+            self.assertEqual(api.created(), [])
 
     def test_create_search_by_tag_and_answer(self):
         question = {"projectId": "00000000-0000-4000-8000-0000000000aa", "title": "IRC authentication",

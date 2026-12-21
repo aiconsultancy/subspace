@@ -3,11 +3,14 @@ repository, an AICD-style fork, LocalForge, FakeDecisionsAPI and a scripted mode
 remotes, a loopback HTTP server and a stub opencode, with fictional organisations and example.com people."""
 
 from contextlib import contextmanager
+from base64 import urlsafe_b64decode
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import re
+import selectors
 import signal
 import subprocess
 import sys
@@ -19,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_inventory_fixture import GIT_ENV, MAIN, Host, git, url  # noqa: E402
-from engineer_checks import CheckReceipt  # noqa: E402
+from engineer_checks import Check, CheckReceipt, read_checks  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 
 TAG_PATTERN = "subspace-desktop-v*"
@@ -67,26 +70,60 @@ def load_runtime(remote, commit):
     return namespace
 
 
-def run_checks(directory):
-    """Run the fixture's checks locally, with the production receipt shape and group-wide timeout cleanup."""
-    results = []
-    for check in json.loads((Path(directory) / CHECKS).read_text())["checks"]:
-        started = time.monotonic()
-        with subprocess.Popen(check["run"], cwd=directory, start_new_session=True, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True, errors="replace") as child:
+CHECK_DRAIN_SECONDS = 5
+
+
+def run_check_locally(check: Check, cwd: Path) -> CheckReceipt:
+    """Run a Linux fixture check in one process group and stop its members even when its leader exits cleanly."""
+    started = time.monotonic()
+    try:
+        child = subprocess.Popen(check.run, cwd=cwd, start_new_session=True, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, env={"PATH": os.environ["PATH"], "HOME": os.devnull,
+                                                                "GIT_CONFIG_NOSYSTEM": "1"})
+    except OSError:
+        return CheckReceipt.of(check.name, Outcome("launchFailed", None, time.monotonic() - started))
+
+    tail = bytearray()
+    with child.stdout as pipe, selectors.DefaultSelector() as selector:
+        def drain(wait):
+            if selector.select(wait):
+                chunk = os.read(pipe.fileno(), 8192)
+                if not chunk:
+                    selector.unregister(pipe)
+                tail.extend(chunk)
+                del tail[:-4096]
+
+        deadline = started + check.timeout_seconds
+        exited = False
+        try:
+            selector.register(pipe, selectors.EVENT_READ)
+            # Observe the leader without reaping it: its PID remains reserved until after killing the group.
+            while not (exited := os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                drain(min(remaining, 0.05))
+        finally:
             try:
-                output, _ = child.communicate(timeout=check["timeoutSeconds"])
-                state, code = "exited", child.returncode
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            deadline = time.monotonic() + CHECK_DRAIN_SECONDS
+            while selector.get_map() and (remaining := deadline - time.monotonic()) > 0:
+                drain(remaining)
+            try:
+                code = child.wait(timeout=max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass  # The group has already gone.
-                output, _ = child.communicate()
-                state, code = "timedOut", None
-        results.append(CheckReceipt.of(check["name"], Outcome(state, code, time.monotonic() - started),
-                                       tail=output[-4096:]).wire())
-    return results
+                raise RuntimeError(f"Incomplete local check cleanup: {check.name} did not exit") from None
+            if selector.get_map():
+                raise RuntimeError(f"Incomplete local check cleanup: {check.name} left its output pipe open")
+    outcome = Outcome("exited" if exited else "timedOut", code if exited else None, time.monotonic() - started)
+    return CheckReceipt.of(check.name, outcome, tail=tail.decode(errors="replace"))
+
+
+def run_checks(directory):
+    directory = Path(directory)
+    return [run_check_locally(check, directory).wire() for check in read_checks(directory)]
 
 
 def passed(results):
@@ -184,11 +221,13 @@ from policy import rules
 def handle(request):
     return 200 if rules.authorise(request) else 403
 '''}
-# An ambient egress proxy, as systemd's DefaultEnvironment gives the installer: unreachable here, so anything that
-# used it instead of the fixture's file:// remotes and loopback API would fail. Loopback is exempt, as it should be.
-AMBIENT_PROXY = {spelling: value for key, value in (("http_proxy", "http://proxy.invalid:3128"),
-                  ("https_proxy", "http://proxy.invalid:3128"), ("all_proxy", "http://proxy.invalid:3128"),
-                  ("no_proxy", "127.0.0.1,localhost")) for spelling in (key, key.upper())}
+# Model systemd's ambient egress proxy for the loopback Decisions API, using both spellings urllib accepts.
+AMBIENT_PROXY = {
+    "http_proxy": "http://proxy.invalid:3128", "HTTP_PROXY": "http://proxy.invalid:3128",
+    "https_proxy": "http://proxy.invalid:3128", "HTTPS_PROXY": "http://proxy.invalid:3128",
+    "all_proxy": "http://proxy.invalid:3128", "ALL_PROXY": "http://proxy.invalid:3128",
+    "no_proxy": "127.0.0.1,localhost", "NO_PROXY": "127.0.0.1,localhost",
+}
 # The deployment repository's own kit check: every helper in scripts/ is in its file list.
 KIT_FILES = "update-pins.py\ncheck-kit.py\n"
 CHECK_KIT = '''import sys
@@ -485,17 +524,28 @@ class FakeDecisionsAPI:
                 self.reply(status, {"status": status, "detail": detail}, "application/problem+json")
 
             def handle_request(self, method):
-                parts = urlsplit(self.path)
-                length = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(length)) if length else None
+                request = {"method": method, "path": self.path, "query": "", "body": None, "status": 500}
                 with api.lock:
-                    request = {"method": method, "path": parts.path, "query": parts.query, "body": body}
                     api.requests.append(request)
-                    scheme, _, token = self.headers.get("Authorization", "").partition(" ")
-                    if scheme != "Bearer" or not token or api.accepts(token) is not True:
-                        status, reply = 401, "The bearer access token is invalid or expired."
-                    else:
-                        status, reply = api.route(method, parts.path, parse_qs(parts.query), body)
+                scheme, _, token = self.headers.get("Authorization", "").partition(" ")
+                try:
+                    accepted = scheme == "Bearer" and bool(token) and api.accepts(token) is True
+                except Exception:  # A broken fixture verifier must fail closed rather than drop the connection.
+                    accepted = False
+                if not accepted:
+                    status, reply = 401, "The bearer access token is invalid or expired."
+                else:
+                    try:
+                        parts = urlsplit(self.path)
+                        length = int(self.headers.get("Content-Length") or 0)
+                        body = json.loads(self.rfile.read(length)) if length else None
+                        with api.lock:
+                            request.update(path=parts.path, query=parts.query, body=body)
+                            status, reply = api.route(method, parts.path, parse_qs(parts.query), body)
+                            request["status"] = status
+                    except Exception:
+                        status, reply = 500, "The fixture could not handle the request."
+                with api.lock:
                     request["status"] = status
                 return self.reply(status, reply) if status < 400 else self.problem(status, reply)
 
@@ -508,6 +558,41 @@ class FakeDecisionsAPI:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    @staticmethod
+    def decode_segment(text):
+        return urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+    @staticmethod
+    def signed_by(certificate, audience):
+        """Accept only the fixture's enrolled Ed25519 certificate and the intended service identity."""
+        der = subprocess.run(("/usr/bin/openssl", "x509", "-in", certificate, "-outform", "DER"),
+                             check=True, capture_output=True, timeout=10).stdout
+        fingerprint = hashlib.sha256(der).hexdigest()
+
+        def verify(token):
+            try:
+                protected, payload, signature = token.split(".")
+                decode = FakeDecisionsAPI.decode_segment
+                header, claims = json.loads(decode(protected)), json.loads(decode(payload))
+                raw_signature = decode(signature)
+                message = f"{protected}.{payload}".encode("ascii")
+            except ValueError:
+                return False
+            if (not isinstance(header, dict) or not isinstance(claims, dict)
+                    or (header.get("alg"), header.get("typ"), header.get("kid")) != ("EdDSA", "subspace-agent+jwt", fingerprint)
+                    or (claims.get("iss"), claims.get("sub"), claims.get("aud")) != ("subspace-agent", fingerprint, audience)
+                    or len(raw_signature) != 64):
+                return False
+            with tempfile.TemporaryDirectory() as checking:
+                data, sig = (Path(checking) / name for name in ("data", "signature"))
+                data.write_bytes(message)
+                sig.write_bytes(raw_signature)
+                checked = subprocess.run(("/usr/bin/openssl", "pkeyutl", "-verify", "-rawin", "-certin", "-inkey",
+                                          certificate, "-in", data, "-sigfile", sig), capture_output=True, timeout=10)
+                return checked.returncode == 0
+
+        return verify
 
     def __enter__(self):
         self.thread.start()

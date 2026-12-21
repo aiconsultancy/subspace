@@ -1,6 +1,5 @@
 """Production update adapters with local release remotes and fixture check boundaries."""
 
-from base64 import urlsafe_b64decode
 from contextlib import closing, nullcontext, redirect_stdout
 from dataclasses import dataclass, replace
 from datetime import date
@@ -36,12 +35,8 @@ from engineer_update_fixture import AMBIENT_PROXY, FakeDecisionsAPI, UpdateFixtu
 from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
 
 
-def decode_segment(text):
-    return urlsafe_b64decode(text + "=" * (-len(text) % 4))
-
-
 def token_object(text):
-    value = json.loads(decode_segment(text))
+    value = json.loads(FakeDecisionsAPI.decode_segment(text))
     return value if isinstance(value, dict) else {}
 
 
@@ -319,24 +314,7 @@ class InputTests(unittest.TestCase):
 
     def test_decisions_use_only_the_separate_service_credential(self):
         self.assertIsNone(runner.configured_decisions({}))
-
-        def signed(token):
-            try:
-                header, claims, signature = token.split(".")
-                if token_object(claims).get("aud") != api.base_url:
-                    return False
-                raw_signature = decode_segment(signature)
-            except ValueError:
-                return False
-            with TemporaryDirectory() as checking:
-                data, sig = (Path(checking) / name for name in ("data", "signature"))
-                data.write_bytes(f"{header}.{claims}".encode("ascii"))
-                sig.write_bytes(raw_signature)
-                checked = subprocess.run(("/usr/bin/openssl", "pkeyutl", "-verify", "-rawin", "-certin", "-inkey",
-                                          certificate, "-in", data, "-sigfile", sig), capture_output=True, timeout=10)
-                return checked.returncode == 0
-
-        with FakeDecisionsAPI(token=signed) as api, TemporaryDirectory() as directory:
+        with FakeDecisionsAPI() as api, TemporaryDirectory() as directory:
             with patch.dict(os.environ, {**AMBIENT_PROXY, "CREDENTIALS_DIRECTORY": directory}):
                 decisions = runner.configured_decisions({"decisions": {"baseUrl": api.base_url, "projectId": "fixture-project",
                     "assigneeId": "fixture-admin", "agentName": "Fixture Engineer", "agentModel": "fixture-model"}})
@@ -346,6 +324,7 @@ class InputTests(unittest.TestCase):
                 key, certificate = (Path(directory) / name for name in (DECISIONS_CREDENTIAL, DECISIONS_CERTIFICATE))
                 subprocess.run(("/usr/bin/openssl", "req", "-x509", "-newkey", "ed25519", "-nodes", "-keyout", key,
                                 "-out", certificate, "-subj", "/CN=Fixture"), check=True, capture_output=True)
+                api.accepts = api.signed_by(certificate, api.base_url)
                 signer = decisions.client.credential
                 first, second = (token.split(".") for token in (signer(), signer()))
                 self.assertEqual(token_object(first[0])["typ"], "subspace-agent+jwt")
@@ -354,7 +333,7 @@ class InputTests(unittest.TestCase):
                 self.assertNotEqual(claims["jti"], later["jti"])
                 self.assertIsNone(decisions.client.find(decisions.project_id, "engineer-fixture"))
                 self.assertEqual(len(api.requests), 1)
-                self.assertFalse(signed(".".join([*first[:2], ""])))
+                self.assertFalse(api.accepts(".".join([*first[:2], ""])))
 
     def test_publication_tokens_are_cached_per_owner_and_bound_to_explicit_repositories(self):
         calls = []

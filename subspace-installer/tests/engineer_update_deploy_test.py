@@ -311,7 +311,17 @@ class ForgeCheckTests(DeployStepTestCase):
         self.assertEqual(self.plan()["state"], "waiting", "the repaired pull request is followed, not refused")
         self.assertEqual(len(self.forge.commits(REPO, number)), 2, "never repaired again")
         self.assertEqual(self.deploy(plan).external["repairs"], 1)
+        self.forge.run_ci(REPO, number)
+        merged = self.forge.merge(REPO, number, "squash")
+        self.assertEqual(self.plan()["state"], "ready")
+        self.assertEqual(updates.show(self.db, plan)["selected"]["deployment"]["commit"], merged)
+
+    def test_published_branches_are_logged_and_never_rewritten(self):
+        _plan, number, first = self.published()
+        self.assertEqual(self.plan()["state"], "waiting")
         branch = self.forge.find_number(REPO, number)["head"]
+        repaired = self.forge.ref(REPO, branch)
+        self.assertNotEqual(repaired, first)
         self.assertEqual(self.forge.pushed_heads(REPO, branch), [repaired, first])
         with self.forge.worktree(REPO, branch) as checkout:
             for refspec in (f"+{first}:refs/heads/{branch}", f":refs/heads/{branch}"):
@@ -321,8 +331,6 @@ class ForgeCheckTests(DeployStepTestCase):
         self.forge.run_ci(REPO, number)
         merged = self.forge.merge(REPO, number, "squash")
         self.assertEqual(self.forge.pushed_heads(REPO, "main"), [merged])
-        self.assertEqual(self.plan()["state"], "ready")
-        self.assertEqual(updates.show(self.db, plan)["selected"]["deployment"]["commit"], merged)
 
     def test_a_lost_push_acknowledgement_is_reconciled_without_a_second_repair(self):
         plan, number, first = self.published()
