@@ -101,7 +101,7 @@ def accepted(target, run):
     """What run settles target as: its gate, only for the target's deploy key and from its latest attempt, never the
     failed attempt itself again; None when it settles nothing."""
     verdict = gate(run)
-    if verdict is None or verdict is target.state or run.get("key") != target.deploy_key:
+    if not target.deploy_key or verdict is None or verdict is target.state or run.get("key") != target.deploy_key:
         return None
     attempt, seen = run.get("attempts"), (target.verification or {}).get("attempt")
     if not isinstance(attempt, int) or seen is not None and (
@@ -320,11 +320,14 @@ class Rollouts:
                 # A losing contender must neither supersede the shared plan locally nor open a pins PR.
                 if not self.trusted(document):
                     return
-                claimed = {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}
+                claimed = {"holder": self.settings.fleet, "adopting": True, "expires": self.now() + self.settings.lease_seconds}
                 if self.exchange.write_rollout(self.settings.scope, {**document, "lease": claimed}, read.version):
                     self.rollout_for(document, adopt=True)
                 return
-        rollout = self.rollout_for(document)
+        # A crash can separate a successful lease write from the local import.
+        # Repeat that import before acting until publication clears the marker.
+        adopting = lease.get("adopting") is True
+        rollout = self.rollout_for(document, adopt=adopting)
         if rollout is None:
             return
         mine = document is not None and document["key"] == rollout.key
@@ -341,7 +344,7 @@ class Rollouts:
         unchanged = mine and {**document, "lease": None} == {**updated, "lease": None}
         renewing = lease.get("holder") != self.settings.fleet or \
             lease.get("expires", 0) - self.now() <= self.settings.lease_seconds // 2
-        if unchanged and not renewing:
+        if unchanged and not renewing and not adopting:
             return
         updated["lease"] = {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}
         self.exchange.write_rollout(self.settings.scope, updated, read.version)

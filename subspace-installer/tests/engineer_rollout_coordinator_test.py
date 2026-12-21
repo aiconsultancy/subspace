@@ -276,6 +276,22 @@ class LeaseTest(Rollout):
         self.assertEqual((target.state, target.verification["attempt"]), (TargetState.FAILED, 1))
         self.assertEqual(self.pins.opened, 0)
 
+    def test_crash_between_lease_claim_and_adoption_replays_the_halt(self):
+        from unittest.mock import patch
+        fleet = self.fleets(outcomes={"fleet-a": ["failed"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        b = fleet["fleet-b"]
+        with patch.object(b.rollouts, "rollout_for", side_effect=RuntimeError("crash")):
+            with self.assertRaisesRegex(RuntimeError, "crash"):
+                b.rollouts.coordinate()
+        self.assertTrue(self.document()["lease"]["adopting"])
+        b.rollouts.coordinate()
+        self.assertNotIn("adopting", self.document()["lease"])
+        self.assertEqual(b.local().state, S.HALTED)
+        self.assertEqual(b.store.target(b.local().id, "fleet-a").state, TargetState.FAILED)
+
     def test_only_the_holder_writes_and_a_stale_write_is_refused(self):
         self.fleets()
         self.round()
