@@ -2,21 +2,34 @@
 decisions it asks. The journal prepares engineer_plan_model.PLAN_SCHEMA; this module holds every query on it.
 It records; the planner decides what to record.
 
-    plans = PlanStore(db, clock)                  the journal's additive schema is prepared
+    plans = PlanStore(db, clock)                  the journal's additive schema is prepared (create=False: read only)
+    PlanStore.reader(db)                          a read-only store, or None before any plan table exists
     plans.create(scope, target, base)             the plan for target, created once: in flight, or queued by plan ID
-    plans.get(plan_id) / plans.find(scope, target) / plans.active(scope)
-    plans.transition(plan, state, selected=None)  a guarded change of state; False if the plan changed or may not move
-    plans.promote(scope)                          the oldest queued plan starts once nothing is in flight
+    plans.get(plan_id) / plans.find(scope, target) / plans.active(scope) / plans.queued(scope)
+    plans.unfinished() / plans.latest_ready()
+    plans.transition(plan, state, selected=None, report=None)
+                                                  a guarded change of state, reported with it; False if the plan
+                                                  changed or may not move
+    plans.promote(scope, report=None)             the oldest queued plan starts once nothing is in flight
     plans.evaluate(plan_id, {step: input_digest}) record what each step reads; a changed digest resets that step and
                                                   every step of a later stage, and returns their names
+    plans.ensure_step(plan_id, step, input_digest)
+                                                  the step, recorded for that digest if new; ValueError if it reads
+                                                  another
     plans.recover_running(plan_id)               requeue interrupted work once after acquiring updates.lock
-    plans.start_step(plan_id, step, input_digest) claim token for this attempt, or None
-    plans.finish_step(plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim)
+    plans.start_step(plan_id, step, input_digest) a Claim (token, attempt, failures) for this attempt, or None
+    plans.finish_step(plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim, selected=None)
                                                   settle a step only for the inputs its result came from
-    plans.steps(plan_id)
+    plans.step(plan_id, step) / plans.steps(plan_id) / plans.selection(plan_id)
     plans.ask(plan_id, key, standing=False)       the plan's decision row for a question, created once
     plans.attach(plan_id, key, decision_id, identifier) / plans.answer(plan_id, key, answer) / plans.decision(...)
-    plans.standing_answer(key)                    the latest standing answer to that question, from any plan
+    plans.plan_decisions(plan_id) / plans.standing_answer(key)
+
+A step's attempts count every start; its failures only the attempts settled as failed or blocked, so polling a
+waiting step or recovering an interrupted one never spends a retry budget. A done step may select build inputs
+(finish_step(selected=)); selection() merges those of the plan's done steps in stage order, and a reset step's
+selection goes with its result. A report, given as report(run_id) -> line, is written with the change it reports
+(Journal.write_observation).
 
 A step is named by its stage, optionally with a qualifier ("integrate:example-org/subspace"). Stages run in STAGES
 order, so a step depends on every step of an earlier stage. Each write is one IMMEDIATE transaction, and a plan's
@@ -32,11 +45,16 @@ import sqlite3
 import time
 import uuid
 
-from engineer_journal import prepare
+from typing import NamedTuple
+
+from engineer_journal import Journal, prepare
 from engineer_plan_model import IN_FLIGHT, IN_FLIGHT_SQL, UNFINISHED_SQL, PlanState, StepState
 
-STAGES = ("resolve", "compare", "effective", "integrate", "checks", "decide", "pr", "merged", "deploy-repo",
-          "pair-test")
+# The steps a plan records, in order: the planner's, and the fork integration's (integrate, pr, merged).
+STAGES = ("resolve", "compare", "effective", "integrate", "decide", "pr", "merged", "deploy-repo", "pair-test")
+STEP_OUTCOMES = ("CREATE TABLE IF NOT EXISTS plan_step_outcomes (plan INTEGER NOT NULL, step TEXT NOT NULL, "
+                 "failures INTEGER NOT NULL DEFAULT 0, selected TEXT, PRIMARY KEY (plan, step), "
+                 "FOREIGN KEY (plan, step) REFERENCES plan_steps(plan, step))")
 NAME_LIMIT = 200  # bytes: a scope, step name or decision key
 VALUE_LIMIT = 16 * 1024  # bytes: one stored JSON value; larger artefacts live in files named by their digest
 
@@ -70,6 +88,28 @@ class Step:
     external: dict | None
     attempts: int
     due: int
+    failures: int = 0
+    selected: dict | None = None
+
+
+class Claim(NamedTuple):
+    """A started attempt: its token settles it; attempt counts every start, failures only failed or blocked ones."""
+    token: str
+    attempt: int
+    failures: int
+
+
+def token(claim):
+    return claim.token if isinstance(claim, Claim) else claim
+
+
+def merged(selection, part):
+    """selection with part's sections: an object section (components) is merged key by key, others replaced."""
+    result = dict(selection)
+    for key, value in part.items():
+        result[key] = {**result[key], **value} if isinstance(value, dict) and isinstance(result.get(key), dict) \
+            else value
+    return result
 
 
 @dataclass(frozen=True)
@@ -125,14 +165,26 @@ def in_clause(states):
 
 
 class PlanStore:
-    def __init__(self, db, clock=time.time):
+    def __init__(self, db, clock=time.time, *, create=True):
         self.db, self.clock = db, clock
-        prepare(db)
-        # One token per step, including on journals created before claims existed. Older repair workers
-        # can still open this journal. Only the planner needs the extra table.
-        db.execute("CREATE TABLE IF NOT EXISTS plan_step_claims ("
-                   "plan INTEGER NOT NULL, step TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY (plan, step), "
-                   "FOREIGN KEY (plan, step) REFERENCES plan_steps(plan, step))")
+        self.journal = Journal(db, clock, create=create)
+        if create:
+            # Tables only the planner needs, beside the journal's: one claim token, and the failure count and selection
+            # of each step's current inputs. Older repair workers can still open this journal and never read them.
+            db.execute("CREATE TABLE IF NOT EXISTS plan_step_claims ("
+                       "plan INTEGER NOT NULL, step TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY (plan, step), "
+                       "FOREIGN KEY (plan, step) REFERENCES plan_steps(plan, step))")
+            db.execute(STEP_OUTCOMES)
+        # A read-only store over a journal no planner has opened yet reads no outcomes.
+        self.outcomes = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plan_step_outcomes'"
+                                   ).fetchone() is not None
+
+    @classmethod
+    def reader(cls, db, clock=time.time):
+        """A read-only store, or None for a journal with no plan tables yet: reading changes no schema."""
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='update_plans'").fetchone() is None:
+            return None
+        return cls(db, clock, create=False)
 
     def now(self):
         return int(self.clock())
@@ -144,7 +196,7 @@ class PlanStore:
             self.db.execute("BEGIN IMMEDIATE")
             yield self.db
 
-    def plans(self, clause, *args):
+    def _plans(self, clause, *args):
         cursor = self.db.cursor()
         cursor.row_factory = sqlite3.Row
         return [Plan(row["id"], row["scope"], json.loads(row["target"]), json.loads(row["base"]),
@@ -152,14 +204,32 @@ class PlanStore:
                 for row in cursor.execute("SELECT * FROM update_plans " + clause, args)]
 
     def get(self, plan_id):
-        return next(iter(self.plans("WHERE id=?", plan_id)), None)
+        return next(iter(self._plans("WHERE id=?", plan_id)), None)
 
     def find(self, scope, target):
-        return next(iter(self.plans("WHERE scope=? AND target=?", scope, encoded(target))), None)
+        return next(iter(self._plans("WHERE scope=? AND target=?", scope, encoded(target))), None)
 
     def active(self, scope):
         """The scope's plan in flight, if any."""
-        return next(iter(self.plans(f"WHERE scope=? AND {IN_FLIGHT_SQL}", scope)), None)
+        return next(iter(self._plans(f"WHERE scope=? AND {IN_FLIGHT_SQL}", scope)), None)
+
+    def unfinished(self):
+        """Every plan not yet final, oldest first."""
+        return self._plans(f"WHERE {UNFINISHED_SQL} ORDER BY id")
+
+    def queued(self, scope):
+        """The scope's queued plans, oldest first."""
+        return self._plans("WHERE scope=? AND state=? ORDER BY id", scope, PlanState.QUEUED.value)
+
+    def latest_ready(self):
+        """The newest ready plan of each scope."""
+        return self._plans("WHERE id IN (SELECT max(id) FROM update_plans WHERE state=? GROUP BY scope) ORDER BY id",
+                           PlanState.READY.value)
+
+    def report(self, plan_id, scope, state, report):
+        """In the caller's transaction: the observation of a plan's change of state, if report is given."""
+        if report is not None:
+            self.journal.write_observation(f"update {scope}", state.value, f"plan {plan_id}", report)
 
     def create(self, scope, target, base):
         """The plan for (scope, target), created once. Queue by plan ID if the scope has unfinished work."""
@@ -174,18 +244,22 @@ class PlanStore:
                            "VALUES (?, ?, ?, ?, ?, ?)", (*key, encoded(base), state.value, now, now))
         return self.find(scope, target)
 
-    def transition(self, plan, state, selected=None):
+    def transition(self, plan, state, selected=None, report=None):
         """Move plan to state, recording its selected build inputs if given, unless ALLOWED refuses the move or the
-        plan changed since it was read."""
+        plan changed since it was read. report(run_id) -> line, if given, is written with the change."""
         if state not in ALLOWED.get(plan.state, ()):
             return False
         with self.write() as db:
-            return db.execute("UPDATE update_plans SET state=?, selected=coalesce(?, selected), updated=?, "
-                              "version=version+1 WHERE id=? AND version=?",
-                              (state.value, encoded(selected), self.now(), plan.id, plan.version)).rowcount > 0
+            moved = db.execute("UPDATE update_plans SET state=?, selected=coalesce(?, selected), updated=?, "
+                               "version=version+1 WHERE id=? AND version=?",
+                               (state.value, encoded(selected), self.now(), plan.id, plan.version)).rowcount > 0
+            if moved:
+                self.report(plan.id, plan.scope, state, report)
+            return moved
 
-    def promote(self, scope):
-        """Start the scope's oldest queued plan if nothing is in flight: that plan, or None."""
+    def promote(self, scope, report=None):
+        """Start the scope's oldest queued plan if nothing is in flight: that plan, or None. report(run_id) -> line,
+        if given, is written with the change."""
         with self.write() as db:
             if self.active(scope) is not None:
                 return None
@@ -195,6 +269,7 @@ class PlanStore:
                 return None
             db.execute("UPDATE update_plans SET state=?, updated=?, version=version+1 WHERE id=?",
                        (PlanState.PREPARING.value, self.now(), row[0]))
+            self.report(row[0], scope, PlanState.PREPARING, report)
         return self.get(row[0])
 
     def evaluate(self, plan_id, input_digests):
@@ -221,7 +296,21 @@ class PlanStore:
                            "attempts=0, due=0", [(plan_id, name, value) for name, value in moved.items()])
             db.executemany("UPDATE plan_steps SET state='pending', result=NULL, attempts=0, due=0 "
                            "WHERE plan=? AND step=?", [(plan_id, name) for name in later])
+            # A reset step's failures and selection go with its result: a selection never outlives its proof.
+            db.executemany("DELETE FROM plan_step_outcomes WHERE plan=? AND step=?",
+                           [(plan_id, name) for name in (*moved, *later)])
         return sorted((*moved, *later), key=lambda name: (stage(name), name))
+
+    def ensure_step(self, plan_id, step, input_digest):
+        """The step, recorded for input_digest if the plan has no such step yet (as evaluate records it); ValueError
+        if it is recorded for other inputs."""
+        found = self.step(plan_id, step)
+        if found is None:
+            self.evaluate(plan_id, {step: input_digest})
+            return self.step(plan_id, step)
+        if found.input_digest != input_digest:
+            raise ValueError("The step is recorded for other inputs")
+        return found
 
     def recover_running(self, plan_id):
         """Requeue interrupted work when resuming an active plan under the exclusive updates.lock.
@@ -239,7 +328,8 @@ class PlanStore:
             return count
 
     def start_step(self, plan_id, step, input_digest):
-        """Claim a due step. A reset can reuse both the digest and attempt number, so neither identifies a run."""
+        """Claim a due step: a Claim, or None. A reset can reuse both the digest and attempt number, so neither
+        identifies a run; the claim's token does."""
         states, values = in_clause(STARTABLE)
         with self.write() as db:
             changed = db.execute(f"UPDATE plan_steps SET state='running', attempts=attempts+1 WHERE plan=? AND step=? "
@@ -250,25 +340,26 @@ class PlanStore:
             claim = uuid.uuid4().hex
             db.execute("INSERT INTO plan_step_claims (plan, step, token) VALUES (?, ?, ?) "
                        "ON CONFLICT(plan, step) DO UPDATE SET token=excluded.token", (plan_id, step, claim))
-            return claim
+            started = self.step(plan_id, step)
+            return Claim(claim, started.attempts, started.failures)
 
-    def finish_step(self, plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim, selected=None):
-        """Settle only the running attempt that produced this result, under the same writer lock as start_step."""
-        if state not in SETTLED or (selected is not None and state != StepState.DONE):
-            raise ValueError("A step settles as waiting, done, failed or blocked")
+    def finish_step(self, plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim,
+                    selected=None):
+        """Settle only the running attempt that produced this result, under the same writer lock as start_step. A
+        failed or blocked result counts one failure; a done one may select build inputs."""
+        if state not in SETTLED or (selected is not None and state is not StepState.DONE):
+            raise ValueError("A step settles as waiting, done, failed or blocked, and only a done step selects")
         with self.write() as db:
             changed = db.execute("UPDATE plan_steps SET state=?, result=?, external=coalesce(?, external), due=? "
                                  "WHERE plan=? AND step=? AND input_digest=? AND state='running' AND EXISTS "
                                  "(SELECT 1 FROM plan_step_claims WHERE plan=? AND step=? AND token=?)",
                                  (state.value, encoded(result), encoded(external), due, plan_id, step,
-                                  input_digest, plan_id, step, claim)).rowcount > 0
-            if changed and selected is not None:
-                row = db.execute(f"SELECT selected FROM update_plans WHERE id=? AND {IN_FLIGHT_SQL}",
-                                 (plan_id,)).fetchone()
-                if row is None:
-                    raise ValueError("An inactive plan cannot select a build input")
-                db.execute("UPDATE update_plans SET selected=?, version=version+1, updated=? WHERE id=?",
-                           (encoded({**(loaded(row[0]) or {}), **selected}), self.now(), plan_id))
+                                  input_digest, plan_id, step, token(claim))).rowcount > 0
+            if changed:
+                failed = int(state in (StepState.FAILED, StepState.BLOCKED))
+                db.execute("INSERT INTO plan_step_outcomes (plan, step, failures, selected) VALUES (?, ?, ?, ?) "
+                           "ON CONFLICT(plan, step) DO UPDATE SET failures=failures+excluded.failures, "
+                           "selected=excluded.selected", (plan_id, step, failed, encoded(selected)))
             return changed
 
     def incorporation_records(self, component, repo):
@@ -282,15 +373,33 @@ class PlanStore:
         """Whether trusted hand-off may begin for this exact running step, under the planner lock."""
         return self.db.execute("SELECT 1 FROM plan_steps s JOIN plan_step_claims c USING (plan, step) "
                                "WHERE s.plan=? AND s.step=? AND s.input_digest=? AND s.state='running' AND c.token=?",
-                               (plan_id, step, input_digest, claim)).fetchone() is not None
+                               (plan_id, step, input_digest, token(claim))).fetchone() is not None
 
-    def steps(self, plan_id):
+    def _steps(self, clause, *args):
         cursor = self.db.cursor()
         cursor.row_factory = sqlite3.Row
+        outcomes = ("coalesce(o.failures, 0) AS failures, o.selected AS selected FROM plan_steps s "
+                    "LEFT JOIN plan_step_outcomes o USING (plan, step)") if self.outcomes else \
+            "0 AS failures, NULL AS selected FROM plan_steps s"
         found = [Step(row["step"], StepState(row["state"]), row["input_digest"], loaded(row["result"]),
-                      loaded(row["external"]), row["attempts"], row["due"])
-                 for row in cursor.execute("SELECT * FROM plan_steps WHERE plan=?", (plan_id,))]
+                      loaded(row["external"]), row["attempts"], row["due"], row["failures"], loaded(row["selected"]))
+                 for row in cursor.execute(f"SELECT s.*, {outcomes} {clause}", args)]
         return sorted(found, key=lambda item: (stage(item.name), item.name))
+
+    def steps(self, plan_id):
+        return self._steps("WHERE s.plan=?", plan_id)
+
+    def step(self, plan_id, step):
+        """The plan's step of that name, or None."""
+        return next(iter(self._steps("WHERE s.plan=? AND s.step=?", plan_id, step)), None)
+
+    def selection(self, plan_id):
+        """The build inputs the plan's done steps select, merged in stage order."""
+        selection = {}
+        for step in self.steps(plan_id):
+            if step.state is StepState.DONE and step.selected:
+                selection = merged(selection, step.selected)
+        return selection
 
     def ask(self, plan_id, key, standing=False):
         """The plan's decision row for a question, created once: a plan never asks the same question twice. A
@@ -313,14 +422,17 @@ class PlanStore:
             return db.execute("UPDATE plan_decisions SET answer=?, answered=? WHERE plan=? AND key=? AND answered IS NULL",
                               (answer, self.now(), plan_id, key)).rowcount > 0
 
-    def decisions(self, clause, *args):
+    def _decisions(self, clause, *args):
         return [Decision(row[0], row[1], bool(row[2]), *row[3:]) for row in self.db.execute(
             "SELECT plan, key, standing, decision_id, identifier, answer, answered FROM plan_decisions " + clause, args)]
 
     def decision(self, plan_id, key):
-        return next(iter(self.decisions("WHERE plan=? AND key=?", plan_id, key)), None)
+        return next(iter(self._decisions("WHERE plan=? AND key=?", plan_id, key)), None)
+
+    def plan_decisions(self, plan_id):
+        return self._decisions("WHERE plan=? ORDER BY key", plan_id)
 
     def standing_answer(self, key):
         """The latest standing answer to a question, from any plan: a new release alone never asks it again."""
-        return next(iter(self.decisions("WHERE key=? AND standing=1 AND answered IS NOT NULL ORDER BY answered DESC, plan DESC "
-                                        "LIMIT 1", key)), None)
+        return next(iter(self._decisions("WHERE key=? AND standing=1 AND answered IS NOT NULL "
+                                         "ORDER BY answered DESC, plan DESC LIMIT 1", key)), None)

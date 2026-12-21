@@ -206,7 +206,7 @@ class PlanTest(Store):
 
 
 class StepTest(Store):
-    STEPS = ("resolve", "compare", "integrate:example-org/stargate", "integrate:example-org/subspace", "checks",
+    STEPS = ("resolve", "compare", "integrate:example-org/stargate", "integrate:example-org/subspace", "merged",
              "deploy-repo")
 
     def setUp(self):
@@ -230,7 +230,8 @@ class StepTest(Store):
 
     def test_a_changed_input_resets_its_step_and_every_later_stage(self):
         reset = self.plans.evaluate(self.plan, {"compare": digest("moved upstream")})
-        self.assertEqual(reset, ["compare", "integrate:example-org/stargate", "integrate:example-org/subspace", "checks",
+        self.assertEqual(reset, ["compare", "integrate:example-org/stargate", "integrate:example-org/subspace",
+                                 "merged",
                                  "deploy-repo"])
         self.assertIs(self.states()["resolve"], StepState.DONE)
         compare = next(step for step in self.plans.steps(self.plan) if step.name == "compare")
@@ -238,34 +239,35 @@ class StepTest(Store):
 
     def test_a_peer_in_the_same_stage_is_left_alone(self):
         reset = self.plans.evaluate(self.plan, {"integrate:example-org/subspace": digest("local push")})
-        self.assertEqual(reset, ["integrate:example-org/subspace", "checks", "deploy-repo"])
+        self.assertEqual(reset, ["integrate:example-org/subspace", "merged", "deploy-repo"])
         self.assertIs(self.states()["integrate:example-org/stargate"], StepState.DONE)
 
     def test_a_new_step_resets_the_later_stages(self):
         self.assertEqual(self.plans.evaluate(self.plan, {"decide:irc-auth": digest("question")}),
-                         ["decide:irc-auth", "deploy-repo"])
+                         ["decide:irc-auth", "merged", "deploy-repo"])
 
     def test_a_result_from_moved_inputs_is_discarded(self):
         moved = digest("newer")
-        self.plans.evaluate(self.plan, {"checks": moved})
-        claim = self.plans.start_step(self.plan, "checks", moved)
+        self.plans.evaluate(self.plan, {"merged": moved})
+        claim = self.plans.start_step(self.plan, "merged", moved)
         self.assertIsNotNone(claim)
-        self.assertFalse(self.plans.start_step(self.plan, "checks", moved), "already running")
-        self.plans.evaluate(self.plan, {"checks": digest("newest")})
-        self.assertFalse(self.plans.finish_step(self.plan, "checks", moved, StepState.DONE, claim=claim, result={"old": True}))
-        self.assertIs(self.states()["checks"], StepState.PENDING)
+        self.assertFalse(self.plans.start_step(self.plan, "merged", moved), "already running")
+        self.plans.evaluate(self.plan, {"merged": digest("newest")})
+        self.assertFalse(self.plans.finish_step(self.plan, "merged", moved, StepState.DONE, claim=claim,
+                                                result={"old": True}))
+        self.assertIs(self.states()["merged"], StepState.PENDING)
 
     def test_old_attempt_cannot_settle_a_replacement_with_the_same_digest(self):
         other = PlanStore(self.connect(), lambda: self.time)
-        key = self.inputs["checks"]
+        key = self.inputs["merged"]
         self.plans.evaluate(self.plan, {"compare": digest("first")})
-        old = self.plans.start_step(self.plan, "checks", key)
+        old = self.plans.start_step(self.plan, "merged", key)
         self.assertIsNotNone(old)
         other.evaluate(self.plan, {"compare": digest("second")})
-        current = other.start_step(self.plan, "checks", key)
+        current = other.start_step(self.plan, "merged", key)
         self.assertNotEqual(old, current)
-        self.assertFalse(self.plans.finish_step(self.plan, "checks", key, StepState.DONE, claim=old))
-        self.assertTrue(other.finish_step(self.plan, "checks", key, StepState.DONE, claim=current))
+        self.assertFalse(self.plans.finish_step(self.plan, "merged", key, StepState.DONE, claim=old))
+        self.assertTrue(other.finish_step(self.plan, "merged", key, StepState.DONE, claim=current))
 
     def test_reset_invalidates_an_earlier_ready_transition(self):
         plan = self.plans.get(self.plan)
@@ -297,16 +299,140 @@ class StepTest(Store):
         self.assertTrue(resumed.finish_step(self.plan, name, key, StepState.DONE, claim=claim))
 
     def test_a_step_waits_until_it_is_due(self):
-        self.plans.evaluate(self.plan, {"checks": digest("retry")})
-        claim = self.plans.start_step(self.plan, "checks", digest("retry"))
+        self.plans.evaluate(self.plan, {"merged": digest("retry")})
+        claim = self.plans.start_step(self.plan, "merged", digest("retry"))
         self.assertIsNotNone(claim)
-        self.assertTrue(self.plans.finish_step(self.plan, "checks", digest("retry"), StepState.FAILED, claim=claim, due=2000))
-        self.assertFalse(self.plans.start_step(self.plan, "checks", digest("retry")))
+        self.assertTrue(self.plans.finish_step(self.plan, "merged", digest("retry"), StepState.FAILED, claim=claim,
+                                               due=2000))
+        self.assertFalse(self.plans.start_step(self.plan, "merged", digest("retry")))
         self.time = 2000
-        claim = self.plans.start_step(self.plan, "checks", digest("retry"))
+        claim = self.plans.start_step(self.plan, "merged", digest("retry"))
         self.assertIsNotNone(claim)
         with self.assertRaisesRegex(ValueError, "settles"):
-            self.plans.finish_step(self.plan, "checks", digest("retry"), StepState.RUNNING, claim=claim)
+            self.plans.finish_step(self.plan, "merged", digest("retry"), StepState.RUNNING, claim=claim)
+
+
+class StepApiTest(Store):
+    """The step API the planner and the fork integration share."""
+
+    def setUp(self):
+        super().setUp()
+        self.plan = self.plans.create(SCOPE, target("a" * 40), BASE).id
+
+    def settle(self, name, key, state, **fields):
+        claim = self.plans.start_step(self.plan, name, key)
+        self.assertIsNotNone(claim)
+        self.assertTrue(self.plans.finish_step(self.plan, name, key, state, claim=claim, **fields))
+        return claim
+
+    def test_step_and_ensure_step(self):
+        self.assertIsNone(self.plans.step(self.plan, "compare"))
+        created = self.plans.ensure_step(self.plan, "compare", digest(1))
+        self.assertEqual((created.name, created.state, created.input_digest), ("compare", StepState.PENDING, digest(1)))
+        self.assertEqual(self.plans.ensure_step(self.plan, "compare", digest(1)), created)
+        with self.assertRaisesRegex(ValueError, "other inputs"):
+            self.plans.ensure_step(self.plan, "compare", digest(2))
+        self.assertEqual(self.plans.step(self.plan, "compare"), created)
+
+    def test_only_failed_or_blocked_results_count_as_failures(self):
+        key = digest("poll")
+        self.plans.evaluate(self.plan, {"merged:subspace": key})
+        for attempt in (1, 2, 3):  # Polls of a waiting pull request spend no retries.
+            claim = self.settle("merged:subspace", key, StepState.WAITING)
+            self.assertEqual((claim.attempt, claim.failures), (attempt, 0))
+        interrupted = self.plans.start_step(self.plan, "merged:subspace", key)
+        self.assertEqual(self.plans.recover_running(self.plan), 1)  # A restart spends no retry either.
+        self.assertEqual((interrupted.attempt, self.plans.step(self.plan, "merged:subspace").failures), (4, 0))
+        self.settle("merged:subspace", key, StepState.FAILED)
+        claim = self.settle("merged:subspace", key, StepState.BLOCKED)
+        self.assertEqual((claim.attempt, claim.failures), (6, 1))
+        step = self.plans.step(self.plan, "merged:subspace")
+        self.assertEqual((step.attempts, step.failures), (6, 2))
+        self.plans.evaluate(self.plan, {"merged:subspace": digest("new inputs")})
+        step = self.plans.step(self.plan, "merged:subspace")
+        self.assertEqual((step.attempts, step.failures), (0, 0))
+
+    def test_done_steps_select_build_inputs_and_a_reset_clears_them(self):
+        inputs = {"compare": digest(1), "integrate:subspace": digest(2), "merged:subspace": digest(3),
+                  "deploy-repo": digest(4)}
+        self.plans.evaluate(self.plan, inputs)
+        self.settle("compare", inputs["compare"], StepState.DONE)
+        with self.assertRaisesRegex(ValueError, "only a done step selects"):
+            self.plans.finish_step(self.plan, "integrate:subspace", inputs["integrate:subspace"], StepState.WAITING,
+                                   claim=self.plans.start_step(self.plan, "integrate:subspace",
+                                                               inputs["integrate:subspace"]),
+                                   selected={"components": {}})
+        self.plans.recover_running(self.plan)
+        self.settle("integrate:subspace", inputs["integrate:subspace"], StepState.DONE,
+                    selected={"components": {"subspace": {"repository": "fork", "commit": "b" * 40}}})
+        self.settle("merged:subspace", inputs["merged:subspace"], StepState.DONE,
+                    selected={"components": {"subspace": {"repository": "fork", "commit": "c" * 40}}})
+        self.settle("deploy-repo", inputs["deploy-repo"], StepState.DONE,
+                    selected={"components": {"stargate": {"repository": "oss", "commit": "d" * 40}},
+                              "deployment": {"repository": "example-org/fleet", "commit": "e" * 40}})
+        self.assertEqual(self.plans.selection(self.plan), {
+            "components": {"subspace": {"repository": "fork", "commit": "c" * 40},
+                           "stargate": {"repository": "oss", "commit": "d" * 40}},
+            "deployment": {"repository": "example-org/fleet", "commit": "e" * 40}})
+        self.plans.evaluate(self.plan, {"merged:subspace": digest("rechecked")})  # merged and deploy-repo reset
+        self.assertEqual(self.plans.selection(self.plan),
+                         {"components": {"subspace": {"repository": "fork", "commit": "b" * 40}}})
+        self.assertIsNone(self.plans.step(self.plan, "deploy-repo").selected)
+
+    def test_queries_name_their_plans_without_sql(self):
+        queued = self.plans.create(SCOPE, target("b" * 40), BASE)
+        other = self.plans.create("stargate", target("c" * 40), BASE)
+        self.assertEqual([plan.id for plan in self.plans.unfinished()], [self.plan, queued.id, other.id])
+        self.assertEqual([plan.id for plan in self.plans.queued(SCOPE)], [queued.id])
+        self.assertTrue(self.plans.transition(self.plans.get(self.plan), PlanState.READY, selected={"a": 1}))
+        self.assertTrue(self.plans.transition(other, PlanState.READY, selected={"c": 1}))
+        self.assertEqual([plan.id for plan in self.plans.latest_ready()], [self.plan, other.id])
+        self.plans.ask(self.plan, "retention")
+        self.plans.ask(self.plan, "irc-auth")
+        self.assertEqual([item.key for item in self.plans.plan_decisions(self.plan)], ["irc-auth", "retention"])
+        self.assertEqual(self.plans.plan_decisions(queued.id), [])
+
+    def test_transitions_and_promotions_are_reported_with_the_change(self):
+        queued = self.plans.create(SCOPE, target("b" * 40), BASE)
+        line = lambda run: f"Engineer #{run}: fixture change"  # noqa: E731
+        plan = self.plans.get(self.plan)
+        self.assertTrue(self.plans.transition(plan, PlanState.READY, report=line))
+        self.assertFalse(self.plans.transition(plan, PlanState.FAILED, report=line), "a stale version")
+        self.assertEqual(self.plans.promote(SCOPE, report=line).id, queued.id)
+        self.assertIsNone(self.plans.promote(SCOPE, report=line), "nothing queued")
+        runs = self.db.execute("SELECT id, target, observed, cause, action, outcome FROM runs ORDER BY id").fetchall()
+        self.assertEqual([run[1:] for run in runs],
+                         [(f"update {SCOPE}", "ready", f"plan {self.plan}", "observe", "observed"),
+                          (f"update {SCOPE}", "preparing", f"plan {queued.id}", "observe", "observed")])
+        self.assertEqual(self.db.execute("SELECT run, message FROM reports ORDER BY run").fetchall(),
+                         [(run[0], f"Engineer #{run[0]}: fixture change") for run in runs])
+
+    def test_a_reader_never_changes_the_schema(self):
+        old = Path(self.path.parent) / "old.sqlite3"
+        version_2(old)
+        with closing(sqlite3.connect(old)) as db:
+            before = tables(db)
+            self.assertIsNone(PlanStore.reader(db))
+            PlanStore(db, create=False)
+            self.assertEqual(tables(db), before)
+        self.plans.evaluate(self.plan, {"compare": digest(1)})
+        self.db.commit()
+        with closing(sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+            reader = PlanStore.reader(db)
+            self.assertEqual(reader.step(self.plan, "compare").failures, 0)
+            self.assertEqual([plan.id for plan in reader.unfinished()], [self.plan])
+        self.db.execute("DROP TABLE plan_step_outcomes")  # A journal no planner has opened since the outcomes table.
+        self.db.commit()
+        with closing(sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(PlanStore.reader(db).step(self.plan, "compare").failures, 0)
+
+    def test_write_observation_reports_within_the_callers_transaction(self):
+        journal = Journal(self.db)
+        with journal.transaction():
+            run = journal.write_observation("update example", "ready", "plan 1", lambda run_id: f"#{run_id} ready")
+            self.assertTrue(self.db.in_transaction)
+        self.assertEqual(self.db.execute("SELECT message FROM reports WHERE run=?", (run,)).fetchone(),
+                         (f"#{run} ready",))
 
 
 class DecisionTest(Store):
