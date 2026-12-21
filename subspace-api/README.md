@@ -1804,13 +1804,13 @@ are deferred to PR B.
   - the proposal goes to its configured assignee; it may name that assignee
     and no one else (400). If the assignee can no longer answer in the
     project, it goes to the administrator who enrolled the identity; if
-    neither can, the proposal is refused (409) until an administrator enrols
-    it again with another assignee.
+    neither can, the proposal is refused (409). Enrolment is unavailable in
+    this release.
 - Its credential and standing are read again under the write lock when it
   proposes or comments, so a revocation or deactivation that
   committed first refuses the write.
-- The agent routes cannot edit its rank, fleet, ship or IRC nick (409):
-  deactivate it and enrol another. Its key's sign-in also refuses it if any of
+- The agent routes cannot edit its rank, fleet, ship or IRC nick (409).
+  Its key's sign-in also refuses it if any of
   them changed another way, so it never gains officer powers, and fleet
   enrolment cannot register an officer key for it.
 - In an organisation with scoped initiative access, it also needs the
@@ -1890,6 +1890,13 @@ refuses incompatible writes from an older API.
   confinement. Its bearer sign-in still refuses the identity's key, and the
   database still refuses its writes, but the database cannot stop that
   listener. So:
+  - **Unsupported:** once enrolment is enabled, do not hand-start an older
+    API or hand-run an older installer outside the deploy workflow. Before
+    activation is supported, the workflow must automatically disable and
+    revoke service credentials before downgrade, tested on both database
+    engines. The older-writer triggers stay, and activation requires proof
+    that older listeners, including loopback, cannot serve the installation.
+    That proof cannot prevent someone running an older installer afterwards.
   - **The invariant:** keep service identities off unless every older or
     unverified API listener is proven unable to serve this database or any
     of its serving copies (replicas, restores), the loopback agent listener
@@ -1909,6 +1916,9 @@ refuses incompatible writes from an older API.
 - **The installer and the Engineer** don't run `disable` yet; their
   workflow comes with the Engineer's activation, as does `enable`. Until then
   a deployment runs `status` and `disable` itself.
+- **PostgreSQL upgrade contention:** migrations briefly wait for DDL locks
+  and restart the entire transaction on a lock timeout. If the bounded
+  retries are exhausted, let active writes finish and rerun `db:migrate`.
 
 ### Audit and logs
 

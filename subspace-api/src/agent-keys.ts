@@ -347,9 +347,11 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
       return yield* Effect.fail(
         problem(
           403,
-          member.agentRank
-            ? `Agent '${member.displayName}' is deactivated. Ask a human to reactivate it.`
-            : "An active organisation membership is required.",
+          service
+            ? "This service identity is deactivated. Reactivation is unavailable in this release."
+            : member.agentRank
+              ? `Agent '${member.displayName}' is deactivated. Ask a human to reactivate it.`
+              : "An active organisation membership is required.",
         ),
       );
 

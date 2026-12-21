@@ -48,7 +48,7 @@ const reference = /serviceIdentitySwitch|service_identity_switch/gu;
  */
 const inventory: Record<string, number> = {
   "src/schema.ts": 3,
-  "src/db/migration-lineage.ts": 1,
+  "src/db/postgres-migrations.ts": 1,
   "src/db/sqlite-schema.ts": 4,
   "src/stores/sign-in-queries.ts": 3,
   "src/stores/key-token/postgres.ts": 3,
@@ -60,25 +60,25 @@ const inventory: Record<string, number> = {
 };
 
 /** Each recognised write in text, as far as its statement or chain runs. */
-function tableWrites(text: string, symbol: string, table: string) {
+function tableWrites(text: string, symbol: string, table: string, insertsOnly = false) {
   const qualifier = '(?:(?:["`]?\\w+["`]?)\\s*\\.\\s*)?';
   const name = '["`]?' + table + '["`]?(?!\\w)';
   const target = String.raw`(?:\$\{\s*(?:\w+\.)*${symbol}\s*\}|${qualifier}${name})`;
+  const methods = insertsOnly ? "insert" : "update|insert|delete";
+  const insertSql = String.raw`(?:replace|merge)\s+into|insert\s+(?:or\s+\w+\s+)?into`;
+  const sqlWrites = insertsOnly
+    ? insertSql
+    : String.raw`update(?:\s+only)?|${insertSql}|delete\s+from|truncate(?:\s+table)?`;
   const writes = [
     // Drizzle, the table named directly or through a namespace: the chain up to the next property.
     ...text.matchAll(
       new RegExp(
-        String.raw`\.(?:update|insert|delete)\(\s*(?:\w+\.)*${symbol}\s*\)[\s\S]*?(?=\n\s*\w+: |\n\s*\}[;,)]|$)`,
+        String.raw`\.(?:${methods})\(\s*(?:\w+\.)*${symbol}\s*\)[\s\S]*?(?=\n\s*\w+: |\n\s*\}[;,)]|$)`,
         "gu",
       ),
     ),
     // An sql template or migration SQL, up to the end of the statement.
-    ...text.matchAll(
-      new RegExp(
-        String.raw`\b(?:update(?:\s+only)?|(?:replace|merge)\s+into|insert\s+(?:or\s+\w+\s+)?into|delete\s+from|truncate(?:\s+table)?)\s+${target}[^;]*`,
-        "giu",
-      ),
-    ),
+    ...text.matchAll(new RegExp(String.raw`\b(?:${sqlWrites})\s+${target}[^;]*`, "giu")),
   ];
   return writes.map((match) => match[0].replace(/\s+/gu, " ").trim());
 }
@@ -87,6 +87,17 @@ const switchWrites = (text: string) =>
   tableWrites(text, "serviceIdentitySwitch", "service_identity_switch");
 const serviceWrites = (text: string) => tableWrites(text, "serviceAgents", "service_agents");
 const reactivationMark = /\b(?:subspace\.service_reactivation|service_lifecycle_marks)\b/u;
+const credentialInserts = (files: ReturnType<typeof shipped>) =>
+  Object.fromEntries(
+    files.flatMap(({ path, text }) => {
+      const inserts = tableWrites(text, "agentCredentials", "agent_credentials", true);
+      return inserts.length ? [[path, inserts.length]] : [];
+    }),
+  );
+const credentialStores = {
+  "src/stores/credential-management/postgres.ts": 1,
+  "src/stores/credential-management/sqlite.ts": 1,
+};
 
 // Pin the whole statement, including its conflict handling and any trailing assignments.
 const storeWrites = [
@@ -142,10 +153,28 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
   test("shipped code has no service identity writes or reactivation marks", () => {
     expect(
       shipped()
-        .filter(({ path }) => !/^drizzle(?:-sqlite)?\//u.test(path))
         .filter(({ text }) => serviceWrites(text).length || reactivationMark.test(text))
         .map(({ path }) => path),
     ).toEqual([]);
+  });
+
+  test("only the two credential stores insert into agent_credentials", () => {
+    expect(credentialInserts(shipped())).toEqual(credentialStores);
+  });
+
+  test("an extra credential insert in application code or a migration changes the inventory", () => {
+    const files = shipped();
+    for (const extra of [
+      { path: "src/fixture.ts", text: "tx.insert(schema.agentCredentials).values(row)" },
+      {
+        path: "drizzle/fixture/migration.sql",
+        text: 'INSERT INTO "agent_credentials" VALUES (NULL);',
+      },
+    ])
+      expect(credentialInserts([...files, extra])).toEqual({
+        ...credentialStores,
+        [extra.path]: 1,
+      });
   });
 
   test("the off-only check recognises service identity writes and mark references", () => {

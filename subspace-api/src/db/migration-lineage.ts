@@ -2,22 +2,6 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 
-export type MigrationLockMode = "SHARE ROW EXCLUSIVE" | "ACCESS EXCLUSIVE";
-
-/** Locks the PostgreSQL DDL needs on tables that may already be serving requests. */
-const locks: Readonly<Record<string, Readonly<Record<string, MigrationLockMode>>>> = {
-  "20261221131043_service_agents": {
-    organisations: "SHARE ROW EXCLUSIVE",
-    users: "SHARE ROW EXCLUSIVE",
-    projects: "SHARE ROW EXCLUSIVE",
-  },
-  "20261221141231_service_credential_scope": { agent_credentials: "ACCESS EXCLUSIVE" },
-  "20261221160459_service_identity_switch": {
-    users: "SHARE ROW EXCLUSIVE",
-    agent_credentials: "SHARE ROW EXCLUSIVE",
-  },
-};
-
 /** A new database installs the baseline. An existing database reaches it through its old history. */
 export function migrationLineage(folder: string) {
   const active = readMigrationFiles({ migrationsFolder: folder });
@@ -48,16 +32,10 @@ export function migrationPlan(
   const pending = [...(bridging ? lineage.legacy : []), ...lineage.active].filter(
     ({ name }) => !done.has(name),
   );
-  const pendingLocks = new Map<string, MigrationLockMode>();
-  for (const { name } of pending) {
-    for (const [table, mode] of Object.entries(locks[name] ?? {})) {
-      if (pendingLocks.get(table) !== "ACCESS EXCLUSIVE") pendingLocks.set(table, mode);
-    }
-  }
   return {
     bridging,
     pending: pending.length,
-    pendingLocks,
+    pendingNames: pending.map(({ name }) => name),
     unknown: [...done].filter((name) => !known.has(name)).length,
   };
 }
