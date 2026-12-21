@@ -339,7 +339,7 @@ Root and existing `engineer.requestUsers` can run
 `/opt/subspace-fleet/lib/engineer_requests.py update-check`. With no planner it
 reports unavailable in this build. A queued reply, when enabled, means systemd
 accepted a start, not that any update or plan completed.
-`engineer.py status` reports planner availability and plan-state counts
+`engineer.py status` reports the activation gate, installed planner and plan-state counts
 under `update`, without printing configuration or plan inputs. Local decision
 answers are not available through this command.
 

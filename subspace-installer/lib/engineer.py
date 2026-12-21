@@ -904,7 +904,8 @@ def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it. The
     intake is shown whatever else fails; a summary that cannot be read or serialised is reported as unavailable."""
     result = {"localIntake": intake.describe(),
-              "update": {"plannerInstalled": updates.installed_planner(), "plans": {}, "updates": []}}
+              "update": {"enabled": updates.UPDATE_ENABLED, "plannerInstalled": updates.installed_planner(),
+                         "plans": {}, "updates": []}}
     try:
         config = load_config(args.config.resolve())
     except (OSError, ValueError, RecursionError, RuntimeError) as error:  # RuntimeError: a symlink loop.

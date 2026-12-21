@@ -198,7 +198,8 @@ def check_installation(config_path):
         raise ValueError("Update preparation is disabled for this payload")
     config = read_object(config_path, frozenset({0}))
     state = Path(config["stateDir"])
-    requested = int(time.time())
+    previous = (latest(state) or {}).get("at")
+    requested = max(int(time.time()), previous + 1 if type(previous) is int else 0)
     if privileged(SYSTEMCTL, "start", "--no-block", "--", SURVEY).returncode or not wait_for_survey(
             state, requested, latest=latest):
         raise ValueError("No fresh source survey was published")
