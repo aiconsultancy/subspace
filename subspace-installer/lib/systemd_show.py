@@ -27,3 +27,9 @@ def queued_job(props):
     """The ID systemd queued, or None for a missing, empty or zero Job property."""
     job = props.get("Job")
     return job if job and job != "0" else None
+
+
+def absent(props):
+    """An exact unit record proves absence only if it also proves there is no queued job."""
+    return (props.get("LoadState") == "not-found" and props.get("ActiveState") == "inactive"
+            and "Job" in props and queued_job(props) is None)

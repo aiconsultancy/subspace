@@ -32,9 +32,9 @@ class TransientTests(unittest.TestCase):
         for unit in (unit_name(4), Attempt(4, "integrate:example/project").unit):
             with self.subTest(unit=unit):
                 noisy = subprocess.CompletedProcess([], 0, "ActiveState=fixture secret\nUser=ignored\nJob=0\n")
-                queued = subprocess.CompletedProcess([], 0, "ActiveState=inactive\nJob=42\n")
+                queued = subprocess.CompletedProcess([], 0, f"Id={unit}\nLoadState=loaded\nActiveState=inactive\nJob=42\n")
                 missing = subprocess.CompletedProcess([], 0, "ActiveState=inactive\n")
-                stopped = subprocess.CompletedProcess([], 0, "ActiveState=inactive\nJob=0\n")
+                stopped = subprocess.CompletedProcess([], 0, f"Id={unit}\nLoadState=loaded\nActiveState=inactive\nJob=0\n")
                 self.assertEqual(unit_activity(unit, Mock(return_value=noisy)), "unknown")
                 self.assertEqual(unit_activity(unit, Mock(return_value=missing)), "unknown")
                 sleeper = Mock()

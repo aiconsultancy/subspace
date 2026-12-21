@@ -12,7 +12,7 @@ import time
 from durable_file import open_regular, sync_directory, write_durable
 from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH
 from engineer_plans import StepState, VALUE_LIMIT, checked_name, encoded
-from engineer_systemd import ATTEMPT_PREFIX, UnitWaitTimeout, command, release_unit, transient, unit_result
+from engineer_systemd import ATTEMPT_PREFIX, UnitWaitTimeout, command, release_unit, transient, unit_activity, unit_result
 from engineer_workspace_guard import MOUNT_REFUSED
 
 RUNTIME_SECONDS = 1200
@@ -41,6 +41,7 @@ class Launch(Enum):
     STARTED = "started"
     REFUSED = "refused"
     UNCONFIRMED = "unconfirmed"
+    RECOVERED = "recovered"
 
 
 @dataclass(frozen=True)
@@ -236,7 +237,7 @@ class IntegrationWorker:
     def step(self, plan_id, name, prepare, handoff):
         attempt = Attempt(plan_id, name)
         record_path = attempt.record_path(self.state_dir)
-        launched = None  # An existing record belongs to a previous worker's launch.
+        launched = Launch.RECOVERED
         if record_path.is_file():
             record = AttemptRecord.load(record_path)
         else:
@@ -244,7 +245,11 @@ class IntegrationWorker:
             if step is None:
                 return None
             # With no owned receipt, nothing at this stable name may supply the next claim's outcome.
-            release_unit(attempt.unit, self.root, self.run)
+            activity = unit_activity(attempt.unit, self.run)
+            if activity in {"unknown", "queued"}:
+                raise OSError("Could not prove the integration unit is ready for a new attempt")
+            if activity != "inactive":
+                release_unit(attempt.unit, self.root, self.run)
             claim = self.plans.start_step(plan_id, name, step.input_digest)
             if claim is None:
                 return None
@@ -276,7 +281,7 @@ class IntegrationWorker:
             result = unit_result(attempt.unit, self.run, self.sleep,
                                  timeout=0 if launched is Launch.UNCONFIRMED else WAIT_SECONDS)
         except UnitWaitTimeout:
-            return IntegrationResult.STOPPED if launched is not None else None
+            return None if launched is Launch.RECOVERED else IntegrationResult.STOPPED
         except OSError:
             if launched is Launch.UNCONFIRMED:
                 # With no usable result after a client timeout, journal STOPPED and cancel any queued start.
@@ -286,7 +291,7 @@ class IntegrationWorker:
             return IntegrationResult.COMPLETED
         if result.state == "failed":
             return IntegrationResult.WORKSPACE_REFUSED if result.exit_code == MOUNT_REFUSED else IntegrationResult.FAILED
-        return IntegrationResult.STOPPED if launched is not None else None
+        return None if launched is Launch.RECOVERED else IntegrationResult.STOPPED
 
     def _prepare(self, attempt, record, prepare):
         private = attempt.private(self.state_dir)
@@ -343,7 +348,8 @@ class IntegrationWorker:
     def finish(self, attempt, record, status: IntegrationResult, *, error=None):
         state = StepState.DONE if status is IntegrationResult.COMPLETED else StepState.FAILED
         accepted = self.plans.finish_step(attempt.plan, attempt.step, record.digest, state,
-                                          self.result(status, record.handoff, error), claim=record.claim)
+                                          self.result(status, record.handoff, error), claim=record.claim,
+                                          charged=state is StepState.FAILED)
         return status if accepted else None
 
     def discard_receipt(self, attempt):

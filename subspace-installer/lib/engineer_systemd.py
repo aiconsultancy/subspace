@@ -10,6 +10,7 @@ from typing import Callable, Literal, NamedTuple
 from uuid import uuid4
 
 from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH, UPDATE, UPDATE_SCRATCH
+from systemd_show import absent, main_exit, queued_job, show_blocks
 
 SYSTEMCTL = "/usr/bin/systemctl"
 ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
@@ -98,23 +99,29 @@ def unit_activity(unit, run):
 
 def unit_fields(unit, run, extra=""):
     shown = show(unit, "Id,ActiveState,LoadState,Job" + extra, run)
-    fields = flags(shown.stdout)
-    if shown.returncode == 0:
+    output = (shown.stdout or "").strip()
+    if "\n\n" in output:  # Never combine or silently replace records, even for the same unit.
+        return {}
+    names = [line.partition("=")[0] for line in output.splitlines()]
+    if len(set(names)) != len(names):
+        return {}
+    fields = show_blocks(output).get(unit, {})
+    if not fields.get("LoadState") or not fields.get("ActiveState") or "Job" not in fields:
+        return {}
+    if absent(fields) and shown.returncode in {0, 1, 4}:
         return fields
-    # A missing unit may make show exit 4 (or 1). Require the exact unit, complete absence and no queued job.
-    if (shown.returncode in {1, 4} and fields.get("Id") == unit and fields.get("LoadState") == "not-found"
-            and fields.get("ActiveState") == "inactive" and fields.get("Job") in {"", "0"}):
-        return fields
-    return {}
+    requested = set(filter(None, extra.split(",")))
+    return fields if shown.returncode == 0 and requested <= fields.keys() else {}
 
 
 def activity(fields):
-    job = fields.get("Job")
-    if job is None:
+    if "Job" not in fields:
         return "unknown"
-    if job not in {"", "0"}:
+    if queued_job(fields) is not None:
         return "queued"
-    state = "inactive" if fields.get("LoadState") == "not-found" else fields.get("ActiveState")
+    if fields["LoadState"] == "not-found" and not absent(fields):
+        return "unknown"
+    state = fields["ActiveState"]
     return state if state in ACTIVE_UNIT_STATES | STOPPED_UNIT_STATES else "unknown"
 
 
@@ -136,11 +143,9 @@ def unit_result(unit, run, sleep, *, timeout, clock=time.monotonic):
         if state == "inactive":
             return UnitResult("gone")
         if state == "failed":
-            code = fields.get("ExecMainStatus", "")
-            return UnitResult("failed", int(code) if fields.get("ExecMainCode") == "1" and re.fullmatch(r"[0-9]{1,3}", code)
-                              else None)
+            return UnitResult("failed", main_exit(fields))
         if state == "active" and fields.get("SubState") == "exited":
-            if (fields.get("Result"), fields.get("ExecMainCode"), fields.get("ExecMainStatus")) == ("success", "1", "0"):
+            if fields.get("Result") == "success" and main_exit(fields) == 0:
                 return UnitResult("succeeded", 0)
             raise OSError("Could not confirm retained unit completion")
         if state not in ACTIVE_UNIT_STATES | {"queued"}:

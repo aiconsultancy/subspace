@@ -55,7 +55,8 @@ class IntegrationTests(unittest.TestCase):
         if self.active == "inactive" and not self.queued:
             return subprocess.CompletedProcess(args, 4, f"Id={self.attempt.unit}\nLoadState=not-found\n"
                                                         "ActiveState=inactive\nJob=0\n")
-        return subprocess.CompletedProcess(args, 0, f"ActiveState={self.active}\nJob={'42' if self.queued else ''}\n"
+        return subprocess.CompletedProcess(args, 0, f"Id={self.attempt.unit}\nLoadState=loaded\n"
+                                           f"ActiveState={self.active}\nJob={'42' if self.queued else ''}\n"
                                            f"SubState={self.substate}\nResult={self.result}\n"
                                            f"ExecMainCode=1\nExecMainStatus={self.exit_code}\n")
 
@@ -113,6 +114,19 @@ class IntegrationTests(unittest.TestCase):
         worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd, **options)
         return worker.step(self.plan.id, STEP, lambda _: ("/bin/true", "two words; stays one arg", "$HOME", "$(true)"),
                            self.handoff)
+
+    def test_bad_prelaunch_records_do_not_claim_start_or_clean_the_unit(self):
+        exact = f"Id={self.attempt.unit}\nLoadState=loaded\nActiveState=inactive\nJob=0\n"
+        for answer in (exact.replace(self.attempt.unit, "other.service"), exact.replace("LoadState=loaded\n", ""),
+                       exact.replace("Job=0", "Job=42"), exact + "\n" + exact):
+            with self.subTest(answer=answer), self.assertRaisesRegex(OSError, "ready for a new attempt"):
+                worker = IntegrationWorker(self.plans, self.state, self.fail,
+                                           run=lambda *_args, **_kw: subprocess.CompletedProcess([], 0, answer),
+                                           launch=self.fail)
+                worker.step(self.plan.id, STEP, self.fail, self.fail)
+            self.assertEqual(self.plans.step(self.plan.id, STEP).attempts, 0)
+            self.assertFalse(self.attempt.record_path(self.state).exists())
+        self.assertIs(self.step(), IntegrationResult.COMPLETED)
 
     def test_integration_uses_the_plan_claim_and_does_not_hold_repair_admission(self):
         fault = Fault(GATEWAY, "stopped", "fixture failure", Action.RESTART)
