@@ -67,9 +67,12 @@ render_root.{step} = replace(render_root.{step})
 """
 
 
-def keyed(text):
-    """A private file's HMAC, keyed as render_root.finish derives it from SEED."""
-    key = hmac.new(bytes.fromhex(SEED), b"subspace render --root private file", "sha256").digest()
+def keyed(text, secrets):
+    """A private file's HMAC, keyed as render_root.private_key derives it from SEED and the secret inputs (preview's
+    secrets and its default extra)."""
+    extra = {"tokens": sessions_test.MANAGEMENT_KEY, "cloud": {}}
+    inputs = hashlib.sha256(json.dumps([secrets, extra], sort_keys=True).encode()).digest()
+    key = hmac.new(bytes.fromhex(SEED), render_root.HMAC_LABEL + inputs, "sha256").digest()
     return hmac.new(key, text.encode(), "sha256")
 
 
@@ -205,13 +208,91 @@ class RenderRootTest(unittest.TestCase):
                         text = text.replace(old, new)
                     entry = manifest["paths"]["/" + target]
                     world = int(entry["mode"], 8) & 0o004
-                    kind, value = ("sha256", hashlib.sha256(text.encode())) if world else ("hmac-sha256", keyed(text))
+                    kind, value = (("sha256", hashlib.sha256(text.encode())) if world
+                                   else ("hmac-sha256", keyed(text, self.fleets[mode][1])))
                     self.assertEqual(entry[kind], value.hexdigest(), f"{mode}: {name}")
                     self.assertEqual((root / target).read_text(), text if world else f"hmac-sha256:{entry[kind]}\n")
                 self.assertEqual(manifest["paths"]["/var/lib/subspace-fleet/engine.seed"]["owner"], "root:root")
                 self.assertTrue(any(path.startswith("/etc/systemd/system/" + unit) for unit in MAINTENANCE
                                     for path in manifest["paths"]))
                 self.assertIn("render_firewall", manifest["actions"])
+
+    def test_a_known_seed_alone_does_not_key_the_private_files(self):
+        config, secrets = self.fleets["no-api"]
+        config["irc"] = {**{key: value for key, value in config["irc"].items() if key not in ("host", "port")},
+                         "mode": "local", "compose": {"operator": "ircop", "ref": "0" * 40}}
+        secrets["ircOperatorPassword"] = "hunter2"
+        password, seed = "/etc/subspace-fleet/irc/operator-password", "/var/lib/subspace-fleet/engine.seed"
+
+        def private(name, **options):
+            self.assertEqual(self.preview("no-api", self.work / name, **options).returncode, 0)
+            paths = json.loads((self.work / name / MANIFEST).read_text())["paths"]
+            return paths[password]["hmac-sha256"], paths[seed]["hmac-sha256"]
+
+        first = private("first")
+        # Another value of an unrelated long secret (a management token): every private HMAC changes.
+        other = private("other-secret", tokens={**sessions_test.MANAGEMENT_KEY,
+                                                "proxy-management-key": "f" * 64})
+        self.assertNotEqual(other[0], first[0])
+        # A change to the configuration only: the HMACs of unchanged private files stay the same.
+        config["irc"]["compose"]["ref"] = "1" * 40
+        self.assertEqual(private("other-config"), first)
+
+    def test_a_second_render_into_the_same_root_is_refused_while_the_first_holds_it(self):
+        root, go = self.work / "out", self.work / "go"
+        code = (f"import time\nreal = runtime.render_mockups\ndef wait(*args, **kwargs):\n"
+                f"    print('mid-render', flush=True)\n    while not os.path.exists({str(go)!r}):\n"
+                f"        time.sleep(0.05)\n    return real(*args, **kwargs)\nruntime.render_mockups = wait\n")
+        first = self.preview("local-api", root, entry=self.seam(code), popen=True)
+        self.addCleanup(first.kill)
+        self.assertEqual(first.stdout.readline().strip(), "mid-render")
+        second = self.preview("local-api", root)
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn("Another render --root is publishing", second.stderr)
+        go.touch()
+        self.assertEqual(first.wait(timeout=120), 0, first.stderr.read())
+        self.assertTrue((root / MANIFEST).is_file())
+        self.assertEqual(list(self.work.glob(".render-*")), [], "no stage")
+
+    def test_a_failed_move_removes_only_what_this_render_published(self):
+        root = self.work / "out"
+        # The third name is published by someone else first, so this render's move of it fails.
+        code = ("moved = []\nreal = render_root.move\ndef move(name, source, target):\n    moved.append(name)\n"
+                "    if len(moved) == 3:\n        os.mkdir(name, dir_fd=target)\n"
+                "        raise FileExistsError(f'fixture: {name} is there')\n    real(name, source, target)\n"
+                "render_root.move = move\n")
+        result = self.preview("local-api", root, entry=self.seam(code))
+        self.assertIn("fixture:", result.stderr)
+        foreign = result.stderr.split("fixture: ")[1].split(" is there")[0]
+        self.assertEqual([path.name for path in root.iterdir()], [foreign], "only the name it did not move is left")
+        self.assertEqual(list(self.work.glob(".render-*")), [], "no stage")
+
+    def test_a_fault_right_after_the_stage_is_made_removes_it(self):
+        code = ("real = os.open\ndef fault(path, flags, *args, **kwargs):\n"
+                "    if str(path).startswith('.render-') and flags & os.O_PATH:\n"
+                "        raise OSError('fixture fault')\n    return real(path, flags, *args, **kwargs)\n"
+                "os.open = fault\n")
+        result = self.preview("local-api", self.work / "out", entry=self.seam(code))
+        self.assertIn("fixture fault", result.stderr)
+        self.assertEqual((list(self.work.glob(".render-*")), (self.work / "out").exists()), ([], False))
+
+    def test_a_signal_during_publishing_leaves_the_tree_complete_or_the_root_as_it_was(self):
+        code = ("moved = []\nreal = render_root.move\ndef move(*args):\n    moved.append(args[0])\n"
+                "    if len(moved) == 2:\n        os.kill(os.getpid(), __import__('signal').SIGTERM)\n"
+                "    if len(moved) == {fail}:\n        raise OSError('fixture failure')\n    real(*args)\n"
+                "render_root.move = move\n")
+        for fail, complete in ((0, True), (3, False)):
+            with self.subTest(complete=complete):
+                root = self.work / f"out-{fail}"
+                result = self.preview("local-api", root, entry=self.seam(code.replace("{fail}", str(fail))))
+                self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)
+                if complete:
+                    paths = json.loads((root / MANIFEST).read_text())["paths"]
+                    self.assertTrue(all((root / path[1:]).exists() or (root / path[1:]).is_symlink() for path in paths))
+                else:
+                    self.assertFalse(root.exists())
+                self.assertEqual(list(self.work.glob(".render-*")), [], "no stage")
+        self.assertNoSecret(self.work)
 
     def test_owners_and_modes_are_recorded_through_renames_and_short_secrets_are_not_hashed_plainly(self):
         config, secrets = self.fleets["no-api"]
