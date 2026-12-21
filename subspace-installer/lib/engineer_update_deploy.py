@@ -31,6 +31,7 @@ from engineer_checks import CheckReceipt
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
 from engineer_forge import Forge, ForgeError, NoAnswer, Unconfirmed, require_commit
+from engineer_update_credentials import PublicationCredentialError
 from engineer_plan_model import StepState
 from engineer_plans import digest
 from engineer_updates import Outcome, done
@@ -171,6 +172,8 @@ class DeployRepoStep:
             outcome = run.advance()
         except (NoAnswer, Unconfirmed) as error:  # Seen again on the next run, never repeated blindly.
             outcome = Outcome(StepState.WAITING, {"error": error_text(error)})
+        except PublicationCredentialError:
+            outcome = Outcome(StepState.BLOCKED, {"action": "give the update unit a scoped deployment publication credential"})
         except (DeployRepoError, ForgeError) as error:
             receipt = getattr(error, "receipt", None)
             outcome = Outcome(StepState.FAILED, {"error": error_text(error),

@@ -27,6 +27,7 @@ from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
 from engineer_plans import digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
+from engineer_update_credentials import PublicationCredentialError
 from engineer_updates import Outcome, StepContext, fork_inputs
 from git_source import remote_key
 
@@ -290,6 +291,11 @@ class RepairNotConfirmed(IntegrationError):
 def failure(error):
     if isinstance(error, NoAnswer) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
         return Outcome(StepState.WAITING, retry_after=60)
+    if isinstance(error, PublicationCredentialError):
+        return Outcome(StepState.BLOCKED, {"action": "give the update unit a scoped fork publication credential"})
+    if isinstance(error, ForgeError):
+        return Outcome(StepState.BLOCKED, {"action": "verify the fork publication and repository access",
+                                           "reason": type(error).__name__})
     if isinstance(error, RepairNotConfirmed):
         state = error.state
     else:
@@ -317,12 +323,13 @@ def _patch_paths(raw):
 
 class Integrator:
     def __init__(self, store, mirror, scratch, *, state_dir, repair, check_workspace, check_runner=run_check, runner=run,
-                 verify_scratch=bounded_scratch, publication=None):
+                 verify_scratch=bounded_scratch, publication=None, check_group=None):
         self.store, self.mirror = store, mirror
         self.scratch = verify_scratch(scratch, state_dir)
         self.repair, self.runner = repair, runner
         self.check_workspace, self.check_runner = check_workspace, check_runner
         self.publication = publication
+        self.check_group = check_group
 
     def _required_checks(self, fork):
         defaults = installer_checks() if fork.component == "subspace" else ()
@@ -359,7 +366,8 @@ class Integrator:
 
     def _check_commit(self, commit, required):
         with self._projection(commit) as checkout:
-            return _check_batch(run_check_group(required, checkout, self.scratch, self.check_workspace, self.check_runner))
+            return _check_batch(run_check_group(required, checkout, self.scratch, self.check_workspace, self.check_runner,
+                                                check_group=self.check_group))
 
     def _git(self, worktree, *args, binary=False, config=()):
         # Commands such as git apply resolve paths from the process directory,
@@ -467,6 +475,8 @@ class Integrator:
             raise IntegrationError(str(error)) from None
 
     def _apply(self, preparation, prompt):
+        if self.repair is None:
+            raise RepairNotConfirmed(StepState.BLOCKED, "Provide a reviewed fork repair before publishing this update")
         context = preparation.context
         guard = preparation.guard
         with self.scratch.tempdir("engineer-repair-") as scope:

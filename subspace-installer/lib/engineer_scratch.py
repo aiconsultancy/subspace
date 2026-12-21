@@ -212,7 +212,7 @@ def share_check_export(worktree, *, gid=None):
         os.chmod(path, mode, follow_symlinks=False)
 
 
-def run_check_group(checks, source, scratch, check_workspace, check_runner):
+def run_check_group(checks, source, scratch, check_workspace, check_runner, *, check_group=None):
     """Run offline checks in a disposable, credential-free DynamicUser projection."""
     if not checks:
         return
@@ -223,7 +223,7 @@ def run_check_group(checks, source, scratch, check_workspace, check_runner):
                 raise ValueError("The check projection must be separate, inside its own scratch directory.")
             scratch.require(worktree)
             if scope.is_relative_to(UPDATE_SCRATCH):
-                share_check_export(worktree)
+                share_check_export(worktree, gid=check_group)
             for name, check in checks:
                 if check.network:
                     yield CheckReceipt.not_run(name, "Network access is not available during offline checks.")

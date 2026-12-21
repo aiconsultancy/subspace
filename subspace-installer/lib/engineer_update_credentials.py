@@ -1,5 +1,6 @@
 """Per-run publication and Decisions identities for the update unit only."""
 
+from functools import cached_property
 import hashlib
 import json
 import os
@@ -21,6 +22,36 @@ PUBLICATION_PERMISSIONS = {"contents": "write", "pull_requests": "write", "check
 
 def app_credentials(owner):
     return (f"engineer-forge-{owner}-app.json", f"engineer-forge-{owner}-app.pem")
+
+
+class PublicationCredentialError(ForgeError):
+    """The configured publication identity could not supply a credential."""
+
+
+class DeferredForge:
+    """Carry repository identity through local preparation without requesting a token."""
+
+    def __init__(self, repository, forges):
+        self.repository, self.forges = repository, forges
+
+    @cached_property
+    def client(self):
+        try:
+            return self.forges.forge(self.repository)
+        except (ForgeError, OSError, ValueError, TypeError, KeyError) as error:
+            raise PublicationCredentialError("Could not load or mint the scoped publication credential") from error
+
+    def publication(self, branch, base):
+        return self.client.publication(branch, base)
+
+    def default_branch(self):
+        return self.client.default_branch()
+
+    def default_head(self):
+        return self.client.default_head()
+
+    def checks(self, commit):
+        return self.client.checks(commit)
 
 
 class PublicationCredentials:

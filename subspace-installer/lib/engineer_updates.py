@@ -75,6 +75,7 @@ class StepContext:
     token: str
     previous: Step
     save: Callable[[dict], bool] | None = None
+    store: PlanStore | None = None  # The planner's writer, already open under updates.lock.
 
 
 @dataclass(frozen=True)
@@ -349,7 +350,7 @@ class Planner:
             return None
         try:
             context = StepContext(name, inputs, claim.token, steps[name], lambda external: self.store.checkpoint_step(
-                plan.id, name, inputs, external, claim=claim.token))
+                plan.id, name, inputs, external, claim=claim.token), store=self.store)
             outcome = self.perform(plan, context, steps)
         except DecisionsUnavailable as error:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": str(error)[:256]})

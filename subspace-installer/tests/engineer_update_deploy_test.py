@@ -449,7 +449,7 @@ class ProductionDeployTests(DeployStepTestCase):
         cache_root.mkdir(mode=0o700, exist_ok=True)
         cache = SourceCache(cache_root, self.transport, schemes=("file",))
         return runner.Production(cache, None, None, SimpleNamespace(path=self.scratch), self.state, "fleet",
-                                 deployment_forge=forge, check_runner=self.run_check, check_group=check_group,
+                                 forge_resolver=forge, check_runner=self.run_check, check_group=check_group,
                                  deployment_repair=self.repair, publication=publication)
 
     def deployment_forge(self, repository):
