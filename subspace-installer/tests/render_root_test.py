@@ -1,0 +1,186 @@
+"""runtime.py render --root (lib/render_root.py): a preview render into a directory, never onto the host."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TESTS = Path(__file__).resolve().parent
+INSTALLER = TESTS.parent
+sys.path.insert(0, str(TESTS))
+sys.path.insert(0, str(INSTALLER / "lib"))
+import sessions_test  # noqa: E402
+
+GOLDEN = json.loads((TESTS / "golden/default-render.json").read_text())
+# The golden fixture's own generation, which the preview's --stargate checkout stands in for.
+GENERATION = ("/opt/subspace-fleet/src/stargate-9e99375e94ca858f136aaec3af888f2e39ede340-"
+              "9ba0e117cfd97ae9071e24059455bdca86350a621abed947b329f308b8a11515-fixture")
+# The golden harness's flat layout, and where each directory installs.
+LAYOUT = {"etc/": "etc/subspace-fleet/", "state/": "var/lib/subspace-fleet/", "systemd/": "etc/systemd/system/",
+          "tmpfiles.d/": "etc/tmpfiles.d/"}
+PATHS = (("<root>/etc/", "/etc/subspace-fleet/"), ("<root>/state", "/var/lib/subspace-fleet"),
+         ("<root>/systemd", "/etc/systemd/system"), ("<root>/tmpfiles.d", "/etc/tmpfiles.d"),
+         ("<root>/etc", "/etc/subspace-fleet"))
+# Golden entries render does not write: the harness's inputs and its record of subprocess calls, and commissioning's
+# session record (golden records the tree after runtime.commission).
+NOT_RENDERED = {"subprocess calls", "etc/fleet.json", "etc/secrets.json", "etc/extra-secrets.json",
+                "etc/sessions/ouzel.json"}
+# Files commissioning rewrites once the captain with crew (ouzel) is pinned: before it, the gateway does not serve
+# it and its OpenCode has no crew plugin. A preview is the render before commissioning, as an install's is.
+COMMISSIONED = {"etc/gateway.json", "etc/stargate.json", "etc/opencode-ouzel.json",
+                "systemd/subspace-fleet-gateway.service"}
+# The golden harness stubs maintenance_units; the preview renders the maintenance timers, which the unit roster
+# (etc/units) lists too.
+STUBBED = {"etc/units"}
+MAINTENANCE = {"subspace-fleet-mirrors", "subspace-fleet-tools", "subspace-fleet-prune"}
+SEED = "00" * 32
+# The golden harness's seams: Stargate capability checks are off for its empty fixture generation
+# (setup_stubs.OfflineStargateTest).
+CHILD = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import runtime; "
+         "runtime.require_stargate_capabilities = lambda *_: None; import render_root; render_root.main(sys.argv[1:])")
+
+
+def stargate(directory):
+    """A committed, empty Stargate checkout with a generation's own Bun and build receipt, as golden's fixture."""
+    directory.mkdir()
+    git = ["git", "-C", str(directory), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"]
+    subprocess.run(["git", "init", "-q", str(directory)], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "Fixture"], check=True)
+    (directory / ".git/subspace-bun").write_text("fixture Bun\n")
+    (directory / ".git/subspace-bun").chmod(0o755)
+    (directory / ".git/subspace-build.json").write_text("{}\n")
+    return directory
+
+
+class RenderRootTest(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.stargate = stargate(self.work / "stargate")
+        self.fleets = sessions_test.InstalledFleet("test_the_default_modes_render_byte_for_byte_as_before").fleets()
+
+    def preview(self, mode, root, *, seed=SEED, entry=None):
+        config, secrets = self.fleets[mode]
+        inputs = self.work / f"inputs-{mode}"
+        inputs.mkdir(exist_ok=True)
+        for name, value in (("fleet.json", config), ("secrets.json", secrets),
+                            ("extra.json", {"tokens": sessions_test.MANAGEMENT_KEY, "cloud": {}})):
+            (inputs / name).write_text(json.dumps(value))
+        argv = ["--root", str(root), "--config", str(inputs / "fleet.json"), "--secrets", str(inputs / "secrets.json"),
+                "--extra", str(inputs / "extra.json"), "--stargate", str(self.stargate), "--seed", seed]
+        command = entry or [sys.executable, "-B", "-c", CHILD, str(INSTALLER / "lib")]
+        return subprocess.run([*command, *argv], capture_output=True, text=True, timeout=300,
+                              env={**os.environ, "HOME": str(self.work)})
+
+    def rendered(self, mode, name="out"):
+        root = self.work / name
+        result = self.preview(mode, root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return root, json.loads((root / ".render.json").read_text())
+
+    def test_the_golden_fleets_render_as_golden(self):
+        for mode, golden in GOLDEN.items():
+            with self.subTest(mode):
+                root, manifest = self.rendered(mode, mode)
+                for name, text in golden.items():
+                    if name in NOT_RENDERED | COMMISSIONED | STUBBED or name.startswith("app/"):
+                        continue
+                    prefix = next(prefix for prefix in LAYOUT if name.startswith(prefix))
+                    target = LAYOUT[prefix] + name[len(prefix):]
+                    for old, new in (*PATHS, (GENERATION, str(self.stargate))):
+                        text = text.replace(old, new)
+                    entry = manifest["paths"]["/" + target]
+                    self.assertEqual(entry["sha256"], hashlib.sha256(text.encode()).hexdigest(), f"{mode}: {name}")
+                    world = int(entry["mode"], 8) & 0o004
+                    self.assertEqual((root / target).read_text(), text if world else f"sha256:{entry['sha256']}\n")
+                self.assertEqual(manifest["paths"]["/var/lib/subspace-fleet/engine.seed"]["owner"], "root:root")
+                self.assertTrue(any(path.startswith("/etc/systemd/system/" + unit) for unit in MAINTENANCE
+                                    for path in manifest["paths"]))
+                self.assertIn("render_firewall", manifest["actions"])
+
+    def test_owners_are_names_and_officer_files_are_the_officers(self):
+        _, manifest = self.rendered("no-api")
+        owners = {entry["owner"] for entry in manifest["paths"].values()}
+        self.assertFalse([owner for owner in owners if any(part.isdigit() for part in owner.split(":"))], owners)
+        role = manifest["paths"]["/var/lib/subspace-fleet/agents/ouzel/.config/opencode/AGENTS.md"]
+        self.assertEqual(role["owner"], "ss-ouzel:ss-ouzel")
+
+    def test_no_secret_value_is_written(self):
+        root, _ = self.rendered("local-api")
+        config, secrets = self.fleets["local-api"]
+
+        def values(value):
+            if isinstance(value, dict):
+                return [text for item in value.values() for text in values(item)]
+            if isinstance(value, list):
+                return [text for item in value for text in values(item)]
+            return [value] if isinstance(value, str) and len(value) >= 8 else []
+
+        secret = {*values(secrets), *values(sessions_test.MANAGEMENT_KEY), SEED}
+        self.assertTrue(secret)
+        for path in root.rglob("*"):
+            if path.is_file():
+                text = path.read_text(errors="replace")
+                self.assertFalse([value for value in secret if value in text], path)
+
+    def test_the_same_inputs_render_the_same_manifest(self):
+        _, first = self.rendered("plain-names", "first")
+        _, second = self.rendered("plain-names", "second")
+        self.assertEqual(first, second)
+        third = self.work / "third"
+        self.assertEqual(self.preview("plain-names", third, seed="11" * 32).returncode, 0)
+        self.assertNotEqual(json.loads((third / ".render.json").read_text()), first, "the seed keys the secrets")
+
+    def test_nothing_outside_the_root_changes(self):
+        before = sorted(path for path in self.work.rglob("*") if "inputs-" not in str(path))
+        root, _ = self.rendered("no-api")
+        after = sorted(path for path in self.work.rglob("*")
+                       if "inputs-" not in str(path) and not path.is_relative_to(root))
+        self.assertEqual(after, before)
+        # The guard itself: writes, directories and commands outside the root are refused, not made.
+        probe = self.work / "probe"
+        probe.mkdir()
+        outside = self.work / "outside"
+        script = f"""
+import os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, {str(INSTALLER / "lib")!r})
+import render_root
+render_root.confine(Path({str(probe)!r}), {{}}, {{}}, lambda *_: False)
+for attempt in (lambda: open({str(outside)!r}, "w"), lambda: os.mkdir({str(outside)!r}),
+                lambda: Path({str(outside)!r}).write_text("x"), lambda: subprocess.run(["true"]),
+                lambda: os.replace({str(probe / "a")!r}, {str(outside)!r})):
+    try:
+        attempt()
+    except render_root.Refused as error:
+        print("refused", error)
+open({str(probe / "inside")!r}, "w").write("ok")
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.count("refused"), 5, result.stdout + result.stderr)
+        self.assertFalse(outside.exists())
+        self.assertEqual((probe / "inside").read_text(), "ok")
+
+    def test_unsafe_roots_are_refused(self):
+        runtime = [sys.executable, "-B", str(INSTALLER / "lib/runtime.py"), "render"]
+        full = self.work / "full"
+        full.mkdir()
+        (full / "file").write_text("x")
+        link = self.work / "link"
+        link.symlink_to(self.work / "empty-target", target_is_directory=True)
+        (self.work / "empty-target").mkdir()
+        for root, why in ((Path("/"), "inside a live system path"), (Path("/etc/subspace-preview"), "inside a live"),
+                          (Path("/opt"), "inside a live"), (Path("/var/lib/subspace-fleet/preview"), "inside a live"),
+                          (full, "not an empty directory"), (link, "symbolic link")):
+            with self.subTest(root=root):
+                result = self.preview("no-api", root, entry=runtime)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(why, result.stderr)
+        self.assertEqual(list(full.iterdir()), [full / "file"])
+
+
+if __name__ == "__main__":
+    unittest.main()

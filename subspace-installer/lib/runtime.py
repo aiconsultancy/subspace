@@ -7091,6 +7091,11 @@ def prepare_flags(verb, tail):
 
 def main(args):
     verb, *tail = args
+    if verb == "render" and tail[:1] == ["--root"]:
+        # A preview in its own process (render_root.py): it rebinds the installer's path globals and refuses every
+        # host change, so nothing it does can reach this process or this host.
+        sys.exit(subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("render_root.py")), *tail],
+                                check=False).returncode)
     boundary = (engineer_admission.close_on_failure(engineer_grant.PATH, people.IdentityError)
                 if verb in {"render", "commission"} else nullcontext())
     with boundary:
