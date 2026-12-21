@@ -508,6 +508,26 @@ class DeploymentUpdateTest(Fixture):
             self.assertEqual((directory, data), (0o755, 0o644), "the dynamic check user can read the copy")
             self.assertIn(script, (0o644, 0o755))
 
+    def test_a_readable_check_copy_never_changes_modes_through_a_link(self):
+        secret, private = self.root / "secret.txt", self.root / "private-dir"
+        secret.write_text("not the deployment's\n")
+        secret.chmod(0o600)
+        private.mkdir(mode=0o700)
+        work = self.workdir() / "clone"
+        git("clone", "--quiet", str(self.remote), str(work))
+        for link, target in (("outside", secret), ("outside-dir", private)):
+            (work / link).symlink_to(target)
+            git("add", link, cwd=work)
+            git("commit", "--quiet", "-m", f"chore: a link to {target.name}", cwd=work)
+            commit = git("rev-parse", "HEAD", cwd=work)
+            git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+            deployment, _ = self.store(self.remote)
+            with self.subTest(link=link), self.assertRaisesRegex(DeployRepoError, f"{link} is not a regular file"):
+                deployment.export(commit, self.workdir(), "checks", readable=True)
+            git("rm", "--quiet", link, cwd=work)
+            git("commit", "--quiet", "-m", f"chore: drop {link}", cwd=work)
+        self.assertEqual((secret.stat().st_mode & 0o777, private.stat().st_mode & 0o777), (0o600, 0o700))
+
     def test_a_new_template_file_the_deployment_ignores_is_kept_for_review(self):
         self.fx.commit_files(self.remote, {".gitignore": "scripts/new-helper.sh\n"}, "chore: ignore the helper")
         deployment, base = self.store(self.remote)

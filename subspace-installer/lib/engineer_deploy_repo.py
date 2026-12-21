@@ -374,7 +374,8 @@ class DeploymentStore:
     def export(self, commit, workdir, name, *, readable=False):
         """commit's files in a new directory workdir/name, with its index in the private directory. With readable,
         everyone may read the files and enter the directories, so a check running as another (dynamic) user can read
-        them; nothing has run in the tree yet, so its modes are set as Git wrote it."""
+        them; a commit holding a link or anything but directories and regular files is refused before any mode is
+        changed, and nothing has run in the tree yet."""
         tree, index = workdir / name, self.private / f"{name}.index"
         try:
             tree.mkdir(mode=0o700)
@@ -384,6 +385,9 @@ class DeploymentStore:
         checked_git(objects, "read-tree", commit, what=f"read {commit[:12]}")
         checked_git(objects, "checkout-index", "--all", what=f"export {commit[:12]}")
         if readable:
+            # A tracked link would carry a chmod by path to its target: refuse links and special files first.
+            with safely(name):
+                check_regular_tree(tree)
             for folder, _, files in os.walk(tree):
                 os.chmod(folder, 0o755)
                 for entry in files:
