@@ -492,12 +492,13 @@ class Rollouts:
                          if item["kind"] == SharedKind.PIPELINE.value)
         if state is RolloutState.COMPAT:
             # A pre-shared canary receipt alone cannot establish what is running now.
-            return worst(self.fleet_verdict(rollout, target.name) if target.state is TargetState.HEALTHY
+            return worst(self.fleet_verdict(rollout, target.name, after_shared=True)
+                         if target.name in rollout.waves[0] or target.state is TargetState.HEALTHY
                          else self.compat_verdict(rollout, target.name)
                          for target in self.store.targets(rollout.id) if not target.name.startswith(SHARED_PREFIX))
         return Verdict.WAITING
 
-    def fleet_verdict(self, rollout, fleet):
+    def fleet_verdict(self, rollout, fleet, *, after_shared=False):
         state = self.settle(rollout, fleet, fleet)
         if state is TargetState.HEALTHY:
             status = self.fresh(fleet, rollout)
@@ -510,6 +511,8 @@ class Rollouts:
             if accepted(target, run) is TargetState.FAILED:
                 return Verdict.FAILED
             if not self.recent(status["health"].get("at")):
+                return Verdict.WAITING
+            if after_shared and not checked_since(status["health"], rollout.shared_at):
                 return Verdict.WAITING
             if not running_target(self.plans.get(rollout.plan).selected, status):
                 verified = (target.verification or {}).get("at")
