@@ -10,12 +10,12 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from engineer_checks import Check, CheckReceipt, read_checks, run_check
-from engineer_model import ENGINEER_PATH, STATE
+from engineer_model import ENGINEER_PATH, STATE, UPDATE_SCRATCH
 from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LIB, HELPER_PROGRAM, PAIR_MARKER,
                                  PAYLOAD_MANIFEST, STARGATE_INPUT, STARGATE_MIRROR, STARGATE_TREE,
                                  SUBSPACE_MIRROR, SUBSPACE_TREE)
 from engineer_systemd import command as systemd_command, run_transient
-from fleet_validate import HTTPS_GIT_URL
+from fleet_validate import HTTPS_GIT_URL, linux_users
 import stargate_source
 
 
@@ -67,9 +67,9 @@ def default_checks(*, shellcheck):
                        for name in DEFAULT_TESTS))
 
 
-def _write_inputs(app, inputs, selection):
-    config = {**inputs.config, "stargate": {**inputs.config.get("stargate", {}), "repo": selection.repo,
-                                            "ref": selection.ref}}
+def _write_inputs(app, inputs, selection=None):
+    config = inputs.config if selection is None else {
+        **inputs.config, "stargate": {**inputs.config.get("stargate", {}), "repo": selection.repo, "ref": selection.ref}}
     directory = app / "inputs"
     directory.mkdir(mode=0o700)
     for name, value in (("fleet.json", config), ("secrets.json", inputs.fixture_secrets)):
@@ -78,11 +78,17 @@ def _write_inputs(app, inputs, selection):
             json.dump(value, stream, allow_nan=False)
 
 
-def _plan_etc(directory):
-    """Resolve synthetic UID 0 and parse a sudo policy that grants nothing."""
+def _plan_etc(directory, config=None):
+    """Resolve fixture requesters with unique synthetic UIDs and no sudo grants."""
+    users = linux_users((config or {}).get("engineer", {}).get("requestUsers", []), "engineer.requestUsers")
+    accounts = sorted(set(users) - {"root"})
+    if len(accounts) > 1024:
+        raise ValueError("Too many synthetic Engineer requester accounts")
     directory.mkdir(mode=0o755)
-    (directory / "passwd").write_text("root:x:0:0:root:/root:/bin/sh\n")
-    (directory / "group").write_text("root:x:0:\n")
+    ids = list(enumerate(accounts, 40000))
+    (directory / "passwd").write_text("root:x:0:0:root:/root:/bin/sh\n" + "".join(
+        f"{user}:x:{uid}:{uid}:Fixture requester:/nonexistent:/usr/sbin/nologin\n" for uid, user in ids))
+    (directory / "group").write_text("root:x:0:\n" + "".join(f"{user}:x:{uid}:\n" for uid, user in ids))
     (directory / "nsswitch.conf").write_text("passwd: files\ngroup: files\n")
     (directory / "sudoers.d").mkdir(mode=0o755)
     (directory / "sudoers").write_text("# Synthetic policy; no grants.\n@includedir /etc/sudoers.d\n")
@@ -112,14 +118,49 @@ def _sandbox(app, mounts, command):
     return (*argv, "--remount-ro", "/dev", "--remount-ro", "/", "--", *map(str, command))
 
 
-def _phase(name, app, mounts, command, timeout, spawn, run) -> CheckReceipt:
+def _phase(name, app, mounts, command, timeout, spawn, run, *, memory="2G") -> CheckReceipt:
     # Keep the supervisor identity so bubblewrap can access its private inputs.
     # Give each process tree explicit cgroup limits before it enters the namespace.
-    properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", "MemoryMax=2G", "PrivateNetwork=yes")
+    properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", f"MemoryMax={memory}", "PrivateNetwork=yes")
     # Discard validation diagnostics and transport logs: these can quote inputs.
     outcome = run_transient("subspace-engineer-pair", properties, _sandbox(app, mounts, command), timeout,
                             spawn=spawn, run=run)
     return CheckReceipt.of(name, outcome)
+
+
+def effective_settings(mirror, commit, inputs, scratch_parent, *, state_dir, spawn=subprocess.Popen, run=systemd_command):
+    """Use the exact staged installer in the same offline namespace as the pair check, with fixture inputs only."""
+    scratch, device = _bounded_scratch(scratch_parent, state_dir)
+    if _scratch(mirror) != mirror or not stargate_source.COMMIT_SHA.fullmatch(commit):
+        raise ValueError("Effective settings need a canonical mirror and exact commit")
+    with TemporaryDirectory(prefix="engineer-effective-", dir=scratch) as directory:
+        app = Path(directory)
+        _require_scratch_device(app, device, os.stat)
+        stage = _phase("effective-source", app, ((LIB, HELPER_LIB), (mirror, SUBSPACE_MIRROR)),
+                       _isolated_helper("stage-subspace", commit), STAGING_TIMEOUT, spawn, run)
+        if stage.exit_code != 0:
+            return None
+        _write_inputs(app, inputs)
+        output = bytearray()
+
+        def capture(chunk):
+            output.extend(chunk[:max(0, 1024 * 1024 + 1 - len(output))])
+
+        argv = ("/usr/bin/python3", "-B", APP / SUBSPACE_TREE / "subspace-installer/lib/runtime.py", "effective-config",
+                "--config", APP / "inputs/fleet.json", "--secrets", APP / "inputs/secrets.json")
+        properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", "MemoryMax=2G", "PrivateNetwork=yes")
+        try:
+            result = run_transient("subspace-engineer-effective", properties, _sandbox(app, (), argv), PLAN_TIMEOUT,
+                                   spawn=spawn, run=run, capture=capture)
+            value = json.loads(output) if result.exit_code == 0 and len(output) <= 1024 * 1024 else None
+        except ValueError:
+            return None
+        return value["settings"] if isinstance(value, dict) and isinstance(value.get("settings"), dict) else None
+
+
+def projection_check(check, worktree, *, spawn=subprocess.Popen, run=systemd_command):
+    """Run the disposable projection in a private namespace; no caller opts into network access."""
+    return _phase(check.name, worktree, (), check.run, check.timeout_seconds, spawn, run, memory=f"{check.memory_mib}M")
 
 
 def _isolated_helper(function, *args):
@@ -136,7 +177,8 @@ def _plan_command():
 
 def _scratch(path):
     resolved = path.resolve(strict=True)
-    if resolved == Path("/") or any(resolved.is_relative_to(root) for root in LIVE_ROOTS):
+    if (resolved == Path("/") or any(resolved.is_relative_to(root) for root in LIVE_ROOTS)
+            and not resolved.is_relative_to(UPDATE_SCRATCH)):
         raise ValueError("Pair checks cannot use a live installer path.")
     return resolved
 
@@ -263,7 +305,7 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         _write_inputs(plan_app, inputs, selected)
         shutil.copyfile(app / PAYLOAD_MANIFEST, plan_app / PAYLOAD_MANIFEST)
         accounts = root / "plan-etc"
-        _plan_etc(accounts)
+        _plan_etc(accounts, inputs.config)
         plan_mounts = ((subspace, BOOTSTRAP), (stargate, STARGATE_INPUT), (accounts, "/etc"))
         plan = _phase("installer-plan", plan_app, plan_mounts, _plan_command(), PLAN_TIMEOUT, spawn, run)
         # The dry plan imports the clean staged checkout and therefore runs

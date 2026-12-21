@@ -19,6 +19,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer  # noqa: E402
+import engineer_model  # noqa: E402
 from engineer_credentials import EngineerCredentials  # noqa: E402
 from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS
 from fleet_proxy import PROXY_KEY_ENV
@@ -409,7 +410,8 @@ class SettingsTests(unittest.TestCase):
         files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"))
         self.assertEqual(set(files), {"subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
                                       "subspace-fleet-engineer-daily.timer", "subspace-fleet-engineer-model.service",
-                                      "subspace-fleet-engineer-survey.service", "subspace-fleet-engineer-update.service"})
+                                      "subspace-fleet-engineer-survey.service", "subspace-fleet-engineer-update.service",
+                                      engineer_model.ENGINEER_PAIR_MOUNT})
         service, daily, timer = (files[name] for name in ("subspace-fleet-engineer.service",
                                                            "subspace-fleet-engineer-daily.service",
                                                            "subspace-fleet-engineer-daily.timer"))
@@ -460,6 +462,24 @@ class SettingsTests(unittest.TestCase):
             self.assertIn(f"ExecStartPre=/usr/bin/test -s %d/{name}", lines)
         self.assertFalse(any("LoadCredential=" in unit for name, unit in files.items() if not name.endswith("update.service")))
         self.assertNotIn("[Install]", lines)
+
+    def test_pair_scratch_is_shared_size_capped_and_only_required_when_enabled(self):
+        render = lambda memory, kernel: engineer_install.unit_files(
+            Path("/var/lib/example"), Path("/etc/example"), Path("/opt/example"),
+            owner=(990, 991), memory_mib=memory, kernel=kernel)
+        files = render(4096, "6.1.0-debian")
+        mount = files[engineer_model.ENGINEER_PAIR_MOUNT]
+        self.assertIn(f"Where={engineer_model.UPDATE_SCRATCH}\n", mount)
+        self.assertIn("Options=mode=0700,uid=990,gid=991,size=1024M,nosuid,nodev\n", mount)
+        self.assertNotIn("[Install]", mount)
+        self.assertNotIn("RequiresMountsFor", files[engineer_model.UPDATE])
+        with patch.object(engineer_install, "UPDATE_ENABLED", True):
+            files = render(65536, "6.8.0-ubuntu")
+        mount, unit = (files[name] for name in (engineer_model.ENGINEER_PAIR_MOUNT, engineer_model.UPDATE))
+        self.assertIn("Options=mode=0700,uid=990,gid=991,size=8192M,nosuid,nodev,noswap\n", mount)
+        self.assertIn(f"RequiresMountsFor={engineer_model.UPDATE_SCRATCH}\n", unit)
+        self.assertIn("MemoryMax=4096M\nMemorySwapMax=0\n", unit)
+        self.assertNotIn("TemporaryFileSystem", unit)
 
     def test_decisions_settings_require_a_project_and_admin_pair(self):
         project, admin = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
@@ -553,6 +573,7 @@ class SettingsTests(unittest.TestCase):
                 written[path.name] = mode, group
 
             with (patch.object(engineer_install, "check_account", return_value=990),
+                  patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=990)),
                   patch.object(runtime, "ETC", etc), patch.object(runtime, "SYSTEMD", etc),
                   patch.object(runtime, "STATE", etc / "state"), patch.object(runtime, "directory"),
                   patch.object(runtime, "write", write), patch.object(runtime, "account") as account,
@@ -585,6 +606,7 @@ class SettingsTests(unittest.TestCase):
                 self.assertNotIn(key, (etc / "engineer-opencode.json").read_text())
                 self.assertEqual(written, {"engineer.json": (0o640, 990),
                                            "engineer-opencode.json": (0o640, 990),
+                                           engineer_model.ENGINEER_PAIR_MOUNT: (0o644, "root"),
                                            **{unit: (0o644, "root") for unit in settings["units"]}})
                 self.assertEqual(sorted(path.name for path in etc.glob("engineer*")),
                                  ["engineer-opencode.json", "engineer.json"])

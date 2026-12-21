@@ -6,13 +6,15 @@ from enum import Enum
 from pathlib import Path
 import grp
 import pwd
+import re
 import stat
 import sys
 from uuid import uuid4
 
 from engineer_grant import LOCK_GROUP
 from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, IRC_CONTAINER, MODEL_AGENT, MODEL_STEPS
-from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, SURVEY, UNITS, UPDATE
+from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PAIR_MOUNT, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, SURVEY,
+                            UNITS, UPDATE, UPDATE_SCRATCH)
 from engineer_trust import walk
 from engineer_update_entry import DECISIONS_CREDENTIAL, FORGE_CREDENTIAL, UPDATE_ENABLED, planner
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
@@ -264,7 +266,17 @@ def probe_sudo():
                RUNUSER, "-u", USER, "--", *SUDO, PROBE, timeout=PROBE_TIMEOUT + 1).returncode == 0
 
 
-def unit_files(home, etc, app):
+def pair_mount(owner, memory_mib, kernel):
+    scratch_mib = min(8192, max(64, (memory_mib or 1024) // 4))
+    options = f"mode=0700,uid={owner[0]},gid={owner[1]},size={scratch_mib}M,nosuid,nodev"
+    match = re.match(r"(\d+)\.(\d+)", kernel)
+    if match and tuple(map(int, match.groups())) >= (6, 4):
+        options += ",noswap"
+    return "\n".join(["[Unit]", "Description=Subspace Chief Engineer shared pair scratch", "", "[Mount]",
+                     "What=tmpfs", f"Where={UPDATE_SCRATCH}", "Type=tmpfs", f"Options={options}", ""])
+
+
+def unit_files(home, etc, app, *, owner=(0, 0), memory_mib=None, kernel=""):
     """Render independent repair units and the separate, release-gated update service."""
     config = etc / f"{SETTINGS}.json"
     def exec_start(verb):
@@ -299,6 +311,8 @@ def unit_files(home, etc, app):
     update_credentials = [line for name in (FORGE_CREDENTIAL, DECISIONS_CREDENTIAL) for line in
                           (f"LoadCredential={name}:{etc}/engineer/{name}", f"ExecStartPre=/usr/bin/test -s %d/{name}")]
     daily_update = [f"Wants={UPDATE}"] if UPDATE_ENABLED else []
+    update_mounts = [f"RequiresMountsFor={UPDATE_SCRATCH}"] if UPDATE_ENABLED else []
+    supervisor_mib = min(4096, max(256, (memory_mib or 1024) // 8))
 
     return {
         ENGINEER_SERVICE: service("", "run", f"Group={LOCK_GROUP}", f"RuntimeDirectory={ENGINEER_RUNTIME}",
@@ -316,10 +330,12 @@ def unit_files(home, etc, app):
                            "Wants=network-online.target", "After=network-online.target docker.service",
                            "", "[Service]", "Type=exec", *common, *survey,
                            f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
-        UPDATE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", "",
-                           "[Service]", "Type=oneshot", "TimeoutStartSec=1200", *common,
+        UPDATE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", *update_mounts, "",
+                           "[Service]", "Type=oneshot", "TimeoutStartSec=1200", f"MemoryMax={supervisor_mib}M",
+                           "MemorySwapMax=0", *common,
                            f"ExecCondition=/usr/bin/python3 -B {app}/lib/engineer_update_entry.py", *update_credentials,
                            f"ExecStart=/usr/bin/python3 -B {planner(app)} check --config {config}", ""]),
+        ENGINEER_PAIR_MOUNT: pair_mount(owner, memory_mib, kernel),
     }
 
 

@@ -930,7 +930,8 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         edited.chmod(0o600)
         (self.state / "identity/ss-legacy").write_text("1900\n")
         # This fixture has no installed Stargate source, but exercises the real render and firewall inputs.
-        with passwd({"fixture-operator": 1700}), patch.object(runtime, "check_inputs") as check:
+        with passwd({"fixture-operator": 1700}), patch.object(runtime, "check_inputs") as check, \
+                patch.object(runtime.engineer_grant, "PATH", self.etc / "engineer-requests.json"):
             runtime.main(["render", "--stage", str(stage), "false"])
         self.assertEqual(check.call_args.args[1]["operatorUsers"], ["fixture-operator"])
         self.assertEqual(runtime.render_firewall.call_args.args[3], {1700})
@@ -1808,6 +1809,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
                                               self.state / "prepared")
         service, timer = runtime.USAGE_COLLECTOR_UNITS
         previous_key = old_key
+        self.start(patch.object(runtime.engineer_grant, "PATH", self.etc / "engineer-requests.json"))
 
         for _ in range(2):
             before = [path.read_bytes() if path.exists() else None for path in live]

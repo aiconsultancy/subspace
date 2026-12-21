@@ -903,7 +903,8 @@ def opened(path):
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it. The
     intake is shown whatever else fails; a summary that cannot be read or serialised is reported as unavailable."""
-    result = {"localIntake": intake.describe(), "update": {"plannerInstalled": updates.installed_planner(), "plans": {}}}
+    result = {"localIntake": intake.describe(),
+              "update": {"plannerInstalled": updates.installed_planner(), "plans": {}, "updates": []}}
     try:
         config = load_config(args.config.resolve())
     except (OSError, ValueError, RecursionError, RuntimeError) as error:  # RuntimeError: a symlink loop.
@@ -919,6 +920,7 @@ def status(args):
             result["summaryError"] = f"Engineer journal summary unavailable ({type(error).__name__})"
         else:
             result["update"]["plans"] = summary.pop("plans", {})
+            result["update"]["updates"] = summary.pop("updates", [])
             result.update(summary)
     print(json.dumps(result))
 

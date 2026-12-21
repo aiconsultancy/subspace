@@ -233,7 +233,8 @@ class Journal:
     @classmethod
     def summary_at(cls, path):
         if not path.exists():
-            return {"modelJobs": {}, "plans": {}, "lastPass": None, "lastRun": None, "reports": {}, "ircRejected": None}
+            return {"modelJobs": {}, "plans": {}, "updates": [], "lastPass": None, "lastRun": None, "reports": {},
+                    "ircRejected": None}
         with cls.read_only(path) as journal:
             return journal.summary()
 
@@ -281,6 +282,8 @@ class Journal:
         self.set_status("lastPass", last_pass.to_status())
 
     def summary(self):
+        from engineer_updates import status as planner_status
+
         cursor = self.db.cursor()
         cursor.row_factory = sqlite3.Row
         row = cursor.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
@@ -293,7 +296,7 @@ class Journal:
         plans = ({PlanState(state).value: count for state, count in
                   self.db.execute("SELECT state, COUNT(*) FROM update_plans GROUP BY state")}
                  if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='update_plans'").fetchone() else {})
-        return {"modelJobs": jobs, "plans": plans, "lastPass": self.status(LAST_PASS), "lastRun": run,
+        return {"modelJobs": jobs, "plans": plans, **planner_status(self.db), "lastPass": self.status(LAST_PASS), "lastRun": run,
                 "ircRejected": self.status(REJECTED),
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 

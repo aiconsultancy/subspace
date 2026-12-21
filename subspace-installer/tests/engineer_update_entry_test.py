@@ -45,6 +45,16 @@ class EntryTest(unittest.TestCase):
             command.return_value = subprocess.CompletedProcess([], 1)
             self.assertIs(request_update(run=command), Submission.UNCONFIRMED)
 
+    def test_enable_switch_still_requires_manifest_membership(self):
+        command = Mock(return_value=subprocess.CompletedProcess([], 0))
+        with patch("engineer_update_entry.UPDATE_ENABLED", True), \
+                patch("engineer_update_entry.installed_planner", return_value=False) as installed:
+            self.assertIs(request_update(run=command), Submission.UNAVAILABLE)
+            command.assert_not_called()
+            installed.return_value = True
+            self.assertIs(request_update(run=command), Submission.QUEUED)
+            command.assert_called_once()
+
     def test_status_is_read_only_and_returns_only_plan_counts(self):
         with TemporaryDirectory() as temp:
             work = Path(temp)

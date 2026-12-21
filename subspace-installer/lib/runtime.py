@@ -5074,19 +5074,22 @@ def engineer_units(cfg, service_passwords, others, checkout=None):
     if not (engineer := cfg["engineer"]):
         return []
     user, home = engineer_account()
-    files = engineer_install.unit_files(home, ETC, APP)
     account_name = engineer["account"]
     irc = service_irc(cfg, account_name, engineer["channel"], service_passwords[account_name])
     choice = engineer["model"]
     profile = opencode_models(cfg, choice, {choice["family"]: [choice["model"]]})
     # Every install rewrites the proxy key here, so a rotated key reaches the Engineer.
     settings = engineer_install.settings(
-        cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
+        cfg, home=home, irc=irc, units=[*others, *(name for name in engineer_install.UNITS
+                                                  if name != engineer_model.ENGINEER_PAIR_MOUNT)], etc=ETC, app=APP,
         stargate_checkout=checkout or source_checkout(APP, "stargate", cfg["stargate"]["ref"]),
         session_model=session_model(choice), bootstrap=installer_io.BOOTSTRAP_CHECKOUT)
     # The profile first, so engineer.json never names a profile that is not there yet.
     gid = engineer_install.check_account(STATE)
     require(gid is not None, "The Chief Engineer's account is missing; its settings were not written.")
+    uid = pwd.getpwnam(user).pw_uid
+    files = engineer_install.unit_files(home, ETC, APP, owner=(uid, gid), memory_mib=memory.total_memory(),
+                                        kernel=os.uname().release)
     write(ETC / "engineer-opencode.json", json_text(engineer_install.model_profile(profile, APP)), 0o640, gid, no_acl=True)
     write(path, json_text(settings), 0o640, gid, no_acl=True)  # Its group alone reads it: no ACL may add a reader.
     for name, text in files.items():

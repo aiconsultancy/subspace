@@ -12,7 +12,7 @@ import re
 from types import MappingProxyType
 
 import fleet_validate
-from fleet_validate import UNIT, absolute, argument, mapping, require
+from fleet_validate import ENGINEER_PAIR_MOUNT, UNIT, absolute, argument, mapping, require
 from systemd_show import queued_job
 
 
@@ -45,8 +45,9 @@ MODEL_WORKER = "subspace-fleet-engineer-model.service"
 # The source survey (engineer_survey.py), apart from repairs: at activation and with each daily check.
 SURVEY = "subspace-fleet-engineer-survey.service"
 UPDATE = "subspace-fleet-engineer-update.service"
+UPDATE_SCRATCH = STATE / "engineer/pairs"
 BAD_INPUT = (KeyError, TypeError, ValueError)
-UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER, SURVEY, UPDATE)
+UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER, SURVEY, UPDATE, ENGINEER_PAIR_MOUNT)
 RUNUSER = "/usr/sbin/runuser"
 SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY, SURVEY, UPDATE}
 INSTALLER_CHECK = "installer lock check"

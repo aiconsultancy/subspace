@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from engineer_git import object_id, read_repository, run as git_run, verified_tree
 import engineer_trust
 import fleet_records
-from fleet_validate import (COMMIT_SHA, ETC, HTTPS_GIT_URL, LOOPBACK, LOOPBACK_HOSTS, MEMBER_ID, UUID, Invalid,
+from fleet_validate import (COMMIT_SHA, ENGINEER_PAIR_MOUNT, ETC, HTTPS_GIT_URL, LOOPBACK, LOOPBACK_HOSTS, MEMBER_ID, UUID, Invalid,
                             absolute_file, boolean, channel, checked_name, fields, fleet_slug, host, ip,
                             irc_account_name, plain_absolute, port, require, url)
 import standard_channels
@@ -474,7 +474,8 @@ GATEWAY_UNIT = re.compile(rf"subspace-fleet-gateway(?:-opencode|-agent-{MEMBER_I
 # together.
 UNITS = ETC / "units"
 RETIRED_UNITS = ETC / "retired-units"
-INSTALLER_UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer|socket)")
+INSTALLER_UNIT = re.compile(rf"(?:[a-zA-Z0-9][a-zA-Z0-9_.@-]{{0,155}}\.(?:service|timer|socket)|"
+                            rf"{re.escape(ENGINEER_PAIR_MOUNT)})")
 
 
 def encode_unit_list(names):

@@ -36,6 +36,17 @@ lib/engineer_journal.py lib/engineer_journal.py 0644
 lib/engineer_report.py lib/engineer_report.py 0644
 lib/engineer_install.py lib/engineer_install.py 0755
 lib/engineer_update_entry.py lib/engineer_update_entry.py 0644
+lib/engineer_update_runner.py lib/engineer_update_runner.py 0644
+lib/engineer_updates.py lib/engineer_updates.py 0755
+lib/engineer_plans.py lib/engineer_plans.py 0644
+lib/engineer_compare.py lib/engineer_compare.py 0644
+lib/engineer_releases.py lib/engineer_releases.py 0644
+lib/engineer_update_policy.py lib/engineer_update_policy.py 0644
+lib/engineer_decisions.py lib/engineer_decisions.py 0644
+lib/engineer_checks.py lib/engineer_checks.py 0644
+lib/engineer_pair.py lib/engineer_pair.py 0644
+lib/engineer_pair_stage.py lib/engineer_pair_stage.py 0644
+lib/stargate_pin.py lib/stargate_pin.py 0644
 lib/engineer_credentials.py lib/engineer_credentials.py 0644
 lib/engineer_source.py lib/engineer_source.py 0644
 lib/sessions.py lib/sessions.py 0755

@@ -39,6 +39,7 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
 LINUX_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")  # A Linux account name, as the fleet's inputs accept one.
 UNIT_STEM_LIMIT = 156
 UNIT_NAME_LIMIT = UNIT_STEM_LIMIT + len(".service")
+ENGINEER_PAIR_MOUNT = r"var-lib-subspace\x2dfleet-engineer-pairs.mount"
 UNIT = re.compile(rf"[a-zA-Z0-9][a-zA-Z0-9_.@-]{{0,{UNIT_STEM_LIMIT - 1}}}\.(?:service|timer)")
 # The fleet's model proxy port unless fleet.json's proxy.port names another.
 PROXY_PORT = 8317

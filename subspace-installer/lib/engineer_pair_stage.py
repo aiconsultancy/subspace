@@ -28,16 +28,21 @@ PAYLOAD_MANIFEST = "payload.sha256"
 
 
 def stage_pins(subspace, repo, ref, release):
-    source = APP / SUBSPACE_TREE
-    stargate_source.require_git()
-    stargate_source.fetch_exact(source, SUBSPACE_MIRROR.as_uri(), subspace)
+    source = stage_subspace(subspace)
     mirror = STARGATE_MIRROR.as_uri()
     selected = stargate_source.fetch_selection(
         stargate_source.StargateSelection(repo, ref, release), APP / STARGATE_TREE,
         origin=mirror, tag_origin=mirror, hint="Supply a complete local mirror of the pinned Stargate source.")
-    stargate_source.inspect_generation(source)
     stargate_source.inspect_generation(selected.path)
     (APP / PAYLOAD_MANIFEST).write_text(manifest_text(read_payload(source / "subspace-installer", optional=True)))
+
+
+def stage_subspace(commit):
+    source = APP / SUBSPACE_TREE
+    stargate_source.require_git()
+    stargate_source.fetch_exact(source, SUBSPACE_MIRROR.as_uri(), commit)
+    stargate_source.inspect_generation(source)
+    return source
 
 
 def install_deps():
@@ -55,9 +60,12 @@ def main(argv=None):
     for arg in ("subspace", "repo", "ref", "release"):
         stage.add_argument(arg)
     commands.add_parser("install-deps", allow_abbrev=False)
+    commands.add_parser("stage-subspace", allow_abbrev=False).add_argument("commit")
     args = parser.parse_args(argv)
     if args.command == "stage-pins":
         stage_pins(args.subspace, args.repo, args.ref, args.release)
+    elif args.command == "stage-subspace":
+        stage_subspace(args.commit)
     else:
         install_deps()
 
