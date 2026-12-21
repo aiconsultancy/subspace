@@ -19,10 +19,11 @@ from uuid import uuid4
 
 from engineer_evidence import Failure, defer_interrupts
 import engineer_grant
-from engineer_install import UPDATE_START_TIMEOUT, pair_mount, update_unit
+from engineer_install import UPDATE_START_TIMEOUT, pair_mount, provision_check_group, update_unit
 from engineer_journal import Journal
-from engineer_model import mount_unit_name
+from engineer_model import ENGINEER_CHECK_GROUP, mount_unit_name
 import engineer_requests as requests
+from engineer_scratch import share_check_export
 from engineer_update_entry import Submission, planner
 from payload import MANIFEST, managed_paths, parse
 from payload_manifest import MANIFEST_HEADER
@@ -147,14 +148,21 @@ def fixture_host(run):
     suffix = uuid4().hex[:8]
     root = Path(mkdtemp(prefix="subspace-update-fixture-", dir="/var/lib"))
     root.chmod(0o755)
-    accounts, units = [], []
+    accounts, units, created_group = [], [], False
     try:
+        with defer_interrupts():
+            try:
+                grp.getgrnam(ENGINEER_CHECK_GROUP)
+            except KeyError:
+                checked(run, "fixture check group creation", "/usr/sbin/groupadd", "--system", "--", ENGINEER_CHECK_GROUP)
+                created_group = True
+        check_gid = provision_check_group()
         for role in ("admin", "requester", "outsider"):
             name = f"ssfix-{role}-{suffix}"
             checked(run, "synthetic account creation", "/usr/sbin/useradd", "--system", "--user-group",
                     "--no-create-home", "--shell", "/usr/sbin/nologin", "--", name)
             accounts.append(name)
-        yield root, accounts, units, suffix
+        yield root, accounts, units, suffix, check_gid
     finally:
         with defer_interrupts():
             # Stop the recipe before the mount. If either stop is unconfirmed, preserve the paths and accounts.
@@ -174,6 +182,8 @@ def fixture_host(run):
                 except KeyError:
                     continue
                 checked(run, "synthetic group retirement", "/usr/sbin/groupdel", "--", name)
+            if created_group:
+                checked(run, "fixture check group retirement", "/usr/sbin/groupdel", "--", ENGINEER_CHECK_GROUP)
 
 
 def exercise_request_grant(root, accounts, helper, run):
@@ -209,7 +219,7 @@ def exercise_request_grant(root, accounts, helper, run):
 
 def exercise(marker, run):
     require_disposable(marker)  # Before creating anything, including workspaces or transient units.
-    with fixture_host(run) as (root, accounts, units, suffix):
+    with fixture_host(run) as (root, accounts, units, suffix, check_gid):
         admin, requester, outsider = accounts
         who = pwd.getpwnam(admin)
         helper, app = fixture_tree(root)
@@ -217,7 +227,7 @@ def exercise(marker, run):
         scratch = root / "pairs"
         scratch.mkdir()
         mount = UNITS / mount_unit_name(scratch)
-        emit_unit(mount, pair_mount((who.pw_uid, who.pw_gid), 1024, os.uname().release, scratch=scratch), units)
+        emit_unit(mount, pair_mount((who.pw_uid, check_gid), 1024, os.uname().release, scratch=scratch), units)
         update = UNITS / f"subspace-engineer-fixture-{suffix}.service"
         config = root / "fixture.json"
         state = root / "fixture-state"
@@ -275,6 +285,21 @@ def exercise(marker, run):
             if (filesystem != "tmpfs" or scratch.stat().st_dev == root.stat().st_dev
                     or not 0 < stats.f_blocks * stats.f_frsize <= 256 << 20 or not 0 < stats.f_files <= 65536):
                 raise Failure("the fixture scratch is not on its own quota-bounded tmpfs")
+            export = scratch / "deployment-export"
+            export.mkdir(mode=0o750)
+            proof = export / "fixture.txt"
+            proof.write_text("synthetic deployment export\n")
+            for path in (export, proof):
+                os.chown(path, who.pw_uid, check_gid)
+            share_check_export(export, gid=check_gid)
+            checked(run, "dynamic check user reads the private export", "/usr/bin/systemd-run", "--wait", "--collect",
+                    "--property=DynamicUser=yes", f"--property=SupplementaryGroups={ENGINEER_CHECK_GROUP}",
+                    "--property=TemporaryFileSystem=/mnt:ro", f"--property=BindReadOnlyPaths={export}:/mnt/engineer-worktree",
+                    "--property=ProtectSystem=strict", "--property=PrivateNetwork=yes", "--property=RuntimeMaxSec=20",
+                    f"--property=RequiresMountsFor={scratch}", "--", "/usr/bin/python3", "-I", "-B", helper,
+                    "read-export", "/mnt/engineer-worktree", str(who.pw_uid))
+            checked(run, "unrelated user cannot list the private export", "/usr/sbin/runuser", "-u", outsider, "--",
+                    "/usr/bin/python3", "-I", "-B", helper, "deny-export", export)
             device = scratch / "host-device"
             device.write_text(str(scratch.stat().st_dev))
             device.chmod(0o644)
@@ -289,6 +314,6 @@ def exercise(marker, run):
             checked(run, "shared fixture scratch lease retirement", SYSTEMCTL, "stop", "--", holder)
         if result != {"plannerTestsPassed": True, "sharedDevice": True, "freshSurvey": True, "timeoutRecovered": True}:
             raise Failure("the fixture update summary was incomplete")
-        return {**result, "gateOff": True, "peerGrant": True, "stalePlannerRejected": True,
+        return {**result, "gateOff": True, "peerGrant": True, "stalePlannerRejected": True, "exportIsolation": True,
                 "syntheticAccounts": len(accounts), "freshSurveyReason": "Checked a fixture inventory only.",
                 "requiredCredential": None, "requiredCredentialReason": "The shipped unit loads no required credential."}

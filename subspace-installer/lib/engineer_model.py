@@ -48,7 +48,8 @@ SURVEY = "subspace-fleet-engineer-survey.service"
 UPDATE = "subspace-fleet-engineer-update.service"
 UPDATE_SCRATCH = STATE / "engineer/pairs"
 FORGE_CREDENTIAL = "engineer-forge-token"
-DECISIONS_CREDENTIAL = "engineer-decisions-token"
+DECISIONS_CREDENTIAL = "engineer-decisions-key"
+DECISIONS_CERTIFICATE = "engineer-decisions-certificate"
 
 
 def mount_unit_name(path):
@@ -778,6 +779,7 @@ class PassResult:
 MODEL_AGENT = "engineer"
 MODEL_STEPS = 8
 ENGINEER_USER = "ss-fleet-engineer"
+ENGINEER_CHECK_GROUP = "ss-fleet-engineer-check"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 

@@ -10,7 +10,7 @@ import stat
 import subprocess
 from typing import Literal
 
-from engineer_model import ENGINEER_PATH, UPDATE_SCRATCH
+from engineer_model import ENGINEER_CHECK_GROUP, ENGINEER_PATH, UPDATE_SCRATCH
 from engineer_systemd import LaunchStatus, Outcome, command, pair_lifetime, run_transient
 
 
@@ -156,7 +156,7 @@ def _unit_properties(check, worktree):
         *pair_lifetime(worktree),
     )
     if paired:
-        properties += (f"BindPaths={worktree}:{accessible}",)
+        properties += (f"BindPaths={worktree}:{accessible}", f"SupplementaryGroups={ENGINEER_CHECK_GROUP}")
     if check.network:
         # DynamicUser is outside the fleet's officer-UID egress policy.
         properties += (f"IPAddressDeny={PRIVATE_NETWORKS}",)

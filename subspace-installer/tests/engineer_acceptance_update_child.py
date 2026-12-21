@@ -83,6 +83,14 @@ def main(argv):
     if mode == "phase":
         phase(path)
         return 0
+    if mode == "read-export":
+        return int(os.geteuid() in (0, int(names[0])) or (path / "fixture.txt").read_text() != "synthetic deployment export\n")
+    if mode == "deny-export":
+        try:
+            list(path.iterdir())
+        except PermissionError:
+            return 0
+        return 1
     if mode == "check":
         if raw != "--config" or len(names) != 1:
             return 2

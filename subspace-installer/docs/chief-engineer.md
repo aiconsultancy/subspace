@@ -331,12 +331,28 @@ start the update unit. A leftover runner file does not enable it. The update
 unit can read the same optional read-only Git credential as the source survey.
 Forge write access and a Decisions identity are not active.
 
-`engineer.update` can opt in to `loadForgeToken` and `loadDecisionsKey`.
-They default off. Only an enabled update supervisor would load the fixed
-root-owned files `engineer/engineer-forge-token` and
-`engineer/engineer-decisions-token` beneath the fleet configuration directory;
-use mode `0400` or `0600`. Do not put credential values in fleet settings.
-Neither file is needed by repair, survey or the disposable fixture.
+`engineer.update` can opt in to `loadForgeApp` and `loadDecisionsKey`.
+They default off. `forgeRepositories` names the exact GitHub fork and
+deployment repositories, as `owner/repository`. The runner checks these
+against the proved remotes. For each owner, stage a dedicated Engineer App’s
+`github-app.json` (with `clientId` and `installationId`) and `github-app.pem`
+in `engineer/forge-app/<lowercase-owner>/` beneath the fleet configuration
+directory. The supervisor verifies the installation owner and mints a
+repository-scoped token per owner per run. It requests Contents and Pull
+requests write, and Checks, Statuses and Metadata read. Install the App only
+on the named repositories and never grant it branch-rule bypass.
+`loadForgeToken` is an explicit single-owner alternative, using a fine-grained
+`engineer/engineer-forge-token` file; it is not an automatic fallback.
+
+`engineer.decisions` supplies `baseUrl`, `projectId`, `assigneeId`,
+`agentName` and `agentModel`. Stage the enrolled Ed25519 key at
+`engineer/api-key` and its certificate at `engineer/api-cert.pem`.
+The update supervisor uses the enrolment fingerprint and the API origin to
+sign a fresh, short-lived agent bearer for each request and retry. Enrolment
+rank and scoped project access require operator approval; the installer does
+not enrol or grant access. Keep all credential files root-owned, mode `0400`
+or `0600`; only the enabled update unit loads them. Never put credential values
+in fleet settings. Repair, survey and the disposable fixture do not load them.
 
 The update supervisor has a private loopback network by default. A future
 enabled build can join an operator-provisioned `networkNamespace` under
@@ -348,7 +364,11 @@ rule restricting deletion of `engineer/*`, no rule bypass for the publishing
 identity, and automatic branch deletion off.
 
 Pair scratch uses the mounted tmpfs itself, with both a byte limit and an
-inode limit. Pair writers keep the mount needed until they stop; systemd
+inode limit. Scratch and shared export directories are Engineer-owned,
+mode `0750`, in the dedicated static `ss-fleet-engineer-check` group. It
+has no permanent members; systemd joins the check processes to it for their
+lifetime. Checks get only their export, never access to the Engineer home.
+Pair writers keep the mount needed until they stop; systemd
 releases it when no unit needs it. The plan journal is not on that mount, so
 an interrupted claim can be recovered without keeping scratch data.
 

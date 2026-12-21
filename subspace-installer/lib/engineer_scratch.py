@@ -3,14 +3,17 @@
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+import grp
+from itertools import chain
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 from tempfile import TemporaryDirectory
 
 from engineer_checks import Check, CheckReceipt
-from engineer_model import APP, ENGINEER_PATH, PAIR_MEMORY_CEILING_MIB, STATE, UPDATE_SCRATCH
+from engineer_model import APP, ENGINEER_CHECK_GROUP, ENGINEER_PATH, PAIR_MEMORY_CEILING_MIB, STATE, UPDATE_SCRATCH
 
 
 LIVE_ROOTS = (APP, Path("/opt/subspace"), Path("/etc"), Path("/run"), STATE)
@@ -190,6 +193,23 @@ def installer_checks():
                        for name in INSTALLER_TESTS))
 
 
+def share_check_export(worktree, *, gid=None):
+    """Share only a disposable export with the dedicated check group, without following symbolic links."""
+    gid = grp.getgrnam(ENGINEER_CHECK_GROUP).gr_gid if gid is None else gid
+    for path in chain((worktree,), worktree.rglob("*")):
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            mode = 0o750
+        elif stat.S_ISREG(info.st_mode):
+            mode = 0o750 if info.st_mode & stat.S_IXUSR else 0o640
+        else:
+            raise ValueError("An Engineer check export may only contain files, directories and symbolic links")
+        os.chown(path, -1, gid, follow_symlinks=False)
+        os.chmod(path, mode, follow_symlinks=False)
+
+
 def run_check_group(checks, source, scratch, check_workspace, check_runner):
     """Run offline checks in a disposable, credential-free DynamicUser projection."""
     if not checks:
@@ -200,6 +220,8 @@ def run_check_group(checks, source, scratch, check_workspace, check_runner):
             if worktree == scope or not worktree.is_relative_to(scope):
                 raise ValueError("The check projection must be separate, inside its own scratch directory.")
             scratch.require(worktree)
+            if scope.is_relative_to(UPDATE_SCRATCH):
+                share_check_export(worktree)
             for name, check in checks:
                 if check.network:
                     yield CheckReceipt.not_run(name, "Network access is not available during offline checks.")

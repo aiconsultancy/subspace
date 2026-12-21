@@ -1,5 +1,6 @@
 """Production update adapters with local release remotes and fixture check boundaries."""
 
+from base64 import urlsafe_b64decode
 from contextlib import closing, redirect_stdout
 from datetime import date
 import json
@@ -7,6 +8,7 @@ from io import StringIO
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -15,15 +17,19 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_update_runner as runner  # noqa: E402
+import github_app  # noqa: E402
 from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_declare import Declaration, State  # noqa: E402
 from engineer_git import run  # noqa: E402
 from engineer_inventory import InventorySnapshot, LocalReport, provenance, proved_revision  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
+from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL  # noqa: E402
 from engineer_observe import Observation, Observed  # noqa: E402
 from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
+from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
+from engineer_forge import ForgeError  # noqa: E402
 from engineer_update_fixture import FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
 
 
@@ -167,15 +173,58 @@ class InputTests(unittest.TestCase):
     def test_decisions_use_only_the_separate_service_credential(self):
         self.assertIsNone(runner.configured_decisions({}))
         with FakeDecisionsAPI() as api, TemporaryDirectory() as directory:
-            decisions = runner.configured_decisions({"decisions": {"baseUrl": api.base_url, "projectId": "fixture-project",
-                "assigneeId": "fixture-admin", "agentName": "Fixture Engineer", "agentModel": "fixture-model"}})
             with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": directory}):
+                decisions = runner.configured_decisions({"decisions": {"baseUrl": api.base_url, "projectId": "fixture-project",
+                    "assigneeId": "fixture-admin", "agentName": "Fixture Engineer", "agentModel": "fixture-model"}})
                 with self.assertRaises(runner.DecisionsUnavailable):
                     decisions.client.find(decisions.project_id, "engineer-fixture")
                 self.assertFalse(api.requests)
-                (Path(directory) / "engineer-decisions-token").write_text("fixture-only\n")
+                key, certificate = (Path(directory) / name for name in (DECISIONS_CREDENTIAL, DECISIONS_CERTIFICATE))
+                subprocess.run(("/usr/bin/openssl", "req", "-x509", "-newkey", "ed25519", "-nodes", "-keyout", key,
+                                "-out", certificate, "-subj", "/CN=Fixture"), check=True, capture_output=True)
+                signer = decisions.client.credential
+                first, second = (token.split(".") for token in (signer(), signer()))
+                unpack = lambda text: json.loads(urlsafe_b64decode(text + "=" * (-len(text) % 4)))
+                self.assertEqual(unpack(first[0])["typ"], "subspace-agent+jwt")
+                claims, later = unpack(first[1]), unpack(second[1])
+                self.assertEqual((claims["aud"], claims["exp"] - claims["iat"]), (api.base_url, 180))
+                self.assertNotEqual(claims["jti"], later["jti"])
                 self.assertIsNone(decisions.client.find(decisions.project_id, "engineer-fixture"))
                 self.assertEqual(len(api.requests), 1)
+
+    def test_publication_tokens_are_cached_per_owner_and_bound_to_explicit_repositories(self):
+        calls = []
+
+        def mint(directory, permissions, repositories, *, filenames, repository_owner):
+            calls.append((directory, permissions, repositories, filenames, repository_owner))
+            return "fixture-token"
+
+        path = Path("/fixture-credentials")
+        publication = PublicationCredentials("app", ["Example-Org/Fork", "example-other/deployment"], path, mint=mint)
+        for repo in ("example-org/fork", "Example-Org/Fork", "example-other/deployment"):
+            self.assertEqual(publication.forge(repo).repository, repo)
+        self.assertEqual(calls, [(path, PUBLICATION_PERMISSIONS, ["fork"], app_credentials("example-org"), "example-org"),
+                                 (path, PUBLICATION_PERMISSIONS, ["deployment"], app_credentials("example-other"), "example-other")])
+        with self.assertRaisesRegex(ForgeError, "outside"):
+            publication.forge("example-org/other")
+        with self.assertRaisesRegex(ForgeError, "only one"):
+            PublicationCredentials("token", ["example-org/fork", "example-other/deployment"], path)
+
+    def test_app_mint_refuses_a_mismatched_installation_before_post(self):
+        class FixtureApp:
+            calls = []
+
+            def open(self, request, timeout):
+                self.calls.append((request.get_method(), request.full_url))
+                return StringIO('{"account":{"login":"example-other"}}')
+
+        opener = FixtureApp()
+        with patch.object(github_app, "private_read", return_value=b'{"installationId":42}'), \
+                patch.object(github_app, "app_jwt", return_value="synthetic-app-assertion"):
+            with self.assertRaisesRegex(github_app.GitHubAppError, "owner does not match"):
+                github_app.installation_token(Path("/fixture"), PUBLICATION_PERMISSIONS, ["fork"], opener,
+                                              repository_owner="example-org")
+        self.assertEqual(opener.calls, [("GET", "https://api.github.com/app/installations/42")])
 
 
 if __name__ == "__main__":

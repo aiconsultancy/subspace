@@ -187,6 +187,20 @@ class PairTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "bounded inode quota"):
                 self.run_pair()
 
+    def test_export_modes_keep_the_other_class_out_and_ignore_symlinks(self):
+        export = self.root / "export"
+        export.mkdir(mode=0o700)
+        child = export / "content"
+        child.write_text("fixture export\n")
+        child.chmod(0o600)
+        outside = self.root / "private"
+        outside.touch(mode=0o600)
+        (export / "link").symlink_to(outside)
+        scratch_module.share_check_export(export, gid=os.getegid())
+        self.assertEqual(export.stat().st_mode & 0o777, 0o750)
+        self.assertEqual(child.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o600)
+
     def test_refuses_every_filesystem_but_tmpfs_even_on_a_distinct_device(self):
         # A small ext4 or xfs can be a loop image stored on /, and xfs quotas can be soft.
         for fstype in ("ext4", "xfs", "btrfs", "zfs", "overlay", "bcachefs", "unexpected"):
