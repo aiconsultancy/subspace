@@ -327,7 +327,7 @@ class Driver:
             return None, None
         try:
             return StepState(found[0]), EMPTY if found[1] is None else json.loads(found[1])
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):  # RecursionError: nested too deeply to decode
             raise Unknown("step-unreadable") from None
 
     def forward_step(self, name, entry):
@@ -363,7 +363,7 @@ class Driver:
                                          "AND state='done'", (self.id,)):
             try:
                 recorded = json.loads(evidence)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, RecursionError):
                 return True  # Unreadable: it might have been this one.
             if not isinstance(recorded, dict) or recorded.get("generation") == generation:
                 return True
@@ -409,9 +409,26 @@ class Driver:
             self.mark("capture", entry, StepState.DONE, record, record["handle"])
         if proof(observe(self.ports.capture, entry), entry, generation, writes) != record:
             raise Unknown("capture-changed")
-        self.fenced(entry, generation)  # Last; the apply consumer checks again (revalidate) before any effect.
+        self.fenced(entry, generation)  # The apply consumer checks again (revalidate) before any effect.
+        # Last, after every capture effect and observation: the same accepted plan, selection, scope and write set,
+        # and the same entry and attempt, read afresh. Revoked meanwhile, the deploy unwinds and fails instead.
+        self.readmitted(deploy, entry, writes, S.CAPTURING)
         previous, recovery = handover(record)
         return Outcome.APPLYING if self.move(deploy, S.APPLYING, previous=previous, recovery=recovery) else None
+
+    def readmitted(self, deploy, entry, writes, state):
+        """Unknown("admission") unless a fresh read still shows the deploy at state with this entry, write set and
+        attempt, and its plan, target and settings still admit that same write set."""
+        fresh = self.read()
+        try:
+            same = (fresh["state"] == state.value and frozen(fresh["phase_inputs"]) == (entry, writes)
+                    and fresh["attempts"] == deploy["attempts"]
+                    and admitted(self.db, fresh, self.settings()) == writes)
+        except Unreadable:
+            same = False
+        if not same:
+            raise Unknown("admission")
+        return fresh
 
     def unwind(self, entry, reason, then):
         """Record the decision to unwind before undoing anything (only over an absent or pending record)."""
@@ -457,13 +474,13 @@ class Driver:
         state, then = self.decoded(entry)
         if state is None:
             return False
-        if state is StepState.DONE and observe(self.ports.quiesce, entry) is not Pause.NONE:
-            # A done unwind whose pause is back is stale. Its record stays as it is; a separate fail-only cleanup is
-            # recorded before anything is released, so a crash after the release can never honour the old defer.
-            deploys.step(self.db, self.id, f"cleanup:{entry}", clock=self.clock)
-            self.mark("cleanup", entry, StepState.RUNNING, {"reason": "stale-unwind", "then": FAILED})
-            return None
-        if not self.released(entry):
+        if state is StepState.DONE:
+            # A done unwind is never undone again: its pause seen back, now or at the second look just before it
+            # settles, makes it stale. Its record stays as it is; a separate fail-only cleanup is recorded before
+            # anything is released, so a crash after the release can never honour the old defer.
+            if any(observe(self.ports.quiesce, entry) is not Pause.NONE for _ in range(2)):
+                return self.cleanup(entry)
+        elif not self.released(entry):
             return Outcome.BLOCKED
         if state is StepState.RUNNING:
             self.mark("unwind", entry, StepState.DONE)
@@ -472,6 +489,12 @@ class Driver:
                 return Outcome.HONOURED if self.read()["state"] in (S.HELD.value, S.SUPERSEDED.value) else None
             return None
         return Outcome.FAILED if self.move(deploy, S.FAILED, failure=Failure.OUTSIDE.value) else None
+
+    def cleanup(self, entry):
+        """Record the fail-only cleanup before any release; the next pass releases and fails from it."""
+        deploys.step(self.db, self.id, f"cleanup:{entry}", clock=self.clock)
+        self.mark("cleanup", entry, StepState.RUNNING, {"reason": "stale-unwind", "then": FAILED})
+        return None
 
     def start(self, deploy):
         """Admit a queued or deferred deploy and enter quiescing with a fresh entry and the frozen write set."""
@@ -550,8 +573,10 @@ class Driver:
             seen = proof(observe(self.ports.capture, entry), entry, generation, writes)
             committed = handover(seen) == (deploy["previous"], deploy["recovery"])
             self.fenced(entry, generation)  # After the recovery point is observed, as at the handover.
-            # The same accepted plan, still ready with the same selection and scope, after both observations.
-            still = admitted(self.db, self.read(), self.settings()) == writes
+            # After both observations, the journal read afresh: still at applying with the same entry, attempt and
+            # write set, the same committed previous and recovery, and the same plan still ready.
+            fresh = self.readmitted(deploy, entry, writes, S.APPLYING)
+            still = handover(seen) == (fresh["previous"], fresh["recovery"])
             return state is StepState.DONE and seen == record and committed and still
         except (Unknown, Unreadable):
             return False
