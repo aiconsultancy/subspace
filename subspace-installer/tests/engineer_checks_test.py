@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_checks import Check, LIMIT, read_checks, run_check  # noqa: E402
+from engineer_checks import Check, LIMIT, included_makefiles, protected_paths, read_checks, run_check  # noqa: E402
 
 
 class FleetVM:
@@ -29,6 +29,20 @@ class FleetVM:
 
 
 class ManifestTests(unittest.TestCase):
+    def test_repair_guard_distinguishes_check_programs_from_product_inputs(self):
+        checks = (Check("syntax", ("bash", "-n", "install.sh"), 30),
+                  Check("syntax-nested", ("bash", "-n", "subspace-installer/install.sh"), 30),
+                  Check("verify", ("python3", "-B", "tools/check.py", "src/product.py"), 30),
+                  Check("make", ("make", "-f", "build/Rules"), 30))
+        files = {"build/Rules": "include support\n", "build/support": "-include nested/*.conf\n",
+                 "build/nested/rules.conf": "RULE := test\n"}
+        included = included_makefiles(files, files.__getitem__, roots=("build/Rules",))
+        protected = protected_paths(checks, included=included)
+        for path in (".subspace/engineer-checks.json", "tools/check.py", *files):
+            self.assertTrue(protected(path), path)
+        for path in ("bash", "python3", "install.sh", "subspace-installer/install.sh", "src/product.py"):
+            self.assertFalse(protected(path), path)
+
     def test_absence_bounded_json_and_duplicate_fields(self):
         with tempfile.TemporaryDirectory() as worktree:
             root = Path(worktree)

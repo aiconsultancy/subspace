@@ -1,10 +1,12 @@
 """Read and run repository checks in a disposable, unprivileged worktree."""
 
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 import hashlib
 import json
 import os
 from pathlib import Path
+from posixpath import normpath
 import re
 import stat
 import subprocess
@@ -133,6 +135,88 @@ def parse_checks(data: bytes | str) -> tuple[Check, ...]:
             raise ValueError("Duplicate Engineer check name.")
         checks[check.name] = check
     return tuple(checks.values())
+
+
+MAKEFILES = frozenset({"GNUmakefile", "Makefile", "makefile"})
+
+
+def makefile_path(path):
+    item = Path(path)
+    return item.name in MAKEFILES or item.suffix.lower() in {".mk", ".mak", ".make"}
+
+
+def makefile_arguments(check):
+    command, *args = check.run
+    if Path(command).name not in {"make", "gmake"}:
+        return
+    for index, arg in enumerate(args):
+        path = (args[index + 1] if arg in {"-f", "--file", "--makefile"} and index + 1 < len(args)
+                else arg.partition("=")[2] if arg.startswith(("--file=", "--makefile="))
+                else arg[2:] if arg.startswith("-f") else "")
+        if path and not path.startswith("/"):
+            yield Path(path).as_posix()
+
+
+def protected_paths(checks, *, included=()):
+    """Return a path predicate for check definitions, not the product files a syntax check reads."""
+    executables = set(included)
+    for check in checks:
+        command, *args = check.run
+        if "/" in command and not command.startswith("/"):
+            executables.add(Path(command).as_posix())
+        # Select the script (not its arguments) of the interpreter forms we run.
+        interpreter = Path(command).name
+        if interpreter in {"bash", "sh", "python", "python3", "bun", "node"} and not (
+                interpreter in {"bash", "sh"} and "-n" in args):
+            script = next((arg for arg in args if not arg.startswith("-")), "")
+            if script.endswith((".sh", ".py", ".js", ".mjs", ".ts")) and not script.startswith("/"):
+                executables.add(Path(script).as_posix())
+        executables.update(makefile_arguments(check))
+
+    def protected(path):
+        item = Path(path)
+        return (any(part in {".subspace", ".github", "test", "tests", "__tests__"} for part in item.parts)
+                or item.name in {"Cargo.toml", "package.json",
+                                 "pyproject.toml", "pytest.ini", "tox.ini", "mise.toml", "conftest.py", "setup.cfg"}
+                or makefile_path(path) or item.name.startswith(("test_", "jest.config."))
+                or item.stem.endswith(("_test", ".test", ".spec")) or path in executables)
+
+    return protected
+
+
+def included_makefiles(paths, read, *, roots=()):
+    """Follow literal, in-tree GNU make includes without evaluating trusted or model-provided code."""
+    paths = set(paths)
+    remaining = set(filter(makefile_path, paths)) | (paths & set(roots))
+    seen = set()
+    globs = set()
+    while remaining:
+        path = remaining.pop()
+        seen.add(path)
+        if len(seen) > 128:
+            raise ValueError("Too many makefile definitions to verify for repair")
+        text = read(path).replace("\\\n", " ")
+        for line in text.splitlines():
+            match = re.match(r"^[ ]*(?:-?include|sinclude)\s+([^#]*)", line)
+            if not match:
+                continue
+            literals = match[1]
+            if "$" in literals or "\\" in literals:
+                raise ValueError("Dynamic makefile includes need independent repair review")
+            for name in literals.split():
+                if name.startswith("/"):
+                    continue
+                for pattern in {normpath(name), normpath(str(Path(path).parent / name))}:
+                    if pattern.startswith("../") or pattern == "..":
+                        continue
+                    if any(char in pattern for char in "*?[") and pattern not in globs:
+                        globs.add(pattern)
+                        if len(globs) > 64:
+                            raise ValueError("Too many makefile include patterns to verify for repair")
+                        remaining.update(item for item in paths if item not in seen and fnmatchcase(item, pattern))
+                    elif pattern in paths and pattern not in seen:
+                        remaining.add(pattern)
+    return seen
 
 
 def _unit_properties(check, worktree):

@@ -59,7 +59,7 @@ from engineer_observe import (Observed, Roster, containers, observe_deployed, ob
 from engineer_source_cache import FetchError, credential_config, source_cache
 import engineer_trust
 from engineer_trust import named_uids, trusted_uids
-from fleet_validate import COMMIT_SHA, Invalid, plain_absolute
+from fleet_validate import Invalid, plain_absolute
 from git_source import display_url, redact_urls, remote_key
 
 
@@ -385,17 +385,12 @@ def consensus(live):
 
 def journal_base(history, records):
     """Use a proven integration on both freshly fetched histories; return (base, evidence source)."""
-    base, pin, upstream_head, objects = history
-    if base is None:
+    if history.base is None:
         return None, "git"
     for record in records:
-        merged, upstream = record.get("mergedCommit"), record.get("incorporatedUpstream")
-        if (all(isinstance(sha, str) and COMMIT_SHA.fullmatch(sha) for sha in (merged, upstream))
-                and upstream != base and objects("merge-base", "--is-ancestor", merged, pin).ok
-                and objects("merge-base", "--is-ancestor", base, upstream).ok
-                and objects("merge-base", "--is-ancestor", upstream, upstream_head).ok):
-            return upstream, "journal"
-    return base, "git"
+        if record.proven(history.objects, history.base, history.pin, history.upstream):
+            return record.upstream, "journal"
+    return history.base, "git"
 
 
 def incorporated(name, pin, oss, host, evidence, *, inspect_pin=None, plans=None):
@@ -403,14 +398,10 @@ def incorporated(name, pin, oss, host, evidence, *, inspect_pin=None, plans=None
     unknown, as the host's one note says."""
     if host.cache is None:
         return None
-    source = "git"
     try:
         options = {"inspect_pin": inspect_pin} if inspect_pin is not None else {}
-        if plans is None:
-            base = host.cache.merge_base(pin.repo, pin.commit, oss, **options)
-        else:
-            with host.cache.history(pin.repo, pin.commit, oss, **options) as history:
-                base, source = journal_base(history, plans.incorporation_records(name, pin.repo))
+        with host.cache.history(pin.repo, pin.commit, oss, **options) as history:
+            base, source = journal_base(history, plans.incorporation_records(name, pin.repo) if plans else ())
     except FetchError as error:
         evidence.append(f"{name}: {error}; incorporated upstream unknown")
         return None

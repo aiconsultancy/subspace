@@ -53,6 +53,7 @@ from typing import NamedTuple
 from engineer_journal import Journal, prepare
 from engineer_plan_model import EXPECTED_OBJECTS as PLAN_OBJECTS
 from engineer_plan_model import IN_FLIGHT, IN_FLIGHT_SQL, UNFINISHED_SQL, PlanState, StepState
+from fleet_validate import COMMIT_SHA
 
 # The steps a plan records, in order: the planner's, and the fork integration's (integrate, pr, merged).
 STAGES = ("resolve", "compare", "effective", "integrate", "decide", "pr", "merged", "deploy-repo", "pair-test")
@@ -108,6 +109,17 @@ class Claim(NamedTuple):
     token: str
     attempt: int
     failures: int
+
+
+class Incorporation(NamedTuple):
+    merged: str
+    upstream: str
+
+    def proven(self, objects, base, fork_head, upstream_head):
+        """Evidence advances Git's base and belongs to both pinned histories."""
+        return (self.upstream != base and
+                all(objects("merge-base", "--is-ancestor", ancestor, tip).ok for ancestor, tip in (
+                    (self.merged, fork_head), (base, self.upstream), (self.upstream, upstream_head))))
 
 
 def merged(selection, part):
@@ -391,9 +403,19 @@ class PlanStore:
     def incorporation_records(self, component, repo):
         """Recent, completed merge proofs from this repository, newest plan first."""
         for result, in self.db.execute("SELECT result FROM plan_steps WHERE step=? AND state='done' "
-                                       "AND json_extract(result, '$.repository')=? ORDER BY plan DESC LIMIT 64",
-                                       (f"merged:{component}", repo)):
-            yield loaded(result)
+                                       "AND json_extract(result, '$.repository')=? "
+                                       "AND json_extract(result, '$.incorporationVerified')=1 ORDER BY plan DESC LIMIT 64",
+                                       (f"integrate:{component}", repo)):
+            record = loaded(result)
+            values = record.get("mergedCommit"), record.get("incorporatedUpstream")
+            if all(isinstance(value, str) and COMMIT_SHA.fullmatch(value) for value in values):
+                yield Incorporation(*values)
+
+    def running_claim(self, plan_id, step):
+        """The planner's running digest and token for guarding a nested repair hand-off."""
+        return self.db.execute("SELECT s.input_digest, c.token FROM plan_steps s JOIN plan_step_claims c "
+                               "USING (plan, step) WHERE s.plan=? AND s.step=? AND s.state='running'",
+                               (plan_id, step)).fetchone()
 
     def owns_step_claim(self, plan_id, step, input_digest, claim: str):
         """Whether trusted hand-off may begin for this exact running step, under the planner lock."""

@@ -57,6 +57,7 @@ class Outcome:
     state: StepState
     result: dict | None = None
     external: dict | None = None
+    retry_after: int = 0
 
 
 def done(result=None, external=None):
@@ -113,6 +114,10 @@ def question_json(question):
 
 def selected_revision(entry, repository):
     return entry.get("repository") == repository and COMMIT_SHA.fullmatch(entry.get("commit") or "")
+
+
+def fork_repository(entry):
+    return entry["repository"] if isinstance(entry, dict) else entry
 
 
 class Planner:
@@ -259,12 +264,13 @@ class Planner:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": str(error)[:256]})
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
             outcome = Outcome(StepState.FAILED, {"error": type(error).__name__})
-        due = 0
+        due = int(self.clock()) + outcome.retry_after if outcome.state is StepState.WAITING and outcome.retry_after else 0
         if outcome.state is StepState.FAILED:
             failure = claim.failures + 1  # Polls of a waiting step and recovered claims are not failures.
             due = int(self.clock()) + BACKOFF[failure - 1] if failure <= len(BACKOFF) else HELD
         self.store.finish_step(plan.id, name, inputs, outcome.state, outcome.result, outcome.external, due,
-                               claim=claim.token)
+                               claim=claim.token, selected=(outcome.result or {}).get("selected")
+                               if outcome.state is StepState.DONE and name.startswith("integrate:") else None)
         return outcome
 
     def perform(self, plan, name, steps):
@@ -286,7 +292,7 @@ class Planner:
             outcome = self.steps.integrate(plan, qualifier)
             if outcome.state is StepState.DONE:
                 component = (outcome.result or {}).get("selected", {}).get("components", {}).get(qualifier, {})
-                if not selected_revision(component, plan.base["forks"][qualifier]):
+                if not selected_revision(component, fork_repository(plan.base["forks"][qualifier])):
                     return Outcome(StepState.BLOCKED, {"action": "verify the integrated fork revision"})
             return outcome
         if stage == "decide":
@@ -386,7 +392,7 @@ def compared(cache, save_detail):
             before = current.get("incorporatedUpstream") or current["commit"]
             if before == entry["commit"]:
                 continue
-            repo = base.get("forks", {}).get(name, entry["repository"])
+            repo = fork_repository(base.get("forks", {}).get(name, entry["repository"]))
             fork = current["commit"] if repo != entry["repository"] else None
             pins = [(entry["repository"], entry["commit"])] if fork else []
             with cache.work_store(repo, pins=pins) as store:

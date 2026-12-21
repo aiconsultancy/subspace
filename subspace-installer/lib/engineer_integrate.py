@@ -14,15 +14,16 @@ from pathlib import Path
 import re
 import shutil
 from tempfile import NamedTemporaryFile
-from typing import Literal, NamedTuple, Protocol
+from typing import Literal, NamedTuple
 
-from engineer_checks import LIMIT, parse_checks, run_check
-from engineer_forge import ForgeError, Pull, branch_ref, commit_sha, merge_record
+from engineer_checks import LIMIT, included_makefiles, makefile_arguments, parse_checks, protected_paths, run_check
+from engineer_forge import ForgeError, NoAnswer, Pull, branch_ref, commit_sha, merge_record
 from engineer_git import commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
-from engineer_plan_model import IN_FLIGHT, StepState
+from engineer_plan_model import StepState
 from engineer_plans import digest
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
+from engineer_updates import Outcome, fork_repository
 from git_source import remote_key
 
 
@@ -30,13 +31,10 @@ MAX_PATCH = 256 * 1024
 MAX_TAIL = 1024
 MAX_PROMPT_PATHS = 64
 MAX_CHECKS = 96
-RETRY_DELAYS = (3600, 21600)
 COMPONENT = re.compile(r"[a-z][a-z0-9-]{0,31}")
 OFFLINE_GIT = (("protocol.allow", "never"), ("commit.gpgSign", "false"), ("rerere.enabled", "false"),
                ("user.name", "Subspace Engineer"), ("user.email", "engineer@example.com"))
 CHECK_MANIFEST = ".subspace/engineer-checks.json"
-CHECK_NAMES = frozenset({"GNUmakefile", "Makefile", "makefile", "Cargo.toml", "package.json", "pyproject.toml",
-                         "pytest.ini", "tox.ini", "mise.toml"})
 
 
 class IntegrationError(RuntimeError):
@@ -65,11 +63,13 @@ class Fork:
     def integration_branch(self):
         return f"engineer/upstream-{self.component}-{self.upstream[:12]}"
 
-    def plan(self, store, scope):
-        """A different upstream commit creates a new plan, not a retarget."""
-        target = {self.component: {"repo": self.repository, "commit": self.upstream}}
-        base = {self.component: {"forkHead": self.head, "upstreamBase": self.upstream_base, "branch": self.branch}}
-        return store.create(scope, target, base)
+    @classmethod
+    def from_plan(cls, plan, component):
+        spec = plan.base["forks"][component]
+        current = plan.base["components"][component]
+        branch = spec.get("branch") if isinstance(spec, dict) else current.get("branch")
+        return cls(component, fork_repository(spec), branch, current["commit"], current["incorporatedUpstream"],
+                   plan.target[component]["commit"])
 
 
 @dataclass(frozen=True)
@@ -82,12 +82,6 @@ class RepairPrompt:
     fork_commits: str
     upstream_commits: str
     changed_paths: str
-
-
-@dataclass(frozen=True)
-class RepairResult:
-    status: Literal["patch", "blocked", "failed"]
-    patch: bytes = b""
 
 
 class StepRepair:
@@ -103,7 +97,7 @@ class StepRepair:
     def __init__(self, worker: IntegrationWorker, *, prepare, handoff, read_patch):
         self.worker, self.prepare, self.handoff, self.read_patch = worker, prepare, handoff, read_patch
 
-    def __call__(self, plan, step, prompt):
+    def __call__(self, plan, step, prompt) -> bytes:
         name = f"{step}:repair-{prompt.round}"
         key = digest([plan.target, plan.base, step, prompt.kind, prompt.round])
         plans = self.worker.plans
@@ -112,24 +106,16 @@ class StepRepair:
             attempt = plans.ensure_step(plan.id, name, key)
         except ValueError:
             raise IntegrationError("The recorded repair has different inputs") from None
-        if attempt.state in {StepState.FAILED, StepState.BLOCKED}:
-            return RepairResult("failed")
-        if attempt.state != StepState.DONE:
+        if attempt.state in {StepState.PENDING, StepState.RUNNING, StepState.WAITING}:
             self.worker.step(plan.id, name, lambda item: self.prepare(item, prompt),
                              lambda item: self.handoff(item, prompt))
             attempt = plans.step(plan.id, name)
-        if attempt is None or attempt.state != StepState.DONE or not attempt.result:
-            return RepairResult("failed" if attempt is not None and attempt.state == StepState.FAILED else "blocked")
-        metadata = attempt.result.get("handoff")
-        if attempt.result.get("status") != IntegrationResult.COMPLETED.value or not isinstance(metadata, dict):
-            return RepairResult("blocked")
-        return RepairResult("patch", self.read_patch(prompt, metadata))
-
-
-class IntegrationForge(Protocol):
-    def publish(self, branch: str, commit: str, title: str, body: str) -> Pull: ...
-    def status(self, number: int) -> Pull: ...
-    def default_head(self) -> str: ...
+        result = (attempt.result or {}) if attempt and attempt.state == StepState.DONE else {}
+        metadata = result.get("handoff")
+        if result.get("status") == IntegrationResult.COMPLETED.value and isinstance(metadata, dict):
+            return self.read_patch(prompt, metadata)
+        state = StepState.FAILED if attempt and attempt.state == StepState.FAILED else StepState.BLOCKED
+        raise RepairNotConfirmed(state, f"{prompt.kind} repair not confirmed")
 
 
 class ForgePublication:
@@ -141,10 +127,8 @@ class ForgePublication:
         self.forge, self.mirror, self.runner = forge, mirror, runner
         self.pull = forge.publication(fork.integration_branch, fork.branch)
 
-    def publish(self, branch, commit, title, body):
-        if branch != self.pull.branch:
-            raise IntegrationError("The publication branch does not match the recorded integration")
-        self.forge.push(self.mirror.path, self.runner, branch, commit, base=self.pull.base)
+    def publish(self, commit, title, body):
+        self.pull.push(self.mirror.path, self.runner, commit)
         return self.pull.find_or_create(commit, title, body)
 
     def advance(self, published: Pull, commit: str) -> Pull:
@@ -157,18 +141,11 @@ class ForgePublication:
         current = self.pull.status(published.number)
         if published.state != "open" or current.state != "open" or current.commit not in {previous, commit}:
             raise IntegrationError("The open pull request no longer names the recorded publication")
-        self.forge.push(self.mirror.path, self.runner, self.pull.branch, commit, base=self.pull.base, previous=previous)
+        self.pull.push(self.mirror.path, self.runner, commit, previous=previous)
         updated = self.pull.status(published.number)
         if updated.state != "open" or updated.commit != commit:
             raise IntegrationError("The pull request did not confirm the advanced head")
         return updated
-
-    def status(self, number):
-        return self.pull.status(number)
-
-    def default_head(self):
-        return self.forge.default_head()
-
 
 def _checked(result, action):
     if not result.ok:
@@ -201,10 +178,6 @@ class Preparation(NamedTuple):
 def _check_batch(receipts) -> CheckBatch:
     """Check receipts are evidence, not instructions. Keep the durable result bounded."""
     rows = tuple(receipts)
-    if not rows:
-        raise IntegrationError("No required integration checks are declared for this component")
-    if len(rows) > MAX_CHECKS:
-        raise IntegrationError("Too many required integration check results")
     failed = [row for row in rows if row.outcome != "exited" or row.exit_code != 0]
     summary = {"run": len(rows), "failed": len(failed), "failures": [_safe_prompt_text(row.name, 64) for row in failed[:8]]}
     if any(row.outcome == "notRun" for row in rows):
@@ -235,20 +208,14 @@ def _patch_paths(raw):
     return paths
 
 
-def _protected(path, check_paths):
-    parts = Path(path).parts
-    return (any(part in {".subspace", ".github", "tests", "test", "__tests__"} for part in parts)
-            or Path(path).name in CHECK_NAMES or Path(path).stem.endswith(("_test", ".test", ".spec"))
-            or any(path == name or path.startswith(name + "/") for name in check_paths))
-
-
 class Integrator:
     def __init__(self, store, mirror, scratch, *, state_dir, repair, check_workspace, check_runner=run_check, runner=run,
-                 verify_scratch=bounded_scratch):
+                 verify_scratch=bounded_scratch, publication=None):
         self.store, self.mirror = store, mirror
         self.scratch = verify_scratch(scratch, state_dir)
         self.repair, self.runner = repair, runner
         self.check_workspace, self.check_runner = check_workspace, check_runner
+        self.publication = publication
 
     def _required_checks(self, fork):
         defaults = installer_checks() if fork.component == "subspace" else ()
@@ -265,6 +232,8 @@ class Integrator:
                 if found.setdefault(check.name, check) != check:
                     raise IntegrationError("Pinned commits disagree on a required integration check")
         checks = (*named_checks("installer", defaults), *named_checks("fork", found.values()))
+        if not checks:
+            raise IntegrationError("No required integration checks are declared for this component")
         if len(checks) > MAX_CHECKS:
             raise IntegrationError("Too many required integration checks are declared for this component")
         return checks
@@ -295,13 +264,19 @@ class Integrator:
                    env={"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "1"},
                    grouped=True, binary=binary)
 
-    def _worktree(self, plan, fork, *, retry_ref=None):
+    def _worktree(self, plan, fork, key):
         self.scratch.require(self.scratch.path)
         path = self.scratch.path / f"plan-{plan.id}-{fork.component}"
         objects = self.mirror.objects
         ref = f"refs/heads/{fork.integration_branch}"
+        prefix = f"refs/engineer/preparation/{fork.integration_branch}/"
+        owner = f"{prefix}{plan.id}/{key}"
+        owners = _checked(objects("for-each-ref", "--format=%(refname)", prefix), "the preparation owner").splitlines()
         previous = objects("show-ref", "--verify", "--hash", ref)
-        recorded = previous.ok and previous.stdout.strip() == retry_ref
+        marker = objects("rev-parse", "--verify", owner)
+        recorded = owners == [owner] and marker.ok and marker.stdout.strip() == fork.head
+        if (previous.ok or owners) and not recorded:
+            raise IntegrationError("The integration branch has no matching preparation owner")
         if path.exists() or path.is_symlink():
             if (not recorded or path.resolve(strict=True) != path
                     or _checked(self._git(path, "symbolic-ref", "HEAD"), "retry branch") != ref):
@@ -311,7 +286,9 @@ class Integrator:
         if previous.ok:
             if not recorded:
                 raise IntegrationError("An interrupted integration branch needs reconciliation")
-            _checked(objects("update-ref", "-d", ref, commit_sha(retry_ref)), "resetting a recorded failed branch")
+            _checked(objects("update-ref", "-d", ref, commit_sha(previous.stdout.strip())), "resetting a recorded branch")
+        if not recorded:
+            _checked(objects("update-ref", owner, fork.head, ""), "recording the preparation owner")
         _checked(objects("worktree", "add", "--no-track", "-b", fork.integration_branch, str(path), fork.head),
                  "creation of the integration checkout")
         if not path.is_dir() or path.resolve(strict=True) != path:
@@ -327,31 +304,46 @@ class Integrator:
                             _safe_prompt_text(_checked(objects("log", "-16", "--format=%s", upstream_range), "upstream history"), 2048),
                             _safe_prompt_text(_checked(objects("diff", "--stat", fork.upstream_base, fork.head), "fork diff"), 4096))
 
-    def _apply(self, plan, step, prompt, key, claim, required):
+    def _repair_guard(self, fork, required):
+        objects = self.mirror.objects
+        included = set()
+        roots = {path for _, check in required for path in makefile_arguments(check)}
+        for commit in (fork.head, fork.upstream):
+            listed = objects("ls-tree", "-r", "--name-only", "-z", commit, binary=True)
+            if not listed.ok:
+                raise IntegrationError("Could not list pinned makefile definitions")
+            paths = tuple(os.fsdecode(path) for path in listed.stdout.split(b"\0") if path)
+
+            def read(path):
+                text, why = commit_file(objects, commit, path, LIMIT)
+                if why is not None or text is None:
+                    raise IntegrationError("Could not safely read a pinned makefile definition")
+                return text
+
+            try:
+                included.update(included_makefiles(paths, read, roots=roots))
+            except ValueError as error:
+                raise IntegrationError(str(error)) from None
+        return protected_paths((check for _, check in required), included=included)
+
+    def _apply(self, plan, fork, step, prompt, key, claim, required):
         with self.scratch.tempdir("engineer-repair-") as scope:
             projection = scope / "source"
             shutil.copytree(prompt.worktree, projection, symlinks=True, ignore=shutil.ignore_patterns(".git"))
             self.scratch.require(projection)
-            result = self.repair(plan, step, replace(prompt, worktree=projection))
+            patch_bytes = self.repair(plan, step, replace(prompt, worktree=projection))
             if not self.store.owns_step_claim(plan.id, step, key, claim):
                 raise IntegrationError("The repair's parent claim was retired before patch import")
-            if not isinstance(result, RepairResult) or result.status not in {"patch", "blocked", "failed"}:
-                raise IntegrationError("The repair adapter returned an invalid result")
-            if result.status != "patch":
-                state = StepState.BLOCKED if result.status == "blocked" else StepState.FAILED
-                raise RepairNotConfirmed(state, f"{prompt.kind} repair not confirmed")
-            if not isinstance(result.patch, bytes) or not 1 <= len(result.patch) <= MAX_PATCH:
+            if not isinstance(patch_bytes, bytes) or not 1 <= len(patch_bytes) <= MAX_PATCH:
                 raise IntegrationError("The repair patch is empty or exceeds its bound")
             with NamedTemporaryFile(dir=scope) as patch:
-                patch.write(result.patch)
+                patch.write(patch_bytes)
                 patch.flush()
                 listing = self._git(prompt.worktree, "apply", "--numstat", "-z", "--", patch.name, binary=True)
                 if not listing.ok:
                     raise IntegrationError("Git could not inspect the repair patch")
                 touched = _patch_paths(listing.stdout)
-                check_paths = {Path(arg).as_posix() for _, check in required for arg in check.run
-                               if arg and not arg.startswith(("-", "/"))}
-                if any(_protected(path, check_paths) for path in touched):
+                if any(map(self._repair_guard(fork, required), touched)):
                     raise RepairNotConfirmed(StepState.BLOCKED, "The repair would change required check definitions")
                 if prompt.kind == "conflict" and not set(prompt.paths) <= touched:
                     raise RepairNotConfirmed(StepState.BLOCKED, "The repair did not explicitly resolve every conflict")
@@ -366,54 +358,39 @@ class Integrator:
                      "checking the originally conflicted paths")
         return touched
 
-    def _needs_explicit_base(self, fork):
+    def _verify_base(self, fork):
         objects = self.mirror.objects
         if not _ancestor(objects, fork.upstream_base, fork.upstream):
             raise IntegrationError("The recorded upstream base is not on the candidate's history")
         if _ancestor(objects, fork.upstream, fork.head):
             raise IntegrationError("The fork already contains the selected upstream commit")
-        if _ancestor(objects, fork.upstream_base, fork.head):
-            bases = _checked(objects("merge-base", "--all", fork.head, fork.upstream), "the pinned Git merge base")
-            if bases != fork.upstream_base:
-                raise IntegrationError("The recorded upstream base does not match the pinned Git merge base")
-            return False
+        base = _checked(objects("merge-base", "--all", fork.head, fork.upstream), "the pinned Git merge base")
+        commit_sha(base)
+        if base == fork.upstream_base:
+            return
         for record in self.store.incorporation_records(fork.component, fork.repository):
-            merged = record.get("mergedCommit")
-            if (record.get("incorporatedUpstream") == fork.upstream_base and isinstance(merged, str)
-                    and _ancestor(objects, commit_sha(merged), fork.head)):
-                return True
+            if record.upstream == fork.upstream_base and record.proven(objects, base, fork.head, fork.upstream):
+                return
         raise IntegrationError("A non-ancestor upstream base needs a verified merge proof")
 
-    def _merge_commit(self, worktree, fork, message, explicit):
-        if explicit:
-            tree = _checked(self._git(worktree, "write-tree"), "the resolved merge tree")
-            merged = _checked(self._git(worktree, "commit-tree", tree, "-p", fork.head, "-p", fork.upstream,
-                                       "-m", message), "the explicit-base merge commit")
-            _checked(self._git(worktree, "update-ref", f"refs/heads/{fork.integration_branch}",
-                               commit_sha(merged), fork.head), "advancing the integration branch")
-        else:
-            _checked(self._git(worktree, "commit", "-m", message), "the two-parent merge commit")
-        parents = _checked(self._git(worktree, "show", "-s", "--format=%P", "HEAD"), "merge parents").split()
-        if parents != [fork.head, fork.upstream]:
-            raise IntegrationError("The integration commit does not have the two pinned parents")
+    def _merge_commit(self, worktree, fork, message):
+        tree = _checked(self._git(worktree, "write-tree"), "the resolved merge tree")
+        merged = _checked(self._git(worktree, "commit-tree", tree, "-p", fork.head, "-p", fork.upstream,
+                                   "-m", message), "the explicit-base merge commit")
+        _checked(self._git(worktree, "update-ref", f"refs/heads/{fork.integration_branch}",
+                           commit_sha(merged), fork.head), "advancing the integration branch")
 
-    def _prepare(self, plan, fork, step, key, claim, previous):
+    def _prepare(self, plan, fork, step, key, claim):
         required = self._required_checks(fork)
-        if not required:
-            raise IntegrationError("No required integration checks are declared for this component")
-        explicit = self._needs_explicit_base(fork)
-        retry_ref = (previous.result.get("retryRef")
-                     if previous is not None and previous.state in {StepState.FAILED, StepState.BLOCKED}
-                     and previous.result else None)
-        worktree = self._worktree(plan, fork, retry_ref=retry_ref)
-        state, result = self._prepare_checkout(plan, fork, step, key, claim, required, explicit, worktree)
-        if state != StepState.DONE:
-            result["retryRef"] = commit_sha(_checked(self._git(worktree, "rev-parse", "HEAD"), "recorded retry head"))
-        _checked(self.mirror.objects("worktree", "remove", "--force", "--", str(worktree)),
-                 "removal of the integration checkout")
-        return state, result
+        self._verify_base(fork)
+        worktree = self._worktree(plan, fork, key)
+        try:
+            return self._prepare_checkout(plan, fork, step, key, claim, required, worktree)
+        finally:
+            _checked(self.mirror.objects("worktree", "remove", "--force", "--", str(worktree)),
+                     "removal of the integration checkout")
 
-    def _prepare_checkout(self, plan, fork, step, key, claim, required, explicit, worktree) -> Preparation:
+    def _prepare_checkout(self, plan, fork, step, key, claim, required, worktree) -> Preparation:
         message = (f"Integrate upstream {fork.component}\n\nUpstream-Base: {fork.upstream_base}\n"
                    f"Upstream-Commit: {fork.upstream}\nEngineer-Plan: {plan.id}")
         rounds, checks, repaired = 0, [], set()
@@ -422,148 +399,121 @@ class Integrator:
             return Preparation(state, {"repairs": rounds, "checks": checks, "repairPaths": sorted(repaired),
                                        **({"reason": reason} if reason else {}), **extra})
 
-        def test_head():
-            head = commit_sha(_checked(self._git(worktree, "rev-parse", "HEAD"), "the candidate head"))
-            summary, environment, tails = self._check_commit(head, required)
-            checks.append(summary)
-            return head, summary, environment, tails
-
         try:
-            merge = (self._git(worktree, "merge-recursive", fork.upstream_base, "--", fork.head, fork.upstream)
-                     if explicit else self._git(worktree, "merge", "--no-ff", "--no-commit", fork.upstream))
+            # The explicit-base plumbing leaves a repairable index on both older Git and current Git.
+            merge = self._git(worktree, "merge-recursive", fork.upstream_base, "--", fork.head, fork.upstream)
             if not merge.ok:
                 conflicts = self._git(worktree, "diff", "--name-only", "--diff-filter=U", "-z")
-                merge_head = None if explicit else self._git(worktree, "rev-parse", "--verify", "MERGE_HEAD")
-                if (not conflicts.ok or not conflicts.stdout or
-                        (merge_head is not None and (not merge_head.ok or merge_head.stdout.strip() != fork.upstream))):
+                if merge.returncode != 1 or not conflicts.ok or not conflicts.stdout:
                     raise IntegrationError("Git could not start the pinned merge")
                 paths = tuple(path for path in conflicts.stdout.split("\0") if path)
                 if len(paths) > MAX_PROMPT_PATHS:
                     raise IntegrationError("Too many unresolved paths for a single repair")
                 rounds += 1
-                repaired.update(self._apply(plan, step, self._prompt(fork, worktree, "conflict", rounds, paths),
+                repaired.update(self._apply(plan, fork, step, self._prompt(fork, worktree, "conflict", rounds, paths),
                                             key, claim, required))
-            self._merge_commit(worktree, fork, message, explicit)
-            head, summary, environment, tails = test_head()
-            if not summary["failed"]:
-                return outcome(StepState.DONE, testedHead=head)
-            if environment:
-                return outcome(StepState.BLOCKED, summary.get("reason", "check environment"))
-            rounds += 1
-            repaired.update(self._apply(plan, step, self._prompt(fork, worktree, "check", rounds, diagnostics=tails),
-                                        key, claim, required))
-            _checked(self._git(worktree, "commit", "-m", "fix: preserve fork behaviour after integrating upstream"),
-                     "the check repair commit")
-            head, summary, environment, _ = test_head()
-            if environment:
-                return outcome(StepState.BLOCKED, summary.get("reason", "check environment"))
-            if summary["failed"]:
-                return outcome(StepState.FAILED, "repair budget exhausted")
-            return outcome(StepState.DONE, testedHead=head)
+            self._merge_commit(worktree, fork, message)
+            for remaining in (1, 0):
+                head = commit_sha(_checked(self._git(worktree, "rev-parse", "HEAD"), "the candidate head"))
+                summary, environment, tails = self._check_commit(head, required)
+                checks.append(summary)
+                if not summary["failed"]:
+                    return outcome(StepState.DONE, testedHead=head)
+                if environment:
+                    return outcome(StepState.BLOCKED, summary.get("reason", "check environment"))
+                if not remaining:
+                    return outcome(StepState.FAILED, "repair budget exhausted")
+                rounds += 1
+                repaired.update(self._apply(plan, fork, step, self._prompt(fork, worktree, "check", rounds, diagnostics=tails),
+                                            key, claim, required))
+                _checked(self._git(worktree, "commit", "-m", "fix: preserve fork behaviour after integrating upstream"),
+                         "the check repair commit")
         except RepairNotConfirmed as error:
             return outcome(error.state, str(error))
         except (IntegrationError, OSError, ValueError) as error:
             return outcome(StepState.BLOCKED, str(error) if isinstance(error, IntegrationError) else type(error).__name__)
 
-    def _step(self, plan, fork, stage, fn):
-        target = {"repo": fork.repository, "commit": fork.upstream}
-        base = {"forkHead": fork.head, "upstreamBase": fork.upstream_base, "branch": fork.branch}
-        if plan.target.get(fork.component) != target or plan.base.get(fork.component) != base:
-            raise IntegrationError("Integration inputs do not match the recorded plan")
-        name = f"{stage}:{fork.component}"
-        key = digest([target, base])
-        current = self.store.get(plan.id)
-        if current is not None and (current.target != plan.target or current.base != plan.base):
-            raise IntegrationError("Integration inputs changed in the stored plan")
-        if current is None or current.state not in IN_FLIGHT:
-            completed = self.store.step(plan.id, name)
-            return (completed.result if completed and completed.input_digest == key
-                    and completed.state == StepState.DONE else None)
+    def __call__(self, plan, component) -> Outcome:
+        """Planner's integrate hook: advance one phase and let the planner settle its claim."""
+        step = f"integrate:{component}"
+        running = self.store.running_claim(plan.id, step)
+        if running is None:
+            raise IntegrationError("The planner must claim the integration before running it")
+        key, claim = running
+        checkpoint = dict(self.store.step(plan.id, step).result or {})
+        first_failure = checkpoint.pop("reason", None)
+        if first_failure:
+            details = {"reason": first_failure}
+            if not checkpoint.get("testedHead") and checkpoint.get("checks"):
+                details["checks"] = checkpoint["checks"]
+            checkpoint.setdefault("firstFailure", details)
         try:
-            step = self.store.ensure_step(plan.id, name, key)
-        except ValueError:
-            raise IntegrationError("The recorded integration step has different inputs") from None
-        if step.state == StepState.DONE:
-            return step.result
-        if step.state in {StepState.FAILED, StepState.BLOCKED} and step.failures > len(RETRY_DELAYS):
-            return step.result  # Hold after both retry windows until an input changes.
-        claim = self.store.start_step(plan.id, name, key)
-        if claim is None:
-            return None
-        try:
-            state, result = fn(name, key, claim.token, step)
+            fork = Fork.from_plan(plan, component)
+            if not checkpoint.get("testedHead"):
+                state, result = self._prepare(plan, fork, step, key, claim)
+                return Outcome(StepState.WAITING if state is StepState.DONE else state, {**checkpoint, **result})
+            if self.publication is None:
+                raise IntegrationError("Configure the fork's integration forge")
+            publication = self.publication(fork)
+            if not checkpoint.get("number"):
+                pull = self._publish(plan, fork, publication, checkpoint)
+                return Outcome(StepState.WAITING, {**checkpoint, "number": pull.number})
+            return self._follow(fork, publication, checkpoint)
+        except NoAnswer:
+            return Outcome(StepState.WAITING, checkpoint, retry_after=60)
         except (IntegrationError, ForgeError, OSError, ValueError) as error:
-            state = StepState.BLOCKED
-            # Only supervisor-authored error messages may enter the durable plan.
-            result = {"reason": str(error) if isinstance(error, IntegrationError) else type(error).__name__}
-        if step.result:
-            earlier = step.result.get("firstFailure")
-            if earlier is None and step.state in {StepState.FAILED, StepState.BLOCKED}:
-                earlier = step.result
-            if earlier is not None:
-                result["firstFailure"] = earlier
-        delay = (RETRY_DELAYS[claim.failures] if state in {StepState.FAILED, StepState.BLOCKED}
-                 and claim.failures < len(RETRY_DELAYS) else 60 if state == StepState.WAITING else 0)
-        due = self.store.now() + delay if delay else 0
-        selected = result.get("selected") if state == StepState.DONE else None
-        if not self.store.finish_step(plan.id, name, key, state, result=result, due=due, claim=claim.token, selected=selected):
-            raise IntegrationError("The integration step claim was retired")
-        return result
+            state = StepState.BLOCKED if isinstance(error, IntegrationError) else StepState.FAILED
+            reason = str(error) if isinstance(error, IntegrationError) else type(error).__name__
+            return Outcome(state, {**checkpoint, "reason": reason})
 
-    def prepare(self, plan, fork):
-        return self._step(plan, fork, "integrate",
-                          lambda step, key, claim, previous: self._prepare(plan, fork, step, key, claim, previous))
+    def _publish(self, plan, fork, publication, prepared):
+        commit = prepared["testedHead"]
+        ref = f"refs/heads/{fork.integration_branch}"
+        if _checked(self.mirror.objects("rev-parse", "--verify", f"{ref}^{{commit}}"), "publication branch") != commit:
+            raise IntegrationError("The integration branch no longer names the tested commit")
+        title = f"Integrate upstream {fork.component}"
+        count = prepared["checks"][-1]["run"]
+        listing = "".join(f"    {json.dumps(path)}\n" for path in prepared["repairPaths"]) or "None.\n"
+        body = (f"Integrate upstream `{fork.upstream}` from `{fork.upstream_base}`.\n\n"
+                f"Preserve fork behaviour; all {count} local checks passed on `{commit}`.\n\n"
+                f"Files changed by repair:\n\n{listing}\n"
+                f"Upstream-Base: {fork.upstream_base}\nUpstream-Commit: {fork.upstream}\nEngineer-Plan: {plan.id}\n")
+        pull = publication.publish(commit, title, body)
+        if pull.commit != commit:
+            raise IntegrationError("The pull request does not name the tested head")
+        return pull
 
-    def _done(self, plan, stage, fork):
-        step = self.store.step(plan.id, f"{stage}:{fork.component}")
-        if step and step.state == StepState.DONE:
-            return step.result
-        raise IntegrationError(f"The {stage} step has not completed")
+    def _follow(self, fork, publication, checkpoint):
+        pull = publication.pull.status(checkpoint["number"])
+        tested = checkpoint["testedHead"]
+        if pull.commit != tested:
+            raise IntegrationError("The pull request head changed after testing")
+        if pull.state != "merged":
+            return Outcome(StepState.WAITING if pull.state == "open" else StepState.BLOCKED,
+                           {**checkpoint, "state": pull.state}, retry_after=60)
+        objects = self.mirror.objects
+        evidence = {**checkpoint, **merge_record(pull, objects, default_head=publication.forge.default_head(),
+                                                tested_head=tested, plan_upstream=fork.upstream)}
+        merged = evidence["mergedCommit"]
+        if not evidence["testedTreeMatches"]:
+            checks, environment, _ = self._check_commit(merged, self._required_checks(fork))
+            evidence["retest"] = checks
+            if checks["failed"]:
+                return Outcome(StepState.BLOCKED if environment else StepState.FAILED, evidence)
+            if not clean_landing(objects, tested, merged):
+                return Outcome(StepState.BLOCKED, {**evidence, "incorporationVerified": False,
+                                                  "reason": "Merged tree differs from clean integration on its parent"})
+            evidence.update(incorporatedUpstream=fork.upstream, upstreamEvidence="clean parent integration and retest")
+        selection = {"components": {fork.component: {"repository": fork.repository, "commit": merged}}}
+        return Outcome(StepState.DONE, {**evidence, "repository": fork.repository, "upstreamBase": fork.upstream_base,
+                                        "incorporationVerified": True, "selected": selection})
 
-    def publish(self, plan, fork, publication: IntegrationForge):
-        prepared = self._done(plan, "integrate", fork)
 
-        def publish(_step, _key, _claim, _previous):
-            commit = prepared["testedHead"]
-            ref = f"refs/heads/{fork.integration_branch}"
-            if _checked(self.mirror.objects("rev-parse", "--verify", f"{ref}^{{commit}}"), "publication branch") != commit:
-                raise IntegrationError("The integration branch no longer names the tested commit")
-            title = f"Integrate upstream {fork.component}"
-            count = prepared["checks"][-1]["run"]
-            repair_listing = "".join(f"    {json.dumps(path)}\n" for path in prepared.get("repairPaths", ())) or "None.\n"
-            body = (f"Integrate upstream `{fork.upstream}` from `{fork.upstream_base}`.\n\n"
-                    f"Preserve fork behaviour; all {count} local checks passed on `{commit}`.\n\n"
-                    f"Files changed by repair:\n\n{repair_listing}\n"
-                    f"Upstream-Base: {fork.upstream_base}\nUpstream-Commit: {fork.upstream}\nEngineer-Plan: {plan.id}\n")
-            pull = publication.publish(fork.integration_branch, commit, title, body)
-            if pull.commit != commit:
-                raise IntegrationError("The pull request does not name the tested head")
-            return StepState.DONE, {"number": pull.number, "testedHead": commit}
-
-        return self._step(plan, fork, "pr", publish)
-
-    def follow(self, plan, fork, publication: IntegrationForge):
-        """Record the reviewed merge; retest a changed tree in an isolated checkout of that exact commit."""
-        published = self._done(plan, "pr", fork)
-
-        def follow(_step, _key, _claim, _previous):
-            pull = publication.status(published["number"])
-            if pull.commit != published["testedHead"]:
-                raise IntegrationError("The pull request head changed after testing")
-            if pull.state != "merged":
-                state = StepState.WAITING if pull.state == "open" else StepState.BLOCKED
-                return state, {"pullRequest": pull.number, "state": pull.state}
-            evidence = merge_record(pull, self.mirror.objects, default_head=publication.default_head(),
-                                    tested_head=published["testedHead"], plan_upstream=fork.upstream)
-            if not evidence["testedTreeMatches"]:
-                required = self._required_checks(fork)
-                checks, environment, _ = self._check_commit(evidence["mergedCommit"], required)
-                evidence["retest"] = checks
-                if checks["failed"]:
-                    return (StepState.BLOCKED if environment else StepState.FAILED), evidence
-                evidence.update(incorporatedUpstream=fork.upstream, upstreamEvidence="retested plan")
-            return StepState.DONE, {**evidence, "repository": fork.repository, "upstreamBase": fork.upstream_base,
-                                    "selected": {fork.component: {"repo": fork.repository,
-                                                                  "commit": evidence["mergedCommit"]}}}
-
-        return self._step(plan, fork, "merged", follow)
+def clean_landing(objects, tested, merged):
+    """A changed landing is reusable only if its tree equals a clean merge on its actual first parent."""
+    parents = _checked(objects("show", "-s", "--format=%P", merged), "the landed commit's parents").split()
+    if len(parents) != 1 and (len(parents) != 2 or parents[1] != tested):
+        return False
+    expected = objects("merge-tree", "--write-tree", "--no-messages", commit_sha(parents[0]), tested)
+    actual = _checked(objects("rev-parse", "--verify", f"{merged}^{{tree}}"), "the landed tree")
+    return expected.ok and expected.stdout.strip() == actual
