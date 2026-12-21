@@ -43,13 +43,6 @@ def show(unit, properties, run):
     return run(SYSTEMCTL, "show", "--property=" + properties, "--", unit, capture=True)
 
 
-def unit_state(unit, run):
-    shown = show(unit, "ActiveState,LoadState", run)
-    fields = flags(shown.stdout) if shown.returncode == 0 else {}
-    # --collect can remove a finished unit before a restarted worker queries it.
-    return "inactive" if fields.get("LoadState") == "not-found" else fields.get("ActiveState")
-
-
 def unit_activity(unit, run):
     """Redacted state for a trusted unit name: a queued job is live even when the unit is inactive."""
     shown = show(unit, "ActiveState,LoadState,Job", run)
@@ -63,8 +56,15 @@ def unit_activity(unit, run):
     return state if state in ACTIVE_UNIT_STATES | STOPPED_UNIT_STATES else "unknown"
 
 
-def wait_for_unit(unit, run, sleep):
+class UnitWaitTimeout(OSError):
+    """The unit did not stop within the supervisor's wait window."""
+
+
+def wait_for_unit(unit, run, sleep, *, timeout=None, clock=time.monotonic):
+    deadline = None if timeout is None else clock() + timeout
     while (state := unit_activity(unit, run)) in ACTIVE_UNIT_STATES | {"queued"}:
+        if deadline is not None and clock() >= deadline:
+            raise UnitWaitTimeout("Timed out waiting for unit to stop")
         sleep(1)
     if state not in STOPPED_UNIT_STATES:
         raise OSError("Could not confirm unit stopped")

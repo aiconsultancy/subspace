@@ -15,7 +15,7 @@ import time
 
 from engineer_model import (ANSWER_BYTES, ATTEMPT_RECEIPT_BYTES, ENGINEER_PATH, ENGINEER_USER, MODEL_STEPS, ModelStatus,
                             clip)
-from engineer_systemd import (ATTEMPT_PREFIX, STOPPED_UNIT_STATES, command, receipt_file, stop_unit, sync_directory,
+from engineer_systemd import (ATTEMPT_PREFIX, STOPPED_UNIT_STATES, command, receipt_file, sync_directory,
                               transient, unit_activity, wait_for_unit)
 from engineer_model import LockState
 from engineer_reapplier import Lease
@@ -167,15 +167,7 @@ def unit_name(job_id):
 
 
 def active_attempt(run, job_id):
-    return attempt_status(run, job_id) not in STOPPED_UNIT_STATES
-
-
-def attempt_status(run, job_id):
-    return unit_activity(unit_name(job_id), run)
-
-
-def retire_attempt(root, run, job_id):
-    stop_unit(unit_name(job_id), root, run)
+    return unit_activity(unit_name(job_id), run) not in STOPPED_UNIT_STATES
 
 
 def discard_attempt(state_dir, job_id):

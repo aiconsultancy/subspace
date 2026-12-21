@@ -5,7 +5,9 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
@@ -14,6 +16,7 @@ from engineer_integration import (Attempt, AttemptRecord, IntegrationResult, Int
 from engineer_journal import Journal  # noqa: E402
 from engineer_model import Action, Fault, GATEWAY, Request  # noqa: E402
 from engineer_plans import PlanStore, StepState, digest  # noqa: E402
+from engineer_workspace_guard import MOUNT_REFUSED, bounded_tmpfs  # noqa: E402
 
 STEP = "integrate:example/project"
 
@@ -35,10 +38,11 @@ class IntegrationTests(unittest.TestCase):
         self.cleanup_fails = self.lose_reply = False
         self.storage_exists = self.mounted = False
         self.exit_code = 0
+        self.queued = False
 
     def systemd(self, *args, **kwargs):
         self.assertEqual(args[-1], self.attempt.unit)
-        return subprocess.CompletedProcess(args, 0, "ActiveState=inactive\nJob=0\n")
+        return subprocess.CompletedProcess(args, 0, f"ActiveState=inactive\nJob={'42' if self.queued else ''}\n")
 
     def root(self, *args, **kwargs):
         if args[0] == "/usr/bin/test":
@@ -59,9 +63,14 @@ class IntegrationTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0)
         if args[0] == "/usr/bin/umount":
             self.assertTrue(self.mounted)
+            self.assertFalse(self.queued)
             self.mounted = False
             return subprocess.CompletedProcess(args, 0)
         self.calls.append(args)
+        if args[0] == "/usr/bin/systemctl":
+            self.assertEqual(args[1:], ("stop", "--job-mode=replace", "--", self.attempt.unit))
+            self.queued = False
+            return subprocess.CompletedProcess(args, 0)
         if args[0] == "/usr/bin/rm":
             self.assertFalse(self.mounted)
             self.assertEqual(args[1:], ("-rf", "--one-file-system", "--", str(self.attempt.workspace),
@@ -103,7 +112,8 @@ class IntegrationTests(unittest.TestCase):
                       flags)
         self.assertIn("--property=TemporaryFileSystem=/dev/shm:ro", flags)
         self.assertEqual(flags[flags.index("--") + 1:][:2], ("/usr/bin/env", "-i"))
-        self.assertIn("--mountpoint", flags[flags.index("-c") + 1])
+        self.assertIn("--property=JobTimeoutSec=60", flags)
+        self.assertEqual(flags[flags.index("/usr/bin/python3") + 1:][:3], ("-I", "-B", str(MOUNT_GUARD)))
         self.assertIn(f"TMPDIR={self.attempt.workspace}", flags)
         self.assertEqual(flags[-4:], ("/bin/true", "two words; stays one arg", "$$HOME", "$$(true)"))
         self.assertEqual(self.calls[-1][0], "/usr/bin/rm")
@@ -179,10 +189,33 @@ class IntegrationTests(unittest.TestCase):
 
     def test_in_unit_guard_refuses_to_launch_from_an_ordinary_directory(self):
         marker = self.state / "launched"
-        refused = subprocess.run((sys.executable, "-I", "-c", MOUNT_GUARD, str(self.state), str(WORKSPACE_BYTES),
+        refused = subprocess.run((sys.executable, "-I", "-B", str(MOUNT_GUARD), str(self.state), str(WORKSPACE_BYTES),
                                   str(WORKSPACE_INODES), "/usr/bin/touch", str(marker)), check=False)
         self.assertEqual(refused.returncode, 125)
         self.assertFalse(marker.exists())
+
+    def test_workspace_guard_checks_type_bytes_and_inodes(self):
+        self.assertTrue(bounded_tmpfs("tmpfs", SimpleNamespace(f_blocks=4, f_frsize=512, f_files=8), 2048, 8))
+        for kind, blocks, inodes in (("ext4", 4, 8), ("tmpfs", 5, 8), ("tmpfs", 4, 9), ("tmpfs", 0, 8)):
+            with self.subTest(kind=kind, blocks=blocks, inodes=inodes):
+                self.assertFalse(bounded_tmpfs(kind, SimpleNamespace(f_blocks=blocks, f_frsize=512, f_files=inodes),
+                                               2048, 8))
+
+    def test_workspace_refusal_is_distinct_from_recipe_failure(self):
+        self.exit_code = MOUNT_REFUSED
+        self.assertIs(self.step(), IntegrationResult.WORKSPACE_REFUSED)
+        self.assertEqual(self.plans.step(self.plan.id, STEP).result["status"], "workspace_refused")
+        self.assertEqual(self.handoffs, [])
+
+    def test_recovery_timeout_cancels_the_queued_unit_before_cleanup(self):
+        self.lose_reply = True
+        with self.assertRaises(OSError):
+            self.step()
+        self.queued = True
+        with patch("engineer_integration.WAIT_SECONDS", 0):
+            self.assertIs(self.step(), IntegrationResult.STOPPED)
+        self.assertEqual([args[0] for args in self.calls],
+                         ["/usr/bin/systemd-run", "/usr/bin/systemctl", "/usr/bin/rm"])
 
     def test_retire_keeps_the_handoff_if_import_succeeded_before_cleanup_failed(self):
         self.cleanup_fails = True

@@ -1,6 +1,6 @@
 """Unwired plan-step attempts in a separate, unprivileged transient service."""
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from enum import Enum
 import hashlib
 import json
@@ -13,36 +13,25 @@ import time
 
 from engineer_model import ENGINEER_PATH
 from engineer_plans import StepState, VALUE_LIMIT, checked_name, encoded
-from engineer_systemd import (ATTEMPT_PREFIX, command, receipt_file, stop_unit, sync_directory, transient,
-                              unit_activity, wait_for_unit)
+from engineer_systemd import (ATTEMPT_PREFIX, UnitWaitTimeout, command, receipt_file, stop_unit, sync_directory,
+                              transient, wait_for_unit)
+from engineer_workspace_guard import MOUNT_REFUSED
 
 RUNTIME_SECONDS = 1200
+JOB_TIMEOUT_SECONDS = 60
+WAIT_SECONDS = RUNTIME_SECONDS + JOB_TIMEOUT_SECONDS + 15
 MEMORY_MAX = "1G"
 TASKS_MAX = 64
 WORKSPACE_BYTES = 256 << 20
 WORKSPACE_INODES = 32768
 ATTEMPT_RECORD_LIMIT = 2 * VALUE_LIMIT
-# Run inside the transient unit, before the trusted recipe, without a shell or imports from the checkout.
-MOUNT_GUARD = """
-import os, subprocess, sys
-
-path, size, inodes, *argv = sys.argv[1:]
-resolved = os.path.realpath(path)
-try:
-    mount = subprocess.run(['/usr/bin/findmnt', '-n', '-o', 'FSTYPE', '--mountpoint', resolved],
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, text=True)
-    fs = os.statvfs(resolved)
-    if mount.stdout.strip() == 'tmpfs' and 0 < fs.f_blocks * fs.f_frsize <= int(size) and 0 < fs.f_files <= int(inodes):
-        os.execv(argv[0], argv)
-except (OSError, subprocess.SubprocessError):
-    pass
-sys.exit(125)
-""".strip()
+MOUNT_GUARD = Path(__file__).with_name("engineer_workspace_guard.py").resolve()
 
 
 class IntegrationResult(str, Enum):
     COMPLETED = "completed"  # Process exit only; a trusted importer still has to collect and test its changes.
     FAILED = "failed"
+    WORKSPACE_REFUSED = "workspace_refused"
     STOPPED = "stopped"  # The worker lost the outcome; never replay this claim.
 
 
@@ -110,6 +99,15 @@ def allocate(attempt, root):
     checked_root(root, failed, "/usr/bin/ln", "-sT", "--", attempt.storage, attempt.workspace)
 
 
+def stop_if_overdue(attempt, root, run, sleep):
+    try:
+        wait_for_unit(attempt.unit, run, sleep, timeout=WAIT_SECONDS)
+    except UnitWaitTimeout:
+        stop_unit(attempt.unit, root, run)
+        return True
+    return False
+
+
 def run_attempt(attempt, state_dir, argv, root, *, run=command, sleep=time.sleep):
     """Execute a trusted recipe under systemd. The runner gets no repair credentials or host IPC."""
     workspace = attempt.workspace
@@ -120,7 +118,7 @@ def run_attempt(attempt, state_dir, argv, root, *, run=command, sleep=time.sleep
         raise ValueError("Integration needs a trusted absolute executable")
     launched = transient(root, attempt.unit,
                          ("/usr/bin/env", "-i", f"HOME={workspace}", f"TMPDIR={workspace}", f"PATH={ENGINEER_PATH}",
-                          "/usr/bin/python3", "-I", "-c", MOUNT_GUARD, str(workspace), str(WORKSPACE_BYTES),
+                          "/usr/bin/python3", "-I", "-B", str(MOUNT_GUARD), str(workspace), str(WORKSPACE_BYTES),
                           str(WORKSPACE_INODES), *argv),
                          "DynamicUser=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "UMask=0077",
                          "ProtectSystem=strict", "ProtectHome=yes", "PrivateDevices=yes",
@@ -130,8 +128,12 @@ def run_attempt(attempt, state_dir, argv, root, *, run=command, sleep=time.sleep
                          f"WorkingDirectory={workspace}", f"ReadWritePaths={workspace}",
                          f"InaccessiblePaths=-/etc/subspace-fleet -/etc/opencode -/run /tmp /var/tmp {state_dir}",
                          f"MemoryMax={MEMORY_MAX}", "MemorySwapMax=0", f"TasksMax={TASKS_MAX}",
-                         f"RuntimeMaxSec={RUNTIME_SECONDS}", "TimeoutStopSec=5", "StandardOutput=null", stderr="null")
-    wait_for_unit(attempt.unit, run, sleep)
+                         f"RuntimeMaxSec={RUNTIME_SECONDS}", f"JobTimeoutSec={JOB_TIMEOUT_SECONDS}",
+                         "TimeoutStopSec=5", "StandardOutput=null", stderr="null")
+    if stop_if_overdue(attempt, root, run, sleep):
+        return IntegrationResult.STOPPED
+    if launched.returncode == MOUNT_REFUSED:
+        return IntegrationResult.WORKSPACE_REFUSED
     return IntegrationResult.COMPLETED if launched.returncode == 0 else IntegrationResult.FAILED
 
 
@@ -147,7 +149,7 @@ def reclaim(attempt, root):
 class AttemptRecord:
     claim: str
     digest: str
-    status: IntegrationResult | None = None
+    status: IntegrationResult = IntegrationResult.STOPPED
     handoff: dict | None = None
 
     @classmethod
@@ -157,11 +159,12 @@ class AttemptRecord:
         if len(raw) > ATTEMPT_RECORD_LIMIT:
             raise ValueError("Oversized integration receipt")
         row = json.loads(raw)
-        return cls(row["claim"], row["digest"], IntegrationResult(row["status"]) if row.get("status") else None,
+        return cls(row["claim"], row["digest"], IntegrationResult(row.get("status") or IntegrationResult.STOPPED),
                    row.get("handoff"))
 
     def save(self, path):
-        data = json.dumps(asdict(self), ensure_ascii=False, separators=(",", ":")).encode()
+        data = json.dumps({"claim": self.claim, "digest": self.digest, "status": self.status.value,
+                           "handoff": self.handoff}, ensure_ascii=False, separators=(",", ":")).encode()
         if len(data) > ATTEMPT_RECORD_LIMIT:
             raise ValueError("Oversized integration receipt")
         with NamedTemporaryFile(dir=path.parent, delete=False) as receipt:
@@ -201,9 +204,6 @@ class IntegrationWorker:
         else:
             reclaim(attempt, self.root)
 
-    def status(self, plan_id, name):
-        return unit_activity(Attempt(plan_id, name).unit, self.run)
-
     def step(self, plan_id, name, prepare, handoff):
         attempt = Attempt(plan_id, name)
         private = attempt.private(self.state_dir)
@@ -227,7 +227,8 @@ class IntegrationWorker:
             record = replace(record, status=self.launch(attempt, self.state_dir, prepare(attempt), self.root,
                                                         run=self.run, sleep=self.sleep))
             record.save(record_path)
-        wait_for_unit(attempt.unit, self.run, self.sleep)
+        if stop_if_overdue(attempt, self.root, self.run, self.sleep) and record.handoff is None:
+            record = replace(record, status=IntegrationResult.STOPPED)
         if record.status is IntegrationResult.COMPLETED and record.handoff is None and self.owns(attempt, record):
             if not mounted(attempt, self.root):  # A reboot loses tmpfs even though the receipt remains.
                 record = replace(record, status=IntegrationResult.STOPPED)
@@ -242,7 +243,7 @@ class IntegrationWorker:
         return self.plans.owns_step_claim(attempt.plan, attempt.step, record.digest, record.claim)
 
     def settle(self, attempt, record):
-        status = record.status or IntegrationResult.STOPPED
+        status = record.status
         result = {"status": status.value, "handoff": record.handoff}
         encoded(result)  # Validate the journal's smaller limit before reclaiming the workspace.
         record.save(attempt.record_path(self.state_dir))

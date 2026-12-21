@@ -89,6 +89,7 @@ lib/engineer_reapplier.py lib/engineer_reapplier.py 0644
 lib/engineer_reapply_unit.py lib/engineer_reapply_unit.py 0644
 
 lib/engineer_launcher.py lib/engineer_launcher.py 0755
+lib/engineer_workspace_guard.py lib/engineer_workspace_guard.py 0644
 lib/engineer_systemd.py lib/engineer_systemd.py 0755
 lib/engineer-shell lib/engineer-shell 0755
 lib/engineer_settlement.py lib/engineer_settlement.py 0755
