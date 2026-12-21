@@ -75,11 +75,11 @@ class QuestionTests(unittest.TestCase):
 
 class ClientTests(unittest.TestCase):
     def setUp(self):
-        self.api = self.enterContext(FakeDecisionsAPI())
+        self.api = self.enterContext(FakeDecisionsAPI(token=TOKEN))
         self.client = DecisionsClient(self.api.base_url, lambda: TOKEN)
 
     def test_redirects_do_not_receive_the_token(self):
-        with FakeDecisionsAPI() as other:
+        with FakeDecisionsAPI(token=TOKEN) as other:
             def redirect(handler):
                 handler.send_response(302)
                 handler.send_header("Location", other.base_url + "/api/v1/decisions")

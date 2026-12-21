@@ -9,15 +9,22 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from functools import partial
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_update_fixture import (  # noqa: E402
-    KIT_FIX, PORT, RESOLUTION, RUNTIME, TEMPLATE_HELPER, FakeDecisionsAPI, LocalForge, ResponseLost, ScriptedModel,
-    UPDATE_PINS, UpdateFixture, load_runtime, passed, run_checks, tag)
+    AMBIENT_PROXY, CHECKS, KIT_FIX, LOCAL_RULES, PORT, RESOLUTION, RUNTIME, TEMPLATE_HELPER, FakeDecisionsAPI,
+    LocalForge, ResponseLost, ScriptedModel, UPDATE_PINS, UpdateFixture, checks_file, load_runtime, passed, run_checks,
+    tag)
 from engineer_inventory_fixture import GIT_ENV, git, url  # noqa: E402
+from engineer_compare import TEMPLATE  # noqa: E402
+from engineer_deploy_repo import Write, deployed, template_action, template_source  # noqa: E402
+from engineer_git import git as engineer_git, run  # noqa: E402
+from engineer_launcher import Completed, classify  # noqa: E402
+from engineer_model import ModelStatus  # noqa: E402
 
 
 def load(name, path):
@@ -107,13 +114,28 @@ class DeploymentTests(FixtureTestCase):
 
     def test_synced_template_helper_fails_the_kit_check_until_fixed(self):
         work = self.clone(self.fx.fleet_deployment())
-        helper = git("show", f"{self.fx.clean_release()}:{TEMPLATE_HELPER}", cwd=self.fx.subspace_oss)
-        Path(work, "scripts/new-helper.sh").write_text(helper)  # as an agent-kit sync of v1.1.0 would
+        candidate = self.fx.clean_release()
+        # The helper arrives as the Engineer's template refresh brings it: engineer_deploy_repo's own reading of the
+        # template at both pins and of the deployment, and its decision to write it.
+        objects = partial(engineer_git, run, str(self.fx.subspace_oss))
+        relative = TEMPLATE_HELPER.removeprefix(TEMPLATE)
+        action = template_action(*(template_source(objects, commit, TEMPLATE_HELPER)
+                                   for commit in (self.fx.base, candidate)), deployed(Path(work), relative))
+        self.assertIsInstance(action, Write)
+        Path(work, relative).write_bytes(action.data)
         failed = run_checks(work)
         self.assertFalse(passed(failed))
         self.assertIn("new-helper.sh", failed[0]["output"])
         self.write(work, KIT_FIX)
         self.assertTrue(passed(run_checks(work)))
+
+    def test_an_empty_input_map_is_written_as_given(self):
+        work = self.clone(self.fx.fleet_deployment(inputs={}))
+        self.assertEqual(json.loads(Path(work, "fleet/fleet.json").read_text()), {})
+
+    def test_update_pins_reaches_the_file_remotes_past_an_ambient_proxy(self):
+        self.assertLessEqual(AMBIENT_PROXY.items(), self.fx.update_pins_env().items())
+        self.assertEqual(self.tags("oss/subspace")[tag("1.0.0")], self.fx.base)
 
     def test_private_stargate_commit_exists_only_in_the_fork(self):
         fork, private = self.fx.stargate_fork()
@@ -136,6 +158,11 @@ class ForkTests(FixtureTestCase):
         code, conflicted = self.merge(work, self.fx.conflicting_release())
         self.assertNotEqual(code, 0)
         self.assertEqual(conflicted, ["policy/rules.py"])
+        # Upstream's own line alone lets a suspended administrator through the local /admin rule: its test fails.
+        self.write(work, {"policy/rules.py": LOCAL_RULES.replace(
+            'not in BLOCKED_ROLES\n', 'not in BLOCKED_ROLES and not request.get("suspended")\n')})
+        self.assertEqual([(result["name"], result["exit"] != 0) for result in run_checks(work)],
+                         [("local-rule", False), ("upstream", True)])
         self.write(work, RESOLUTION)
         git("commit", "--quiet", "-am", "resolve", cwd=work)
         self.assertEqual([(result["name"], result["exit"]) for result in run_checks(work)],
@@ -199,11 +226,23 @@ class ForgeTests(FixtureTestCase):
         return work
 
     def test_pushes_are_recorded_and_never_forced(self):
+        branch = "engineer/upstream-subspace-example"
         work = self.branch({"notes.txt": "one\n"}, "one")
+        first = git("rev-parse", "HEAD", cwd=work)
         git("commit", "--quiet", "--amend", "-m", "rewritten", cwd=work)
         with self.assertRaises(subprocess.CalledProcessError):
-            self.forge.push(work, "example-org/subspace", "engineer/upstream-subspace-example")
-        self.assertEqual(len(self.forge.load()["pushes"]), 1)
+            self.forge.push(work, "example-org/subspace", branch)
+        # The repository itself refuses a forced push or a deletion, made past LocalForge.push.
+        for refspec in (f"+HEAD:refs/heads/{branch}", f":refs/heads/{branch}"):
+            with self.subTest(refspec=refspec), self.assertRaises(subprocess.CalledProcessError):
+                git("push", "--quiet", str(self.fx.fork), refspec, cwd=work)
+        self.assertEqual(self.forge.ref("example-org/subspace", branch), first)
+        # A plain push made past LocalForge.push is recorded all the same.
+        git("checkout", "--quiet", "-b", "direct", first, cwd=work)
+        git("commit", "--quiet", "--allow-empty", "-m", "direct", cwd=work)
+        git("push", "--quiet", str(self.fx.fork), "HEAD:refs/heads/engineer/direct", cwd=work)
+        self.assertEqual([(push["branch"], push["old"], push["new"]) for push in self.forge.load()["pushes"]],
+                         [(branch, None, first), ("engineer/direct", None, git("rev-parse", "HEAD", cwd=work))])
 
     def test_find_by_head_survives_a_lost_create_and_refuses_a_duplicate(self):
         self.branch({"notes.txt": "one\n"}, "one")
@@ -223,6 +262,31 @@ class ForgeTests(FixtureTestCase):
         self.assertEqual(run["conclusion"], "failure")
         self.assertEqual(self.forge.find_number("example-org/subspace", 1)["ci"], [run])
 
+    def test_a_check_that_times_out_is_recorded_as_a_failed_run(self):
+        self.branch({CHECKS: checks_file(("slow", ("python3", "-c", "import time; time.sleep(5)")), timeout=1)},
+                    "a slow check")
+        pull = self.forge.create("example-org/subspace", "engineer/upstream-subspace-example", "main", "Update", "")
+        run = self.forge.run_ci("example-org/subspace", pull["number"])
+        self.assertEqual((run["conclusion"], run["checks"][0]["exit"], run["checks"][0]["timedOut"]),
+                         ("failure", None, True))
+        self.assertEqual(self.forge.find_number("example-org/subspace", 1)["ci"], [run])
+
+    def test_a_squash_keeps_one_terminal_trailer_block(self):
+        branch = "engineer/trailers"
+        work = self.branch({"one.txt": "1\n"}, f"feat: one\n\nUpstream-Commit: {self.fx.base}", branch)
+        Path(work, "two.txt").write_text("2\n")
+        git("add", ".", cwd=work)
+        git("commit", "--quiet", "-m", "fix: two\n\nReviewed-by: Example Reviewer <reviewer@example.com>", cwd=work)
+        self.forge.push(work, "example-org/subspace", branch)
+        self.forge.create("example-org/subspace", branch, "main", "Update", "")
+        merged = self.forge.merge("example-org/subspace", 1, "squash")
+        message = git("log", "-1", "--format=%B", merged, cwd=self.fx.fork)
+        self.assertEqual(message.rstrip().split("\n\n"),
+                         ["Update (#1)", "* feat: one", "* fix: two",
+                          f"Upstream-Commit: {self.fx.base}\nReviewed-by: Example Reviewer <reviewer@example.com>"])
+        self.assertEqual(git("log", "-1", "--format=%(trailers:key=Upstream-Commit,valueonly)", merged,
+                             cwd=self.fx.fork).strip(), self.fx.base)
+
     def test_merge_commit_and_squash(self):
         trailer = "Upstream-Commit: " + self.fx.base
         for number, method in enumerate(("merge", "squash"), 1):
@@ -239,7 +303,11 @@ class ForgeTests(FixtureTestCase):
 
 
 class DecisionsAPITests(unittest.TestCase):
-    def call(self, api, method, path, body=None, token="example-agent-token"):
+    def setUp(self):
+        # Loopback is exempt from the installer's ambient egress proxy, and the fixture is reached past it.
+        self.enterContext(patch.dict(os.environ, AMBIENT_PROXY))
+
+    def call(self, api, method, path, body=None, token=FakeDecisionsAPI.TOKEN):
         request = Request(api.base_url + path, method=method, data=json.dumps(body).encode() if body else None,
                           headers={"Content-Type": "application/json",
                                    **({"Authorization": f"Bearer {token}"} if token else {})})
@@ -249,7 +317,7 @@ class DecisionsAPITests(unittest.TestCase):
     def test_create_search_by_tag_and_answer(self):
         question = {"projectId": "00000000-0000-4000-8000-0000000000aa", "title": "IRC authentication",
                     "decidedOn": "2026-12-20", "decision": "Choose how the fleet signs in to IRC.",
-                    "tags": ["engineer:example-key"],
+                    "tags": ["engineer-0123456789abcdef01234567"],
                     "choices": {"options": [{"id": "certificate", "label": "Certificate"},
                                             {"id": "keep-release", "label": "Keep the current release"}],
                                 "recommendedOptionId": "certificate"}}
@@ -257,20 +325,32 @@ class DecisionsAPITests(unittest.TestCase):
             with self.assertRaises(HTTPError) as refused:
                 self.call(api, "GET", "/api/v1/decisions", token=None)
             self.assertEqual(refused.exception.code, 401)
-            with self.assertRaises(HTTPError) as invalid:
-                self.call(api, "POST", "/api/v1/decisions", {"title": "incomplete"})
-            self.assertEqual(invalid.exception.code, 400)
+            with self.assertRaises(HTTPError) as wrong:
+                self.call(api, "POST", "/api/v1/decisions", question, token="another-agent-token")
+            self.assertEqual(wrong.exception.code, 401)
+            for invalid in ({"title": "incomplete"}, {**question, "tags": ["engineer:example-key"]},
+                            {**question, "tags": ["Engineer-key"]}, {**question, "tags": ["x" * 41]}):
+                with self.subTest(body=invalid), self.assertRaises(HTTPError) as refused_body:
+                    self.call(api, "POST", "/api/v1/decisions", invalid)
+                self.assertEqual(refused_body.exception.code, 400)
             status, created = self.call(api, "POST", "/api/v1/decisions", question)
             self.assertEqual((status, created["identifier"], created["status"]), (201, "D-1", "proposed"))
-            _, found = self.call(api, "GET", "/api/v1/decisions?tag=engineer:example-key")
+            _, found = self.call(api, "GET", "/api/v1/decisions?tag=engineer-0123456789abcdef01234567")
             self.assertEqual([item["id"] for item in found["items"]], [created["id"]])
-            _, other = self.call(api, "GET", "/api/v1/decisions?tag=engineer:other")
+            _, other = self.call(api, "GET", "/api/v1/decisions?tag=engineer-other")
             self.assertEqual(other["items"], [])
             api.answer("D-1", "certificate")
             _, answered = self.call(api, "GET", f"/api/v1/decisions/{created['id']}")
             self.assertEqual((answered["status"], answered["selectedOptionId"], answered["version"]),
                              ("accepted", "certificate", 2))
-            self.assertEqual(len(api.created()), 2)  # the refused create and the real one
+            self.assertEqual([request["body"]["title"] for request in api.created()], [question["title"]])
+
+    def test_a_token_predicate_accepts_only_the_tokens_it_names(self):
+        with FakeDecisionsAPI(token=lambda value: value.startswith("signed.")) as api:
+            self.assertEqual(self.call(api, "GET", "/api/v1/decisions", token="signed.example")[0], 200)
+            with self.assertRaises(HTTPError) as refused:
+                self.call(api, "GET", "/api/v1/decisions", token=FakeDecisionsAPI.TOKEN)
+            self.assertEqual(refused.exception.code, 401)
 
 
 class ScriptedModelTests(unittest.TestCase):
@@ -283,11 +363,14 @@ class ScriptedModelTests(unittest.TestCase):
             outputs = [subprocess.run([str(model.path), "run", "--standalone"], cwd=work, capture_output=True,
                                       text=True, env={"PATH": os.environ["PATH"]}) for _ in range(3)]
             self.assertEqual([output.returncode for output in outputs], [0, 0, 1])
-            self.assertIn('"text": "first"', outputs[0].stdout)
-            self.assertIn("fixture.exhausted", outputs[2].stdout)
+            # The launcher's own parser reads a step as a completed run in the fixture's session, and the exhausted
+            # run as the provider error it may retry.
+            self.assertEqual(classify(outputs[0].stdout.encode(), outputs[0].returncode),
+                             Completed(ScriptedModel.SESSION, "first"))
+            self.assertIs(classify(outputs[2].stdout.encode(), outputs[2].returncode), ModelStatus.PROVIDER_UNAVAILABLE)
             self.assertEqual(sorted(path.name for path in work.iterdir()), ["new.txt"])
             self.assertEqual((work / "new.txt").read_text(), "two\n")
-            exported = subprocess.run([str(model.path), "session", "export", "ses_scripted"], cwd=work,
+            exported = subprocess.run([str(model.path), "session", "export", ScriptedModel.SESSION], cwd=work,
                                       capture_output=True, text=True, check=True)
             self.assertEqual(json.loads(exported.stdout)["info"]["model"]["id"], "scripted-model")
             self.assertEqual([call["cwd"] for call in model.calls()], [str(work)] * 4)

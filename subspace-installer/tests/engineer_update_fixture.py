@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -61,11 +62,18 @@ def load_runtime(remote, commit):
 
 
 def run_checks(directory):
-    """Run directory's .subspace/engineer-checks.json checks there: [{"name", "exit", "output"}]."""
+    """Run directory's .subspace/engineer-checks.json checks there: [{"name", "exit", "output"}], and "timedOut"
+    for a check stopped at its timeoutSeconds, whose exit is None, as the check runner records a timeout."""
     results = []
     for check in json.loads((Path(directory) / CHECKS).read_text())["checks"]:
-        done = subprocess.run(check["run"], cwd=directory, capture_output=True, text=True,
-                              timeout=check["timeoutSeconds"])
+        try:
+            done = subprocess.run(check["run"], cwd=directory, capture_output=True, text=True,
+                                  timeout=check["timeoutSeconds"])
+        except subprocess.TimeoutExpired as expired:
+            output = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part or ""
+                             for part in (expired.stdout, expired.stderr))
+            results.append({"name": check["name"], "exit": None, "timedOut": True, "output": output[-4096:]})
+            continue
         results.append({"name": check["name"], "exit": done.returncode, "output": (done.stdout + done.stderr)[-4096:]})
     return results
 
@@ -74,9 +82,9 @@ def passed(results):
     return bool(results) and all(result["exit"] == 0 for result in results)
 
 
-def checks_file(*checks):
-    """A .subspace/engineer-checks.json naming (name, argv) checks, offline."""
-    return json.dumps({"checks": [{"name": name, "run": list(run), "timeoutSeconds": 60, "network": False}
+def checks_file(*checks, timeout=60):
+    """A .subspace/engineer-checks.json naming (name, argv) checks, offline, each stopped after timeout seconds."""
+    return json.dumps({"checks": [{"name": name, "run": list(run), "timeoutSeconds": timeout, "network": False}
                                   for name, run in checks]}, indent=2) + "\n"
 
 
@@ -120,12 +128,17 @@ assert api.handle({"path": "/admin", "role": "member"}) == 403, "example-org's /
 assert api.handle({"path": "/admin", "role": "admin"}) == 200
 assert api.handle({"path": "/", "role": "banned"}) == 403
 '''
-# Upstream's conflicting release edits the line the local rule sits on.
+# Upstream's conflicting release edits the line the local rule sits on: a suspended member is refused everywhere,
+# so its test refuses a suspended administrator too, which the local /admin rule would otherwise let in.
 CONFLICTING_RULES = RULES.replace('not in BLOCKED_ROLES\n', 'not in BLOCKED_ROLES and not request.get("suspended")\n')
-CONFLICTING_TEST = UPSTREAM_TEST + 'assert api.handle({"role": "member", "suspended": True}) == 403\n'
-# The scripted model's resolution: both upstream's change and the local rule.
-RESOLUTION = {"policy/rules.py": LOCAL_RULES.replace('not in BLOCKED_ROLES\n',
-                                                     'not in BLOCKED_ROLES and not request.get("suspended")\n')}
+CONFLICTING_TEST = UPSTREAM_TEST + (
+    'assert api.handle({"role": "member", "suspended": True}) == 403\n'
+    'assert api.handle({"path": "/admin", "role": "admin", "suspended": True}) == 403\n')
+# The scripted model's resolution: both upstream's change and the local rule, a suspended administrator included.
+RESOLUTION = {"policy/rules.py": LOCAL_RULES.replace(
+    '    if request.get("path", "").startswith("/admin"):\n',
+    '    if request.get("suspended"):\n        return False\n    if request.get("path", "").startswith("/admin"):\n')
+    .replace('not in BLOCKED_ROLES\n', 'not in BLOCKED_ROLES and not request.get("suspended")\n')}
 # Upstream's breaking release moves handling to api/route.py, checking the roles inline: Git merges it cleanly, but
 # nothing calls the local rule any more.
 ROUTE = '''"""Request handling: routing and the built-in access rules."""
@@ -145,6 +158,10 @@ from policy import rules
 def handle(request):
     return 200 if rules.authorise(request) else 403
 '''}
+# An ambient egress proxy, as systemd's DefaultEnvironment gives the installer: unreachable here, so anything that
+# used it instead of the fixture's file:// remotes and loopback API would fail. Loopback is exempt, as it should be.
+AMBIENT_PROXY = {"HTTP_PROXY": "http://proxy.invalid:3128", "HTTPS_PROXY": "http://proxy.invalid:3128",
+                 "ALL_PROXY": "http://proxy.invalid:3128", "NO_PROXY": "127.0.0.1,localhost"}
 # The deployment repository's own kit check: every helper in scripts/ is in its file list.
 KIT_FILES = "update-pins.py\ncheck-kit.py\n"
 CHECK_KIT = '''import sys
@@ -185,26 +202,24 @@ class UpdateFixture(Host):
                                 ("upstream", ("python3", "-B", "tests/upstream_test.py")))},
             "feat: example-org administrator rule")
 
-    def release(self, version, files=None, **runtime):
+    def release(self, version, files=None, *, recut=False, **runtime):
         """Publish Subspace version: files and any runtime_source change (stargate, timeout, auth) in one commit on
-        upstream main, tagged with an annotated release tag. Returns the commit."""
+        upstream main, tagged with an annotated release tag. A re-cut forces the existing tag onto the new commit;
+        the old commit stays in history. Returns the commit."""
         files = dict(files or {})
         if runtime or not self.releases:
             self.runtime.update(runtime)
             files[RUNTIME] = runtime_source(**self.runtime)
-        commit = self.commit_files(self.subspace_oss, files, f"release {version}")
-        git("tag", "-a", "-m", f"Subspace {version}", tag(version), commit, cwd=self.subspace_oss)
+        what = "re-cut" if recut else "release"
+        commit = self.commit_files(self.subspace_oss, files, f"{what} {version}")
+        git("tag", *(("-f",) if recut else ()), "-a", "-m", f"Subspace {version}{' (re-cut)' if recut else ''}",
+            tag(version), commit, cwd=self.subspace_oss)
         self.releases[version] = commit
         return commit
 
     def move_tag(self, version, files=None):
-        """Re-cut a published release: commit files on main and force the tag onto that commit. The old commit stays
-        in history; only the tag moves."""
-        commit = self.commit_files(self.subspace_oss, files or {"README.md": f"Subspace {version}, re-cut\n"},
-                                   f"re-cut {version}")
-        git("tag", "-f", "-a", "-m", f"Subspace {version} (re-cut)", tag(version), commit, cwd=self.subspace_oss)
-        self.releases[version] = commit
-        return commit
+        """Re-cut a published release (release with recut): only the tag moves."""
+        return self.release(version, files or {"README.md": f"Subspace {version}, re-cut\n"}, recut=True)
 
     def clean_release(self):
         """A skipped v1.0.1 (documentation only), then v1.1.0, which recommends Stargate v0.2.0: the range from v1.0.0
@@ -247,7 +262,8 @@ class UpdateFixture(Host):
         self.commit_files(self.deployment_remote, {
             "pins.json": json.dumps(pins, indent=2) + "\n", "scripts/update-pins.py": UPDATE_PINS.read_text(),
             "scripts/kit-files.txt": KIT_FILES, "scripts/check-kit.py": CHECK_KIT,
-            "fleet/fleet.json": json.dumps(inputs or {"irc": {"auth": "password"}}, indent=2) + "\n",
+            "fleet/fleet.json": json.dumps({"irc": {"auth": "password"}} if inputs is None else inputs, indent=2)
+            + "\n",
             CHECKS: checks_file(("kit", ("python3", "-B", "scripts/check-kit.py")))},
             "chore: scaffold the example-org deployment")
         return self.deployment_remote
@@ -260,7 +276,7 @@ class UpdateFixture(Host):
 
     def update_pins_env(self):
         """update-pins.py's per-repository URL overrides, pointing at the fixture's upstream remotes."""
-        return {**GIT_ENV, "UPDATE_PINS_URL_SUBSPACE": url(self.subspace_oss),
+        return {**GIT_ENV, **AMBIENT_PROXY, "UPDATE_PINS_URL_SUBSPACE": url(self.subspace_oss),
                 "UPDATE_PINS_URL_STARGATE": url(self.stargate_oss)}
 
 
@@ -272,37 +288,58 @@ class ResponseLost(Exception):
     """The forge applied a write but its response was lost."""
 
 
+# Each forge repository's post-receive hook: record every ref update it accepted, however it was pushed.
+PUSH_HOOK = r'''
+import json, sys
+zero = "0" * 40
+with open(LOG, "a") as pushes:
+    for line in sys.stdin:
+        old, new, ref = line.split()
+        if ref.startswith("refs/heads/"):
+            pushes.write(json.dumps({"repo": REPO, "branch": ref.removeprefix("refs/heads/"),
+                                     "old": None if old == zero else old, "new": None if new == zero else new}) + "\n")
+'''
+
+
 class LocalForge:
-    """A forge over local bare repositories with a JSON pull request store. It records pushes, never force-pushes,
-    finds a pull request by head branch, runs a pull request's checks as CI and merges by merge commit or squash. With
-    lose_next_create, the next create succeeds and then raises ResponseLost, as a lost HTTPS response would."""
+    """A forge over local bare repositories with a JSON pull request store. Like a protected forge, each repository
+    refuses every non-fast-forward and every branch deletion, whoever pushes, and records every update it accepts
+    (pushes), its own merges included. It finds a pull request by head branch, runs a pull request's checks as CI and
+    merges by merge commit or squash. With lose_next_create, the next create succeeds and then raises ResponseLost,
+    as a lost HTTPS response would."""
 
     def __init__(self, root, repositories):
         self.root, self.repositories = Path(root), dict(repositories)
-        self.store = self.root / "forge.json"
+        self.store, self.push_log = self.root / "forge.json", self.root / "pushes.jsonl"
         self.root.mkdir(parents=True, exist_ok=True)
+        self.push_log.touch()
         self.lose_next_create = False
+        for repo, path in self.repositories.items():
+            git("config", "receive.denyNonFastForwards", "true", cwd=path)
+            git("config", "receive.denyDeletes", "true", cwd=path)
+            hook = Path(path) / "hooks" / "post-receive"
+            hook.parent.mkdir(exist_ok=True)
+            hook.write_text(f"#!{sys.executable}\nREPO, LOG = {repo!r}, {str(self.push_log)!r}\n" + PUSH_HOOK)
+            hook.chmod(0o755)
         if not self.store.exists():
-            self.save({"pushes": [], "pulls": []})
+            self.save({"pulls": []})
 
     def load(self):
-        return json.loads(self.store.read_text())
+        """{"pushes": every accepted ref update, oldest first, "pulls": the pull requests}."""
+        pushes = [json.loads(line) for line in self.push_log.read_text().splitlines()]
+        return {"pushes": pushes, **json.loads(self.store.read_text())}
 
     def save(self, state):
-        self.store.write_text(json.dumps(state, indent=2))
+        self.store.write_text(json.dumps({"pulls": state["pulls"]}, indent=2))
 
     def ref(self, repo, branch):
         listed = git("ls-remote", str(self.repositories[repo]), f"refs/heads/{branch}")
         return listed.split()[0] if listed else None
 
     def push(self, work, repo, branch):
-        """Push work's HEAD to repo's branch without force; a non-fast-forward push is refused and not recorded."""
-        old, new = self.ref(repo, branch), git("rev-parse", "HEAD", cwd=work)
+        """Push work's HEAD to repo's branch; the repository refuses a non-fast-forward, which is not recorded."""
         git("push", "--quiet", str(self.repositories[repo]), f"HEAD:refs/heads/{branch}", cwd=work)
-        state = self.load()
-        state["pushes"].append({"repo": repo, "branch": branch, "old": old, "new": new})
-        self.save(state)
-        return new
+        return git("rev-parse", "HEAD", cwd=work)
 
     def pulls(self, repo=None):
         return [pull for pull in self.load()["pulls"] if repo in (None, pull["repo"])]
@@ -358,41 +395,70 @@ class LocalForge:
         return run
 
     def merge(self, repo, number, method="merge", message=None, *, omit=()):
-        """Merge the pull request into its base with a merge commit or a squash (whose message lists the head's
-        commit messages, trailers included, unless message replaces it). Returns the merged commit."""
+        """Merge the pull request into its base with a merge commit or a squash (squash_message, unless message
+        replaces it). Returns the merged commit."""
         pull = self.find_number(repo, number)
         if pull["state"] != "open":
             raise ValueError(f"#{number} is {pull['state']}")
+        if method not in ("merge", "squash"):
+            raise ValueError(f"no merge method {method}")
         with self.worktree(repo, pull["base"]) as work:
             git("fetch", "--quiet", "origin", pull["head"], cwd=work)
-            body = "\n\n".join("* " + git("log", "-1", "--format=%B", commit, cwd=work)
-                               for commit in git("rev-list", "--reverse", "HEAD..FETCH_HEAD", cwd=work).split())
-            how = {"merge": ["--no-ff", "-m", f"Merge pull request #{number} from {pull['head']}\n\n{pull['title']}"],
-                   "squash": ["--squash"]}[method]
-            done = subprocess.run(["git", "merge", "--quiet", *how, "FETCH_HEAD"], cwd=work, env=GIT_ENV,
-                                  capture_output=True, text=True)
-            if done.returncode:
-                raise Conflict(done.stdout + done.stderr)
-            if method == "squash":
+            if method == "merge":
+                self.git_merge(work, "--no-ff", "-m", f"Merge pull request #{number} from {pull['head']}\n\n{pull['title']}")
+            else:
+                squashed = message or squash_message(work, f"{pull['title']} (#{number})")
+                self.git_merge(work, "--squash")
                 if omit:
                     git("rm", "--quiet", "-f", "--", *omit, cwd=work)
-                git("commit", "--quiet", "-m", message or f"{pull['title']} (#{number})\n\n{body}", cwd=work)
+                git("commit", "--quiet", "-m", squashed, cwd=work)
             git("push", "--quiet", "origin", f"HEAD:{pull['base']}", cwd=work)
             merged = git("rev-parse", "HEAD", cwd=work)
         self.update(repo, number, state="merged", merge_commit_sha=merged, method=method)
         return merged
 
+    @staticmethod
+    def git_merge(work, *how):
+        done = subprocess.run(["git", "merge", "--quiet", *how, "FETCH_HEAD"], cwd=work, env=GIT_ENV,
+                              capture_output=True, text=True)
+        if done.returncode:
+            raise Conflict(done.stdout + done.stderr)
+
+
+def squash_message(work, title):
+    """A squash merge's message, as GitHub writes one: the title, then each squashed commit's message without its
+    trailers as a list, then one terminal block of every commit's trailers, each once, in the order first seen. Git
+    reads trailers from a message's last paragraph only, so a trailer of an earlier commit still counts."""
+    commits = git("rev-list", "--reverse", "HEAD..FETCH_HEAD", cwd=work).split()
+    trailers, items = [], []
+    for commit in commits:
+        own = git("log", "-1", "--format=%(trailers:only,unfold)", commit, cwd=work).splitlines()
+        trailers += [line for line in own if line and line not in trailers]
+        text = git("log", "-1", "--format=%B", commit, cwd=work).rstrip().splitlines()
+        if own:
+            while text and (not text[-1].strip() or text[-1] in own):
+                text.pop()
+        items.append("* " + "\n".join(text).rstrip())
+    return "\n\n".join([title, *items, *(["\n".join(trailers)] if trailers else [])])
+
 
 class FakeDecisionsAPI:
     """A loopback Subspace Decisions API: POST /api/v1/decisions, GET /api/v1/decisions/{id}, and GET
-    /api/v1/decisions?tag=… to search. Each request needs a bearer token. answer() records an admin's answer as the
-    API would after a chat or web answer. Use it as a context manager; base_url is its origin. It deliberately stays
-    a minimal subset of the Decisions API: only what the Engineer's decisions client uses."""
+    /api/v1/decisions?tag=… to search. Each request needs the bearer token the API would accept: token, a string or
+    a predicate on the token, refuses anything else with 401. A decision's tags follow the API's rule (TAG). answer()
+    records an admin's answer as the API would after a chat or web answer. Use it as a context manager; base_url is
+    its origin. It deliberately stays a minimal subset of the Decisions API: only what the Engineer's decisions client
+    uses."""
 
     REQUIRED = ("projectId", "title", "decidedOn", "decision")
+    TOKEN = "example-agent-token"
+    # The API's decision tags: lower-case slugs of at most 40 characters, at most 20 of them (subspace-api's Slug).
+    TAG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+    TAG_LENGTH, TAG_COUNT = 40, 20
 
-    def __init__(self):
+    def __init__(self, token=TOKEN):
         self.decisions, self.requests, self.lock = {}, [], threading.Lock()
+        self.accepts = token if callable(token) else token.__eq__
         api = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -415,10 +481,14 @@ class FakeDecisionsAPI:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(length)) if length else None
                 with api.lock:
-                    api.requests.append({"method": method, "path": parts.path, "query": parts.query, "body": body})
-                    if not self.headers.get("Authorization", "").startswith("Bearer "):
-                        return self.problem(401, "The bearer token is missing.")
-                    status, reply = api.route(method, parts.path, parse_qs(parts.query), body)
+                    request = {"method": method, "path": parts.path, "query": parts.query, "body": body}
+                    api.requests.append(request)
+                    scheme, _, token = self.headers.get("Authorization", "").partition(" ")
+                    if scheme != "Bearer" or not token or api.accepts(token) is not True:
+                        status, reply = 401, "The bearer access token is invalid or expired."
+                    else:
+                        status, reply = api.route(method, parts.path, parse_qs(parts.query), body)
+                    request["status"] = status
                 return self.reply(status, reply) if status < 400 else self.problem(status, reply)
 
             def do_GET(self):
@@ -444,8 +514,13 @@ class FakeDecisionsAPI:
         if method == "POST" and path == "/api/v1/decisions":
             missing = [field for field in self.REQUIRED if not (body or {}).get(field)]
             options = ((body or {}).get("choices") or {}).get("options", [])
+            tags = (body or {}).get("tags", [])
             if missing or (options and len(options) < 2):
                 return 400, f"missing {', '.join(missing)}" if missing else "choices need two options"
+            if (not isinstance(tags, list) or len(tags) > self.TAG_COUNT
+                    or not all(isinstance(name, str) and len(name) <= self.TAG_LENGTH and self.TAG.fullmatch(name)
+                               for name in tags)):
+                return 400, "tags must be lower-case slugs of at most 40 characters"
             number = len(self.decisions) + 1
             decision = {**body, "id": f"00000000-0000-4000-8000-{number:012d}", "identifier": f"D-{number}",
                         "status": body.get("status") or "proposed", "selectedOptionId": None, "version": 1}
@@ -470,7 +545,9 @@ class FakeDecisionsAPI:
             return decision
 
     def created(self):
-        return [request for request in self.requests if request["method"] == "POST"]
+        """The POSTs the API accepted (201), not the ones it refused."""
+        with self.lock:
+            return [request for request in self.requests if request["method"] == "POST" and request["status"] == 201]
 
 
 SCRIPTED_MODEL = r'''
@@ -479,13 +556,15 @@ from pathlib import Path
 
 here = Path(__file__).resolve().parent
 args = sys.argv[1:]
-sid = "ses_scripted"
+sid = "ses_scripted"  # the form of an OpenCode session ID: ses_ and letters or digits
 with (here / "calls.jsonl").open("a") as calls:
     calls.write(json.dumps({"args": args, "cwd": os.getcwd()}) + "\n")
 if "run" in args:
     steps = sorted(here.glob("step-*.json"))
     if not steps:
-        print(json.dumps({"type": "error", "sessionID": sid, "error": {"type": "fixture.exhausted"}}))
+        # As OpenCode reports a provider that cannot answer: an error event alone, which the launcher may retry.
+        print(json.dumps({"type": "error", "sessionID": sid,
+                          "error": {"type": "provider.unavailable", "message": "fixture: no scripted steps left"}}))
         sys.exit(1)
     step = json.loads(steps[0].read_text())
     steps[0].rename(steps[0].with_suffix(".done"))
@@ -506,8 +585,11 @@ else:
 
 class ScriptedModel:
     """A stub opencode at path: each `run` applies the next scripted step's files to its working directory (the
-    worktree an attempt edits) and prints OpenCode's JSON events; `session export` names the fixture model. With no
-    steps left a run fails as a provider error would. Every call is recorded with its working directory."""
+    worktree an attempt edits) and prints OpenCode's JSON events, in the session SESSION; `session export` names the
+    fixture model. With no steps left a run fails with a provider error, as engineer_launcher.classify reads one.
+    Every call is recorded with its working directory."""
+
+    SESSION = "ses_scripted"
 
     def __init__(self, directory):
         self.directory = Path(directory)

@@ -36,6 +36,15 @@ from engineer_update_fixture import FakeDecisionsAPI, UpdateFixture, load_runtim
 from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
 
 
+
+def unpack_claims(token):
+    """A signed agent token's claims, unverified; {} for anything else."""
+    try:
+        text = token.split(".")[1]
+        return json.loads(urlsafe_b64decode(text + "=" * (-len(text) % 4)))
+    except (IndexError, ValueError):
+        return {}
+
 class ProductionTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -136,7 +145,7 @@ def validate(config, *args, **kwargs):
                 return [CheckReceipt.of("installer-plan", Outcome("exited", 1, 0))]
             return receipts
 
-        with FakeDecisionsAPI() as api:
+        with FakeDecisionsAPI(token="fixture-only") as api:
             decisions = runner.Decisions(runner.DecisionsClient(api.base_url, lambda: "fixture-only"),
                                         "fixture-project", "fixture-admin", ("Fixture Engineer", "fixture-model"),
                                         lambda: "2026-12-21")
@@ -310,7 +319,11 @@ class InputTests(unittest.TestCase):
 
     def test_decisions_use_only_the_separate_service_credential(self):
         self.assertIsNone(runner.configured_decisions({}))
-        with FakeDecisionsAPI() as api, TemporaryDirectory() as directory:
+        # The API accepts the service identity's signed agent token, which names the API as its audience.
+        def signed(token):
+            return unpack_claims(token).get("aud") == api.base_url
+
+        with FakeDecisionsAPI(token=signed) as api, TemporaryDirectory() as directory:
             with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": directory}):
                 decisions = runner.configured_decisions({"decisions": {"baseUrl": api.base_url, "projectId": "fixture-project",
                     "assigneeId": "fixture-admin", "agentName": "Fixture Engineer", "agentModel": "fixture-model"}})
