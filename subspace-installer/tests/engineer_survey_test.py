@@ -3,6 +3,7 @@
 from contextlib import closing, redirect_stdout
 import fcntl
 import io
+import errno
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,8 @@ from engineer_inventory_fixture import InventoryTestCase, Runner, url
 import engineer_install
 from engineer_git import Result
 from engineer_journal import Journal
-from engineer_source_cache import credential_config
+from engineer_repository_lease import intent_path, sync_directory
+from engineer_source_cache import SourceCache, Store, credential_config
 import engineer_survey as survey
 from payload import PACKAGE, parse, read_payload
 from policy_test import example_config, officer_secrets
@@ -77,6 +79,93 @@ class SurveyTests(InventoryTestCase):
             self.assertIsNone(result["components"]["stargate"]["desiredPin"])
             self.assertNotIn("synthetic transport diagnostic", json.dumps(result))
         self.assertEqual(sum("deployment repository not fetched" in line for line in self.reports()), 1)
+
+    def test_survey_defers_while_the_deployment_store_is_locked_without_an_alert(self):
+        self.check()
+        first = (self.state / survey.STORE).read_bytes()
+        reports = self.reports()
+        updater = SourceCache(self.state / "sources", Runner(), schemes=("file",))
+        with updater.locked(url(self.remote), Store.DEPLOYMENT):
+            self.assertEqual(self.check(), survey.BUSY)
+            self.assertEqual(self.reports(), reports)
+            self.assertEqual(self.check(), survey.BUSY)
+            self.assertEqual(self.check(), survey.BUSY)
+        self.assertEqual((self.state / survey.STORE).read_bytes(), first)
+        self.assertEqual(sum("survey deferred repeatedly" in line for line in self.reports()), 1)
+        self.assertFalse(any("not fetched" in line for line in self.reports()[len(reports):]))
+
+    def test_survey_reports_the_reconciliation_action_and_preserves_inventory(self):
+        self.assertIsNotNone(self.check())
+        previous = (self.state / survey.STORE).read_bytes()
+        marker = intent_path(self.state / "deployment.git")
+        marker.write_bytes(b"not a complete owner")
+        self.assertIsNone(self.check())
+        self.assertEqual((self.state / survey.STORE).read_bytes(), previous)
+        with closing(sqlite3.connect(self.database)) as db:
+            finding = Journal(db).status(survey.SIGNATURE)["deployment repository"]
+        self.assertEqual(finding[0], "quarantined")
+        self.assertIn(str(marker), finding[1])
+        self.assertIn("truncate", finding[1])
+
+    def test_survey_recovers_after_a_one_shot_failure_arming_deployment_git(self):
+        marker = intent_path(self.state / "deployment.git")
+        failed = []
+
+        def once(path):
+            if marker.exists() and not failed:
+                failed.append(True)
+                raise OSError(errno.EIO, "fixture directory sync failure")
+            sync_directory(path)
+
+        with patch("engineer_repository_lease.sync_directory", side_effect=once):
+            result = self.check()
+        self.assertEqual(failed, [True])
+        self.assertIn("fixture directory sync failure", result["deploymentRepositoryFetch"])
+        self.assertFalse(marker.exists())
+        self.assertIsNone(self.check()["deploymentRepositoryFetch"])
+
+    def test_failed_probe_preserves_shared_deployment_repository_and_refs(self):
+        self.assertIsNotNone(self.check())
+        store = self.state / "deployment.git"
+        sentinel = store / "refs/heads/engineer/fixture"
+        sentinel.parent.mkdir(parents=True, exist_ok=True)
+        sentinel.write_bytes((store / "HEAD").read_bytes())
+        before = store.stat().st_ino, sentinel.read_bytes()
+        calls = []
+
+        class BadProbe(Runner):
+            def __call__(self, argv, *args, **kwargs):
+                if f"--git-dir={store}" in argv:
+                    calls.append(argv[-1])
+                    if argv[-1] == "--is-bare-repository":
+                        return Result(1, "", "")
+                return super().__call__(argv, *args, **kwargs)
+
+        self.assertIsNone(self.check(BadProbe()))
+        self.assertEqual(calls, ["--is-bare-repository"])
+        self.assertEqual((store.stat().st_ino, sentinel.read_bytes()), before)
+        with closing(sqlite3.connect(self.database)) as db:
+            observed, action = Journal(db).status(survey.SIGNATURE)["deployment repository"]
+        self.assertEqual(observed, "needs repair")
+        self.assertIn(f"Reconcile {store} without removing it", action)
+
+    def test_failed_first_deployment_init_leaves_no_store_and_next_survey_succeeds(self):
+        store = self.state / "deployment.git"
+        staged = self.state / "deployment.git.init"
+
+        class BadInit(Runner):
+            def __call__(self, argv, *args, **kwargs):
+                if f"--git-dir={staged}" in argv and "init" in argv:
+                    (staged / "refs").mkdir()
+                    return Result(1, "", "")
+                return super().__call__(argv, *args, **kwargs)
+
+        self.assertIn("Could not initialise", self.check(BadInit())["deploymentRepositoryFetch"])
+        self.assertFalse(store.exists())
+        self.assertTrue((staged / "refs").exists())
+        self.assertIsNone(self.check()["deploymentRepositoryFetch"])
+        self.assertTrue((store / "HEAD").is_file())
+        self.assertFalse(staged.exists())
 
     def test_same_second_survey_is_fresh_only_if_it_started_after_the_fence(self):
         def capture(epoch_ns):
@@ -206,12 +295,21 @@ class SurveyTests(InventoryTestCase):
         self.assertEqual(result["components"]["stargate"]["desiredPin"]["commit"], self.fx.st2)
 
     def test_a_failed_survey_does_not_reannounce_the_findings_already_reported(self):
-        self.check(Runner(git_errors={str(self.state / "deployment.git"): "fixture"}))
+        store = self.state / "deployment.git"
+
+        class BadFetch(Runner):
+            def __call__(self, argv, *args, **kwargs):
+                if f"--git-dir={store}" in argv and "fetch" in argv:
+                    return Result(1, "", "")
+                return super().__call__(argv, *args, **kwargs)
+
+        first = self.check(BadFetch())
+        self.assertIn("could not fetch the deployment repository", first["deploymentRepositoryFetch"])
         before = len(self.reports())
         with patch.object(survey, "collect", side_effect=RuntimeError("fixture")):
             self.assertIsNone(self.check())
         self.assertEqual(len(self.reports()), before + 1, "only the failure")
-        self.check(Runner(git_errors={str(self.state / "deployment.git"): "fixture"}))
+        self.check(BadFetch())
         self.assertEqual(len(self.reports()), before + 1, "nothing announced again")
 
     def test_installed_payload_runs_inventory_without_fetch_or_checkout_imports(self):

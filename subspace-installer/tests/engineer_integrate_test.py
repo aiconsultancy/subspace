@@ -12,12 +12,11 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_checks import Check, CheckReceipt  # noqa: E402
 from engineer_declare import declaration  # noqa: E402
-from engineer_forge import Forge, ForgeError, HTTPFailure  # noqa: E402
+from engineer_forge import ForgeError  # noqa: E402
 from engineer_git import Result, run  # noqa: E402
 from engineer_integrate import ForgePublication, Fork, IntegrationError, Integrator, StepRepair  # noqa: E402
 from engineer_integration import IntegrationResult  # noqa: E402
@@ -28,53 +27,12 @@ from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_acceptance_test import QUESTION  # noqa: E402
-from engineer_update_fixture import CHECKS, LocalForge, PORT, RESOLUTION, ScriptedModel, UpdateFixture, checks_file  # noqa: E402
-from engineer_updates import HELD, Planner, Steps, done  # noqa: E402
+from engineer_update_fixture import (CHECKS, LocalForge, LocalTransport, PORT, RESOLUTION, ScriptedModel, UpdateFixture,  # noqa: E402
+                                     checks_file, run_check_locally)
+from engineer_updates import HELD, Outcome as StepOutcome, Planner, Steps, done  # noqa: E402
 from git_source import remote_key  # noqa: E402
 
 STEP = "integrate:subspace"
-
-
-class LocalTransport(Forge):
-    """Use the real Forge signature, publication and Git args against a bare fixture remote."""
-
-    def __init__(self, local, repo):
-        super().__init__("example-org/subspace", "fixture")
-        self.local, self.repo = local, repo
-        self.fail_status = False
-
-    def _pull(self, row):
-        return {**row, "state": "open" if row["state"] == "open" else "closed", "merged": row["state"] == "merged",
-                **{end: {"ref": row[end], "sha": self.local.ref(self.repo, row[end]),
-                         "repo": {"full_name": self.repository}} for end in ("head", "base")}}
-
-    def _request(self, method, path, *, query=None, data=None):
-        if path == "":
-            return {"default_branch": "main"}
-        if path.startswith("/git/ref/heads/"):
-            branch = unquote(path.rsplit("/", 1)[-1])
-            sha = self.local.ref(self.repo, branch)
-            if sha is None:
-                raise HTTPFailure(404)
-            return {"ref": f"refs/heads/{branch}", "object": {"sha": sha, "type": "commit"}}
-        if path == "/pulls" and method == "GET":
-            branch = query["head"].split(":", 1)[1]
-            return [self._pull(row) for row in self.local.pulls(self.repo) if row["head"] == branch]
-        if path == "/pulls" and method == "POST":
-            return self._pull(self.local.create(self.repo, **data))
-        if path.startswith("/pulls/"):
-            if self.fail_status:
-                raise ForgeError("Fixture forge status unavailable")
-            return self._pull(self.local.find_number(self.repo, int(path.rsplit("/", 1)[-1])))
-        raise AssertionError(path)
-
-    def runner(self, argv, env, **kwargs):
-        if "--porcelain" in argv:
-            index = argv.index("push")
-            argv = [*argv[:index], "-c", "protocol.file.allow=always", *argv[index:-2],
-                    str(self.local.repositories[self.repo]), argv[-1]]
-            env = {key: value for key, value in env.items() if not key.startswith("GIT_CONFIG_")}
-        return run(argv, env, **kwargs)
 
 
 @contextmanager
@@ -83,11 +41,6 @@ def check_workspace(source, scope):
     assert not (source / ".git").exists()
     shutil.copytree(source, checkout, symlinks=True)
     yield checkout
-
-
-def run_check(check, checkout):
-    result = subprocess.run(check.run, cwd=checkout, capture_output=True, text=True, timeout=check.timeout_seconds)
-    return CheckReceipt.of(check.name, Outcome("exited", result.returncode, 0), tail=(result.stdout + result.stderr)[-4096:])
 
 
 class LocalWorker:
@@ -159,13 +112,7 @@ class IntegrationTests(unittest.TestCase):
         return Fork("subspace", self.fixture.fork.as_uri(), "main", self.fixture.private, self.fixture.base, candidate)
 
     def publication(self, fork, integration):
-        transport = LocalTransport(self.forge, fork.repository)
-        # A local bare remote stands in for the one GitHub repository, without changing the branch's pinned key.
-        def fixture_key(url):
-            return remote_key(fork.repository if url == f"https://github.com/{transport.repository}.git" else url)
-
-        with patch("engineer_integrate.remote_key", side_effect=fixture_key):
-            return ForgePublication(transport, integration.mirror, fork, runner=transport.runner)
+        return ForgePublication(integration.forge, integration.mirror, fork, runner=integration.runner)
 
     def plan(self, fork, scope="example-fork"):
         return self.plans.create(scope, {"subspace": {"repository": self.fixture.subspace_oss.as_uri(), "commit": fork.upstream}},
@@ -176,21 +123,30 @@ class IntegrationTests(unittest.TestCase):
         return self.advance(integration, plan, effective=effective)[1]
 
     def advance(self, integration, plan, *, effective=lambda *_: done()):
-        steps = Steps(lambda _: plan.target, lambda *_: {}, effective, lambda *_: done(), integrate=integration)
+        def integrate(plan, component, context):
+            fork = Fork.preflight(plan, component)
+            return fork if isinstance(fork, StepOutcome) else integration(plan, fork, context)
+
+        steps = Steps(lambda _: plan.target, lambda *_: {}, effective, lambda *_: done(), integrate=integrate)
         planner = Planner(self.plans.db, steps, clock=lambda: self.plans.now())
         outcome = planner.advance(self.plans.get(plan.id))
         return outcome, self.plans.step(plan.id, STEP).result
 
     @contextmanager
-    def integration(self, fork, repair, *, check_runner=run_check, builtins=()):
+    def integration(self, fork, repair, *, check_runner=run_check_locally, builtins=()):
         # A fake verifies the fixture scratch; no mounts or supervisor permissions are changed.
         verify = lambda path, _: Scratch(path, path.stat().st_dev, Path.stat)
+        transport = LocalTransport(self.forge, fork.repository)
+
+        def fixture_key(url):
+            return remote_key(fork.repository if url == transport.push_url else url)
+
         with (self.cache.work_store(fork.repository, pins=[(self.fixture.subspace_oss.as_uri(), fork.upstream)]) as store,
-              patch("engineer_integrate.installer_checks", return_value=builtins)):
+              patch("engineer_integrate.installer_checks", return_value=builtins),
+              patch("engineer_integrate.remote_key", side_effect=fixture_key)):
             integration = Integrator(self.plans, store, self.scratch, state_dir=self.state, check_workspace=check_workspace,
-                                     check_runner=check_runner, repair=repair, verify_scratch=verify)
-            publication = self.publication(fork, integration)
-            integration.publication = lambda _: publication
+                                     check_runner=check_runner, repair=repair, verify_scratch=verify,
+                                     forge=transport, runner=transport.runner)
             yield integration
 
     def test_conflicting_merge_repairs_once_then_passes_and_cleans_the_projection(self):
@@ -218,8 +174,8 @@ class IntegrationTests(unittest.TestCase):
         plan = self.plan(fork)
         repair = self.repair(PORT)
         with self.integration(fork, repair) as integration:
-            publication = integration.publication(fork)
-            transport = publication.forge
+            publication = self.publication(fork, integration)
+            transport = publication.pull.forge
             prepared = self.phase(integration, plan)
             self.assertEqual(prepared.get("repairs"), 1, prepared)
             self.assertEqual([batch["failed"] for batch in prepared["checks"]], [1, 0])
@@ -294,7 +250,7 @@ class IntegrationTests(unittest.TestCase):
             # This fixture's state and scratch are ordinary directories on one filesystem.
             with self.assertRaisesRegex(ValueError, "size-capped tmpfs|dedicated tmpfs"):
                 Integrator(self.plans, store, self.scratch, state_dir=self.state,
-                           check_workspace=check_workspace, repair=self.fail)
+                           check_workspace=check_workspace, repair=self.fail, forge=LocalTransport(self.forge, fork.repository))
         self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertEqual(self.forge.pulls(), [])
 
@@ -339,7 +295,7 @@ class IntegrationTests(unittest.TestCase):
         target = {**prior.target, "stargate": {"repository": "https://example.test/oss/stargate", "commit": "b" * 40}}
         plan = self.plans.create("stargate-update", target, base)
         with self.integration(fork, self.fail) as integration:
-            integration.publication = self.fail
+            integration.forge.publication = self.fail
             (state, selected), report = self.advance(integration, plan)
         self.assertEqual(state, PlanState.READY)
         self.assertEqual(selected["components"]["subspace"]["commit"], fork.head)
@@ -515,7 +471,7 @@ class IntegrationTests(unittest.TestCase):
         fork = self.fork(self.fixture.newer_release())
         plan = self.plan(fork)
         with self.integration(fork, self.fail) as integration:
-            publication = integration.publication(fork)
+            publication = self.publication(fork, integration)
             self.phase(integration, plan)
             published = self.phase(integration, plan)
             previous = publication.pull.status(published["number"])

@@ -14,6 +14,7 @@ import engineer_declare as declare  # noqa: E402
 import fleet_sections  # noqa: E402
 import git_source  # noqa: E402
 import engineer_git as git_reader  # noqa: E402
+from engineer_repository_lease import FetchError  # noqa: E402
 import engineer_inventory as inv  # noqa: E402
 import engineer_observe as observe  # noqa: E402
 from engineer_config import check_inventory as validate, inventory_component  # noqa: E402
@@ -161,7 +162,7 @@ class InventoryTests(InventoryTestCase):
                       "40 lowercase hexadecimal characters", stargate["evidence"])
         for part in (secret, secret[:12], secret[50:70], "Fixture0NotAToken"):
             self.assertNotIn(part, json.dumps(result))
-        with self.assertRaises(inv.FetchError) as raised:
+        with self.assertRaises(FetchError) as raised:
             fetch(url(fx.stargate_oss), secret, fx.root / "cache", Runner())
         self.assertNotIn("Fixture0NotAToken", str(raised.exception))
 

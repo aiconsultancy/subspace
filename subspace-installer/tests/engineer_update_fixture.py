@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from base64 import urlsafe_b64decode
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -18,11 +19,14 @@ import tempfile
 import threading
 import time
 from types import MappingProxyType
-from urllib.parse import parse_qs, urlsplit
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_inventory_fixture import GIT_ENV, MAIN, Host, git, url  # noqa: E402
 from engineer_checks import Check, CheckReceipt, _Log, read_checks  # noqa: E402
+from engineer_forge import Forge, ForgeError  # noqa: E402
+from engineer_git import run  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 
 TAG_PATTERN = "subspace-desktop-v*"
@@ -428,7 +432,7 @@ class LocalForge:
             raise ValueError(f"{repo} has no branch {head}")
         state = self.load()
         pull = {"repo": repo, "number": len(state["pulls"]) + 1, "head": head, "base": base, "title": title,
-                "body": body, "state": "open", "ci": [], "merge_commit_sha": None}
+                "body": body, "state": "open", "ci": [], "merge_commit_sha": None, "tested_head": self.ref(repo, head)}
         state["pulls"].append(pull)
         self.save(state)
         if self.lose_next_create:
@@ -502,6 +506,71 @@ def squash_message(work, title):
     """List the original commit messages without promoting a body trailer into a terminal claim."""
     commits = git("rev-list", "--reverse", "HEAD..FETCH_HEAD", cwd=work).split()
     return "\n\n".join([title, *("* " + git("log", "-1", "--format=%B", commit, cwd=work) for commit in commits)])
+
+
+class LocalTransport(Forge):
+    """Use the real Forge signature, publication and Git args against a bare fixture remote."""
+
+    def __init__(self, local, repo, *, token="fixture"):
+        super().__init__("example-org/subspace", token, opener=self.open)
+        self.local, self.repo = local, repo
+        self.fail_status = False
+        self.lose_lookup = False
+        self.default_name = "main"
+        self.requests = []
+
+    def _pull(self, row):
+        return {**row, "state": "open" if row["state"] == "open" else "closed", "merged": row["state"] == "merged",
+                **{end: {"ref": row[end], "sha": self.local.ref(self.repo, row[end]) or
+                         (row["tested_head"] if end == "head" else None),
+                         "repo": {"full_name": self.repository}} for end in ("head", "base")}}
+
+    def open(self, request, *, timeout):
+        parts = urlsplit(request.full_url)
+        assert parts.netloc == "api.github.com" and request.get_header("Authorization") == "Bearer fixture"
+        path = parts.path.removeprefix(f"/repos/{self.repository}")
+        method = request.get_method()
+        self.requests.append((method, path))
+        query = {key: items[0] for key, items in parse_qs(parts.query).items()}
+        try:
+            value = self.reply(method, path, query=query, data=json.loads(request.data) if request.data else None)
+        except ResponseLost:
+            self.lose_lookup = True
+            raise URLError("fixture lost create response") from None
+        except FileNotFoundError:
+            raise HTTPError(request.full_url, 404, "fixture branch absent", None, None) from None
+        return BytesIO(json.dumps(value).encode())
+
+    def reply(self, method, path, *, query=None, data=None):
+        if path == "":
+            return {"default_branch": self.default_name}
+        if path.startswith("/git/ref/heads/"):
+            branch = unquote(path.rsplit("/", 1)[-1])
+            sha = self.local.ref(self.repo, branch)
+            if sha is None:
+                raise FileNotFoundError(branch)
+            return {"ref": f"refs/heads/{branch}", "object": {"sha": sha, "type": "commit"}}
+        if path == "/pulls" and method == "GET":
+            if self.lose_lookup:
+                self.lose_lookup = False
+                raise URLError("fixture lost the reconciliation lookup")
+            branch = query["head"].split(":", 1)[1]
+            return [self._pull(row) for row in self.local.pulls(self.repo) if row["head"] == branch]
+        if path == "/pulls" and method == "POST":
+            return self._pull(self.local.create(self.repo, **data))
+        if path.startswith("/pulls/"):
+            if self.fail_status:
+                raise ForgeError("Fixture forge status unavailable")
+            return self._pull(self.local.find_number(self.repo, int(path.rsplit("/", 1)[-1])))
+        raise AssertionError(path)
+
+    def runner(self, argv, env, **kwargs):
+        if "push" in argv and "--porcelain" in argv:
+            index = argv.index("push")
+            argv = [*argv[:index], "-c", "protocol.file.allow=always", *argv[index:-2],
+                    str(self.local.repositories[self.repo]), argv[-1]]
+            env = {key: value for key, value in env.items() if not key.startswith("GIT_CONFIG_")}
+        return run(argv, env, **kwargs)
 
 
 class FakeDecisionsAPI:

@@ -2,7 +2,7 @@
 components and settings, publish it as one Engineer pull request, follow that pull request to its merge and select
 the merged commit. engineer_update_runner.Production composes it from the installation's services.
 
-    DeployRepoStep(forge, deployment, scratch, runner, repair=None)(plan, selected, context) -> Outcome
+    DeployRepoStep(forge, deployment, scratch, repair=None)(plan, selected, context) -> Outcome
 
 One run of the step does what is due and settles:
 1. Prepare (engineer_deploy_repo.DeploymentStore.prepare): pins, templates, the agent kit and the explicit settings
@@ -30,9 +30,10 @@ from pathlib import Path
 from engineer_checks import CheckReceipt
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
-from engineer_forge import Forge, ForgeError, NoAnswer, Unconfirmed, require_commit
+from engineer_forge import Forge, ForgeError, PublicationPrerequisite, Unconfirmed, require_commit, retryable
 from engineer_plan_model import StepState
 from engineer_plans import digest
+from engineer_repository_lease import RetryableStoreError, StoreNeedsReconciliation
 from engineer_updates import Outcome, done, error_text
 from fleet_validate import COMMIT_SHA
 
@@ -134,17 +135,16 @@ class DeployRepoStep:
     """The deploy-repo seam (engineer_updates.Steps.deploy_repo), over injected services:
     - forge: the deployment repository's Forge;
     - deployment(): the locked DeploymentStore, its store holding the deployment repository's default branch as
-      fetched for this run and its sources the commits to pin;
+      fetched for this run and its sources the commits to pin. Use its repository-bound runner for the push;
+      retryable store errors preserve the checkpoint and wait in the planner;
     - scratch: the directory each run's scratch areas are made in (DeploymentStore.scratch: Engineer-owned, mode
       0750, in the check group);
-    - runner: the Engineer's Git runner, for Publication.push;
     - repair(prepared, failures): (change(tree), commit summary) to add after failed checks, or None to give up.
     The planner's StepContext gives the stored checkpoint (previous.external) and saves it before a push (save).
     """
     forge: Forge
     deployment: Callable[[], AbstractContextManager[DeploymentStore]]
     scratch: Path
-    runner: Callable
     repair: Callable[[Prepared, tuple], tuple[Callable[[Path], None], str] | None] | None = None
 
     def __call__(self, plan, selected, context):
@@ -163,9 +163,20 @@ class DeployRepoStep:
         run = Run(self, repository, base, move, settings, Checkpoint.resume(stored, inputs), context.save)
         try:
             outcome = run.advance()
-        except (NoAnswer, Unconfirmed) as error:  # Seen again on the next run, never repeated blindly.
+        except RetryableStoreError:
+            if run.checkpoint.wire() != stored:
+                run.record(run.checkpoint)
+            raise
+        except StoreNeedsReconciliation as error:
+            outcome = Outcome(StepState.BLOCKED, {"action": str(error)})
+        except PublicationPrerequisite as error:
+            outcome = Outcome(StepState.BLOCKED, {"action": error.action("deployment")})
+        except Unconfirmed as error:
             outcome = Outcome(StepState.WAITING, {"error": error_text(error)})
-        except (DeployRepoError, ForgeError) as error:
+        except ForgeError as error:
+            outcome = (Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60) if retryable(error)
+                       else Outcome(StepState.FAILED, {"error": error_text(error)}))
+        except DeployRepoError as error:
             receipt = getattr(error, "receipt", None)
             outcome = Outcome(StepState.FAILED, {"error": error_text(error),
                                                  **({"receipt": brief(receipt)} if receipt else {})})
@@ -244,10 +255,9 @@ class Run:
             self.record(replace(checkpoint, branch=prepared.branch, base=publication.base, intended=prepared.commit,
                                 repairs=repairs))
             checkpoint = self.checkpoint
-            publication.push(store.store, step.runner, prepared.commit, previous=previous)
-        self.checkpoint = checkpoint = replace(checkpoint, head=prepared.commit, intended=None)
-        pull = publication.find_or_create(prepared.commit, prepared.title, prepared.body)
-        self.checkpoint = replace(checkpoint, pull=pull.number)
+            pull = publication.publish(store.store, store.runner, prepared.commit, prepared.title, prepared.body,
+                                       previous=previous)
+        self.checkpoint = replace(checkpoint, head=prepared.commit, intended=None, pull=pull.number)
         return None
 
     def follow(self):

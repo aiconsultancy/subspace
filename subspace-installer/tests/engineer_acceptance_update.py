@@ -175,10 +175,12 @@ def fixture_tree(root):
 @contextmanager
 def fixture_host(run):
     suffix = uuid4().hex[:8]
-    root = Path(mkdtemp(prefix="subspace-update-fixture-", dir="/var/lib"))
-    root.chmod(0o755)
+    root = None
     accounts, units, created_group = [], [], False
     try:
+        with defer_interrupts():
+            root = Path(mkdtemp(prefix="subspace-update-fixture-", dir="/var/lib"))
+        root.chmod(0o755)
         with defer_interrupts():
             try:
                 grp.getgrnam(ENGINEER_CHECK_GROUP)
@@ -188,9 +190,10 @@ def fixture_host(run):
         check_gid = provision_check_group()
         for role in ("admin", "requester", "outsider"):
             name = f"ssfix-{role}-{suffix}"
-            checked(run, "synthetic account creation", "/usr/sbin/useradd", "--system", "--user-group",
-                    "--no-create-home", "--shell", "/usr/sbin/nologin", "--", name)
-            accounts.append(name)
+            with defer_interrupts():
+                checked(run, "synthetic account creation", "/usr/sbin/useradd", "--system", "--user-group",
+                        "--no-create-home", "--shell", "/usr/sbin/nologin", "--", name)
+                accounts.append(name)
         yield root, accounts, units, suffix, check_gid
     finally:
         with defer_interrupts():
@@ -201,9 +204,10 @@ def fixture_host(run):
                 path.unlink()
             if units:
                 checked(run, "fixture daemon reload", SYSTEMCTL, "daemon-reload")
-            if (root / "pairs").is_mount():
-                raise Failure("the fixture mount remains active; workspace preserved")
-            shutil.rmtree(root)
+            if root is not None:
+                if (root / "pairs").is_mount():
+                    raise Failure("the fixture mount remains active; workspace preserved")
+                shutil.rmtree(root)
             for name in reversed(accounts):
                 checked(run, "synthetic account retirement", "/usr/sbin/userdel", "--", name)
                 try:

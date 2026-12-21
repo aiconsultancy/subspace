@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler
 from urllib.response import addinfourl
 
@@ -23,18 +24,21 @@ import engineer_update_runner as runner  # noqa: E402
 import github_app  # noqa: E402
 from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_declare import Declaration, State  # noqa: E402
-from engineer_git import run  # noqa: E402
+from engineer_forge import CredentialUnavailable, Forge, ForgeError, HTTPFailure, NoAnswer, StaleHead, Unconfirmed  # noqa: E402
+from engineer_git import GroupUncertain, run  # noqa: E402
+from engineer_integrate import failure as integration_failure  # noqa: E402
 from engineer_inventory import InventorySnapshot, LocalReport, provenance, proved_revision  # noqa: E402
 from engineer_inventory_fixture import GitTagCatalogue, git, github_fixture_cache  # noqa: E402
 from engineer_releases import GitHubReleases  # noqa: E402
 from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL  # noqa: E402
 from engineer_observe import Observation, Observed  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
+from engineer_repository_lease import StoreNeedsReconciliation, intent_path  # noqa: E402
 from engineer_scratch import Scratch  # noqa: E402
-from engineer_source_cache import SourceCache  # noqa: E402
+from engineer_source_cache import CacheBusy, SourceCache, Store  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
-from engineer_forge import ForgeError  # noqa: E402
+from engineer_update_deploy import DeployRepoStep, Run  # noqa: E402
 from engineer_update_fixture import AMBIENT_PROXY, FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
 from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
 
@@ -44,7 +48,7 @@ def token_object(text):
     return value if isinstance(value, dict) else {}
 
 
-class ProductionTests(unittest.TestCase):
+class ProductionFixture(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.fixture = UpdateFixture(self.root / "repos")
@@ -96,6 +100,27 @@ class ProductionTests(unittest.TestCase):
         return runner.Production(self.cache, snapshot or self.snapshot(), self.inputs, self.scratch, self.state, "fixture-fleet",
                                  effective_runner=self.effective, pair_runner=pair_runner or self.pair,
                                  **kwargs)
+
+
+class ProductionTests(ProductionFixture):
+    def test_uncertain_tag_fetch_during_first_discovery_returns_busy(self):
+        self.fixture.clean_release()
+        repo = self.fixture.subspace_oss.as_uri()
+        seen = []
+
+        def stuck(argv, *args, **kwargs):
+            if "fetch" in argv and any(arg.startswith("+refs/tags/") for arg in argv):
+                seen.append(argv)
+                raise GroupUncertain(123456)
+            return run(argv, *args, **kwargs)
+
+        self.cache = SourceCache(self.cache.root, stuck, schemes=("file",), temporary=True)
+        self.assertEqual(self.production().run(self.db), {"busy": True})
+        self.assertEqual(len(seen), 1)
+        store = self.cache.store_path(repo, Store.RELEASE)
+        self.assertEqual(Path(f"{store}.lock").read_text(), "123456 \n")
+        self.assertFalse(intent_path(store).exists())
+        self.assertIsNone(runner.PlanStore.reader(self.db).active("fixture-fleet"))
 
     def test_resolve_does_not_read_an_unused_hold_or_latest_release(self):
         self.fixture.clean_release()
@@ -222,13 +247,13 @@ def validate(config, *args, **kwargs):
         fixture_inputs = json.dumps(self.inputs.wire(), sort_keys=True)
         attempts, pairs, posted = [], [], []
 
-        def integrate(plan, component, context):
-            attempts.append(component)
-            self.assertEqual(context.name, f"integrate:{component}")
-            self.assertEqual(plan.target[component]["commit"], upstream)
+        def integrate(plan, fork, context):
+            attempts.append(fork.component)
+            self.assertEqual(context.name, f"integrate:{fork.component}")
+            self.assertEqual(plan.target[fork.component]["commit"], upstream)
             if len(attempts) == 1:
                 return PlannerOutcome(StepState.WAITING)
-            return done(selected={"components": {component: {"repository": fork_repo, "commit": integrated}}})
+            return done(selected=fork.selected(integrated))
 
         def pair(sources, inputs, scratch, **kwargs):
             pairs.append((sources.subspace, sources.stargate.ref))
@@ -242,7 +267,9 @@ def validate(config, *args, **kwargs):
             decisions = runner.Decisions(runner.DecisionsClient(api.base_url, lambda: "fixture-only"),
                                         "fixture-project", "fixture-admin", ("Fixture Engineer", "fixture-model"),
                                         lambda: "2026-12-21")
-            production = self.production(snapshot=snapshot, pair_runner=pair, integrate=integrate, decisions=decisions)
+            production = self.production(snapshot=snapshot, pair_runner=pair, integrate_step=lambda *_, **kw: integrate,
+                                         forge_resolver=lambda repo: SimpleNamespace(repository=repo),
+                                         check_group=os.getgid(), decisions=decisions)
             first = production.run(self.db)
             self.assertEqual(first["state"], "waiting")
             self.assertEqual((self.calls, pairs, api.created()), ([], [], []))
@@ -365,11 +392,9 @@ def validate(config, *args, **kwargs):
         output.mkdir(parents=True, exist_ok=True)
         (output / "update-runner-ac4-plan.json").write_text(evidence)
 
-    def test_production_exposes_injected_publication_seams_unchanged(self):
-        production = self.production(integrate=self.fail)
-        self.assertEqual(production.steps().integrate, self.fail)
-        self.assertIsNone(self.production().steps().integrate)
+    def test_production_uses_one_path_for_each_publication_step(self):
         production = self.production()
+        self.assertEqual(production.steps().integrate, production.integrate)
         self.assertEqual(production.steps().deploy_repo, production.deploy, "the one deploy-repo path")
 
     def test_base_refuses_a_dirty_revision_even_if_display_json_claims_a_match(self):
@@ -381,6 +406,112 @@ def validate(config, *args, **kwargs):
 
 
 class InputTests(unittest.TestCase):
+    def test_update_entry_reports_persistent_quarantine_and_reuses_busy_shape(self):
+        with TemporaryDirectory() as work:
+            state = Path(work)
+            refused = StoreNeedsReconciliation(state / "deployment.git")
+            for error, expected in ((refused, {"state": "blocked", "action": str(refused)}),
+                                    (CacheBusy("fixture"), {"busy": True})):
+                with self.subTest(error=error), patch.multiple(runner, installed_gate=lambda: True,
+                        check_inventory=lambda _: {"stateDir": str(state)}, read_object=lambda *_: {},
+                        bounded_scratch=lambda *_: None, host_for=lambda *_a, **_k: None), \
+                        patch.object(runner.UpdateInputs, "from_json"), \
+                        patch.object(runner, "collect_snapshot", side_effect=error), redirect_stdout(StringIO()) as stdout:
+                    runner.main(("check", "--config", str(runner.ENGINEER_CONFIG)))
+                self.assertEqual(json.loads(stdout.getvalue()), expected)
+    def deploy_failure(self, error):
+        forge = Forge("example-org/fork", "fixture")
+        pin = {"commit": "1" * 40}
+        plan = SimpleNamespace(base={"deployment": {**pin, "repository": forge.repository}}, target={})
+        step = DeployRepoStep(forge, self.fail, Path("/fixture"))
+        context = SimpleNamespace(previous=None, save=self.fail)
+        with patch.object(Run, "advance", side_effect=error):
+            return step(plan, {"components": dict.fromkeys(("subspace", "stargate"), pin)}, context)
+
+    def test_temporary_token_endpoint_failures_are_no_answer(self):
+        from functools import partial
+
+        url = "https://api.github.com/fixture"
+        for error in (HTTPError(url, 429, "fixture", {}, None), HTTPError(url, 503, "fixture", {}, None),
+                      URLError("fixture outage")):
+            with self.subTest(error=error), patch.object(github_app, "private_read", return_value='{"installationId":1}'), \
+                    patch.object(github_app, "app_jwt", return_value="fixture"):
+                opener = SimpleNamespace(open=lambda *args, **kwargs: self.raise_error(error))
+                credentials = PublicationCredentials("app", ["example-org/fork"], "/fixture",
+                                                     mint=partial(github_app.installation_token, opener=opener))
+                with self.assertRaises(NoAnswer) as raised:
+                    credentials.forge("example-org/fork").default_branch()
+                fork = integration_failure(raised.exception)
+                self.assertEqual((fork.state, fork.retry_after), (StepState.WAITING, 60))
+                self.assertEqual(self.deploy_failure(raised.exception).state, StepState.WAITING)
+
+    def test_only_a_rate_limited_mint_403_waits(self):
+        from functools import partial
+
+        for headers, problem in (({"Retry-After": "60"}, NoAnswer), ({"X-RateLimit-Remaining": "0"}, NoAnswer),
+                                 ({}, CredentialUnavailable)):
+            calls = []
+
+            def open_token(request, *, timeout):
+                calls.append(request.get_method())
+                if request.get_method() == "GET":
+                    return BytesIO(b'{"account":{"login":"example-org"}}')
+                raise HTTPError(request.full_url, 403, "fixture", headers, None)
+
+            with self.subTest(headers=headers), patch.object(github_app, "private_read", return_value='{"installationId":1}'), \
+                    patch.object(github_app, "app_jwt", return_value="fixture"):
+                mint = partial(github_app.installation_token, opener=SimpleNamespace(open=open_token))
+                credentials = PublicationCredentials("app", ["example-org/fork"], "/fixture", mint=mint)
+                with self.assertRaises(problem):
+                    credentials.forge("example-org/fork").default_branch()
+                self.assertEqual(calls, ["GET", "POST"])
+
+    @staticmethod
+    def raise_error(error):
+        raise error
+
+    def test_a_lazy_mint_failure_is_reported_as_a_blocked_credential(self):
+        attempts = []
+
+        def mint(*args, **kwargs):
+            attempts.append(True)
+            raise github_app.GitHubAppError("fixture App is not installed")
+
+        publication = PublicationCredentials("app", ["example-org/fork"], "/fixture", mint=mint)
+        forge = publication.forge("example-org/fork")
+        self.assertEqual(forge.repository, "example-org/fork")
+        forge.publication("engineer/fixture", "main")
+        self.assertFalse(attempts, "local preparation needs no token")
+        with self.assertRaises(CredentialUnavailable) as raised:
+            forge.push_environment()
+        blocked = integration_failure(raised.exception)
+        self.assertEqual(blocked.state, StepState.BLOCKED)
+        self.assertIn("scoped fork publication credential", blocked.result["action"])
+
+    def test_publication_failures_keep_the_steps_retry_contracts(self):
+        for error, fork, deploy in (
+                (CredentialUnavailable("fixture"), StepState.BLOCKED, StepState.BLOCKED),
+                (Unconfirmed("fixture"), StepState.FAILED, StepState.WAITING),
+                (StaleHead("fixture"), StepState.FAILED, StepState.FAILED),
+                (HTTPFailure(403), StepState.FAILED, StepState.FAILED),
+                (HTTPFailure(429), StepState.WAITING, StepState.WAITING),
+                (HTTPFailure(503), StepState.WAITING, StepState.WAITING),
+                (NoAnswer("fixture"), StepState.WAITING, StepState.WAITING)):
+            with self.subTest(error=error):
+                outcome = integration_failure(error)
+                self.assertIs(outcome.state, fork)
+                self.assertEqual(outcome.retry_after, 60 if fork is StepState.WAITING else 0)
+                self.assertIs(self.deploy_failure(error).state, deploy)
+
+    def test_token_supplier_does_not_hide_programming_errors(self):
+        for bug in (TypeError, KeyError):
+            def mint(*args, **kwargs):
+                raise bug("fixture programming error")
+
+            publication = PublicationCredentials("app", ["example-org/fork"], "/fixture", mint=mint)
+            with self.subTest(bug=bug), self.assertRaises(bug):
+                publication.forge("example-org/fork").push_environment()
+
     def test_producer_round_trips_one_validated_projection_and_pins_bun(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         fixtures = root / "fixtures"
@@ -492,8 +623,12 @@ class InputTests(unittest.TestCase):
 
         path = Path("/fixture-credentials")
         publication = PublicationCredentials("app", ["Example-Org/Fork", "example-org/gateway", "example-other/deployment"], path, mint=mint)
-        for repo in ("example-org/fork", "Example-Org/Fork", "example-other/deployment"):
-            self.assertEqual(publication.forge(repo).repository, repo)
+        repos = ("example-org/fork", "Example-Org/Fork", "example-other/deployment")
+        forges = [publication.forge(repo) for repo in repos]
+        self.assertEqual([forge.repository for forge in forges], list(repos))
+        self.assertFalse(calls)
+        for forge in forges:
+            forge.push_environment()
         self.assertEqual(calls, [(path, PUBLICATION_PERMISSIONS, ["fork", "gateway"], app_credentials("example-org"), "example-org"),
                                  (path, PUBLICATION_PERMISSIONS, ["deployment"], app_credentials("example-other"), "example-other")])
         with self.assertRaisesRegex(ForgeError, "outside"):
@@ -532,8 +667,10 @@ class InputTests(unittest.TestCase):
         resources = {name: SimpleNamespace(repository=name) for name in (fork, deployment)}
         seen = []
 
-        def integrate(plan, component, context, *, forge):
-            seen.append((component, forge))
+        def integrate_step(*args, forge, **kwargs):
+            def integrate(plan, fork, context):
+                seen.append((fork.component, forge))
+            return integrate
 
         @dataclass(frozen=True)
         class Deploy:
@@ -548,24 +685,30 @@ class InputTests(unittest.TestCase):
         class FixturePlan:
             base: dict
 
-        production = runner.Production(SimpleNamespace(runner=None), None, None, SimpleNamespace(path=None),
-                                       Path("/fixture-state"), "fixture-fleet", integrate=integrate,
+        state = Path(self.enterContext(TemporaryDirectory())).resolve()
+        cache = SimpleNamespace(persistent_work_store=lambda *args, **kwargs: nullcontext(SimpleNamespace(runner=None)))
+        production = runner.Production(cache, None, None, SimpleNamespace(path=None),
+                                       state, "fixture-fleet", integrate_step=integrate_step,
                                        deploy_step=lambda forge, *_: Deploy(forge), check_group=os.getgid(),
                                        publication=SimpleNamespace(repositories=set(resources), forge=resources.__getitem__),
                                        catalogue=GitHubReleases())
         fork_url, deploy_url = (f"https://github.com/{name}.git" for name in (fork, deployment))
-        base = {"forks": {"stargate": fork_url}, "components": {"stargate": {"branch": "main"}},
+        base = {"forks": {"stargate": fork_url}, "components": {"stargate": {"branch": "main", "commit": "a" * 40,
+                                                                            "incorporatedUpstream": "b" * 40}},
                 "deployment": {"repository": deploy_url, "commit": "d" * 40}}
 
         def check(db, steps, *, base, **_):
+            plan = SimpleNamespace(base=base, target={"stargate": {"repository": "https://github.com/example/upstream.git",
+                                                                  "commit": "c" * 40}})
+            steps.integrate(plan, "stargate", SimpleNamespace(store=None))
             plan = FixturePlan(base)
-            steps.integrate(plan, "stargate", None)
             outcome = steps.deploy_repo(plan, {}, None)
             self.assertEqual(outcome.selected["deployment"]["repository"], deploy_url)
 
         with patch.object(runner, "base_from_inventory", return_value=base), patch.object(runner, "check", side_effect=check):
             production.run(None, deploy_url)
-        self.assertEqual(seen, [("stargate", resources[fork]), ("deployment", resources[deployment])])
+        self.assertEqual([(name, forge.repository) for name, forge in seen], [("stargate", fork), ("deployment", deployment)])
+        self.assertEqual([forge for _, forge in seen], [resources[fork], resources[deployment]])
 
 
 if __name__ == "__main__":

@@ -51,11 +51,11 @@ class SourceCacheTests(unittest.TestCase):
 
         cache = SourceCache(self.store, delayed, schemes=("file",))
         copy = self.root / "copy.git"
-        cache.copy_work_store(repo.as_uri(), copy, pins=[(repo.as_uri(), head)])
+        with cache.persistent_work_store(repo.as_uri(), copy, pins=[(repo.as_uri(), head)]):
+            self.assertEqual(git("rev-parse", "refs/engineer/mirror/heads/main", cwd=copy), head)
         cache.remote_tags(repo.as_uri())
-        self.assertEqual(git("rev-parse", "refs/engineer/mirror/heads/main", cwd=copy), head)
         self.assertEqual(observed, [("fetch", MIRROR_TIMEOUT), ("proof", 120), ("fetch", MIRROR_TIMEOUT),
-                                    ("fetch", MIRROR_TIMEOUT), ("query", 120)])
+                                    ("fetch", MIRROR_TIMEOUT), ("fetch", MIRROR_TIMEOUT), ("query", 120)])
         self.assertEqual(MIRROR_TIMEOUT, 600)
 
     def test_a_pending_signal_prevents_inner_store_git(self):
@@ -80,6 +80,28 @@ class SourceCacheTests(unittest.TestCase):
                     with self.assertRaises(Terminated):
                         self.cache.git(directory, "rev-parse", "HEAD")
                     runner.assert_not_called()
+
+    def test_signal_at_handler_restore_is_not_discarded(self):
+        repo, _ = self.remote("restore")
+        previous = signal.getsignal(signal.SIGTERM)
+        restore = signal.signal
+        for cause in (None, ValueError("fixture failure")):
+            with self.subTest(cause=cause):
+                exiting = False
+
+                def deliver(signum, handler):
+                    if signum == signal.SIGTERM and handler is previous and exiting:
+                        signal.raise_signal(signum)
+                    return restore(signum, handler)
+
+                with patch.object(signal, "signal", side_effect=deliver), self.assertRaises(Terminated) as stopped:
+                    with self.cache.work_store(repo.as_uri()):
+                        exiting = True
+                        if cause is not None:
+                            raise cause
+                self.assertEqual(stopped.exception.code, 143)
+                self.assertIs(stopped.exception.__cause__, cause)
+                self.assertIs(signal.getsignal(signal.SIGTERM), previous)
 
     def test_shallow_release_store_compacts_before_inspection(self):
         repo, head = self.remote("compact")

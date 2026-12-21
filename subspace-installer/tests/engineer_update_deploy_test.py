@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -25,17 +26,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_deploy_repo import DeploymentStore  # noqa: E402
 from engineer_deploy_repo_test import IDENTITY, run_locally  # noqa: E402
-from engineer_forge import Forge, ForgeError  # noqa: E402
-from engineer_git import Result, run  # noqa: E402
+from engineer_forge import CredentialUnavailable, Forge  # noqa: E402
+from engineer_git import GroupUncertain, Result, Terminated, run  # noqa: E402
 from engineer_inventory_fixture import url  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
 from engineer_plans import PlanStore  # noqa: E402
+from engineer_repository_lease import intent_path  # noqa: E402
 from engineer_releases import GitHubReleases  # noqa: E402
 from engineer_update_acceptance_test import PlannerTestCase  # noqa: E402
 import engineer_update_deploy  # noqa: E402
 from engineer_update_deploy import STEP, Checkpoint  # noqa: E402
-from engineer_source_cache import SourceCache  # noqa: E402
-from engineer_update_fixture import KIT_FIX, TEMPLATE_HELPER, LocalForge, git, tag  # noqa: E402
+from engineer_source_cache import SourceCache, Store  # noqa: E402
+from engineer_update_fixture import KIT_FIX, TEMPLATE_HELPER, LocalForge, ResponseLost, git, tag  # noqa: E402
 import engineer_update_runner as runner  # noqa: E402
 import engineer_updates as updates  # noqa: E402
 
@@ -55,19 +57,23 @@ class LocalGitHub:
         self.forge = forge
         self.verdicts = {}  # head: a conclusion to report for its check runs in place of CI's
         self.lose_lookup = False  # the next pull request lookup times out
+        self.default_branch = "main"
+        self.calls = []
 
     def row(self, pull):
         return {"number": pull["number"], "state": "open" if pull["state"] == "open" else "closed",
                 "merged": pull["state"] == "merged", "merge_commit_sha": pull["merge_commit_sha"],
-                "head": {"ref": pull["head"], "sha": self.forge.ref(REPO, pull["head"]), "repo": {"full_name": REPO}},
+                "head": {"ref": pull["head"], "sha": self.forge.ref(REPO, pull["head"]) or pull["tested_head"],
+                         "repo": {"full_name": REPO}},
                 "base": {"ref": pull["base"], "repo": {"full_name": REPO}}}
 
     def open(self, request, *, timeout):
         url = urlsplit(request.full_url)
         assert (url.netloc, request.get_header("Authorization")) == ("api.github.com", f"Bearer {TOKEN}")
         path, query = url.path.removeprefix(f"/repos/{REPO}"), parse_qs(url.query)
+        self.calls.append((request.method, path))
         if path == "":
-            value = {"default_branch": "main"}
+            value = {"default_branch": self.default_branch} if self.default_branch is not None else {}
         elif path.startswith("/git/ref/heads/"):
             branch = unquote(path.removeprefix("/git/ref/heads/"))
             sha = self.forge.ref(REPO, branch)
@@ -76,7 +82,11 @@ class LocalGitHub:
             value = {"ref": f"refs/heads/{branch}", "object": {"type": "commit", "sha": sha}}
         elif path == "/pulls" and request.method == "POST":
             data = json.loads(request.data)
-            value = self.row(self.forge.create(REPO, data["head"], data["base"], data["title"], data["body"]))
+            try:
+                value = self.row(self.forge.create(REPO, data["head"], data["base"], data["title"], data["body"]))
+            except ResponseLost:
+                self.lose_lookup = True
+                raise URLError("lost create response") from None
         elif path == "/pulls":
             if self.lose_lookup:
                 self.lose_lookup = False
@@ -169,9 +179,9 @@ class DeployStepTestCase(PlannerTestCase):
             git("clone", "--quiet", "--bare", str(self.forge.repositories[REPO]), str(store))
             store.chmod(0o700)
             private.mkdir(mode=0o700)
-        yield DeploymentStore(run, self.run_check, store, {"subspace": self.fx.subspace_oss,
+        yield DeploymentStore(self.transport, self.run_check, store, {"subspace": self.fx.subspace_oss,
                                                            "stargate": self.fx.stargate_oss}, IDENTITY, private,
-                              CHECK_GID)
+                              CHECK_GID, run)
 
     def transport(self, argv, env, **kwargs):
         """The Engineer's Git, with the push's GitHub URL mapped to LocalForge's bare repository as Git resolves it."""
@@ -195,7 +205,7 @@ class DeployStepTestCase(PlannerTestCase):
 
     def deploy_step(self):
         forge = Forge(REPO, TOKEN, opener=self.github.open)
-        return engineer_update_deploy.DeployRepoStep(forge, self.deployment, self.scratch, self.transport, self.repair)
+        return engineer_update_deploy.DeployRepoStep(forge, self.deployment, self.scratch, self.repair)
 
     def plan(self):
         return self.check(self.steps(deploy_repo=self.deploy_step()))
@@ -308,8 +318,12 @@ class ForgeCheckTests(DeployStepTestCase):
         repaired = self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"])
         self.assertNotEqual(repaired, first)
         self.assertEqual({key: self.deploy(plan).external[key] for key in ("head", "intended", "repairs", "pull")},
-                         {"head": repaired, "intended": None, "repairs": 1, "pull": number})
+                         {"head": first, "intended": repaired, "repairs": 1, "pull": number})
+        self.assertEqual(self.deploy(plan).due, self.clock.now + 60)
+        self.clock.now += 60
         self.assertEqual(self.plan()["state"], "waiting", "the repaired pull request is followed, not refused")
+        recovered = self.deploy(plan).external
+        self.assertEqual((recovered["head"], recovered["intended"]), (repaired, None))
         self.assertEqual(len(self.forge.commits(REPO, number)), 2, "never repaired again")
         self.assertEqual(self.deploy(plan).external["repairs"], 1)
         self.forge.run_ci(REPO, number)
@@ -465,10 +479,10 @@ class ProductionDeployTests(DeployStepTestCase):
     def production(self, forge=None, *, check_group=CHECK_GID, cache="production-cache", publication=None):
         cache_root = self.root / cache
         cache_root.mkdir(mode=0o700, exist_ok=True)
-        cache = SourceCache(cache_root, self.transport, schemes=("file",))
+        cache = SourceCache(cache_root, self.transport, schemes=("file",), temporary=True)
         return runner.Production(cache, None, None, SimpleNamespace(path=self.scratch), self.state, "fleet",
                                  catalogue=GitHubReleases(),
-                                 deployment_forge=forge, check_runner=self.run_check, check_group=check_group,
+                                 forge_resolver=forge, check_runner=self.run_check, check_group=check_group,
                                  deployment_repair=self.repair, publication=publication)
 
     def deployment_forge(self, repository):
@@ -482,6 +496,168 @@ class ProductionDeployTests(DeployStepTestCase):
 
     def plan_with(self, production):
         return self.check(self.steps(deploy_repo=production.steps().deploy_repo))
+
+    def test_missing_deployment_default_branch_blocks_before_pushing(self):
+        self.fx.clean_release()
+        self.remote()
+        self.github.default_branch = None
+        result = self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(result["state"], "blocked")
+        self.assertIn("verify the deployment repository's default branch", self.deploy(result["plan"]).result["action"])
+        self.assertFalse(self.forge.pulls(REPO))
+        branches = git("for-each-ref", "--format=%(refname)", "refs/heads/engineer/", cwd=self.forge.repositories[REPO])
+        self.assertFalse(branches)
+
+    def test_update_waits_without_unlinking_the_surveys_live_git_lock(self):
+        self.fx.clean_release()
+        remote = self.remote()
+        sources = self.state / "survey-sources"
+        sources.mkdir(mode=0o700)
+        survey = SourceCache(sources, run, schemes=("file",))
+        with survey.locked(url(remote), Store.DEPLOYMENT) as live:
+            self.assertEqual(live, self.state / "deployment.git")
+            lock = live / "HEAD.lock"
+            lock.write_text("live survey update\n")
+            result = self.plan_with(self.production(self.deployment_forge))
+            self.assertEqual(result["state"], "waiting")
+            self.assertIn("persistent Git store is busy", self.deploy(result["plan"]).result["error"])
+            self.assertEqual(lock.read_text(), "live survey update\n")
+            self.assertEqual(self.github.calls, [])
+            self.assertEqual(self.forge.pulls(REPO), [])
+
+    def test_lost_create_then_merge_and_branch_deletion_does_not_push_again(self):
+        self.fx.clean_release()
+        remote = self.remote()
+        self.forge.lose_next_create = True
+        with patch.object(self, "transport", wraps=self.transport) as git_transport:
+            result = self.plan_with(self.production(self.deployment_forge))
+            self.assertEqual(result["state"], "waiting")
+            self.assertIsNone(self.deploy(result["plan"]).external["pull"])
+            [pull] = self.forge.pulls(REPO)
+            self.forge.run_ci(REPO, pull["number"])
+            merged = self.forge.merge(REPO, pull["number"], "squash")
+            git("update-ref", "-d", f"refs/heads/{pull['head']}", cwd=remote)
+            restart = self.production(self.deployment_forge, cache="after-lost-create")
+            self.clock.now += 61
+            self.assertEqual(self.plan_with(restart)["state"], "ready")
+            self.assertEqual(self.deploy(result["plan"]).external["pull"], pull["number"])
+            self.assertIsNone(self.forge.ref(REPO, pull["head"]))
+            self.assertEqual(self.github.calls.count(("POST", "/pulls")), 1)
+            self.assertEqual(sum("--porcelain" in call.args[0] for call in git_transport.call_args_list), 1)
+            self.assertEqual(updates.show(self.db, result["plan"])["selected"]["deployment"]["commit"], merged)
+
+    def test_uncertain_deployment_writer_quarantines_destination_not_component_cache(self):
+        self.fx.clean_release()
+        self.remote()
+        invoke = self.transport
+
+        def stuck(argv, *args, **kwargs):
+            if f"--git-dir={self.state / 'deployment.git'}" in argv and "read-tree" in argv:
+                raise GroupUncertain(123456)
+            return invoke(argv, *args, **kwargs)
+
+        with patch.object(self, "transport", side_effect=stuck):
+            production = self.production(self.deployment_forge)
+            result = self.plan_with(production)
+        self.assertEqual(result["state"], "waiting")
+        self.assertIn("Git store is quarantined", self.deploy(result["plan"]).result["error"])
+        self.assertEqual((self.state / "deployment.git.lock").read_text(), "123456 \n")
+        self.assertTrue(all(not path.read_bytes() for path in production.cache.root.glob("*.git.lock")))
+
+    def test_throttled_deployment_create_retries_without_pushing_again(self):
+        self.fx.clean_release()
+        self.remote()
+        request = self.github.open
+        refused = []
+
+        def throttle(req, *, timeout):
+            if req.method == "POST":
+                refused.append(req.full_url)
+                raise HTTPError(req.full_url, 403, "fixture", {}, BytesIO(b'{"message":"secondary rate limit"}'))
+            return request(req, timeout=timeout)
+
+        with patch.object(self, "transport", wraps=self.transport) as transport:
+            with patch.object(self.github, "open", side_effect=throttle):
+                first = self.plan_with(self.production(self.deployment_forge))
+            self.assertEqual(first["state"], "waiting")
+            self.assertEqual(len(refused), 1)
+            checkpoint = self.deploy(first["plan"]).external
+            self.assertIsNone(checkpoint["pull"])
+            self.assertIsNotNone(checkpoint["intended"])
+            self.assertEqual(self.forge.pulls(REPO), [])
+            self.clock.now += 61
+            self.assertEqual(self.plan_with(self.production(self.deployment_forge))["state"], "waiting")
+            [pull] = self.forge.pulls(REPO)
+            self.assertEqual(self.deploy(first["plan"]).external["pull"], pull["number"])
+            self.assertEqual(sum("--porcelain" in call.args[0] for call in transport.call_args_list), 1)
+
+    def test_component_uncertainty_waits_without_stamping_deployment(self):
+        self.fx.clean_release()
+        self.remote()
+        invoke = self.transport
+
+        def stuck(argv, *args, **kwargs):
+            if Path(argv[2].removeprefix("--git-dir=")).name.startswith("integration-") and "cat-file" in argv:
+                raise GroupUncertain(123456)
+            return invoke(argv, *args, **kwargs)
+
+        with patch.object(self, "transport", side_effect=stuck):
+            result = self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(result["state"], "waiting")
+        self.assertIn("component or scratch Git group", self.deploy(result["plan"]).result["error"])
+        self.assertEqual((self.state / "deployment.git.lock").read_bytes(), b"")
+        self.assertFalse(intent_path(self.state / "deployment.git").exists())
+
+    def test_uncertain_component_mirror_fetch_waits_without_stamping_deployment(self):
+        self.fx.clean_release()
+        remote = self.remote()
+        invoke = self.transport
+        failed = []
+
+        def stuck(argv, *args, **kwargs):
+            if "fetch" in argv and any(arg.startswith("file://") and arg != url(remote) for arg in argv):
+                path = Path(next(arg.removeprefix("--git-dir=") for arg in argv if arg.startswith("--git-dir=")))
+                failed.append(path)
+                raise GroupUncertain(123456)
+            return invoke(argv, *args, **kwargs)
+
+        with patch.object(self, "transport", side_effect=stuck):
+            result = self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(result["state"], "waiting")
+        self.assertIn("fresh cache", self.deploy(result["plan"]).result["error"])
+        [mirror] = failed
+        self.assertEqual(Path(f"{mirror}.lock").read_text(), "123456 \n")
+        self.assertFalse(intent_path(mirror).exists())
+        self.assertEqual((self.state / "deployment.git.lock").read_bytes(), b"")
+        self.assertFalse(intent_path(self.state / "deployment.git").exists())
+
+    def test_pending_signal_in_plain_component_git_stops_without_a_deployment_stamp(self):
+        self.fx.clean_release()
+        self.remote()
+        invoke = self.transport
+
+        def stuck(argv, *args, **kwargs):
+            if Path(argv[2].removeprefix("--git-dir=")).name.startswith("integration-") and "cat-file" in argv:
+                error = GroupUncertain(123456)
+                error.pending_signal = signal.SIGTERM
+                raise error
+            return invoke(argv, *args, **kwargs)
+
+        with patch.object(self, "transport", side_effect=stuck), self.assertRaises(Terminated) as stop:
+            self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(stop.exception.code, 143)
+        self.assertEqual((self.state / "deployment.git.lock").read_bytes(), b"")
+        self.assertFalse(intent_path(self.state / "deployment.git").exists())
+
+    def test_deployment_intent_requires_operator_action(self):
+        self.fx.clean_release()
+        self.remote()
+        marker = intent_path(self.state / "deployment.git")
+        marker.write_bytes(b"not a complete owner")
+        result = self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(result["state"], "blocked")
+        self.assertIn(str(marker), self.deploy(result["plan"]).result["action"])
+        self.assertEqual(self.github.calls, [])
 
     def test_ac1b_through_production_publishes_once_and_selects_the_merged_deployment_commit(self):
         v110 = self.fx.clean_release()
@@ -545,7 +721,7 @@ class ProductionDeployTests(DeployStepTestCase):
         self.remote()
 
         def unscoped(repository):
-            raise ForgeError("Repository is outside the Engineer publication scope")
+            raise CredentialUnavailable("Repository is outside the Engineer publication scope")
 
         minted = []
         publication = SimpleNamespace(repositories=frozenset({REPO}), forge=lambda repo: minted.append(repo))
