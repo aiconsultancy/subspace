@@ -34,7 +34,6 @@ import sqlite3
 import time
 
 from engineer_journal import Journal
-from engineer_model import Action, Fault, observed_settlement
 from engineer_plan_model import PlanState
 from engineer_plans import checked_name, digest, encoded, loaded
 from engineer_rollout_model import (FINAL, PROGRESS, TARGET_FINAL, Role, RolloutState, SharedKind, TargetState)
@@ -224,10 +223,7 @@ class RolloutStore:
         """In the caller's transaction: a runs row for a rollout change and its queued line, report(run_id); its ID."""
         if report is None:
             return None
-        fault = Fault(f"rollout {scope}", observed, cause, Action.OBSERVE)
-        run = self.journal.insert_run(fault, [])
-        self.journal.write_settlement(run.id, observed_settlement(run, observed, {}, report(run.id)))
-        return run.id
+        return self.journal.write_observation(f"rollout {scope}", observed, cause, report)
 
     @staticmethod
     def record(db, table, where, key, run):
