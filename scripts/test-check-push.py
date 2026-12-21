@@ -235,6 +235,71 @@ class PushHistory(unittest.TestCase):
             ("subspace-web", ("mise", "run", "check")),
         ])
 
+    def merge_modify_delete(self, deleted, *, other=None):
+        self.commit(deleted, "original version\n")
+        self.git("switch", "-qc", "feature")
+        before_delete = self.git("rev-parse", "HEAD")
+        if other is not None:
+            self.commit(other)
+        self.git("rm", "--", deleted)
+        self.git("commit", "-qm", "Delete the fixture")
+        pushed_delete = self.commit("subspace-installer/fixture.sh")
+
+        self.git("switch", "-q", "main")
+        self.commit(deleted, "main version\n")
+        self.commit("subspace-desktop/inherited.rs")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("merge", "-q", "--no-edit", "main")
+        self.assertEqual(self.git("status", "--porcelain", "--", deleted), f"DU {deleted}")
+        self.git("checkout", "--theirs", "--", deleted)
+        self.git("add", "--", deleted)
+        self.git("commit", "-qm", "Restore the main version")
+        self.assertEqual(self.git("diff", "--name-only", "main", "HEAD", "--", deleted), "")
+        return before_delete, pushed_delete
+
+    def assert_modify_delete_selections(self, *, other=None):
+        deleted = "subspace-framework/deleted.rs"
+        before_delete, pushed_delete = self.merge_modify_delete(deleted, other=other)
+        framework = [
+            ("subspace-framework", ("mise", "run", "check")),
+            ("subspace-framework", ("mise", "run", "quality")),
+        ]
+        for shape, start in (("one push", before_delete), ("two pushes", pushed_delete)):
+            with self.subTest(shape=shape):
+                paths = self.paths(start)
+                expected_paths = ["subspace-installer/fixture.sh", deleted]
+                if other is not None:
+                    expected_paths.append(other)
+                self.assertCountEqual(paths, expected_paths)
+                self.assertEqual(list(HOOK["project_checks"](paths)), framework)
+
+    def test_modify_delete_merge_keeps_other_changes_in_the_project(self):
+        self.assert_modify_delete_selections(other="subspace-framework/other.rs")
+
+    def test_modify_delete_merge_with_no_other_changes_in_the_project(self):
+        self.assert_modify_delete_selections()
+
+    def test_merge_only_push_routes_a_restored_api_file_not_inherited_desktop(self):
+        deleted = "subspace-api/src/fixture.ts"
+        _, pushed_delete = self.merge_modify_delete(deleted)
+        paths = self.paths(pushed_delete)
+        self.assertCountEqual(paths, ["subspace-installer/fixture.sh", deleted])
+        self.assertEqual([project for project, _ in HOOK["project_checks"](paths)], ["subspace-api"] * 5)
+
+    def test_failed_merge_tree_keeps_the_pushed_diff(self):
+        before, main_path = self.merge_main("subspace-web/fixture.ts")
+        real_git = HOOK["git"]
+
+        def git(*args, **kwargs):
+            if args[0] == "merge-tree":
+                raise subprocess.CalledProcessError(129, args)
+            return real_git(*args, **kwargs)
+
+        with patch.dict(HOOK["changed_paths"].__globals__, {"git": git}):
+            self.assertEqual(self.paths(before), [main_path])
+
     def test_missing_origin_main_keeps_the_pushed_diff(self):
         before, main_path = self.merge_main("subspace-web/fixture.ts", origin="missing")
         self.assertEqual(self.paths(before), [main_path])

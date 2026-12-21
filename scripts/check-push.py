@@ -16,6 +16,21 @@ def git(*args, stderr=None):
     return subprocess.check_output(["git", *args], cwd=ROOT, stderr=stderr)
 
 
+def merge_conflict_paths(first_parent, second_parent):
+    """List unmerged paths, even when the recorded resolution matches Git's tree."""
+    try:
+        git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
+            first_parent, second_parent, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as error:
+        # Exit 1 means conflicts. The first field is the temporary tree ID.
+        if error.returncode == 1:
+            _, _, paths = error.output.partition(b"\0")
+            if paths.endswith(b"\0") and paths.strip(b"\0"):
+                return paths
+        raise  # Unknown result: keep the full pushed diff.
+    return b""
+
+
 def merged_main_paths(before, after):
     """Use branch paths only when the pushed range demonstrably merged main."""
     try:
@@ -30,19 +45,25 @@ def merged_main_paths(before, after):
 
         own_range = (f"{before}..{after}", "--not", base, "--")
         merges = git("rev-list", "--merges", "--parents", *own_range).decode("ascii")
-        parents = [line.split()[2:] for line in merges.splitlines()]
-        if [base] not in parents or any(len(side) != 1 for side in parents):
+        parents = [line.split()[1:] for line in merges.splitlines()]
+        if any(len(pair) != 2 for pair in parents):
+            return None
+        side_tips = {second for _, second in parents}
+        if base not in side_tips:
             return None
         # An unrecognised merge could be from a newer main than we know about.
-        for side in {side[0] for side in parents} - {base}:
+        for side in side_tips - {base}:
             git("merge-base", "--is-ancestor", side, base)
 
         # Keep the whole branch diff and the paths touched by pushed branch
         # commits, even if a later commit undid a change. For merges, compare
-        # with Git's automatic merge, not with either parent.
-        return git("diff", *PATH_DIFF, base, after, "--") + git(
+        # with Git's automatic merge and include its unmerged paths as well.
+        conflicts = b"".join(merge_conflict_paths(*pair) for pair in parents)
+        branch = git("diff", *PATH_DIFF, base, after, "--")
+        commits = git(
             "log", "--format=", "--no-show-signature", "--diff-merges=remerge", *PATH_DIFF, *own_range,
         )
+        return branch + commits + conflicts
     except subprocess.CalledProcessError:
         return None
 
