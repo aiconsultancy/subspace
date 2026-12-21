@@ -1,7 +1,11 @@
 import { Effect } from "effect";
 import { reservedUsernames } from "../src/config";
 import { Database, databaseLayer } from "../src/db";
-import { migratePostgres, postgresMigrationStatus } from "../src/db/postgres-migrations";
+import {
+  MigrationLocksBusy,
+  migratePostgres,
+  postgresMigrationStatus,
+} from "../src/db/postgres-migrations";
 import { databaseSelection, type DatabaseSelection } from "../src/db/settings";
 import {
   migrateSqlite,
@@ -84,11 +88,13 @@ try {
     if (checking) process.exitCode = await Effect.runPromise(check.pipe(Effect.provide(layer)));
     else await Effect.runPromise(migration.pipe(Effect.provide(layer)));
   }
-} catch {
+} catch (error) {
   console.error(
-    checking
-      ? "Could not read the database's migration history. Check the database settings and its permissions."
-      : "Database migration failed. Check the database settings, migration files and permissions.",
+    error instanceof MigrationLocksBusy
+      ? error.message
+      : checking
+        ? "Could not read the database's migration history. Check the database settings and its permissions."
+        : "Database migration failed. Check the database settings, migration files and permissions.",
   );
   process.exitCode = 1;
 }

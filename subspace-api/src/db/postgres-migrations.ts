@@ -34,6 +34,15 @@ export function postgresMigrationStatus(db: Db) {
 
 const LOCK_ATTEMPTS = 30;
 
+export class MigrationLocksBusy extends Error {
+  constructor() {
+    super(
+      "Could not acquire PostgreSQL migration locks after bounded retries. Let active writes finish and retry the upgrade.",
+    );
+    this.name = "MigrationLocksBusy";
+  }
+}
+
 function acquireMigrationLocks(db: Db, locks: ReadonlyMap<string, MigrationLockMode>) {
   return Effect.gen(function* () {
     if (!locks.size) return;
@@ -85,13 +94,7 @@ function acquireMigrationLocks(db: Db, locks: ReadonlyMap<string, MigrationLockM
       // rolled back its savepoint (and released every partial lock) before returning this error.
       if (!isSqlError(cause) || cause.reason._tag !== "LockTimeoutError")
         return yield* Effect.fail(error);
-      if (attempt === LOCK_ATTEMPTS)
-        return yield* Effect.fail(
-          new Error(
-            "Could not acquire PostgreSQL migration locks after bounded retries. Let active writes finish and retry the upgrade.",
-            { cause },
-          ),
-        );
+      if (attempt === LOCK_ATTEMPTS) return yield* Effect.fail(new MigrationLocksBusy());
       yield* Effect.sleep("100 millis");
     }
   });
