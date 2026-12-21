@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_declare import declaration  # noqa: E402
 from engineer_forge import Pull  # noqa: E402
 from engineer_git import run  # noqa: E402
@@ -21,6 +22,7 @@ from engineer_inventory import Host, incorporated  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
+from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_fixture import (LocalForge, PORT, RESOLUTION, ScriptedModel, UpdateFixture, run_checks)  # noqa: E402
 
 
@@ -44,7 +46,7 @@ class LocalPublication:
 
 
 def checks(checkout):
-    return [{"name": row["name"], "outcome": "exited", "exitCode": row["exit"], "tail": row["output"]}
+    return [CheckReceipt.of(row["name"], Outcome("exited", row["exit"], 0), tail=row["output"])
             for row in run_checks(checkout)]
 
 
@@ -192,12 +194,10 @@ class IntegrationTests(unittest.TestCase):
 
     def test_refuses_unverified_storage_before_creating_an_integration_checkout(self):
         fork = self.fork(self.fixture.conflicting_release())
-
-        def refuse(_path, _state):
-            raise IntegrationError("unbounded integration filesystem")
-
-        with self.assertRaisesRegex(IntegrationError, "unbounded"), self.integration(fork, self.fail, verify=refuse):
-            self.fail("integration entered without a storage proof")
+        with self.cache.work_store(fork.repository, pins=[(self.fixture.subspace_oss.as_uri(), fork.upstream)]) as store:
+            # This fixture's state and scratch are ordinary directories on one filesystem.
+            with self.assertRaisesRegex(ValueError, "dedicated filesystem"):
+                Integrator(self.plans, store, self.scratch, state_dir=self.state, checks=checks, repair=self.fail)
         self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertEqual(self.forge.pulls(), [])
 

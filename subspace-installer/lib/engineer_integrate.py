@@ -13,9 +13,12 @@ import shutil
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Literal, Protocol
 
+from engineer_checks import read_checks, run_check
 from engineer_forge import ForgeError, Pull, branch_ref, commit_sha, merge_record
 from engineer_git import git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
+from engineer_model import ENGINEER_PATH
+from engineer_pair import _bounded_scratch, _named, _run_group, default_checks
 from engineer_plan_model import IN_FLIGHT, StepState
 from engineer_plans import digest
 from git_source import remote_key
@@ -170,30 +173,32 @@ def _check_batch(worktree, execute):
     rows = tuple(execute(worktree))
     if not rows or len(rows) > 96:
         raise IntegrationError("Expected a non-empty bounded check result")
-    failed = [row for row in rows if row.get("outcome") != "exited" or row.get("exitCode") != 0]
+    failed = [row for row in rows if row.status != "exited" or row.exit_code != 0]
     summary = {"run": len(rows), "failed": len(failed),
-               "failures": [_safe_prompt_text(str(row.get("name", "")), 64) for row in failed[:8]]}
-    environment = any(row.get("outcome") != "exited" or row.get("exitCode") in {126, 127} for row in failed)
-    tails = tuple(_safe_prompt_text(str(row.get("tail", ""))[-MAX_TAIL:], MAX_TAIL) for row in failed[:4])
+               "failures": [_safe_prompt_text(row.name, 64) for row in failed[:8]]}
+    environment = any(row.status != "exited" or row.exit_code in {126, 127} for row in failed)
+    tails = tuple(_safe_prompt_text((row.tail or "")[-MAX_TAIL:], MAX_TAIL) for row in failed[:4])
     return summary, environment, tails
 
 
-def _verified_scratch(scratch, state_dir):
-    # Do not silently use the earlier device-only check on a pooled filesystem.
-    try:
-        from engineer_pair import _bounded_scratch, _read_mountinfo
-    except ImportError:
-        raise IntegrationError("The mount-aware scratch verifier must be installed before integrations run") from None
-    return _bounded_scratch(scratch, state_dir, read_mountinfo=_read_mountinfo)
-
-
 class Integrator:
-    def __init__(self, store, mirror, scratch, *, state_dir, checks, repair, runner=run,
-                 verify_scratch=_verified_scratch, stat=Path.stat):
+    def __init__(self, store, mirror, scratch, *, state_dir, repair, check_workspace=None, checks=None, runner=run,
+                 verify_scratch=_bounded_scratch, stat=Path.stat):
+        if checks is None and check_workspace is None:
+            raise ValueError("An integration needs a trusted check workspace provider")
         self.store, self.mirror = store, mirror
         self.scratch, self.device = verify_scratch(scratch, state_dir)
         self.stat = stat
         self.checks, self.repair, self.runner = checks, repair, runner
+        self.check_workspace = check_workspace
+
+    def _checks(self, fork, checkout):
+        if self.checks is not None:
+            return self.checks(checkout)
+        defaults = (default_checks(shellcheck=shutil.which("shellcheck", path=ENGINEER_PATH) is not None)
+                    if fork.component == "subspace" else ())
+        checks = (*_named("installer", defaults), *_named("fork", read_checks(checkout)))
+        return _run_group(checks, checkout, self.scratch, self.device, self.stat, self.check_workspace, run_check)
 
     def _same_device(self, path):
         if self.stat(path).st_dev != self.device:
@@ -284,7 +289,7 @@ class Integrator:
 
         repaired_check = False
         while True:
-            summary, environment, tails = _check_batch(worktree, self.checks)
+            summary, environment, tails = _check_batch(worktree, lambda checkout: self._checks(fork, checkout))
             checks.append(summary)
             if not summary["failed"]:
                 head = _checked(self._git(worktree, "rev-parse", "HEAD"), "the tested head")
@@ -317,6 +322,8 @@ class Integrator:
             raise IntegrationError("The recorded integration step has different inputs")
         elif step.state == StepState.DONE:
             return step.result
+        elif step.state in {StepState.FAILED, StepState.BLOCKED} and step.attempts > len(RETRY_DELAYS):
+            return step.result  # Hold after both retry windows until an input changes.
         current = self.store.get(plan.id)
         if current is None or current.state not in IN_FLIGHT:
             return None
