@@ -213,6 +213,16 @@ class StepTests(PlannerTestCase):
                 self.assertEqual(self.step(plan, "pair-test").attempts, attempts)
         self.assertEqual(len(self.reports()), 1)  # failed once; unchanged since
 
+        self.fx.newer_release()
+        self.pair = done({})
+        self.assertEqual(self.check()["state"], "ready")
+        self.assertEqual(PlanStore(self.db).get(plan).state, PlanState.SUPERSEDED)
+
+    def test_status_before_the_first_run_never_creates_tables(self):
+        self.db.execute("PRAGMA query_only=ON")
+        self.assertEqual(updates.status(self.db), {"updates": []})
+        self.assertIsNone(updates.show(self.db, 1))
+
     def test_fork_cannot_be_skipped(self):
         self.fx.clean_release()
         self.base["forks"] = {"subspace": url(self.fx.fork)}

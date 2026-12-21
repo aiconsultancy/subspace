@@ -127,8 +127,10 @@ def in_clause(states):
 
 
 class PlanStore:
-    def __init__(self, db, clock=time.time):
+    def __init__(self, db, clock=time.time, *, initialise=True):
         self.db, self.clock = db, clock
+        if not initialise:
+            return
         prepare(db)
         # One token per step, including on journals created before claims existed. Older repair workers
         # can still open this journal. Only the planner needs the extra table.
@@ -202,6 +204,14 @@ class PlanStore:
             db.execute("UPDATE update_plans SET state=?, updated=?, version=version+1 WHERE id=?",
                        (PlanState.PREPARING.value, self.now(), row[0]))
         return self.get(row[0])
+
+    def queued(self, scope):
+        return self.plans("WHERE scope=? AND state=? ORDER BY id", scope, PlanState.QUEUED.value)
+
+    @classmethod
+    def reader(cls, db):
+        available = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='update_plans'").fetchone()
+        return cls(db, initialise=False) if available else None
 
     def refresh_base(self, plan, base):
         """Under updates.lock, keep the target and external references. The compare digest invalidates later work."""

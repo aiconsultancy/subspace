@@ -136,6 +136,10 @@ class Planner:
         plan = self.store.active(scope) or self.store.promote(scope)
         if plan is None:
             return {"plan": None, "state": None}
+        if (plan.state is PlanState.FAILED and plan.base == base and self.store.queued(scope)
+                and any(step.state is StepState.FAILED and step.due == HELD for step in self.store.steps(plan.id))):
+            self.store.transition(plan, PlanState.SUPERSEDED, report=lambda db: self.report(plan, PlanState.SUPERSEDED))
+            plan = self.store.active(scope) or self.store.promote(scope)
         if plan.base != base:
             self.store.refresh_base(plan, base)
         self.store.recover_running(plan.id)
@@ -324,7 +328,9 @@ def check(db, steps, *, scope, base, state_dir, decisions=None, clock=time.time)
 
 def show(db, plan_id):
     """The plan, its steps and decisions, and the digest a rollout would pin: None for an unknown plan."""
-    store = PlanStore(db)
+    store = PlanStore.reader(db)
+    if store is None:
+        return None
     plan = store.get(plan_id)
     if plan is None:
         return None
@@ -339,7 +345,9 @@ def show(db, plan_id):
 
 def status(db):
     """The plans not yet final, and the latest ready plan of each scope: the `updates` part of status."""
-    store = PlanStore(db)
+    store = PlanStore.reader(db)
+    if store is None:
+        return {"updates": []}
     unfinished = store.plans(f"WHERE {UNFINISHED_SQL} ORDER BY id")
     ready = store.plans("WHERE id IN (SELECT max(id) FROM update_plans WHERE state=? GROUP BY scope) ORDER BY id",
                         PlanState.READY.value)
