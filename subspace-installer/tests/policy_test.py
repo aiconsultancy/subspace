@@ -4621,6 +4621,11 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                 on=True, loaded=active,
                 expected=["render", f"enable --no-reload -- {service} {worker} {timer}", "daemon-reload",
                           f"restart -- {service} {worker} {timer}", "fleet-check"]),
+            "on: a dormant render retires only an earlier update mount": dict(
+                on=True, omit_mount=True, loaded=active, gone_after=[mount],
+                expected=["render", f"stop -- {mount}", f"disable --no-reload -- {mount}",
+                          f"enable --no-reload -- {service} {worker} {timer}", "daemon-reload",
+                          f"restart -- {service} {worker} {timer}", "fleet-check"]),
             "on: a failed render changes nothing": dict(on=True, render_status=74, expected=["render"], code=74),
             "on, --no-systemd": dict(on=True, no_systemd=True, expected=["render", "fleet-check"], marker=True),
             # An upgrade from a pending install that failed before the marker existed, its units already on disk.
@@ -4723,7 +4728,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                     enabled.unlink(missing_ok=True)
                     if on:
                         enabled.touch()
-                    (scratch / "units").write_text("subspace-fleet-web.service\n")
+                    roster = ["subspace-fleet-web.service", *([mount] if on and not scenario.get("omit_mount") else [])]
+                    (scratch / "units").write_text("\n".join(roster) + "\n")
                     (scratch / "retired-units").write_text("".join(f"{unit}\n" for unit in units)
                                                            if scenario.get("retired_entry") else "")
                     result = subprocess.run(
