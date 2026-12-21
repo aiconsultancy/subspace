@@ -96,6 +96,15 @@ class Verify(unittest.TestCase):
         self.assertFalse([leak for leak in ("://", "secret", "example.com", "192.0.2.1") if leak in text], text)
         self.assertTrue(all(len(entry["observed"].encode()) <= verify.OBSERVED for entry in outcome["checks"]))
 
+    def test_observed_of_its_own_output_is_that_output_even_at_the_byte_limit(self):
+        for text in ("x" * 139 + " tail", "y" * 134 + " see example.com/path", "z" * 138 + "  é", "a" * 137 + " b.co",
+                     "probe completed", ""):
+            with self.subTest(text=text):
+                once = verify.observed(text)
+                self.assertEqual(verify.observed(once), once)
+                self.assertLessEqual(len(once.encode()), verify.OBSERVED)
+                self.assertNotIn("example.com", once)
+
     def test_revisions_with_and_without_a_target(self):
         self.assertTrue(self.checks(self.verify({"subspace": A}))["revisions"])
         self.assertIs(self.checks(self.verify({"subspace": B}))["revisions"], False)
