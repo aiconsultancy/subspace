@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import engineer_systemd  # noqa: E402
 from engineer_integration import Attempt  # noqa: E402
 from engineer_launcher import unit_name  # noqa: E402
 from engineer_systemd import BOUNDED_UNIT, Outcome, SYSTEMCTL, run_transient, stop_unit, unit_activity, wait_for_unit  # noqa: E402
@@ -79,12 +80,17 @@ class TransientTests(unittest.TestCase):
         self.assertEqual((result.status, result.exit_code), ("launchFailed", None))
         stop.assert_not_called()
 
-    def test_caller_cannot_override_the_baseline(self):
+    def test_caller_cannot_override_the_baseline_or_set_unlisted_properties(self):
         spawn = Mock()
-        for property in ("MemorySwapMax=infinity", "SendSIGKILL=no", "TimeoutStopFailureMode=abort", "ExecStop=/bin/true"):
-            with self.subTest(property=property), self.assertRaisesRegex(ValueError, "not allowlisted"):
+        for property, message in (("MemorySwapMax=infinity", "overrides the baseline"),
+                                  ("SendSIGKILL=no", "overrides the baseline"),
+                                  ("RuntimeMaxSec=infinity", "overrides the baseline"),
+                                  ("TimeoutStopFailureMode=abort", "not allowlisted"),
+                                  ("ExecStop=/bin/true", "not allowlisted"), ("MemoryMax", "not allowlisted")):
+            with self.subTest(property=property), self.assertRaisesRegex(ValueError, message):
                 run_transient("fixture", (property,), ("true",), 2, spawn=spawn)
         spawn.assert_not_called()
+        self.assertFalse(engineer_systemd.UNIT_PROPERTIES & engineer_systemd.MANAGED_LIMITS)
 
 
 if __name__ == "__main__":
