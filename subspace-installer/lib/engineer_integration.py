@@ -34,7 +34,7 @@ class IntegrationResult(str, Enum):
     COMPLETED = "completed"  # Process exit only; a trusted importer still has to collect and test its changes.
     FAILED = "failed"
     WORKSPACE_REFUSED = "workspace_refused"
-    STOPPED = "stopped"  # A confirmed stop of an attempt with a recorded disposition.
+    STOPPED = "stopped"  # Explicit stop, or a completed result whose workspace was lost.
 
 
 class LaunchPreflightError(ValueError):
@@ -161,6 +161,9 @@ class AttemptRecord:
     status: IntegrationResult = IntegrationResult.UNRECORDED
     handoff: dict | None = None
 
+    def result(self):
+        return {"status": self.status.value, "handoff": self.handoff}
+
     @classmethod
     def load(cls, path):
         with receipt_file(path, "rb") as receipt:
@@ -228,13 +231,17 @@ class IntegrationWorker:
             claim = self.plans.start_step(plan_id, name, step.input_digest)
             if claim is None:
                 return None
-            private.mkdir(mode=0o700, parents=True, exist_ok=True)
-            private.parent.chmod(0o700)
-            sync_directory(self.state_dir)
-            sync_directory(private.parent)
             record = AttemptRecord(claim.token, step.input_digest)
-            record.save(record_path)  # Durable before staging or asking systemd to start.
-            record = replace(record, status=self.launch_prepared(attempt, prepare))
+            try:
+                private.mkdir(mode=0o700, parents=True, exist_ok=True)
+                private.parent.chmod(0o700)
+                sync_directory(self.state_dir)
+                sync_directory(private.parent)
+                record.save(record_path)  # Durable before staging or asking systemd to start.
+            except OSError:
+                # No workspace or unit has been started, and receipt storage may still be unwritable.
+                return self.finish(attempt, replace(record, status=IntegrationResult.PREPARATION_FAILED))
+            record = replace(record, status=self._launch_prepared(attempt, prepare))
             record.save(record_path)
         overdue = stop_if_overdue(attempt, self.root, self.run, self.sleep)
         if record.status is IntegrationResult.UNRECORDED:
@@ -251,7 +258,7 @@ class IntegrationWorker:
                 record = replace(record, handoff=patch)
         return self.settle(attempt, record)
 
-    def launch_prepared(self, attempt, prepare):
+    def _launch_prepared(self, attempt, prepare):
         try:
             allocate(attempt, self.root)
             argv = prepare(attempt)
@@ -275,14 +282,17 @@ class IntegrationWorker:
         return self.plans.owns_step_claim(attempt.plan, attempt.step, record.digest, record.claim)
 
     def settle(self, attempt, record):
-        status = record.status
-        result = {"status": status.value, "handoff": record.handoff}
-        encoded(result)  # Validate the journal's smaller limit before reclaiming the workspace.
+        encoded(record.result())  # Validate the journal's smaller limit before reclaiming the workspace.
         record.save(attempt.record_path(self.state_dir))
         reclaim(attempt, self.root)
-        state = StepState.DONE if status is IntegrationResult.COMPLETED else StepState.FAILED
-        accepted = self.plans.finish_step(attempt.plan, attempt.step, record.digest, state, result, claim=record.claim)
+        status = self.finish(attempt, record)
         self.discard_receipt(attempt)
+        return status
+
+    def finish(self, attempt, record):
+        status = record.status
+        state = StepState.DONE if status is IntegrationResult.COMPLETED else StepState.FAILED
+        accepted = self.plans.finish_step(attempt.plan, attempt.step, record.digest, state, record.result(), claim=record.claim)
         return status if accepted else None
 
     def discard_receipt(self, attempt):

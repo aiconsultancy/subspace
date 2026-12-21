@@ -1,5 +1,6 @@
 """Check isolated attempts and journal recovery with a fake systemd boundary."""
 
+import json
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -151,6 +152,42 @@ class IntegrationTests(unittest.TestCase):
         step = self.plans.step(self.plan.id, STEP)
         self.assertEqual((step.state, step.failures, step.attempts), (StepState.PENDING, 0, 1))
         self.assertFalse(self.attempt.private(self.state).exists())
+
+    def test_pre_launch_errors_settle_once_as_failures_without_starting_a_unit(self):
+        worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd)
+
+        def bad_recipe(_):
+            raise RuntimeError("could not prepare fixture checkout")
+
+        with patch("engineer_integration.allocate", side_effect=OSError("fixture allocation failed")):
+            self.assertIs(worker.step(self.plan.id, STEP, self.fail, self.handoff), IntegrationResult.PREPARATION_FAILED)
+        self.assertIs(worker.step(self.plan.id, STEP, bad_recipe, self.handoff), IntegrationResult.PREPARATION_FAILED)
+        self.assertIs(worker.step(self.plan.id, STEP, lambda _: ("relative-executable",), self.handoff),
+                      IntegrationResult.PREPARATION_FAILED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures, step.attempts), (StepState.FAILED, 3, 3))
+        self.assertEqual(step.result, {"status": "preparation_failed", "handoff": None})
+        self.assertEqual([args[0] for args in self.calls], ["/usr/bin/rm"] * 3)
+        self.assertFalse(self.attempt.record_path(self.state).exists())
+
+    def test_legacy_null_result_requeues_without_charging(self):
+        step = self.plans.step(self.plan.id, STEP)
+        claim = self.plans.start_step(self.plan.id, STEP, step.input_digest)
+        path = self.attempt.record_path(self.state)
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"claim": claim.token, "digest": step.input_digest, "status": None}))
+        self.assertIs(AttemptRecord.load(path).status, IntegrationResult.UNRECORDED)
+        self.assertIsNone(self.step())
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures), (StepState.PENDING, 0))
+
+    def test_receipt_write_failure_is_charged_without_touching_workspace_or_systemd(self):
+        with patch.object(AttemptRecord, "save", side_effect=OSError("fixture receipt unwritable")):
+            self.assertIs(self.step(), IntegrationResult.PREPARATION_FAILED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures), (StepState.FAILED, 1))
+        self.assertFalse(self.calls)
+        self.assertFalse(self.storage_exists)
 
     def test_stale_claim_reclaims_without_handoff_or_settlement(self):
         def launch(*args, **kwargs):
