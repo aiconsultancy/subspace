@@ -4,6 +4,7 @@ orphan branch, document limits, an unreachable remote, the designation file, and
 fleet on its own clone."""
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -20,7 +21,7 @@ from engineer_rollout_exchange import Unavailable  # noqa: E402
 from engineer_rollout_fakes import SCOPE, FakePins  # noqa: E402
 from engineer_rollout_git import BRANCH, GitExchange, designation  # noqa: E402
 from engineer_rollout_model import RolloutState  # noqa: E402
-from engineer_source_cache import SourceCache  # noqa: E402
+from engineer_source_cache import DEPLOYMENT_SOURCE, SourceCache, Store  # noqa: E402
 
 S = RolloutState
 ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -129,6 +130,63 @@ class WriteTest(Exchange):
         with self.assertRaisesRegex(ValueError, "own status"):
             self.exchange("fleet-a").write_status("fleet-b", {"at": 1}, None)
         self.assertEqual(self.remote.branch(), "")
+
+
+class PublicationTest(Exchange):
+    def test_a_branch_deleted_or_rewound_after_the_read_is_not_written_over(self):
+        a, b = self.exchange("fleet-a"), self.exchange("fleet-b")
+        self.assertTrue(a.write_status("fleet-a", {"at": 1}, None))
+        first = a.read_status("fleet-a").version
+        self.assertTrue(b.write_status("fleet-b", {"at": 2}, b.read_status("fleet-b").version))
+        second = a.read_status("fleet-a").version
+        git("update-ref", BRANCH, first, cwd=self.remote.path)  # rewound to an ancestor of what a read
+        self.assertFalse(a.write_status("fleet-a", {"at": 3}, second))
+        self.assertEqual(self.remote.branch().split()[0], first)
+        git("update-ref", "-d", BRANCH, cwd=self.remote.path)  # deleted after the read
+        self.assertFalse(a.write_status("fleet-a", {"at": 3}, first))
+        self.assertEqual(self.remote.branch(), "")
+
+    def test_a_ref_race_at_the_server_is_contention_and_a_refusal_is_unavailable(self):
+        a = self.exchange("fleet-a")
+        self.assertTrue(a.write_status("fleet-a", {"at": 1}, None))
+        lock = self.remote.path / f"{BRANCH}.lock"
+        lock.write_text("")  # another push holds the ref while this one updates it
+        self.assertFalse(a.write_status("fleet-a", {"at": 2}, a.read_status("fleet-a").version))
+        lock.unlink()
+        hook = self.remote.path / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o700)
+        with self.assertRaisesRegex(Unavailable, r"did not confirm the write \(refused\)"):
+            a.write_status("fleet-a", {"at": 2}, a.read_status("fleet-a").version)
+        hook.unlink()
+
+    def test_a_confirmed_push_is_true_even_if_the_local_record_fails_and_an_unknown_one_is_unavailable(self):
+        a = self.exchange("fleet-a")
+        run = a.run
+
+        def no_record(dest, *args, **kwargs):
+            return Result(1, "", "") if args[:1] == ("update-ref",) else run(dest, *args, **kwargs)
+
+        with patch.object(a, "run", no_record):
+            self.assertTrue(a.write_status("fleet-a", {"at": 1}, None))
+        self.assertEqual(a.read_status("fleet-a").document, {"at": 1}, "the next read reconciles the store")
+        version = a.read_status("fleet-a").version
+        away = self.root / "away.git"
+        self.remote.path.rename(away)
+        with self.assertRaisesRegex(Unavailable, "did not confirm the write"):
+            a.write_status("fleet-a", {"at": 2}, version)
+        away.rename(self.remote.path)
+
+    def test_an_interrupted_write_leaves_nothing_that_blocks_the_next(self):
+        a = self.exchange("fleet-a")
+        self.assertTrue(a.write_status("fleet-a", {"at": 1}, None))
+        store = a.cache.store_path(self.remote.url, Store.EXCHANGE)
+        stale = ["exchange-index", "exchange-index.lock", "exchange-index-x1", "exchange-index-x1.lock",
+                 "exchange-blob-x1"]
+        for name in stale:
+            (store / name).write_text("left by an interrupted write")
+        self.assertTrue(a.write_status("fleet-a", {"at": 2}, a.read_status("fleet-a").version))
+        self.assertEqual(sorted(name for name in os.listdir(store) if name.startswith("exchange-")), [])
 
 
 class DocumentTest(Exchange):
@@ -243,6 +301,31 @@ class DesignationTest(Exchange):
         settings = designation(self.cache(), self.remote.url, "fleet-c", SCOPE, channel="#fixture")
         self.assertEqual(settings, Settings("fleet-c", SCOPE, (("fleet-a",), ("fleet-b", "fleet-c")),
                                             tuple(designated["shared"]), "fleet-a", "fleet-b", "#fixture"))
+
+    def test_the_designation_is_bound_to_the_configured_repository(self):
+        designated = {"coordinator": {"*": "fleet-a"}, "waves": [["fleet-a"], ["fleet-b"]]}
+        self.remote.commit("main", {"fleet/rollout.json": json.dumps(designated)})
+        empty = SourceCache(self.root / "empty", run, schemes=("file",))
+        self.assertIsNone(designation(empty, self.remote.url, "fleet-a", SCOPE), "an uninitialised store")
+        cache = self.cache()
+        other = Remote(self.root / "other")
+        other.commit("main", {"fleet/rollout.json": json.dumps({**designated, "coordinator": {"*": "fleet-b"}})})
+        with self.assertRaisesRegex(Unavailable, "not proven"):
+            designation(cache, other.url, "fleet-a", SCOPE)
+        store = cache.store_path(self.remote.url, Store.DEPLOYMENT)
+        git("--git-dir", str(store), "config", "--unset", DEPLOYMENT_SOURCE)
+        with self.assertRaisesRegex(Unavailable, "not proven"):
+            designation(cache, self.remote.url, "fleet-a", SCOPE)
+
+    def test_a_topology_the_exchange_cannot_carry_is_refused(self):
+        many = [[f"fleet-{n:03}"] for n in range(300)]
+        for bad, scope in (({"coordinator": {"*": "fleet a"}, "waves": [["fleet a"]]}, SCOPE),
+                           ({"coordinator": {"*": "fleet-000"}, "waves": many}, SCOPE),
+                           ({"coordinator": {"*": "fleet-a"}, "waves": [["fleet-a"]]}, "scope/../x")):
+            with self.subTest(scope=scope, fleets=len(bad["waves"])):
+                self.remote.commit("main", {"fleet/rollout.json": json.dumps(bad)})
+                with self.assertRaises(ValueError):
+                    designation(self.cache(), self.remote.url, bad["coordinator"]["*"], scope)
 
     def test_no_file_is_no_designation_and_a_bad_one_is_refused(self):
         self.remote.commit("main", {"pins.json": "{}"})
@@ -363,6 +446,43 @@ class GitAcceptanceTest(GitRollout):
         self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
         self.assertEqual(b.local().state, S.HALTED)
         self.assertEqual(b.store.target(b.local().id, "fleet-a").state.value, "failed")
+
+    def test_a_failed_object_read_under_a_defer_control_lets_nothing_proceed(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        self.round()
+        tip = self.exchange.read_status("fleet-a").version
+        self.assertTrue(self.exchange.write(f"controls/{SCOPE}.json", {"defer": True}, tip))
+        self.run_until(lambda: self.state() == S.DEFERRED.value)
+        branch = self.remote.branch().split()[0]
+        blob = git("rev-parse", f"{branch}:controls/{SCOPE}.json", cwd=self.remote.path)
+        a = fleet["fleet-a"]
+        objects = a.rollouts.exchange.cache.local_objects
+
+        def unreadable_control(dest):
+            read = objects(dest)
+            return lambda *args, binary=False: Result(128, b"", "") if args == ("cat-file", "blob", blob) else \
+                read(*args, binary=binary)
+
+        with patch.object(a.rollouts.exchange.cache, "local_objects", unreadable_control):
+            self.assertEqual([a.rollouts.tick() for _ in range(3)], [False, False, False])
+        self.assertEqual((self.state(), a.deploy.calls), (S.DEFERRED.value, []))
+
+    def test_a_lease_claimed_before_the_pins_write_opens_no_pull_request(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)))
+        real, raced = self.pins.open_or_find, []
+
+        def contested(key, components, selected, authorised):
+            if not raced:
+                standby = fleet["fleet-b"].rollouts.exchange
+                read = standby.read_rollout(SCOPE)
+                claimed = {"holder": "fleet-b", "expires": self.time + LEASE}
+                raced.append(standby.write_rollout(SCOPE, {**read.document, "lease": claimed}, read.version))
+            return real(key, components, selected, authorised)
+
+        self.pins.open_or_find = contested
+        self.run_until(lambda: raced)
+        self.assertEqual((raced, self.pins.opened), ([True], 0))
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
 
     def test_a_remote_lost_after_working_stops_ticks_without_progress(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
