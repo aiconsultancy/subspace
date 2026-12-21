@@ -1,0 +1,186 @@
+"""Fakes for the rollout tests: stream A's in-process deploy API, the exchange between fleets and the pins pull
+request, as plain state."""
+
+import copy
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from engineer_plans import digest  # noqa: E402
+from engineer_rollout_exchange import Read  # noqa: E402
+
+SCOPE = "subspace+stargate"
+TARGET = {"subspace": "a" * 40, "stargate": "b" * 40}
+PREVIOUS = {"subspace": "0" * 40, "stargate": "1" * 40}
+
+
+class FakeDeploy:
+    """Stream A's in-process API (SUB-DOC-10 rev 3 §2, §5) for one fleet. A derives the deploy scope, fleet without
+    components and shared:<sorted names> with them, and keys a deploy sha256(fleet, scope, target digest); it refuses
+    components this fleet does not own. A submit of an existing deploy returns its row, and only retry reopens a
+    restored or failed one, the same row, with one more attempt, which a back-off can hold in deferred until
+    advance(). Each deploy ends with the next scripted outcome: done, restored, failed, running (no end yet) or
+    held-decision (held with a decision). check_now is admitted as a check run, which ends after check_delay reads
+    with its verification, the §3 result, made at that time."""
+
+    ENDING = ("done", "restored", "failed", "superseded")
+
+    def __init__(self, fleet, outcomes=(), backoff=False, *, scope=SCOPE, owned=(), target=TARGET, running=None,
+                 clock=lambda: 3000, compatible=True, check_delay=0):
+        self.fleet, self.outcomes, self.backoff, self.scope, self.owned = fleet, list(outcomes), backoff, scope, owned
+        self.target, self.running = dict(target), dict(TARGET if running is None else running)
+        self.clock, self.compatible, self.check_delay = clock, compatible, check_delay
+        self.rows, self.calls, self.held, self.components = {}, [], {}, []
+
+    def settled(self, row):
+        outcome = self.outcomes.pop(0) if self.outcomes else "done"
+        healthy = outcome == "done"
+        if healthy and row["scope"] == "fleet":
+            self.running = dict(self.target)
+        if healthy and row["scope"].startswith("shared:"):
+            self.running[row["scope"].split(":")[1]] = "d" * 40
+        row.update(state="held" if outcome == "held-decision" else outcome,
+                   decision={"key": "fixture", "identifier": "D-1"} if outcome == "held-decision" else None,
+                   verification={"at": self.clock(), "healthy": healthy, "revisions": dict(self.running),
+                                 "checks": [{"name": "api", "ok": healthy}]})
+
+    def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False, *, authorised=None):
+        if authorised is not None and not authorised():
+            return None
+        if components and not set(components) <= set(self.owned):
+            raise ValueError("components names only shared components this fleet owns")
+        self.calls.append(("submit", retry))
+        self.components.append(components)
+        scope = "shared:" + ",".join(sorted(components)) if components else "fleet"
+        key = digest({"fleet": self.fleet, "scope": scope, "target": target_digest, "for": self.scope})
+        row = self.rows.get(key)
+        if row is None:
+            row = self.rows[key] = {"id": len(self.rows) + 1, "kind": "deploy", "key": key, "scope": scope,
+                                    "plan": plan, "rollout": rollout, "attempts": 1}
+            self.settled(row)
+            return row["id"], key, False
+        if retry and row["state"] in ("restored", "failed"):
+            row["attempts"] += 1
+            if self.backoff:
+                row["state"] = "deferred"
+            else:
+                self.settled(row)
+        return row["id"], key, True
+
+    def advance(self):
+        """The back-off ends, or a running deploy finishes: deferred and running rows settle."""
+        for row in self.rows.values():
+            if row["state"] in ("deferred", "running"):
+                self.settled(row)
+
+    def get(self, db, key=None, id=None):
+        row = next((row for row in self.rows.values() if (row["id"] == id if id is not None else row["key"] == key)),
+                   None)
+        if row is not None and row["kind"] == "check" and row["state"] == "queued":
+            if row["reads"] < self.check_delay:
+                row["reads"] += 1
+            else:
+                row.update(state="done", verification={
+                    "at": self.clock(), "healthy": self.compatible, "revisions": dict(self.running),
+                    "checks": [{"name": "api", "ok": self.compatible}]})
+        return copy.deepcopy(row)
+
+    def runs_for_rollout(self, db, rollout):
+        return [row for row in self.deploys() if row["rollout"] == rollout]
+
+    def check_now(self, db):
+        """Admit a check: (run id, result id). The result is read later, with get(id=run id)."""
+        self.calls.append(("check-now", False))
+        number = len(self.rows) + 1
+        # Until it ends, the run's verification is incomplete; only an ended run's is the §3 result.
+        self.rows[f"check-{number}"] = {"id": number, "kind": "check", "key": None, "state": "queued", "reads": 0,
+                                        "verification": {"checks": []}}
+        return number, f"result-{number}"
+
+    def hold(self, db, key=None, until=None, reason=""):
+        self.held[key] = (until, reason)
+
+    def release(self, db, key=None):
+        self.held.pop(key, None)
+
+    def snapshot(self, db):
+        return {"fleet": self.fleet, "components": {name: {"running": commit} for name, commit in self.running.items()},
+                "health": {"at": self.clock(), "ok": True, "failing": []}, "paused": bool(self.held) or None}
+
+    def deploys(self):
+        return [row for row in self.rows.values() if row["kind"] == "deploy"]
+
+    def submitted(self):
+        return [call for call in self.calls if call[0] == "submit"]
+
+
+class MemoryExchange:
+    """The exchange between fleets in memory: one document per path with an integer version, and a compare-and-swap
+    write that refuses a stale version."""
+
+    def __init__(self):
+        self.files, self.writes = {}, []
+
+    def read(self, path):
+        document, version = self.files.get(path, (None, None))
+        return Read(copy.deepcopy(document), version)
+
+    def write(self, path, document, version):
+        current = self.files.get(path, (None, None))[1]
+        if current != version:
+            return False
+        self.files[path] = (copy.deepcopy(document), (current or 0) + 1)
+        self.writes.append(path)
+        return True
+
+    def authorise_turn(self, scope, document):
+        return self.read_rollout(scope).document == document and not (self.read_controls(scope).document or {}).get("defer")
+
+    def read_rollout(self, scope):
+        return self.read(f"rollouts/{scope}.json")
+
+    def write_rollout(self, scope, document, version):
+        return self.write(f"rollouts/{scope}.json", document, version)
+
+    def read_status(self, fleet):
+        return self.read(f"fleets/{fleet}.json")
+
+    def write_status(self, fleet, status, version):
+        return self.write(f"fleets/{fleet}.json", status, version)
+
+    def read_controls(self, scope):
+        return self.read(f"controls/{scope}.json")
+
+    def set_controls(self, scope, controls):
+        path = f"controls/{scope}.json"
+        return self.write(path, controls, self.files.get(path, (None, None))[1])
+
+
+class FakePins:
+    """The deployment repository's pins pull requests, found by branch before one is opened. Only the test merges or
+    closes one, as the repository's own review and merge would."""
+
+    def __init__(self):
+        self.pulls, self.state, self.opened = {}, {}, 0
+
+    def open_or_find(self, rollout_key, components, selected, authorised):
+        branch = f"engineer/rollout-{rollout_key[:12]}"
+        if branch not in self.pulls:
+            if not authorised():
+                return None
+            self.opened += 1
+            self.pulls[branch] = {"repository": "example-org/fleet-deployment", "number": self.opened,
+                                  "branch": branch}
+        return dict(self.pulls[branch])
+
+    def merged(self, pull):
+        return self.state.get(pull["number"])
+
+    def deployed(self, pull, component):
+        return self.merged(pull)
+
+    def merge(self, number):
+        self.state[number] = True
+
+    def close(self, number):
+        self.state[number] = False
