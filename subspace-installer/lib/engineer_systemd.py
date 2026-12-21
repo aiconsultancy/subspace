@@ -1,6 +1,5 @@
 """The Engineer's command execution and systemd boundary."""
 
-from dataclasses import dataclass
 import os
 import selectors
 import subprocess
@@ -13,8 +12,15 @@ from engineer_model import ENGINEER_PATH
 SYSTEMCTL = "/usr/bin/systemctl"
 ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
 STOPPED_UNIT_STATES = {"inactive", "failed"}
-BOUNDED_UNIT = ("KillMode=control-group", "TimeoutStopSec=5s", "MemorySwapMax=0", "TasksMax=256", "NoNewPrivileges=yes")
-MANAGED_LIMITS = frozenset(prop.partition("=")[0] for prop in BOUNDED_UNIT) | {"RuntimeMaxSec"}
+BOUNDED_UNIT = ("KillMode=control-group", "TimeoutStopSec=5s", "SendSIGKILL=yes", "MemorySwapMax=0",
+                "TasksMax=256", "NoNewPrivileges=yes")
+UNIT_PROPERTIES = frozenset({
+    "User", "Group", "DynamicUser", "MemoryMax", "CapabilityBoundingSet", "ProtectSystem", "ProtectHome",
+    "PrivateTmp", "PrivateDevices", "ProtectProc", "ProtectKernelTunables", "ProtectKernelModules",
+    "ProtectControlGroups", "RestrictNamespaces", "RestrictSUIDSGID", "UMask", "ReadOnlyPaths",
+    "TemporaryFileSystem", "RestrictAddressFamilies", "InaccessiblePaths", "ReadWritePaths", "WorkingDirectory",
+    "PrivateNetwork", "IPAddressDeny",
+})
 
 
 def command(*args, timeout=8, capture=False, input=None):
@@ -49,25 +55,13 @@ def transient(root, unit, argv, *properties):
                 *(f"--property={prop}" for prop in properties), *argv, timeout=None)
 
 
+LaunchStatus = Literal["launchFailed", "timedOut", "exited"]
+
+
 class Outcome(NamedTuple):
-    status: Literal["launchFailed", "timedOut", "exited", "notRun"]
+    status: LaunchStatus
     exit_code: int | None
     duration: float
-
-
-@dataclass(frozen=True)
-class Receipt:
-    name: str
-    outcome: Outcome
-    tail: str | None = None
-    sha256: str | None = None
-    reason: str | None = None
-
-    def wire(self) -> dict:
-        detail = {key: value for key, value in (("tail", self.tail), ("sha256", self.sha256), ("reason", self.reason))
-                  if value is not None}
-        return {"name": self.name, "outcome": self.outcome.status, "exitCode": self.outcome.exit_code,
-                "durationSeconds": round(self.outcome.duration, 3), **detail}
 
 
 def _read_output(child, argv, deadline, timeout, capture):
@@ -89,8 +83,8 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
     output as chunks to the caller, or discard it without opening a pipe.
     """
     properties = tuple(properties)
-    if any(prop.partition("=")[0] in MANAGED_LIMITS for prop in properties):
-        raise ValueError("The transient unit baseline limits cannot be overridden.")
+    if any("=" not in prop or prop.partition("=")[0] not in UNIT_PROPERTIES for prop in properties):
+        raise ValueError("The transient unit property is not allowlisted; baseline limits cannot be overridden.")
     unit = f"{prefix}-{uuid4().hex}.service"
     settings = (*BOUNDED_UNIT, *properties, f"RuntimeMaxSec={timeout}s")
     # ExecStart's $$ escape keeps argv literal, including on Debian 12's systemd 252.
@@ -102,22 +96,25 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
     start = time.monotonic()
     deadline = start + client_timeout
     stdout, stderr = (subprocess.DEVNULL, subprocess.DEVNULL) if capture is None else (subprocess.PIPE, subprocess.STDOUT)
+    code = None
     try:
         child = spawn(launch, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
                       env={"PATH": ENGINEER_PATH, "LANG": "C.UTF-8"})
     except OSError:
-        return Outcome("launchFailed", None, time.monotonic() - start)
-
-    try:
-        with child:
-            try:
-                if capture is not None:
-                    _read_output(child, launch, deadline, client_timeout, capture)
-                code = child.wait(timeout=max(0, deadline - time.monotonic()))
-            except BaseException:
-                child.kill()
-                raise
-    except subprocess.TimeoutExpired:
-        run(SYSTEMCTL, "stop", "--", unit, timeout=10)
-        return Outcome("timedOut", None, time.monotonic() - start)
-    return Outcome("exited", code, time.monotonic() - start)
+        status = "launchFailed"
+    else:
+        try:
+            with child:
+                try:
+                    if capture is not None:
+                        _read_output(child, launch, deadline, client_timeout, capture)
+                    code = child.wait(timeout=max(0, deadline - time.monotonic()))
+                except BaseException:
+                    child.kill()
+                    raise
+        except subprocess.TimeoutExpired:
+            run(SYSTEMCTL, "stop", "--", unit, timeout=10)
+            status = "timedOut"
+        else:
+            status = "exited"
+    return Outcome(status, code, time.monotonic() - start)

@@ -25,6 +25,7 @@ class TransientTests(unittest.TestCase):
         self.assertEqual(argv[-3:], ("/usr/bin/echo", "$${HOME}", "a b"))
         self.assertIn("--property=RuntimeMaxSec=2s", argv)
         self.assertIn("--property=MemoryMax=1G", argv)
+        self.assertIn("--property=SendSIGKILL=yes", argv)
         for prop in BOUNDED_UNIT:
             self.assertIn(f"--property={prop}", argv)
         self.assertEqual((options["stdout"], options["stderr"]), (subprocess.DEVNULL, subprocess.DEVNULL))
@@ -60,8 +61,9 @@ class TransientTests(unittest.TestCase):
 
     def test_caller_cannot_override_the_baseline(self):
         spawn = Mock()
-        with self.assertRaisesRegex(ValueError, "cannot be overridden"):
-            run_transient("fixture", ("MemorySwapMax=infinity",), ("true",), 2, spawn=spawn)
+        for property in ("MemorySwapMax=infinity", "SendSIGKILL=no", "TimeoutStopFailureMode=abort", "ExecStop=/bin/true"):
+            with self.subTest(property=property), self.assertRaisesRegex(ValueError, "not allowlisted"):
+                run_transient("fixture", (property,), ("true",), 2, spawn=spawn)
         spawn.assert_not_called()
 
 
