@@ -306,6 +306,20 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.plans.step(self.plan.id, STEP).result["status"], "workspace_refused")
         self.assertEqual(self.handoffs, [])
 
+    def test_launcher_timeout_still_cancels_when_recording_the_outcome_fails(self):
+        self.queued = True
+        self.exit_code = COMMAND_TIMEOUT
+        save = AttemptRecord.save
+
+        def fail_outcome(record, path):
+            if record.status is IntegrationResult.STOPPED:
+                raise OSError("no space")
+            save(record, path)
+
+        with patch.object(AttemptRecord, "save", fail_outcome), self.assertRaisesRegex(OSError, "no space"):
+            self.step()
+        self.assertFalse(self.queued)
+
     def test_launcher_timeout_cancels_the_queued_unit_before_cleanup(self):
         self.queued = True
         self.exit_code = 125  # command()'s timeout: the launch's outcome is lost, not a workspace refusal.

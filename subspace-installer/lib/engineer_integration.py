@@ -115,7 +115,7 @@ def checked_state_dir(path):
     if not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(state_dir)) or any(
             root.is_relative_to(state_dir) or (
                 state_dir.is_relative_to(root) and state_dir.relative_to(root).parts[0].startswith(LANE))
-            for root in (WORKSPACES, STORAGE)):
+            for root in (WORKSPACES.resolve(), STORAGE.resolve())):
         raise ValueError("Integration state must be separate from the disposable workspace")
     return state_dir
 
@@ -258,7 +258,12 @@ class IntegrationWorker:
                 return self._preparation_failed(attempt, record, error)
             status = self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
             record = replace(record, status=status)
-            record.save(record_path)
+            try:
+                record.save(record_path)
+            except OSError:
+                if status is IntegrationResult.STOPPED:
+                    stop_unit(attempt.unit, self.root, self.run)
+                raise
         if record.status is IntegrationResult.STOPPED:
             stop_unit(attempt.unit, self.root, self.run)
         elif stop_if_overdue(attempt, self.root, self.run, self.sleep) and record.status is IntegrationResult.COMPLETED:
