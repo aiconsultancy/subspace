@@ -7,7 +7,7 @@ import time
 from typing import Callable, Literal, NamedTuple
 from uuid import uuid4
 
-from engineer_model import ENGINEER_PATH
+from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH
 
 SYSTEMCTL = "/usr/bin/systemctl"
 ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
@@ -35,7 +35,7 @@ def command(*args, timeout=8, capture=False, input=None):
                               stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                               stderr=subprocess.PIPE if capture else subprocess.DEVNULL, errors="replace")
     except (OSError, subprocess.TimeoutExpired):
-        return subprocess.CompletedProcess(args, 125, "")
+        return subprocess.CompletedProcess(args, COMMAND_TIMEOUT, "")
 
 
 def flags(output):
