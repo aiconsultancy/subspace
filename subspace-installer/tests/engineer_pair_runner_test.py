@@ -132,7 +132,7 @@ class PairTests(unittest.TestCase):
                                        self.root / "bun", stargate_source.file_digest(self.root / "bun"), self.root / "cache")
 
     def stat(self, path):
-        path = Path(path)
+        path = self.root if isinstance(path, int) else Path(path)
         if self.switched_prefix and path.parent == self.root and path.name.startswith(self.switched_prefix):
             return SimpleNamespace(st_dev=7)
         return SimpleNamespace(st_dev=self.devices.get(path, self.devices[self.root]))
@@ -202,6 +202,7 @@ class PairTests(unittest.TestCase):
             with self.subTest(broken=broken), self.assertRaisesRegex(ValueError, message):
                 pair._mount(broken, 2)
 
+    @unittest.skipUnless(Path("/proc/self/mountinfo").is_file(), "needs Linux procfs")
     def test_the_mount_id_comes_from_the_open_directory(self):
         fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         self.addCleanup(os.close, fd)

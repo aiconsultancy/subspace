@@ -231,11 +231,13 @@ def bounded_scratch(path, state_dir, probe=Probe()):
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
             mount = _mount(probe.mountinfo(), probe.mount_id(fd))
+            device = probe.stat(fd).st_dev
+            filesystem = probe.statvfs(fd)
         finally:
             os.close(fd)
-        device = probe.stat(path).st_dev
+        if probe.stat(path).st_dev != device:
+            raise ValueError("The pair scratch device changed during validation.")
         shared = {probe.stat("/").st_dev, probe.stat(state_dir).st_dev}
-        filesystem = probe.statvfs(path)
     except OSError:
         raise ValueError("Cannot verify the Engineer pair scratch filesystem limit.") from None
     if mount.device != f"{os.major(device)}:{os.minor(device)}":
@@ -280,9 +282,10 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
     projections of staged source trees into a separate supplied scratch
     directory. It provisions DynamicUser access; the projection must remain
     inside the verified scratch filesystem.
-    The supervisor supplies the configured Engineer state_dir and mounts a
-    dedicated tmpfs of at most 8 GiB for scratch_parent, which bounds the
-    source, dependency and plan directories the phase units write.
+    Supply a dedicated host tmpfs visible at scratch_parent to both the supervisor
+    and the system manager's phase and check services. A supervisor-private mount
+    cannot be used. Size it for available memory up to 8 GiB and bound the
+    supervisor's memory as well as each writer's.
     """
     selected = sources.stargate
     if (not stargate_source.COMMIT_SHA.fullmatch(sources.subspace) or not stargate_source.COMMIT_SHA.fullmatch(selected.ref)
