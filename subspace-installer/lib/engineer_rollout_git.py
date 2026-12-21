@@ -47,7 +47,8 @@ from engineer_git import REGULAR, commit_file, tree_entries
 from engineer_plans import VALUE_LIMIT, canonical
 from engineer_rollout_coordinator import Settings
 from engineer_rollout_exchange import ABSENT, INVALID, Read, Unavailable
-from engineer_rollout_publish import ITEMS, Refused, published_controls, published_rollout, published_status
+from engineer_rollout_publish import (FIELDS, ITEMS, Refused, published_controls, published_rollout,
+                                      published_status)
 from engineer_rollouts import checked_shared, checked_waves
 from engineer_source_cache import DEPLOYMENT_SOURCE, FetchError, Store, deployment_source
 from fleet_validate import COMMIT_SHA
@@ -77,12 +78,18 @@ IDENTITY = {"GIT_AUTHOR_NAME": "Subspace Engineer", "GIT_AUTHOR_EMAIL": "enginee
 
 
 def disclosure(value, path="document"):
-    """The path of the first key or string in value that carries a URL, credential or host name, or None."""
+    """The path of the first key or string in value that carries a URL, credential or host name, or None. A path
+    names a listed field by its name and any other map entry by its position, never by its key, which is untrusted
+    text."""
     items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
-    for key, item in items:
+    for index, (key, item) in enumerate(items):
+        if isinstance(value, list):
+            here = f"{path}[{key}]"
+        else:
+            here = f"{path}.{key}" if key in FIELDS else f"{path}[key {index}]"
         if disclosure(key):
-            return f"{path} (a key)"
-        found = disclosure(item, f"{path}[{key}]" if isinstance(value, list) else f"{path}.{key}")
+            return f"{here} (a key)"
+        found = disclosure(item, here)
         if found:
             return found
     if isinstance(value, str) and (FORBIDDEN.search(value) or HOST.search(value)):
@@ -90,10 +97,19 @@ def disclosure(value, path="document"):
     return None
 
 
+def valid_unicode(value):
+    """Whether every string in value, keys included, encodes as UTF-8: JSON can carry lone surrogates that cannot."""
+    try:
+        json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except (UnicodeEncodeError, TypeError, ValueError, RecursionError):
+        return False
+    return True
+
+
 def shareable(path, document):
     """document as the file a write commits, canonical JSON and a newline within VALUE_LIMIT, with no URL, credential
     or host name in it; Unavailable, naming the field, otherwise."""
-    field = "document" if not isinstance(document, dict) else disclosure(document)
+    field = "document" if not isinstance(document, dict) or not valid_unicode(document) else disclosure(document)
     if field is not None:
         raise Unavailable(f"rollout exchange: refused {path}: {field} is not shareable")
     text = canonical(document) + "\n"
@@ -103,12 +119,13 @@ def shareable(path, document):
 
 
 def readable(text):
-    """The object a file holds, or None for one that is not a JSON object (a file over VALUE_LIMIT is never read)."""
+    """The object a file holds, or None for one that is not a JSON object of valid Unicode (a file over VALUE_LIMIT
+    is never read)."""
     try:
         document = json.loads(text)
     except (TypeError, ValueError, RecursionError):
         return None
-    return document if isinstance(document, dict) else None
+    return document if isinstance(document, dict) and valid_unicode(document) else None
 
 
 def usable(text, projection):
@@ -130,8 +147,9 @@ def clear_scratch(dest):
 
 
 def plain_name(fleet):
-    if not isinstance(fleet, str) or not NAME.fullmatch(fleet):
-        raise ValueError("A fleet or scope name for the exchange is a plain name")
+    """fleet, a fleet, component or scope name the exchange may carry: plain, and no host name."""
+    if not isinstance(fleet, str) or not NAME.fullmatch(fleet) or disclosure(fleet):
+        raise ValueError("A fleet or scope name for the exchange is a plain name, not a host name")
     return fleet
 
 
@@ -241,7 +259,8 @@ class GitExchange:
                 return False  # rewound, replaced, or too far behind to compare
         before = self.entry(dest, version, path) if version else None
         after = self.entry(dest, tip, path)
-        return tip if (before and before.oid) == (after and after.oid) else False
+        same = (before and (before.oid, before.mode)) == (after and (after.oid, after.mode))
+        return tip if same else False
 
     def write(self, path, document, version):
         """Commit document at path for version (None: no branch yet) and publish it with a lease on the tip it was
@@ -319,6 +338,8 @@ class GitExchange:
 
     def projected(self, path, projection, document, version):
         """Write projection(document), the published fields alone, at path."""
+        if not valid_unicode(document):
+            raise Unavailable(f"rollout exchange: refused {path}: document is not shareable")
         try:
             document = projection(document)
         except Refused as error:
@@ -332,7 +353,14 @@ class GitExchange:
         return self.projected(f"rollouts/{plain_name(scope)}.json", published_rollout, document, version)
 
     def read_status(self, fleet):
-        return self.read(f"fleets/{plain_name(fleet)}.json", strict=False)
+        """What fleet published, as its projection: a status the projection refuses reads as no document."""
+        read = self.read(f"fleets/{plain_name(fleet)}.json", strict=False)
+        if read.document is None:
+            return read
+        try:
+            return Read(published_status(read.document), read.version)
+        except Refused:
+            return Read(None, read.version)
 
     def write_status(self, fleet, status, version):
         if fleet != self.fleet:

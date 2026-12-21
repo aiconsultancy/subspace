@@ -46,6 +46,10 @@ RUN_FIELDS = ("key", "state", "attempts", "verification", "decision")
 STATES = frozenset(state.value for state in RolloutState)
 
 
+
+class InvalidControls(Exception):
+    """The scope's controls turned INVALID during a tick, which stops it where it is."""
+
 class DeployPort(Protocol):
     """This fleet's deploy API, as stream A provides it in process (SUB-DOC-10 rev 3 §5)."""
 
@@ -170,7 +174,7 @@ class Rollouts:
 
     def tick(self):
         """One tick: True, or False when the exchange is unavailable or its rollout or controls document is INVALID,
-        which takes no further step this tick."""
+        which takes no further step this tick, even when the controls turn INVALID part-way through it."""
         try:
             if self.invalid():
                 return False
@@ -179,7 +183,7 @@ class Rollouts:
                 if self.invalid():
                     return False
                 self.coordinate()
-        except Unavailable:
+        except (Unavailable, InvalidControls):
             return False
         return True
 
@@ -189,7 +193,12 @@ class Rollouts:
                                                          self.exchange.read_controls(self.settings.scope)))
 
     def deferred(self):
-        return (self.exchange.read_controls(self.settings.scope).document or {}).get("defer") is True
+        """Whether the operator deferred the scope. Controls that turned INVALID since the tick began stop it: they are
+        neither absent nor a defer."""
+        controls = self.exchange.read_controls(self.settings.scope).document
+        if controls is INVALID:
+            raise InvalidControls()
+        return (controls or {}).get("defer") is True
 
     def ready_plan(self, target_digest=None):
         """This fleet's own ready plan for its scope: the newest, or the one whose selected inputs have
