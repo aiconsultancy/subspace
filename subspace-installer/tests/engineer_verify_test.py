@@ -68,6 +68,13 @@ class Verify(unittest.TestCase):
         self.assertIsNone(outcome["healthy"])
         self.assertNotIn("private detail", json.dumps(outcome))
 
+        def timeout():
+            raise subprocess.TimeoutExpired("docker", 8)
+
+        self.assertIsNone(self.verify(migrations=timeout)["healthy"])
+        failed = CheckReceipt("startup", "launchFailed", None, 1.0)
+        self.assertIsNone(self.verify(sites=lambda: [failed])["healthy"])
+
     def test_bad_inventory_cannot_clear_a_canary(self):
         for report in ({}, {"x": {"status": "match", "runningRevision": "invalid"}}):
             self.report = {"components": report}

@@ -8,6 +8,7 @@ The caller supplies trusted callbacks returning tri-state verdicts, never comman
 
 import json
 import re
+import subprocess
 import time
 
 from engineer_config import COMPONENT_NAME
@@ -64,7 +65,7 @@ def api_migrations(root):
     """migrations() for verify: the running API container's migrate.ts --check, as root."""
     def migrations():
         found = root("/usr/bin/docker", "ps", "--quiet", "--filter", f"label=com.docker.compose.project={API_PROJECT}",
-                     "--filter", "label=com.docker.compose.service=api", capture=True)
+                     "--filter", "label=com.docker.compose.service=api", timeout=8, capture=True)
         container = (found.stdout or "").split() if found.returncode == 0 and isinstance(found.stdout, str) else []
         if len(container) != 1:
             return None, "the API container could not be reached"
@@ -79,7 +80,7 @@ def api_migrations(root):
 
 
 def site(receipt, at):
-    ok = None if receipt.outcome == "notRun" else receipt.outcome == "exited" and receipt.exit_code == 0
+    ok = None if receipt.outcome in ("notRun", "launchFailed") else receipt.outcome == "exited" and receipt.exit_code == 0
     detail = {"notRun": "not run", "timedOut": "timed out", "launchFailed": "could not start"}.get(
         receipt.outcome, f"exit {receipt.exit_code}")
     return check(f"site:{receipt.name}", ok, detail, at)
@@ -88,7 +89,7 @@ def site(receipt, at):
 def run_probe(callback, fallback=None):
     try:
         return callback() if callback is not None else fallback
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return fallback
 
 
