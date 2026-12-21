@@ -14,10 +14,10 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from engineer_git import git
 from engineer_source_cache import private
 from engineer_trust import read_trusted, trusted_uids
+from engineer_update_entry import FORGE_CREDENTIAL as CREDENTIAL
 from fleet_validate import COMMIT_SHA
 from github_policy import is_pins_repository
 
-CREDENTIAL = "engineer-forge-token"
 TOKEN = re.compile(r"[A-Za-z0-9._-]{1,2048}")
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,240}")
 MAX_REPLY = 4 * 1024 * 1024

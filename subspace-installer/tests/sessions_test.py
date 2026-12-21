@@ -1031,14 +1031,19 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.assertLess(writes.index("subspace-fleet-engineer-daily.timer"), writes.index("units"))
         self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
         self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
-        # Only the survey loads the credential, with an empty fallback: a credential removed after render (to revoke a
-        # token) starts the survey with none instead of failing it with 243/CREDENTIALS, and repairs never load it.
+        # The survey alone loads the read credential and uses an empty fallback. The dormant update service has
+        # separate required credentials; repair units load neither.
+        from engineer_update_entry import DECISIONS_CREDENTIAL, FORGE_CREDENTIAL
+
+        expected = {runtime.engineer_model.SURVEY: [f"LoadCredential=git-credentials:{credential}",
+                                                  "SetCredential=git-credentials:"],
+                    runtime.engineer_model.UPDATE: [f"LoadCredential={item}:{self.etc}/engineer/{item}"
+                                                   for item in (FORGE_CREDENTIAL, DECISIONS_CREDENTIAL)]}
         for name in runtime.engineer_install.UNITS:
             unit = (self.systemd / name).read_text()
             self.assertNotIn("synthetic-token", unit)
             loads = [line for line in unit.splitlines() if line.startswith(("LoadCredential=", "SetCredential="))]
-            self.assertEqual(loads, [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
-                             if name == runtime.engineer_model.SURVEY else [], name)
+            self.assertEqual(loads, expected.get(name, []), name)
         # A credential the survey may not use (readable by others) is left out with a warning; the render goes on.
         credential.chmod(0o644)
         with contextlib.redirect_stderr(io.StringIO()) as warned:

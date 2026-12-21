@@ -66,6 +66,7 @@ class Reply(str, Enum):
     NOT_FOUND = "not-found"
     ANSWERED = "answered"
     UPDATE_QUEUED = "update-queued"
+    UPDATE_UNCONFIRMED = "update-unconfirmed"
 
 
 REFUSALS = {Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid request or oversized body",
@@ -138,7 +139,9 @@ def decode_update(_who, frame):
 
 
 def queue_update(_journal, _query):
-    return (Reply.UPDATE_QUEUED if updates.request_update() else Reply.UNAVAILABLE), {}
+    receipt = {updates.Submission.QUEUED: Reply.UPDATE_QUEUED, updates.Submission.UNAVAILABLE: Reply.UNAVAILABLE,
+               updates.Submission.UNCONFIRMED: Reply.UPDATE_UNCONFIRMED}
+    return receipt[updates.request_update()], {}
 
 
 def answered(body):
@@ -177,7 +180,7 @@ def answer_decision(journal, query):
 
 
 # The handshake's replies; each operation's decoder of its frame (caller, frame) -> query, its handler (journal,
-# query) -> (kind, body), and the replies, each with its body's parser, it may end with besides COMMON, which every
+# query) -> (kind, body), and the replies with their body parsers. Some handlers only request a unit start. Besides COMMON, which every
 # operation may. Any other reply leaves the result unconfirmed; the server sends nothing else (reply).
 HELLO = {Reply.READY: bare, Reply.NOT_AUTHORISED: bare}
 COMMON = {Reply.RETRY: bare, Reply.INVALID: bare, Reply.UNAVAILABLE: bare}
@@ -185,7 +188,7 @@ Operation = namedtuple("Operation", "name writes decode handle replies")
 OPERATIONS = {op.name: op for op in (
     Operation("request", True, decode_request, submit_request, {Reply.ADMITTED: admitted, Reply.REUSED: bare}),
     Operation("status", False, decode_status, request_status, {Reply.RECEIPT: decode_receipt, Reply.NOT_FOUND: bare}),
-    Operation("update-check", False, decode_update, queue_update, {Reply.UPDATE_QUEUED: bare}),
+    Operation("update-check", False, decode_update, queue_update, {Reply.UPDATE_QUEUED: bare, Reply.UPDATE_UNCONFIRMED: bare}),
 )}
 # A local answer to an update decision. Not in OPERATIONS until update preparation is enabled (SUB-174 PR 13), with
 # answer_verb. Its single short IMMEDIATE transaction is the plan store's own, so it takes no request write slot.
@@ -274,7 +277,7 @@ def log(op, reason):
 
 
 def handle(conn, journal, grant_path, credentials=peer_uid):
-    """Answer one caller. True only after a journal answer is delivered, which resets the listener's backoff; a busy
+    """Answer one caller. True only after an operation reply is delivered, which resets the listener's backoff; a busy
     journal asks the caller to retry. Other SQLite errors also restart the listener; malformed stored data makes just
     that request unavailable."""
     conn.settimeout(TIMEOUT)
@@ -307,6 +310,8 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
                 if authorised_name(grant_path, uid) != name:
                     reply(conn, COMMON, Reply.RETRY)
                     return False
+                # Update admission stays under the grant lock: even the bounded, non-blocking request to systemd
+                # must not start after the installer's revocation of this peer has committed.
                 kind, body = operation.handle(journal, query)
                 reply(conn, replies(operation), kind, body)
                 return True
@@ -442,17 +447,22 @@ def parser():
     return top
 
 
-def update_check(_args):
+def exchange_or_retry(request):
     try:
-        kind, _ = exchange({"op": "update-check"})
-        if kind is Reply.UPDATE_QUEUED:
-            print("Engineer update check queued.")
-            return
-        if kind in REFUSALS:
-            sys.exit(REFUSALS[kind])
+        return exchange(request)
     except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
-        pass
-    sys.exit("Engineer update check was not confirmed. Check its status before trying again.")
+        return Reply.RETRY, None
+
+
+def update_check(_args):
+    kind, _ = exchange_or_retry({"op": "update-check"})
+    if kind is Reply.UPDATE_QUEUED:
+        print("Engineer update check queued.")
+        return
+    if kind is Reply.UNAVAILABLE:
+        sys.exit("Engineer update preparation is not available in this installation.")
+    sys.exit(REFUSALS.get(kind, "Engineer update check was not confirmed. "
+                               "Inspect systemctl list-jobs and the update unit before retrying."))
 
 
 def answer_verb(verbs):
@@ -473,27 +483,20 @@ def submit(args):
     """Send args.text and print its request number. Whenever admission is not confirmed, as after a timeout, Ctrl-C,
     a retryable or an unexpected reply, it names the request ID, args.request_id or a new UUID, a retry must reuse."""
     key = args.request_id or str(uuid.uuid4())
-    try:
-        kind, number = exchange({"op": "request", "requestID": key, "text": args.text})
-        if kind is Reply.ADMITTED:
+    kind, number = exchange_or_retry({"op": "request", "requestID": key, "text": args.text})
+    if kind is Reply.ADMITTED:
+        try:
             print(number, flush=True)
             return
-        if kind in REFUSALS:
-            sys.exit(REFUSALS[kind])
-    except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
-        pass
-    sys.exit(f"Admission not confirmed. Retry the same text with --request-id {key}.")
+        except (OSError, KeyboardInterrupt):
+            kind = Reply.RETRY
+    sys.exit(REFUSALS.get(kind, f"Admission not confirmed. Retry the same text with --request-id {key}."))
 
 
 def lookup(args):
     """Print the state and result of the caller's request args.number."""
-    try:
-        kind, receipt = exchange({"op": "status", "id": args.number})
-        if kind is Reply.RECEIPT and receipt.id != args.number:
-            kind = Reply.RETRY  # Another request's receipt confirms nothing.
-    except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
-        kind = Reply.RETRY
-    if kind is Reply.RECEIPT:
+    kind, receipt = exchange_or_retry({"op": "status", "id": args.number})
+    if kind is Reply.RECEIPT and receipt.id == args.number:
         print(json.dumps(receipt_body(receipt)))
         return
     sys.exit(REFUSALS.get(kind, "Engineer request status unavailable; try again."))
@@ -501,10 +504,7 @@ def lookup(args):
 
 def send_answer(args):
     """Answer plan args.plan's decision args.key with args.option, and say which answer stands."""
-    try:
-        kind, answer = exchange({"op": "answer", "plan": args.plan, "key": args.key, "option": args.option})
-    except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
-        kind = Reply.RETRY
+    kind, answer = exchange_or_retry({"op": "answer", "plan": args.plan, "key": args.key, "option": args.option})
     if kind is Reply.ANSWERED:
         if answer != args.option:
             sys.exit(f"Already answered: {answer}")

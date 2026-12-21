@@ -49,7 +49,7 @@ from engineer_model import LastPass, ReportState
 from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
                             Job, JobKind, JobState, Outcome, Receipt, Request, clip, valid_request_number)
 from engineer_plan_model import EXPECTED_OBJECTS as PLAN_EXPECTED_OBJECTS
-from engineer_plan_model import PLAN_SCHEMA
+from engineer_plan_model import PLAN_SCHEMA, PlanState
 from engineer_rollout_model import EXPECTED_OBJECTS as ROLLOUT_EXPECTED_OBJECTS
 from engineer_rollout_model import ROLLOUT_SCHEMA
 from fleet_validate import UNIT_NAME_LIMIT
@@ -231,7 +231,7 @@ class Journal:
     @classmethod
     def summary_at(cls, path):
         if not path.exists():
-            return {"modelJobs": {}, "lastPass": None, "lastRun": None, "reports": {}, "ircRejected": None}
+            return {"modelJobs": {}, "plans": {}, "lastPass": None, "lastRun": None, "reports": {}, "ircRejected": None}
         with cls.read_only(path) as journal:
             return journal.summary()
 
@@ -288,7 +288,11 @@ class Journal:
             if run["verification"] is not None:
                 run["verification"] = json.loads(run["verification"])
         jobs = self.job_counts() if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='model_jobs'").fetchone() else {}
-        return {"modelJobs": jobs, "lastPass": self.status(LAST_PASS), "lastRun": run, "ircRejected": self.status(REJECTED),
+        plans = ({PlanState(state).value: count for state, count in
+                  self.db.execute("SELECT state, COUNT(*) FROM update_plans GROUP BY state")}
+                 if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='update_plans'").fetchone() else {})
+        return {"modelJobs": jobs, "plans": plans, "lastPass": self.status(LAST_PASS), "lastRun": run,
+                "ircRejected": self.status(REJECTED),
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 
     def now(self):

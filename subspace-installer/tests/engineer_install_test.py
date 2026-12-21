@@ -58,7 +58,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(enabled()["engineer"], {
             "account": "example-engineer", "channel": "#example-fleet-starbase", "checkIntervalSeconds": 300,
             "model": {"family": "claude", "model": "claude-opus-5-5", "effort": "xhigh"},
-            "deploymentRepository": None, "requestAccounts": [], "requestUsers": frozenset()})
+            "deploymentRepository": None, "decisions": None, "requestAccounts": [], "requestUsers": frozenset()})
         self.assertEqual(enabled(checkIntervalSeconds=60, model="openai-proxy/gpt-6.2-sol#high",
                                  channel="#example-fleet-ouzel")["engineer"]["checkIntervalSeconds"], 60)
         for settings, message in (
@@ -436,7 +436,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("engineer.py model-worker --config /srv/example/etc/engineer.json", worker)
         self.assertIn("engineer.py check --config", daily)
         self.assertIn("Wants=subspace-fleet-engineer-survey.service", daily.splitlines())
-        self.assertIn("Wants=subspace-fleet-engineer-update.service", daily.splitlines())
+        self.assertNotIn("Wants=subspace-fleet-engineer-update.service", daily.splitlines())
         self.assertIn("ExecStart=/usr/bin/python3 -B /opt/subspace-fleet/lib/engineer_survey.py "
                       "/srv/example/etc/engineer.json", survey.splitlines())
         # The optional survey is never enabled, so activation leaves it to install.sh's start after the cutover.
@@ -447,11 +447,12 @@ class SettingsTests(unittest.TestCase):
         self.assertNotRegex(survey, r"NoNewPrivileges|ProtectSystem|LoadCredential")
         self.assertTrue({"OnCalendar=daily", "Persistent=true", "WantedBy=timers.target"} <= set(timer.splitlines()))
 
-    def test_update_unit_waits_for_survey_and_requires_both_credentials(self):
+    def test_update_unit_is_gated_and_requires_both_credentials(self):
         files = engineer_install.unit_files(Path("/var/lib/example"), Path("/etc/example"), Path("/opt/example"))
         lines = files["subspace-fleet-engineer-update.service"].splitlines()
-        self.assertIn("After=subspace-fleet-engineer-survey.service", lines)
-        self.assertIn("ConditionPathExists=/opt/example/lib/engineer_updates.py", lines)
+        self.assertNotIn("After=subspace-fleet-engineer-survey.service", lines)
+        self.assertIn("ExecCondition=/usr/bin/python3 -B /opt/example/lib/engineer_update_entry.py", lines)
+        self.assertIn("TimeoutStartSec=1200", lines)
         self.assertIn("ExecStart=/usr/bin/python3 -B /opt/example/lib/engineer_updates.py check --config "
                       "/etc/example/engineer.json", lines)
         for name in ("engineer-forge-token", "engineer-decisions-key"):
@@ -462,13 +463,13 @@ class SettingsTests(unittest.TestCase):
 
     def test_decisions_settings_require_a_project_and_admin_pair(self):
         project, admin = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
-        cfg = enabled(LOCAL_IRC, decisionsProjectId=project, decisionsAdminId=admin)
-        self.assertEqual(cfg["engineer"]["decisionsProjectId"], project)
-        self.assertEqual(cfg["engineer"]["decisionsAdminId"], admin)
-        with self.assertRaisesRegex(Invalid, "set together"):
-            enabled(LOCAL_IRC, decisionsProjectId=project)
-        with self.assertRaisesRegex(Invalid, "decisionsAdminId"):
-            enabled(LOCAL_IRC, decisionsProjectId=project, decisionsAdminId="example-admin")
+        decisions = {"projectId": project, "adminId": admin}
+        self.assertEqual(enabled(LOCAL_IRC, decisions=decisions)["engineer"]["decisions"], decisions)
+        self.assertIsNone(enabled(LOCAL_IRC)["engineer"]["decisions"])
+        with self.assertRaisesRegex(Invalid, "missing a required field"):
+            enabled(LOCAL_IRC, decisions={"projectId": project})
+        with self.assertRaisesRegex(Invalid, "adminId"):
+            enabled(LOCAL_IRC, decisions={**decisions, "adminId": "example-admin"})
 
     def test_settings_name_each_components_source_and_the_service_accepts_them(self):
         url = "https://git.example.com/example/deployment.git"

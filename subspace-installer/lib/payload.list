@@ -33,7 +33,6 @@ lib/engineer_probes.py lib/engineer_probes.py 0644
 lib/engineer_journal.py lib/engineer_journal.py 0644
 lib/engineer_report.py lib/engineer_report.py 0644
 lib/engineer_install.py lib/engineer_install.py 0755
-lib/engineer_forge.py lib/engineer_forge.py 0644
 lib/engineer_update_entry.py lib/engineer_update_entry.py 0644
 lib/engineer_credentials.py lib/engineer_credentials.py 0644
 lib/engineer_source.py lib/engineer_source.py 0644

@@ -326,21 +326,20 @@ verify a private remote. Treat an inaccessible revision as unknown.
 
 ## Preparing updates
 
-The update preparation unit is separate from repairs. The daily check asks for
-it without waiting for it, and the update unit is ordered after the source
-survey. If the planner is not installed, the update unit does not run. When
-installed, the unit requires non-empty forge and Decisions credentials from
-systemd; it does not fall back to a repair credential.
+This build installs update preparation groundwork, but does not schedule or
+start the update unit. A leftover planner file does not enable it. The unit
+specifies non-empty forge and Decisions credentials from systemd, with no
+fallback to a repair credential.
 
-`engineer.decisionsProjectId` and `engineer.decisionsAdminId` optionally name a
-Decisions project and its intended administrator by Subspace UUID. Set them
-together. These settings do not grant any access or provision credentials.
+Optional `engineer.decisions` settings contain `projectId` and `adminId`, the
+Subspace UUIDs of the intended Decisions project and administrator. These
+settings do not grant access or provision credentials.
 
 Root and existing `engineer.requestUsers` can run
 `/opt/subspace-fleet/lib/engineer_requests.py update-check`. With no planner it
-reports unavailable. Otherwise a queued reply means systemd accepted a start,
-not that any update or plan completed.
-`engineer.py status --json` reports planner availability and plan-state counts
+reports unavailable in this build. A queued reply, when enabled, means systemd
+accepted a start, not that any update or plan completed.
+`engineer.py status` reports planner availability and plan-state counts
 under `update`, without printing configuration or plan inputs. Local decision
 answers are not available through this command.
 

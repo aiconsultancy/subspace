@@ -126,7 +126,13 @@ class AcceptanceDryRun(unittest.TestCase):
                     if path.is_dir())
 
     def test_prepare_update_skeleton_exports_only_counts_without_starting_units(self):
-        code, outcome, text = self.run_scenario("prepare-update")
+        settings = json.loads(self.config_path.read_text())
+        settings["components"]["irc"] = {"derivedFrom": "subspace", "ref": "a" * 40}
+        self.config_path.write_text(json.dumps(settings))
+        self.marker.unlink()
+        with patch.object(acceptance, "current_payload", return_value={"fixture": True}), \
+                patch.object(acceptance, "survey_inventory", side_effect=AssertionError("started a live survey")):
+            code, outcome, text = self.run_scenario("prepare-update")
         self.assertEqual(code, 0)
         self.assertIn("skipped", outcome.lower())
         self.assertIn('"plannerInstalled"', text)

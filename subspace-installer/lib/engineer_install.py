@@ -10,12 +10,11 @@ import stat
 import sys
 from uuid import uuid4
 
-from engineer_forge import CREDENTIAL as FORGE_CREDENTIAL
 from engineer_grant import LOCK_GROUP
 from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, IRC_CONTAINER, MODEL_AGENT, MODEL_STEPS
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, SURVEY, UNITS, UPDATE
 from engineer_trust import walk
-from engineer_update_entry import DECISIONS_CREDENTIAL, planner
+from engineer_update_entry import DECISIONS_CREDENTIAL, FORGE_CREDENTIAL, UPDATE_ENABLED, planner
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
@@ -266,17 +265,13 @@ def probe_sudo():
 
 
 def unit_files(home, etc, app):
-    """{unit: text} for the Engineer's service, model worker and daily check. Neither service depends on another fleet
-    unit or has a sandbox that would stop sudo, so they run whatever else has failed."""
+    """Render independent repair units and the separate, release-gated update service."""
     config = etc / f"{SETTINGS}.json"
     def exec_start(verb):
         return f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py {verb} --config {config}"
 
     common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
               f"Environment=PATH={ENGINEER_PATH}"]
-    update_credentials = []
-    for name in (FORGE_CREDENTIAL, DECISIONS_CREDENTIAL):
-        update_credentials += [f"LoadCredential={name}:{etc}/engineer/{name}", f"ExecStartPre=/usr/bin/test -s %d/{name}"]
     # Only the survey loads the optional Git credential, with an empty fallback (SetCredential) for one removed after
     # render. One it may not use is left out with a warning: the survey then runs without it, and the render goes on.
     survey = []
@@ -301,12 +296,16 @@ def unit_files(home, etc, app):
                           "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s", *extra,
                           exec_start(verb), "", "[Install]", "WantedBy=multi-user.target", ""])
 
+    update_credentials = [line for name in (FORGE_CREDENTIAL, DECISIONS_CREDENTIAL) for line in
+                          (f"LoadCredential={name}:{etc}/engineer/{name}", f"ExecStartPre=/usr/bin/test -s %d/{name}")]
+    daily_update = [f"Wants={UPDATE}"] if UPDATE_ENABLED else []
+
     return {
         ENGINEER_SERVICE: service("", "run", f"Group={LOCK_GROUP}", f"RuntimeDirectory={ENGINEER_RUNTIME}",
                                   "RuntimeDirectoryMode=0711"),
         MODEL_WORKER: service(" model worker", "model-worker"),
         DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", f"Wants={SURVEY}",
-                                f"Wants={UPDATE}", "",
+                                *daily_update, "",
                                 "[Service]", "Type=oneshot", *common, exec_start("check"), ""]),
         DAILY_TIMER: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
                                 "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
@@ -317,9 +316,9 @@ def unit_files(home, etc, app):
                            "Wants=network-online.target", "After=network-online.target docker.service",
                            "", "[Service]", "Type=exec", *common, *survey,
                            f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
-        UPDATE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", f"Wants={SURVEY}",
-                           f"After={SURVEY}", f"ConditionPathExists={planner(app)}", "",
-                           "[Service]", "Type=oneshot", *common, *update_credentials,
+        UPDATE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", "",
+                           "[Service]", "Type=oneshot", "TimeoutStartSec=1200", *common,
+                           f"ExecCondition=/usr/bin/python3 -B {app}/lib/engineer_update_entry.py", *update_credentials,
                            f"ExecStart=/usr/bin/python3 -B {planner(app)} check --config {config}", ""]),
     }
 
@@ -398,7 +397,7 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, s
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "sessionModel": session_model,
         "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
         "requestAccounts": engineer["requestAccounts"],
-        **{key: engineer[key] for key in ("decisionsProjectId", "decisionsAdminId") if key in engineer},
+        "decisions": engineer.get("decisions"),
     }
 
 

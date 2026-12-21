@@ -43,6 +43,7 @@ try:
     # Installed libraries older than this harness lack these, and the harness asks for a reinstall instead.
     from engineer_model import ReportState
     import engineer
+    from engineer_update_entry import installed_planner
     from engineer_source import repair_source_problem
     from engineer_install import SUDOERS_D, USER as ENGINEER_ACCOUNT
     from engineer_journal import InvalidJournal, Journal
@@ -779,9 +780,7 @@ class Harness:
 
     def prepare_update(self):
         """Record only the safe status shape until a fixture planner can run the scenario."""
-        from engineer_update_entry import status
-
-        summary = status(self.config.database, model.APP)
+        summary = {"plannerInstalled": installed_planner(), "plans": Journal.summary_at(self.config.database)["plans"]}
         self.evidence.write("update-status.json", summary)
         raise Skipped("update preparation acceptance needs a synthetic installation and the planner")
 
@@ -850,7 +849,8 @@ def main(argv=None, paths=Paths(), require_root=True, run=command, clock=time.mo
                 derived = settings["components"].get("irc", {}).get("derivedFrom") == "subspace"
                 source = source_evidence(settings, harness.deployment_pins(settings), payload=payload,
                                          private_fixture=args.fixture_cell == "private-pin",
-                                         inventory=survey_inventory(evidence.run, settings) if derived and payload
+                                         inventory=survey_inventory(evidence.run, settings)
+                                         if args.scenario != "prepare-update" and derived and payload
                                          else None)
                 evidence.write("source.json", source)
                 SCENARIOS[args.scenario].run(harness)

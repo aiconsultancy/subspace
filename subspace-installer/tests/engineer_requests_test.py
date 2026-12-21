@@ -166,7 +166,7 @@ class Fixture(unittest.TestCase):
 
 class RequestsTest(Fixture):
     def test_update_check_uses_granted_synthetic_account_and_does_not_queue_a_model_job(self):
-        with patch.object(intake.updates, "request_update", return_value=True) as request_update:
+        with patch.object(intake.updates, "request_update", return_value=intake.updates.Submission.QUEUED) as request_update:
             self.assertEqual(self.handle({"op": "update-check"}, OUTSIDER)[1], [{"reply": "not-authorised"}])
             self.assertEqual(self.handle({"op": "update-check", "uid": 0})[1],
                              [{"reply": "ready"}, {"reply": "invalid"}])
@@ -176,8 +176,12 @@ class RequestsTest(Fixture):
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(0,)])
 
     def test_update_check_without_the_planner_is_unavailable(self):
-        with patch.object(intake.updates, "request_update", return_value=False):
+        with patch.object(intake.updates, "request_update", return_value=intake.updates.Submission.UNAVAILABLE):
             self.assertEqual(self.handle({"op": "update-check"})[1], [{"reply": "ready"}, {"reply": "unavailable"}])
+
+    def test_update_check_acknowledgement_loss_is_unconfirmed(self):
+        with patch.object(intake.updates, "request_update", return_value=intake.updates.Submission.UNCONFIRMED):
+            self.assertEqual(self.handle({"op": "update-check"})[1], [{"reply": "ready"}, {"reply": "update-unconfirmed"}])
 
     def test_operator_admitted_and_claimed_identity_ignored(self):
         conn, sent = self.handle(submission(uid=0, identity="example-admin", target="example.service"))

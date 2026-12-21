@@ -903,7 +903,7 @@ def opened(path):
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it. The
     intake is shown whatever else fails; a summary that cannot be read or serialised is reported as unavailable."""
-    result = {"localIntake": intake.describe(), "update": {"unavailable": True}}
+    result = {"localIntake": intake.describe(), "update": {"plannerInstalled": updates.installed_planner(), "plans": {}}}
     try:
         config = load_config(args.config.resolve())
     except (OSError, ValueError, RecursionError, RuntimeError) as error:  # RuntimeError: a symlink loop.
@@ -912,13 +912,13 @@ def status(args):
     else:
         result["skippedUnits"] = list(config.skipped_units)
         result["inventory"] = survey.latest(config.state_dir)  # The survey unit's latest stored summary.
-        result["update"] = updates.status(config.database)
         try:
             summary = jobs.summary_at(config.database)
             json.dumps(summary)  # What the summary holds must serialise, or it is unavailable.
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError) as error:
             result["summaryError"] = f"Engineer journal summary unavailable ({type(error).__name__})"
         else:
+            result["update"]["plans"] = summary.pop("plans", {})
             result.update(summary)
     print(json.dumps(result))
 
@@ -946,10 +946,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("verb", choices=VERBS)
     parser.add_argument("--config", type=Path, default=ENGINEER_CONFIG)
-    parser.add_argument("--json", action="store_true", help="emit status as JSON (the status default)")
     args = parser.parse_args(argv)
-    if args.json and args.verb != "status":
-        parser.error("--json is only supported with status")
     os.umask(0o077)
     if args.verb != "status":
         require(args.config == ENGINEER_CONFIG and not ENGINEER_CONFIG.is_symlink(),
