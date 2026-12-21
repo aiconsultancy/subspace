@@ -14,14 +14,17 @@ Host state is replaced, never read:
 - chown is recorded, never applied; modes are recorded as asked, applied without setuid, setgid or sticky bits. The
   umask is install.sh's (077) and everything the preview makes itself has an explicit mode.
 - Memory is --memory-mib (default 64154, a 64 GB VM), never /proc/meminfo.
-- The engine seed (--seed, by default the SHA-256 of the inputs) keys every secrets token.
+- The engine seed (--seed, by default the SHA-256 of the inputs and the checkout's commit) keys every secrets token
+  and the HMAC of every private file.
 - The preview renders site routes, listeners and units with placeholders for TLS files and credentials.
   The manifest lists deferred checks and Caddy adaptation. Never deploy a preview tree.
 - Repository readability, a network check in validate, is not checked.
 
 The staging path is removed where it names a path (unprefixed). A file that is not world-readable is written only
-as `sha256:<digest>`. DIR/.render.json lists each path's SHA-256 (of its rendered contents), mode, owner and the
-actions not taken."""
+as `hmac-sha256:<HMAC of its contents, keyed from the seed>`, which, unlike a plain digest, cannot be used to guess a
+short secret without the inputs. DIR/.render.json lists each path's SHA-256 (world-readable) or HMAC (private), mode
+and owner, recorded by inode so that a file chowned or chmodded before its rename keeps them, and the actions not
+taken. SIGTERM and SIGINT remove the stage; SIGKILL leaves it, mode 0700, beside DIR."""
 
 import argparse
 from contextlib import suppress
@@ -37,6 +40,7 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -82,9 +86,10 @@ def checked_root(path):
     except OSError as error:
         os.close(parent)
         raise Refused(f"{path} is a symbolic link or not a directory: {error.strerror}.") from None
-    if os.listdir(directory) or os.fstat(directory).st_uid != os.geteuid():
+    info = os.fstat(directory)
+    if os.listdir(directory) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
         os.close(directory), os.close(parent)
-        raise Refused(f"{path} is not an empty directory of this account's.")
+        raise Refused(f"{path} is not an empty directory of this account's that only it can write.")
     return path, parent, directory, made
 
 
@@ -366,17 +371,20 @@ def render_root(options):
     try:
         render_stage(stage, options, runtime)
         [UNDO.pop()() for _ in tuple(UNDO)]
-        for name in sorted(os.listdir(stage)):
+        for name in sorted(os.listdir(stage), key=lambda name: (name == MANIFEST, name)):  # The manifest last.
             move(name, staged, directory)
             published.append(name)
         os.rmdir(stage.name, dir_fd=parent)
     except BaseException as error:
+        # Each step of the cleanup is attempted, and none replaces the error that ended the render.
         [UNDO.pop()() for _ in tuple(UNDO)]
         for name in published:  # Directories (make), and the manifest.
-            os.unlink(name, dir_fd=directory) if name == MANIFEST else shutil.rmtree(name, dir_fd=directory)
+            with suppress(OSError):
+                os.unlink(name, dir_fd=directory) if name == MANIFEST else shutil.rmtree(name, dir_fd=directory)
         shutil.rmtree(stage.name, dir_fd=parent, ignore_errors=True)
         if made:
-            os.rmdir(root.name, dir_fd=parent)
+            with suppress(OSError):
+                os.rmdir(root.name, dir_fd=parent)
         if getattr(error, "errno", None) == errno.EXDEV:
             raise Refused(f"{root} is a mount point: preview into a directory on its parent's filesystem.") from None
         raise
@@ -389,8 +397,11 @@ def render_stage(root, options, runtime):
     config, secrets = (json.loads(Path(path).read_text()) for path in (options.config, options.secrets))
     extra = json.loads(Path(options.extra).read_text()) if options.extra else {"tokens": {}, "cloud": {}}
     stargate = Path(options.stargate).resolve()
+    # The default seed: the inputs and the checkout's commit, never its path, so a checkout anywhere renders alike.
+    commit = subprocess.run(["git", "-C", str(stargate), "rev-parse", "--verify", "HEAD^{commit}"], check=True,
+                            capture_output=True, text=True).stdout.strip()
     seed = bytes.fromhex(options.seed) if options.seed else hashlib.sha256(
-        json.dumps([config, secrets, extra, str(stargate)], sort_keys=True).encode()).digest()
+        json.dumps([config, secrets, extra, commit], sort_keys=True).encode()).digest()
     # Read the Stargate checkout's feature evidence (Git blobs) before anything is confined.
     features = runtime.stargate_features(stargate)
     identities, owners, modes = Identities(), {}, {}
@@ -467,7 +478,8 @@ def render_stage(root, options, runtime):
                                                                                         _unit)[1])
     confine(root, owners, modes, emulate)
     # The directories install.sh makes before render (install -d -m), and the seed render would draw, as it writes it.
-    for path, mode in ((runtime.ETC, 0o711), (runtime.STATE, 0o755), (runtime.SYSTEMD, 0o755), (runtime.APP / "bin", 0o755),
+    for path, mode in ((runtime.ETC, 0o711), (runtime.STATE, 0o755), (runtime.SYSTEMD, 0o755),
+                       (runtime.APP / "bin", 0o755),
                        (runtime.AGENT_TMPFILES.parent, 0o755), (runtime.fleet_sections.RUN_ROOT, 0o711)):
         make(path, mode)
     create(runtime.STATE / "engine.seed", (options.seed or seed_text) + "\n", 0o600)
@@ -486,6 +498,16 @@ def main(argv):
     parser.add_argument("--memory-mib", type=int, default=64154)
     parser.add_argument("--seed", help="hex: the generator's key (default: the SHA-256 of the inputs)")
     options = parser.parse_args(argv)
+
+    def stop(number, _frame):
+        """SIGTERM or SIGINT: one SystemExit, which removes the stage (render_root); repeats are ignored. SIGKILL
+        cannot be caught: it leaves the 0700 stage beside DIR."""
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(signum, signal.SIG_IGN)
+        sys.exit(128 + number)
+
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, stop)
     try:
         render_root(options)
     except Refused as error:

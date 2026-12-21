@@ -5,6 +5,8 @@ import hmac
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -42,6 +44,8 @@ COMMISSIONED = {"etc/gateway.json", "etc/stargate.json", "etc/opencode-ouzel.jso
 STUBBED = {"etc/units"}
 MAINTENANCE = {"subspace-fleet-mirrors", "subspace-fleet-tools", "subspace-fleet-prune"}
 SEED = "00" * 32
+# Private files that name the Stargate checkout, by name prefix.
+CHECKOUT_NAMED = ("gateway", "opencode-", "stargate-")
 # The golden harness's seams: Stargate capability checks are off for its empty fixture generation
 # (setup_stubs.OfflineStargateTest).
 CHILD = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import runtime; "
@@ -96,8 +100,10 @@ class RenderRootTest(unittest.TestCase):
         self.stargate = stargate(self.work / "stargate")
         self.fleets = sessions_test.InstalledFleet("test_the_default_modes_render_byte_for_byte_as_before").fleets()
 
-    def preview(self, mode, root, *, seed=SEED, entry=None, umask=0o022, joined=False, tokens=None):
-        """Render mode into root, under umask (by default Ubuntu's, which would leave unmoded files world-readable)."""
+    def preview(self, mode, root, *, seed=SEED, entry=None, umask=0o022, joined=False, tokens=None, checkout=None,
+                popen=False):
+        """Render mode into root, under umask (by default Ubuntu's, which would leave unmoded files world-readable):
+        the finished process, or with popen the running one."""
         config, secrets = self.fleets[mode]
         inputs = self.work / f"inputs-{mode}"
         inputs.mkdir(exist_ok=True)
@@ -105,11 +111,14 @@ class RenderRootTest(unittest.TestCase):
                             ("extra.json", {"tokens": tokens or sessions_test.MANAGEMENT_KEY, "cloud": {}})):
             (inputs / name).write_text(json.dumps(value))
         argv = ["--root", str(root), "--config", str(inputs / "fleet.json"), "--secrets", str(inputs / "secrets.json"),
-                "--extra", str(inputs / "extra.json"), "--stargate", str(self.stargate), "--seed", seed]
+                "--extra", str(inputs / "extra.json"), "--stargate", str(checkout or self.stargate),
+                *(("--seed", seed) if seed else ())]
         argv[:2] = [f"--root={root}"] if joined else argv[:2]
         command = entry or [sys.executable, "-B", "-c", CHILD, str(INSTALLER / "lib")]
-        return subprocess.run([*command, *argv], capture_output=True, text=True, timeout=300,
-                              env={**os.environ, "HOME": str(self.work)}, preexec_fn=lambda: os.umask(umask))
+        options = {"text": True, "env": {**os.environ, "HOME": str(self.work)}, "preexec_fn": lambda: os.umask(umask)}
+        if popen:
+            return subprocess.Popen([*command, *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
+        return subprocess.run([*command, *argv], capture_output=True, timeout=300, **options)
 
     def rendered(self, mode, name="out", umask=0o022):
         root = self.work / name
@@ -145,7 +154,11 @@ class RenderRootTest(unittest.TestCase):
         view["hosts"] = ["other.fleet.example.com"]
         _, renamed = self.rendered("no-api", "renamed")
         caddy = "/etc/subspace-fleet/web/Caddyfile"
-        self.assertNotEqual(changed["paths"][caddy]["sha256"], renamed["paths"][caddy]["sha256"])
+        self.assertNotEqual(changed["paths"][caddy], renamed["paths"][caddy])
+        for path, entry in manifest["paths"].items():  # Certificates' private keys, as every private file: keyed.
+            if path.endswith(".key"):
+                self.assertEqual((sorted(entry).count("sha256"), (root / path[1:]).read_text()[:12]),
+                                 (0, "hmac-sha256:"), path)
 
     def test_the_golden_fleets_render_as_golden(self):
         for mode, golden in GOLDEN.items():
@@ -228,17 +241,87 @@ class RenderRootTest(unittest.TestCase):
     def test_a_failed_publish_leaves_the_root_as_it_was(self):
         empty = self.work / "empty"
         empty.mkdir()
-        code = ("moved = []\nreal = render_root.move\ndef move(*args):\n    moved.append(args)\n"
-                "    if len(moved) == 3:\n        raise OSError('fixture failure')\n    real(*args)\n"
-                "render_root.move = move")
-        for root in (self.work / "absent", empty):
-            with self.subTest(root=root):
-                result = self.preview("local-api", root, entry=self.seam(code))
-                self.assertIn("fixture failure", result.stderr)
-                self.assertEqual(list(root.iterdir()) if root.exists() else None, [] if root == empty else None)
+        code = ("moved = []\nreal = render_root.move\ndef move(*args):\n    moved.append(args[0])\n"
+                "    if len(moved) == 3:\n        raise OSError(f'fixture failure after {moved}')\n    real(*args)\n"
+                "render_root.move = move\n")
+        # Removing the directory the preview made fails too: the render's own error is still the one reported.
+        failing_rmdir = ("real_rmdir = os.rmdir\ndef rmdir(path, *args, **kwargs):\n"
+                         "    if kwargs.get('dir_fd') is not None and path == 'absent':\n"
+                         "        raise OSError('cleanup failure')\n    return real_rmdir(path, *args, **kwargs)\n"
+                         "os.rmdir = rmdir\n")
+        for root, extra in ((self.work / "absent", ""), (empty, ""), (self.work / "absent", failing_rmdir)):
+            with self.subTest(root=root, cleanup_fails=bool(extra)):
+                result = self.preview("local-api", root, entry=self.seam(code + extra))
+                self.assertIn("fixture failure after", result.stderr)
+                self.assertNotIn("cleanup failure", result.stderr)
+                self.assertNotIn(MANIFEST, result.stderr.partition("fixture failure after")[2], "the manifest last")
+                self.assertEqual(list(root.iterdir()) if root.exists() else None,
+                                 [] if root == empty or extra else None)
         self.assertEqual(sorted(path.name for path in self.work.iterdir()),
-                         ["empty", "inputs-local-api", "stargate"], "no staging directory is left")
+                         ["absent", "empty", "inputs-local-api", "stargate"], "no staging directory is left")
         self.assertNoSecret(self.work)
+
+    def test_a_sigterm_mid_render_removes_the_stage(self):
+        root = self.work / "out"
+        code = ("import time\ndef slow(*_, **__):\n    print('mid-render', flush=True)\n    time.sleep(60)\n"
+                "runtime.render_mockups = slow\n")
+        process = self.preview("local-api", root, entry=self.seam(code), popen=True)
+        self.addCleanup(process.kill)
+        self.assertEqual(process.stdout.readline().strip(), "mid-render")
+        stage = next(self.work.glob(".render-*"))
+        self.assertTrue((stage / "var/lib/subspace-fleet/engine.seed").is_file(), "the seed is written by now")
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=60), 128 + signal.SIGTERM, process.stderr.read())
+        self.assertFalse(root.exists() or stage.exists())
+        self.assertNoSecret(self.work)
+
+    def test_runtime_forwards_a_signal_to_the_preview_and_waits_for_it(self):
+        import runtime
+        sent, handlers = [], {signum: signal.getsignal(signum) for signum in (signal.SIGINT, signal.SIGTERM)}
+        self.addCleanup(lambda: [signal.signal(signum, handler) for signum, handler in handlers.items()])
+
+        class Child:
+            def __init__(self, command):
+                self.command = command
+
+            def send_signal(self, number):
+                sent.append(number)
+
+            def wait(self):
+                signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)  # SIGTERM arrives while the parent waits.
+                return 128 + signal.SIGTERM
+
+        with patch.object(runtime.subprocess, "Popen", Child), self.assertRaises(SystemExit) as exit:
+            runtime.main(["render", "--root=/nonexistent"])
+        self.assertEqual((sent, exit.exception.code), ([signal.SIGTERM], 128 + signal.SIGTERM))
+
+    def test_the_default_seed_follows_the_commit_not_the_checkout_path(self):
+        moved = self.work / "elsewhere"
+        subprocess.run(["git", "clone", "-q", str(self.stargate), str(moved)], check=True)
+        for name in ("subspace-bun", "subspace-build.json"):
+            shutil.copy2(self.stargate / ".git" / name, moved / ".git" / name)
+
+        def manifest(checkout, name):
+            root = self.work / name
+            self.assertEqual(self.preview("plain-names", root, seed=None, checkout=checkout).returncode, 0)
+            # Files that name the checkout differ with its path, as they would for a different generation: public ones
+            # by their text, private ones (written only as their HMAC) by name.
+            def names_checkout(path, entry):
+                if "hmac-sha256" in entry:
+                    return Path(path).name.startswith(CHECKOUT_NAMED)
+                return "sha256" in entry and any(str(place) in (root / path[1:]).read_text()
+                                                 for place in (self.stargate, moved))
+
+            return {path: entry for path, entry in json.loads((root / MANIFEST).read_text())["paths"].items()
+                    if not names_checkout(path, entry)}
+
+        here, there = manifest(self.stargate, "here"), manifest(moved, "there")
+        self.assertEqual(here, there)
+        self.assertIn("/etc/subspace-fleet/engine-atlas.json", here, "a file derived from the seed is compared")
+        git = ["git", "-C", str(moved), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"]
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "Another"], check=True)
+        seed = "/var/lib/subspace-fleet/engine.seed"
+        self.assertNotEqual(manifest(moved, "another")[seed], here[seed], "another commit, another seed")
 
     def test_unsafe_parents_are_refused(self):
         shared = self.work / "shared"
@@ -253,6 +336,18 @@ class RenderRootTest(unittest.TestCase):
                 self.assertRaisesRegex(render_root.Refused, "not a trusted account"):
             render_root.checked_root(mine / "out")
         self.assertEqual([list(shared.iterdir()), list(mine.iterdir())], [[], []])
+        # An existing DIR others can write, or of another account's: refused, and left as it was.
+        (mine / "open").mkdir()
+        (mine / "open").chmod(0o777)
+        with self.assertRaisesRegex(render_root.Refused, "only it can write"):
+            render_root.checked_root(mine / "open")
+        (mine / "theirs").mkdir()
+        me = os.geteuid()
+        with patch.object(render_root, "trusted_uids", lambda: {0, me, me + 1}), \
+                patch.object(render_root.os, "geteuid", lambda: me + 1), \
+                self.assertRaisesRegex(render_root.Refused, "of this account's"):
+            render_root.checked_root(mine / "theirs")
+        self.assertEqual(sorted(path.name for path in mine.iterdir()), ["open", "theirs"])
 
     def test_a_parent_replaced_after_the_check_redirects_nothing(self):
         for step, succeeds in (("render_stage", False), ("move", True)):
