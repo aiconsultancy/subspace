@@ -166,9 +166,19 @@ function changeAgentIn(
       );
     if (registration)
       yield* catalogue.checkAgentNames(edits, member.organisationId, registration, old);
+    // A service identity's placement is never written again, once checked unchanged: its cached fleet
+    // slug, say, may differ from a renamed fleet's, which the database would refuse to change.
+    const profile =
+      registration && old && service
+        ? {
+            displayName: registration.displayName,
+            agentModel: registration.agentModel,
+            subject: registration.subject,
+          }
+        : registration;
     const saved = old
       ? yield* catalogue.updateRegistration(edits, old, {
-          ...registration,
+          ...profile,
           active,
           deactivatedAt: active === undefined ? undefined : active ? null : new Date(),
           deactivatedById: active === undefined ? undefined : active ? null : member.id,

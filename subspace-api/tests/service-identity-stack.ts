@@ -10,13 +10,19 @@ import { agentKey, deviceToken } from "./certificates";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
 const root = join(import.meta.dir, "..");
+/** What a test deployment verified before `enable`: its one API instance and its listener. */
+export const verifiedInstances = "api@127.0.0.1,agent-listener@127.0.0.1";
 
 /**
  * scripts/service-identities.ts with env's database settings, as a deployment runs it: its exit and
  * its JSON line.
  */
-export function serviceIdentitiesCommand(command: string, env: Record<string, string>) {
-  const done = Bun.spawnSync(["bun", "scripts/service-identities.ts", command], {
+export function serviceIdentitiesCommand(
+  command: string,
+  env: Record<string, string>,
+  args: readonly string[] = command === "enable" ? ["--verified-instances", verifiedInstances] : [],
+) {
+  const done = Bun.spawnSync(["bun", "scripts/service-identities.ts", command, ...args], {
     cwd: root,
     env: { PATH: process.env.PATH ?? "", ...env },
   });

@@ -18,13 +18,27 @@ export interface ServiceSwitchStore {
   /** Whether this database has the switch at all: false before its migration. */
   readonly available: () => Query<boolean>;
   readonly enabled: () => Query<boolean>;
-  /** Sets the switch, first in its transaction, so that enrolment and key writes serialise. */
+  /**
+   * The switch as it stands, locked FOR UPDATE first in the transaction: enrolment, reactivation and
+   * key registration read it FOR SHARE before their organisation lock, so they finish first or wait.
+   */
+  readonly lockSwitch: () => Query<boolean>;
   readonly set: (enabled: boolean, at: Date) => Query<void>;
+  /**
+   * Locks every organisation, in one order, after the switch and before any agent or key: the order
+   * every gated write takes (switch, organisation, then its users and keys), and the lock an
+   * administrator's agent change takes, so `disable` neither deadlocks with a proposal or comment in
+   * flight nor changes an agent between another change's version check and its write.
+   */
+  readonly lockOrganisations: () => Query<void>;
   readonly identities: () => Query<readonly Identity[]>;
   /** Every organisation the installation serves, each of which audits a change of the switch. */
   readonly organisations: () => Query<readonly string[]>;
-  /** Deactivates these agents as an administrator's deactivation does, version and time included. */
-  readonly deactivate: (ids: readonly string[], at: Date) => Query<void>;
+  /**
+   * Deactivates every active service identity as an administrator's deactivation does, version and
+   * time included, and returns the ones it changed.
+   */
+  readonly deactivate: (at: Date) => Query<readonly Omit<Identity, "active">[]>;
   /** Revokes every unrevoked key of a service identity. */
   readonly revokeKeys: (at: Date) => Query<readonly RevokedKey[]>;
   readonly activeKeys: () => Query<number>;
@@ -65,7 +79,7 @@ export const serviceSwitchStatus = (store: ServiceSwitchStore) =>
     } satisfies ServiceSwitchStatus;
   });
 
-const switched = (store: ServiceSwitchStore, enabled: boolean) =>
+const switched = (store: ServiceSwitchStore, enabled: boolean, detail: object = {}) =>
   Effect.flatMap(store.organisations(), (organisations) =>
     Effect.forEach(
       organisations,
@@ -77,7 +91,7 @@ const switched = (store: ServiceSwitchStore, enabled: boolean) =>
             summary: enabled
               ? "Enabled service identities for this installation."
               : "Disabled service identities for this installation.",
-            changes: { enabled },
+            changes: { enabled, ...detail },
           }),
         ),
       { discard: true },
@@ -85,33 +99,41 @@ const switched = (store: ServiceSwitchStore, enabled: boolean) =>
   );
 
 /**
- * Turns service identities on, once the deployment has every API instance at a version that knows
- * them. Fails on a database without the switch.
+ * Turns service identities on. The caller names the instances it has verified: every API instance
+ * and agent listener that can serve the database, loopback included, proven to run this version or a
+ * later one. They are recorded in the audit; nothing here can check them. Fails on a database without
+ * the switch.
  */
-export const enableServiceIdentities = (store: ServiceSwitchStore, at: Date) =>
+export const enableServiceIdentities = (
+  store: ServiceSwitchStore,
+  at: Date,
+  verifiedInstances: readonly string[],
+) =>
   Effect.gen(function* () {
+    if (!verifiedInstances.length)
+      return yield* Effect.fail(new Error("Name the instances verified to run this version."));
     if (!(yield* store.available()))
       return yield* Effect.fail(new Error("This database has no service identity switch."));
+    if (yield* store.lockSwitch()) return;
     yield* store.set(true, at);
-    yield* switched(store, true);
+    yield* switched(store, true, { verifiedInstances });
   });
 
 /**
  * Turns service identities off before an older API may serve the database: the switch first, so that
- * enrolment, reactivation and key writes in progress finish before it or see it off; then every
- * service key is revoked and every service identity deactivated, each audited, in the same
- * transaction. Re-enabling needs new keys. A database without the switch has nothing to disable.
+ * enrolment, reactivation and key writes in progress finish before it or see it off, then every
+ * organisation; then every service key is revoked and every service identity deactivated, each change
+ * audited, in the same transaction. Only a change of the switch is timestamped and audited, so a
+ * retry records nothing new. Re-enabling needs new keys. A database without the switch has nothing to
+ * disable.
  */
 export const disableServiceIdentities = (store: ServiceSwitchStore, at: Date) =>
   Effect.gen(function* () {
     if (!(yield* store.available())) return { available: false as const };
-    yield* store.set(false, at);
-    const identities = yield* store.identities();
-    const active = identities.filter((identity) => identity.active);
-    yield* store.deactivate(
-      active.map(({ id }) => id),
-      at,
-    );
+    const wasEnabled = yield* store.lockSwitch();
+    yield* store.lockOrganisations();
+    if (wasEnabled) yield* store.set(false, at);
+    const active = yield* store.deactivate(at);
     for (const identity of active)
       yield* store.audit(
         command(identity.organisationId, {
@@ -133,6 +155,6 @@ export const disableServiceIdentities = (store: ServiceSwitchStore, at: Date) =>
           changes: { agentId: key.userId, fingerprint: key.fingerprint },
         }),
       );
-    yield* switched(store, false);
+    if (wasEnabled) yield* switched(store, false);
     return { available: true as const, deactivated: active.length, revoked: revoked.length };
   });

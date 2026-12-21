@@ -124,8 +124,12 @@ export function credentialStorePostgres(db: EffectPgDatabase): CredentialStore {
   return {
     reads: credentialReadsPostgres(db),
     transaction: (work, organisationId) =>
+      // The switch before the organisation, the order `disable` takes them (service-switch/policy.ts).
       db.transaction((tx) =>
-        Effect.andThen(lockOrganisation(tx, organisationId), work(credentialEditsPostgres(tx))),
+        serviceSwitchOnPostgres(tx).pipe(
+          Effect.andThen(lockOrganisation(tx, organisationId)),
+          Effect.andThen(work(credentialEditsPostgres(tx))),
+        ),
       ),
   };
 }

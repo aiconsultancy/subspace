@@ -13,7 +13,11 @@ import { Schema } from "effect";
 import { migrationLineage, migrationPlan } from "../src/db/migration-lineage";
 import { agentKey, agentToken, type AgentKey } from "./certificates";
 import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
-import { serviceIdentitiesCommand, sqliteServiceStack } from "./service-identity-stack";
+import {
+  serviceIdentitiesCommand,
+  sqliteServiceStack,
+  verifiedInstances,
+} from "./service-identity-stack";
 
 const audience = "https://api.example.com";
 const MERGE_BASE = "0033352f4";
@@ -115,7 +119,21 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     });
     expect((await enrol("Engineer-cycle", agentKey())).status).toBe(409);
 
+    // enable needs the deployment's proof that every instance and listener runs this version.
+    for (const args of [[], ["--verified-instances", " , "]]) {
+      const unproven = serviceIdentitiesCommand("enable", env(), args);
+      expect([args, unproven.exit]).toEqual([args, 2]);
+      expect(unproven.error).toContain("--verified-instances");
+    }
+    expect(command("status").output).toMatchObject({ enabled: false });
     expect(command("enable")).toMatchObject({ exit: 0, output: { enabled: true } });
+    const enabledAudit = await sql(
+      "SELECT changes FROM audit_logs WHERE action = 'serviceIdentitiesEnabled' ORDER BY occurred_at LIMIT 1",
+    );
+    expect(enabledAudit.rows[0].changes).toEqual({
+      enabled: true,
+      verifiedInstances: verifiedInstances.split(","),
+    });
     const first = agentKey();
     const enrolled = await enrol("Engineer-cycle", first);
     expect(enrolled.status).toBe(201);
@@ -278,6 +296,171 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
       [organisationId, adminId, officer.fingerprint, officer.certificate],
     );
   });
+
+  const spawnDisable = () =>
+    Bun.spawn(["bun", "scripts/service-identities.ts", "disable"], {
+      cwd: join(import.meta.dir, ".."),
+      env: { PATH: process.env.PATH ?? "", ...env() },
+      stdout: "pipe",
+    });
+  const within = <A>(promise: Promise<A>, ms: number) =>
+    Promise.race([
+      promise,
+      Bun.sleep(ms).then(() => {
+        throw new Error(`still waiting after ${ms} ms`);
+      }),
+    ]);
+  const enrolled = async (name: string) => {
+    expect(command("enable").exit).toBe(0);
+    const response = await enrol(name, agentKey());
+    expect(response.status).toBe(201);
+    const { agentId } = (await response.json()) as { agentId: string };
+    const [{ organisation_id: organisationId }] = (
+      await sql("SELECT organisation_id FROM users WHERE id = $1", [agentId])
+    ).rows;
+    return { agentId, organisationId: organisationId as string };
+  };
+
+  test("disable and a proposal or comment in flight take their locks in one order", async () => {
+    const { agentId, organisationId } = await enrolled("Engineer-in-flight");
+    // A comment write in flight: the organisation FOR UPDATE, then its author's standing FOR SHARE.
+    await sql("BEGIN");
+    await sql("SELECT id FROM organisations WHERE id = $1 FOR UPDATE", [organisationId]);
+    const disabling = spawnDisable();
+    await Bun.sleep(500);
+    expect(disabling.exitCode).toBeNull(); // waiting for the organisation, holding no agent row
+    const standing = await within(
+      sql("SELECT active FROM users WHERE id = $1 FOR SHARE", [agentId]),
+      2000,
+    );
+    expect(standing.rows).toEqual([{ active: true }]);
+    await sql(
+      `INSERT INTO audit_logs (organisation_id, action, "actorType", source, entity_type, summary, changes)
+       VALUES ($1, 'decisionCommentAdded', 'integration', 'cli', 'DecisionComment', 'In flight.', '{}')`,
+      [organisationId],
+    );
+    await sql("COMMIT");
+    expect(await within(disabling.exited, 10_000)).toBe(0);
+    expect(command("status").output).toMatchObject({ enabled: false, active: 0 });
+  });
+
+  test("disable waits for an administrator's agent change, so their versions stay distinct", async () => {
+    const { agentId, organisationId } = await enrolled("Engineer-versioned");
+    const [{ version }] = (await sql("SELECT version FROM users WHERE id = $1", [agentId])).rows;
+    // An agent change in flight: the switch FOR SHARE, the organisation, then its versioned write.
+    await sql("BEGIN");
+    await sql("SELECT enabled FROM service_identity_switch WHERE id = 1 FOR SHARE");
+    await sql("SELECT id FROM organisations WHERE id = $1 FOR NO KEY UPDATE", [organisationId]);
+    const disabling = spawnDisable();
+    await Bun.sleep(500);
+    expect(disabling.exitCode).toBeNull();
+    await sql("UPDATE users SET agent_model = 'next-model', version = $2 WHERE id = $1", [
+      agentId,
+      version + 1,
+    ]);
+    await sql("COMMIT");
+    expect(await within(disabling.exited, 10_000)).toBe(0);
+    const [row] = (await sql("SELECT version, active FROM users WHERE id = $1", [agentId])).rows;
+    expect(row).toEqual({ version: version + 2, active: false });
+  });
+
+  test("a repeated disable changes and audits only what it changes", async () => {
+    const { agentId } = await enrolled("Engineer-retried");
+    // Already deactivated by an administrator: disable revokes its key but records no deactivation.
+    expect((await lifecycle(agentId, "deactivate")).status).toBe(200);
+    expect(command("disable").output).toMatchObject({ deactivated: 0, revoked: 1 });
+    const records = async () => ({
+      changedAt: (await sql("SELECT changed_at FROM service_identity_switch")).rows[0].changed_at,
+      audits: (
+        await sql(
+          `SELECT action, entity_id FROM audit_logs WHERE source = 'cli' AND "actorType" = 'integration'
+           AND action IN ('serviceIdentitiesDisabled', 'agentDeactivated', 'agentCredentialRevoked')`,
+        )
+      ).rows,
+    });
+    const first = await records();
+    expect(first.audits.filter(({ entity_id }) => entity_id === agentId)).toEqual([]);
+    expect(command("disable")).toMatchObject({ exit: 0, output: { deactivated: 0, revoked: 0 } });
+    expect(await records()).toEqual(first);
+  });
+
+  test("a service identity's model can change after its fleet is renamed", async () => {
+    const fleet = await api.call("/api/v1/fleets", admin, "POST", {
+      name: "Fleet gamma",
+      slug: "gamma",
+      ircHost: "irc.example.com",
+      ircPort: 6697,
+      ircTls: true,
+    });
+    const { version } = (await fleet.json()) as { version: number };
+    expect(command("enable").exit).toBe(0);
+    const response = await api.call("/api/v1/service-identities", admin, "POST", {
+      name: "Engineer-renamed",
+      model: "example-model",
+      fleet: "gamma",
+      projectId: own,
+      certificate: agentKey().certificate,
+    });
+    const { agentId } = (await response.json()) as { agentId: string };
+    expect(
+      (await api.call("/api/v1/fleets/gamma", admin, "PATCH", { slug: "gamma-two", version }))
+        .status,
+    ).toBe(200);
+    const agent = await (await api.call(`/api/v1/agents/${agentId}`, admin)).json();
+    expect(agent.fleet).toBe("gamma-two");
+    const edited = await api.call(`/api/v1/agents/${agentId}`, admin, "PUT", {
+      name: agent.name,
+      rank: agent.rank,
+      fleet: agent.fleet,
+      defaultModel: "next-model",
+      serviceTokenClientId: agent.serviceTokenClientId,
+      version: agent.version,
+    });
+    expect([edited.status, edited.status === 200 ? "" : await edited.text()]).toEqual([200, ""]);
+    expect(await edited.json()).toMatchObject({ defaultModel: "next-model", rank: "crew" });
+  });
+
+  test("no key moves to or from a service identity, whatever its scopes", async () => {
+    const { agentId, organisationId } = await enrolled("Engineer-owned");
+    const [{ id: credentialId }] = (
+      await sql("SELECT id FROM agent_credentials WHERE user_id = $1", [agentId])
+    ).rows;
+    const issued = await api.call("/api/v1/fleets/alpha/enrolment-tokens", admin, "POST", {});
+    const officerKey = agentKey();
+    const officer = await api.call(
+      "/api/v1/agents/enrol",
+      ((await issued.json()) as { token: string }).token,
+      "POST",
+      {
+        name: "Owner-officer",
+        rank: "captain",
+        ship: "Owner-ship",
+        model: "example-model",
+        ircNick: "Owner-officer",
+        certificate: officerKey.certificate,
+        scopes: ["api"],
+      },
+    );
+    expect(officer.status).toBe(201);
+    const [{ id: officerId }] = (
+      await sql(
+        "SELECT id FROM users WHERE organisation_id = $1 AND display_name = 'Owner-officer'",
+        [organisationId],
+      )
+    ).rows;
+    const [{ id: officerKeyId }] = (
+      await sql("SELECT id FROM agent_credentials WHERE user_id = $1", [officerId])
+    ).rows;
+    // An ordinary key moved to the service identity, rescoped in the same statement, and back.
+    await refused(
+      "UPDATE agent_credentials SET user_id = $2, scopes = ARRAY['decisions'] WHERE id = $1",
+      [officerKeyId, agentId],
+    );
+    await refused(
+      "UPDATE agent_credentials SET user_id = $2, scopes = ARRAY['api'] WHERE id = $1",
+      [credentialId, officerId],
+    );
+  });
 });
 
 describe("service identity rollout on SQLite", () => {
@@ -414,4 +597,41 @@ describe("service identity rollout on SQLite", () => {
       }
     },
   );
+
+  test("no key moves to or from a service identity on SQLite, whatever its scopes", async () => {
+    const stack = await sqliteServiceStack();
+    const file = new SqliteFile(stack.fixture.path);
+    try {
+      expect(serviceIdentitiesCommand("enable", stack.env).exit).toBe(0);
+      const enrolled = await stack.asOwner("/service-identities", {
+        name: "Engineer",
+        model: "example-model",
+        fleet: "example",
+        projectId: stack.own,
+        certificate: agentKey().certificate,
+      });
+      const { agentId, credentialId } = (await enrolled.json()) as {
+        agentId: string;
+        credentialId: string;
+      };
+      const device = file
+        .query("SELECT id, user_id FROM agent_credentials WHERE user_id <> ?")
+        .get(agentId) as { id: string; user_id: string };
+      const refused = (text: string, ...values: string[]) =>
+        expect(() => file.query(text).run(...values)).toThrow(/service identity/u);
+      refused(
+        `UPDATE agent_credentials SET user_id = ?, scopes = '["decisions"]' WHERE id = ?`,
+        agentId,
+        device.id,
+      );
+      refused(
+        `UPDATE agent_credentials SET user_id = ?, scopes = '["api"]' WHERE id = ?`,
+        device.user_id,
+        credentialId,
+      );
+    } finally {
+      file.close();
+      await stack.close();
+    }
+  });
 });

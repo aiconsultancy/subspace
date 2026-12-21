@@ -2,8 +2,12 @@
  * The installation's service identity switch, for the deployment workflow, never an API route:
  *
  *   bun scripts/service-identities.ts status    print {"available", "enabled", ...} as JSON
- *   bun scripts/service-identities.ts enable    after every API instance runs this version or later
+ *   bun scripts/service-identities.ts enable --verified-instances INSTANCE[,INSTANCE...]
  *   bun scripts/service-identities.ts disable   before any instance is rolled back past it
+ *
+ * enable refuses to run without --verified-instances: the deployment's own list of every API
+ * instance and agent listener, loopback included, that it has proven runs this version or a later
+ * one, and that no other serves the database. It records the list in the audit; it cannot check it.
  *
  * disable revokes every service identity's key and deactivates it, so re-enabling needs new keys;
  * on a database without the switch it does nothing. It reads the database settings as db:migrate does.
@@ -24,9 +28,29 @@ import { serviceSwitchStoreSqlite } from "../src/stores/service-switch/sqlite";
 const commands: Record<string, (store: ServiceSwitchStore) => Effect.Effect<unknown, unknown>> = {
   status: (store: ServiceSwitchStore) => serviceSwitchStatus(store),
   enable: (store: ServiceSwitchStore) =>
-    Effect.as(enableServiceIdentities(store, new Date()), { enabled: true }),
+    Effect.as(enableServiceIdentities(store, new Date(), verifiedInstances()), { enabled: true }),
   disable: (store: ServiceSwitchStore) => disableServiceIdentities(store, new Date()),
 };
+
+/** The instances the deployment verified, from --verified-instances; exits 2 without them. */
+function verifiedInstances() {
+  const at = process.argv.indexOf("--verified-instances");
+  const listed = (at > 0 ? (process.argv[at + 1] ?? "") : "")
+    .split(",")
+    .map((instance) => instance.trim())
+    .filter(Boolean);
+  if (
+    !listed.length ||
+    listed.length > 100 ||
+    listed.some((instance) => instance.length > 200 || [...instance].some((c) => c < " "))
+  ) {
+    console.error(
+      "enable needs --verified-instances: every API instance and agent listener, loopback included, proven to run this version or later.",
+    );
+    process.exit(2);
+  }
+  return listed;
+}
 
 const name = process.argv[2];
 if (!name || !(name in commands)) {

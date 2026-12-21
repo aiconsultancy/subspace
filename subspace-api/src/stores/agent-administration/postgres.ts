@@ -78,6 +78,11 @@ export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdi
 
 export function agentAdministrationPostgres(db: Db): AgentAdministrationStore {
   return {
-    transaction: (work) => db.transaction((tx) => work(agentAdministrationEditsPostgres(tx))),
+    // The switch before the organisation, which every change then locks: the order `disable` takes
+    // them (service-switch/policy.ts), for a service identity's reactivation.
+    transaction: (work) =>
+      db.transaction((tx) =>
+        Effect.andThen(serviceSwitchOnPostgres(tx), work(agentAdministrationEditsPostgres(tx))),
+      ),
   };
 }

@@ -43,6 +43,9 @@ export function serviceSwitchStoreSqlite(tx: SqliteTransaction): ServiceSwitchSt
         .where(sql`type = 'table' and name = 'service_identity_switch'`)
         .pipe(Effect.map((rows) => rows.length > 0)),
     enabled: () => serviceSwitchOnSqlite(tx),
+    // BEGIN IMMEDIATE already holds the database's one write lock.
+    lockSwitch: () => serviceSwitchOnSqlite(tx),
+    lockOrganisations: () => Effect.void,
     set: (enabled, at) =>
       Effect.asVoid(
         tx
@@ -68,21 +71,18 @@ export function serviceSwitchStoreSqlite(tx: SqliteTransaction): ServiceSwitchSt
         .from(organisations)
         .orderBy(organisations.id)
         .pipe(Effect.map((rows) => rows.map(({ id }) => id))),
-    deactivate: (ids, at) =>
-      ids.length
-        ? Effect.asVoid(
-            tx
-              .update(users)
-              .set({
-                active: false,
-                deactivatedAt: at,
-                deactivatedById: null,
-                version: sql`${users.version} + 1`,
-                updatedAt: at,
-              })
-              .where(and(inArray(users.id, [...ids]), eq(users.active, true))),
-          )
-        : Effect.void,
+    deactivate: (at) =>
+      tx
+        .update(users)
+        .set({
+          active: false,
+          deactivatedAt: at,
+          deactivatedById: null,
+          version: sql`${users.version} + 1`,
+          updatedAt: at,
+        })
+        .where(and(inArray(users.id, serviceIds), eq(users.active, true)))
+        .returning({ organisationId: users.organisationId, id: users.id }),
     revokeKeys: (at) =>
       tx
         .update(agentCredentials)

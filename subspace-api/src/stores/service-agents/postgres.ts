@@ -43,10 +43,11 @@ export function serviceAgentEditsPostgres(tx: EffectPgDatabase, member: Member):
 export function serviceAgentStorePostgres(db: EffectPgDatabase): ServiceAgentStore {
   return {
     transaction: (member, work) =>
+      // The switch before the organisation, the order `disable` takes them (service-switch/policy.ts).
       db.transaction((tx) =>
-        Effect.andThen(
-          lockOrganisation(tx, member.organisationId),
-          work(serviceAgentEditsPostgres(tx, member)),
+        serviceSwitchOnPostgres(tx).pipe(
+          Effect.andThen(lockOrganisation(tx, member.organisationId)),
+          Effect.andThen(work(serviceAgentEditsPostgres(tx, member))),
         ),
       ),
   };

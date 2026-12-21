@@ -1833,20 +1833,27 @@ writes an older API could make to one.
   - `status` prints one JSON line: `{"available", "enabled", "identities",
     "active", "activeKeys"}`, with `{"available": false}` on a database
     without the switch.
-  - `enable` turns it on. Run it only once every API instance, including
-    every agent listener, runs this version or a later one.
+  - `enable --verified-instances INSTANCE[,INSTANCE...]` turns it on. It
+    refuses to run without that list, and records it in the audit, but it
+    cannot check it: see the activation boundary below.
   - `disable` turns it off and, in the same transaction, revokes every
     service identity's key and deactivates every service identity, each
     audited (`agentCredentialRevoked`, `agentDeactivated`, and
     `serviceIdentitiesDisabled` in each organisation). Run it before any
     instance is rolled back past this version. It does nothing on a database
-    without the switch, and again does nothing when run twice.
+    without the switch. Run again, it revokes and deactivates only what is
+    left and audits only those changes; the switch's own change is recorded
+    once. `enable` likewise records only a change.
   - After `disable`, the old keys stay revoked: re-enabling needs, for each
     identity, a reactivation by an administrator and a new `decisions` key
     added with the credential route.
   - Enrolment, reactivation and a service key's registration read the switch
-    row `FOR SHARE`, and `disable` updates it first, so one in progress
-    either finishes before `disable` sweeps or sees the switch off.
+    row `FOR SHARE` before their organisation lock, and `disable` locks it
+    first, so one in progress either finishes before `disable` sweeps or sees
+    the switch off. `disable` then locks every organisation before any agent
+    or key, the order proposals, comments and agent changes take, so it
+    neither deadlocks with one in flight nor slips between an agent change's
+    version check and its write.
 - **What the database refuses, whichever version writes** (triggers on
   `users` and `agent_credentials`, both engines):
   - any key for a service identity but one of the scope `decisions` alone,
@@ -1864,13 +1871,27 @@ writes an older API could make to one.
   commits, then answers 500, because its response cannot name the
   `decisions` scope; list the agent's keys with this API to confirm.
 
-- **Unsupported: an older instance running outside this workflow.** If an
-  instance from before service identities serves the database while a
-  service identity is active (rolled back without `disable`, or a lagging
-  replica), its agent listener resolves that identity by name, with no key,
-  as an ordinary crew agent without the project confinement. Its bearer
-  sign-in still refuses the identity's key, and the database still refuses
-  its writes. Run `disable` before any rollback; this case is not supported.
+- **The activation boundary.** An API from before service identities still
+  has one way in: its agent listener resolves an active service identity by
+  name, with no key, as an ordinary crew agent without the project
+  confinement. Its bearer sign-in still refuses the identity's key, and the
+  database still refuses its writes. The database cannot stop that listener,
+  so `enable` must not run until this is proven:
+  - **What must be proven:** every API instance and agent listener that can
+    reach the database, the loopback agent listener included, runs this
+    version or a later one, and no other process serving the API on an
+    older version can reach it.
+  - **What the proof is:** for each instance, the version it is running,
+    read from the instance itself, not from what was deployed. The list
+    passed to `enable` names each instance so verified.
+  - **Who supplies it:** the deployment that runs `enable`. The installer's
+    activation step (a later change) is to automate it for the single-VM
+    case.
+  - **Before a rollback:** `disable` deactivates every service identity
+    first, so an older listener has none to resolve.
+
+  Until that proof exists, keep service identities disabled.
+
 - **SQLite** serves one instance, and an API from before service identities
   refuses to start on a SQLite file with this version's migrations.
 - **The installer and the Engineer** don't run `enable` or `disable` yet;
