@@ -17,6 +17,12 @@ shares (GROUP), directories 0750 and files 0640. It records what job ran where a
 line, environment or output; each job's output goes to a private log in the officer's home. A job may report its
 current step by appending a step name as a line to the file FLEET_JOB_EVENTS names.
 
+A push holds its checkout's lock, so two pushes from one checkout never overlap, and its hooks run in that
+checkout: do not change the checkout while a push from it runs. A push whose checkout (HEAD, the index, tracked
+or untracked files) changed between the last check and the push's end ends `failed`
+(`checkout-changed-during-push`) with the remote SHA it read back: its hooks did not check that commit, so run
+them again.
+
 `push --signed` is refused for now: Stargate's signed adapter publishes the checkout's HEAD, not an expected head,
 so it could publish a commit other than the one checked. Use `subspace-github-officer push` directly until it
 accepts one.
@@ -25,6 +31,7 @@ accepts one.
 import argparse
 from datetime import datetime, timezone
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -327,6 +334,23 @@ class Supervisor:
             return "push-destination-changed"
         return None
 
+    def checkout_lock(self):
+        """One push at a time from a checkout: a lock in its own Git directory (a linked worktree's, not the
+        repository's), named in the ledger by a digest of that directory, never its path."""
+        directory = self.git("rev-parse", "--absolute-git-dir").stdout.strip()
+        name = f"checkout:{hashlib.sha256(directory.encode()).hexdigest()[:12]}"
+        return name, Path(directory) / "fleet-job-push.lock"
+
+    def fingerprint(self):
+        """The checkout as the push hooks read it: HEAD, the index and every tracked change and untracked file
+        (ignored files aside), without the optional index write a status may make."""
+        digest = hashlib.sha256()
+        for args in (("symbolic-ref", "--quiet", "HEAD"), ("rev-parse", "--verify", "HEAD^{commit}"),
+                     ("ls-files", "--stage", "-z"), ("status", "--porcelain=v2", "--untracked-files=all", "-z")):
+            result = self.git("--no-optional-locks", *args, check=False)
+            digest.update(f"{result.returncode}\0{result.stdout}\0".encode())
+        return digest.hexdigest()
+
     def push_command(self):
         """The push of exactly the checked head: git pushes the commit itself, through the remote's name so the
         push hooks read it as an ordinary push to that remote."""
@@ -359,10 +383,13 @@ class Supervisor:
                 return self.end("refused", "push-destination-ambiguous", 1)
             if (status := self.remote_check()) is not None:
                 return status
-        # Always the ship lock first: a job never holds the fleet lock while it waits for its ship.
+        # Always the checkout lock, then the ship lock, then the fleet lock: a job never holds the fleet lock while
+        # it waits for its ship, and a push waiting for its checkout holds nothing.
         locks = [("fleet", Path(self.spec["fleetLock"]))]
         if ship := self.spec.get("shipLock"):
             locks.insert(0, (f"ship:{ship}", self.directory / "locks" / f"{ship}.lock"))
+        if is_push:
+            locks.insert(0, self.checkout_lock())
         for name, path in locks:
             if (status := self.acquire(name, path)) is not None:
                 return status
@@ -382,8 +409,10 @@ class Supervisor:
         events = Path(self.record["log"]).with_suffix(".events")
         events.touch(mode=0o600)
         env = {**self.spec["env"], "FLEET_JOB_EVENTS": str(events), "FLEET_JOB_ID": self.record["job"]}
-        if is_push and (problem := self.checkout_problem()):  # Right before publication, nothing in between.
-            return self.end("refused", problem, 1)
+        if is_push:
+            if problem := self.checkout_problem():  # Right before publication, nothing in between.
+                return self.end("refused", problem, 1)
+            before = self.fingerprint()
         with open(self.record["log"], "ab") as log:
             self.child = subprocess.Popen(command, cwd=self.spec["cwd"], env=env, stdin=subprocess.DEVNULL,
                                           stdout=log, stderr=subprocess.STDOUT, preexec_fn=job_session)
@@ -393,6 +422,9 @@ class Supervisor:
         self.follow_step(events)
         if is_push:
             self.save(remoteSha=self.remote_sha())
+            # The hooks ran in this checkout: changed meanwhile, they did not check the commit that was pushed.
+            if self.fingerprint() != before:
+                return self.end("failed", "checkout-changed-during-push")
             if status == 0 and self.record["remoteSha"] != self.record["head"]:
                 return self.end("failed", "remote-not-at-head")
         if status == 0:

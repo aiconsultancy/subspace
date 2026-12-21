@@ -4382,7 +4382,13 @@ records it in a job ledger:
 - `fleet-job push --repo KEY --branch NAME --head SHA [--remote NAME]` skips a
   head that already landed, refuses a remote that has moved elsewhere, and
   pushes exactly that SHA with the normal hooks from a clean checkout of the
-  branch at that head, to the remote's single push URL. `--signed` is refused
+  branch at that head, to the remote's single push URL. It takes its
+  checkout's lock before the others, so two pushes from one checkout never
+  overlap. The push hooks run in that checkout, so do not change it while a
+  push from it runs: a push whose checkout (HEAD, the index, tracked or
+  untracked files) changed by the time it ends is recorded `failed`
+  (`checkout-changed-during-push`) with the remote SHA it read back, as its
+  hooks did not check that commit; run them again. `--signed` is refused
   for now: Stargate's signed adapter publishes the checkout's HEAD, not an
   expected head, so use `subspace-github-officer push` directly until it takes
   one.

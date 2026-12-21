@@ -454,6 +454,82 @@ class FleetJobPushTests(unittest.TestCase):
         self.assertEqual(supervisor.push_command(),
                          ["git", "push", "--end-of-options", "origin", f"{head}^{{commit}}:refs/heads/feature"])
 
+    def slow_hook(self):
+        """A pre-push hook that says it started, then waits for the test to release it; returns the head of a
+        commit with a tracked file."""
+        hooks = self.base / "hooks"
+        hooks.mkdir()
+        (hooks / "pre-push").write_text(f"""#!/bin/sh
+echo started >> "{self.base}/hook-runs"
+while [ ! -e "{self.base}/release" ]; do sleep 0.05; done
+echo ended >> "{self.base}/hook-runs"
+""")
+        (hooks / "pre-push").chmod(0o755)
+        self.git(self.work, "config", "core.hooksPath", str(hooks))
+        (self.work / "tracked.txt").write_text("checked\n")
+        self.git(self.work, "add", "tracked.txt")
+        return self.commit("tracked")
+
+    def hook_runs(self):
+        path = self.base / "hook-runs"
+        return path.read_text().split() if path.exists() else []
+
+    def start_push(self, head, *options):
+        pusher = self.fleet.start("alpha", "push", "--repo", "demo", "--branch", "feature", "--head", head, *options,
+                                  cwd=self.work)
+        self.addCleanup(pusher.stdout.close)
+        self.addCleanup(pusher.wait, timeout=60)
+        self.addCleanup(lambda: (self.base / "release").touch())
+        return pusher
+
+    def test_a_checkout_changed_while_the_hooks_run_fails_the_push_and_keeps_the_remote_sha(self):
+        head = self.slow_hook()
+        pusher = self.start_push(head)
+        wait_for(lambda: self.hook_runs() == ["started"], message="the hook")
+        (self.work / "tracked.txt").write_text("changed while the hooks ran\n")
+        (self.work / "new.txt").write_text("untracked\n")
+        (self.base / "release").touch()
+        output = pusher.communicate(timeout=60)[0]
+        self.assertEqual(pusher.returncode, 1, output)
+        self.assertIn("failed (checkout-changed-during-push)", output)
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["reason"], record["remoteSha"]),
+                         ("failed", "checkout-changed-during-push", head))
+        self.assertEqual(self.remote_head(), head)
+
+    def test_a_checkout_left_alone_while_the_hooks_run_pushes_as_before(self):
+        head = self.slow_hook()
+        pusher = self.start_push(head)
+        wait_for(lambda: self.hook_runs() == ["started"], message="the hook")
+        (self.base / "release").touch()
+        output = pusher.communicate(timeout=60)[0]
+        self.assertEqual(pusher.returncode, 0, output)
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["reason"], record["remoteSha"]), ("finished", None, head))
+
+    def test_two_pushes_from_one_checkout_never_overlap(self):
+        head = self.slow_hook()
+        first = self.start_push(head)
+        wait_for(lambda: self.hook_runs() == ["started"], message="the first hook")
+        [running] = self.fleet.records("alpha")
+        checkout = next(lock for lock in running["holding"] if lock.startswith("checkout:"))
+        self.assertEqual(running["holding"], [checkout, "fleet"])
+        # Refused at once without waiting, by the checkout's lock, which comes before the fleet lock.
+        refused = self.push(head, "--no-wait")
+        self.assertEqual(refused.returncode, 75, refused.stdout + refused.stderr)
+        self.assertIn(f"the {checkout} lock is held by job {running['job']}", refused.stdout + refused.stderr)
+        # Waiting, it queues on the checkout and runs no hook until the first push has ended.
+        second = self.start_push(head, "--wait")
+        wait_for(lambda: any(record.get("waitingOn") == checkout for record in self.fleet.records("alpha")),
+                 message="the second push queued on the checkout")
+        self.assertEqual(self.hook_runs(), ["started"])
+        (self.base / "release").touch()
+        self.assertEqual(first.wait(timeout=60), 0)
+        self.assertEqual(second.wait(timeout=60), 0)
+        self.assertEqual(self.hook_runs(), ["started", "ended"])
+        states = sorted((record["state"], record.get("reason")) for record in self.fleet.records("alpha"))
+        self.assertEqual(states, [("finished", None), ("refused", "lock-busy"), ("skipped", "already-landed")])
+
     def test_a_branch_or_tag_named_after_the_head_does_not_change_what_is_pushed(self):
         for kind in ("branch", "tag"):
             with self.subTest(kind=kind):
