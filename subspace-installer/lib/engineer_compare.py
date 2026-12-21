@@ -192,10 +192,20 @@ def unexplained_tree_changes(objects, candidate, fork, explained):
 
 def local_patches(objects, base, candidate, fork):
     """The fork's own changes, both sides of renames kept."""
-    patches = [*unmerged_commits(objects, base, candidate, fork), *merge_resolutions(objects, candidate, fork)]
-    patches += unexplained_tree_changes(objects, candidate, fork, frozenset().union(*(patch.paths for patch in patches)))
-    if sum(len(patch.paths) for patch in patches) > MAX_ENTRIES:
-        raise ComparisonError("the fork patches touch too many paths in total")
+    patches, explained = [], set()
+    remaining = MAX_ENTRIES
+
+    def changes_in_order():
+        yield from unmerged_commits(objects, base, candidate, fork)
+        yield from merge_resolutions(objects, candidate, fork)
+        yield from unexplained_tree_changes(objects, candidate, fork, frozenset(explained))
+
+    for patch in changes_in_order():
+        remaining -= len(patch.paths)
+        if remaining < 0:
+            raise ComparisonError("the fork patches touch too many paths in total")
+        patches.append(patch)
+        explained.update(patch.paths)
     return patches
 
 
@@ -302,27 +312,48 @@ def dependency_parser(path):
 def dependency_rows(span, change):
     """The changed entries of a dependency file, read on both sides with the parser that detects it."""
     path = next(path for path in (change.after, change.before) if path and dependency_parser(path))
-    parse = dependency_parser(path)
+    old = change.before and dependency_parser(change.before)
+    new = change.after and dependency_parser(change.after)
     before, after = blob_pair(span.objects, span.base, span.candidate, change)
     try:
-        delta = entry_delta(parse(before) if before else {}, parse(after) if after else {})
+        delta = entry_delta(old(before) if old and before else {}, new(after) if new and after else {})
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         return [{"path": path, "changes": [], "status": "unrecognised format; inspect the file diff"}]
     return [{"path": path, "changes": delta, "status": "summarised"}]
 
 
 # Conservative flags, not a SQL parser or a proof that a migration is reversible: each can lose or rewrite data.
-SQL_FLAGS = {name: re.compile(pattern, re.I) for name, pattern in (
-    ("DROP", r"\bDROP\b"), ("ALTER TYPE", r"\bALTER\s+(?:COLUMN\s+)?[^;]+?\s+(?:SET\s+DATA\s+)?TYPE\b"),
-    ("TRUNCATE", r"\bTRUNCATE\b"), ("DELETE FROM", r"\bDELETE\s+FROM\b"), ("UPDATE SET", r"\bUPDATE\b[^;]*?\bSET\b"),
-    ("RENAME", r"\bRENAME\b"))}
+SQL_KEYWORDS = re.compile(r"\b(?:DROP|ALTER|TYPE|TRUNCATE|DELETE\s+FROM|UPDATE|SET|RENAME|REPLACE(?=\s+INTO\b)|MERGE(?=\s+INTO\b))\b|;", re.I)
+
+
+def sql_flags(code):
+    """Scan once, keeping the keywords seen in this statement. Avoid rescanning long runs of UPDATE or ALTER."""
+    flags, seen = set(), set()
+    for match in SQL_KEYWORDS.finditer(code):
+        word = match[0].upper()
+        if word == ";":
+            seen.clear()
+        elif word in ("DROP", "TRUNCATE", "RENAME", "REPLACE", "MERGE"):
+            flags.add(word)
+        elif word.startswith("DELETE"):
+            flags.add("DELETE FROM")
+        elif word == "TYPE" and "ALTER" in seen:
+            flags.add("ALTER TYPE")
+        elif word == "SET" and "UPDATE" in seen:
+            flags.add("UPDATE SET")
+        else:
+            seen.add(word)
+    order = ("DROP", "ALTER TYPE", "TRUNCATE", "DELETE FROM", "UPDATE SET", "RENAME", "REPLACE", "MERGE")
+    return [flag for flag in order if flag in flags]
+
+
 # Code whose effect the flags cannot judge: procedural or dynamic SQL.
 SQL_OPAQUE = re.compile(r"\bEXECUTE\b|\bCALL\b|\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE|TRIGGER|RULE)\b", re.I)
 FLAGGED, UNFLAGGED, REVIEW = "potentially irreversible", "no flag found", "needs review"
 SQL_QUOTES = "'\"`"  # string literals, and quoted identifiers in PostgreSQL and SQLite
 
 
-def sql_code(text):
+def sql_code(text, *, sqlite=True):
     """text with every comment blanked, so that no comment between keywords hides a statement from the flags, or None
     for SQL this scanner cannot read safely: an unterminated string, identifier or comment, a nested comment, an
     escape string (E'...', whose backslashes can end it early) or dollar quoting."""
@@ -347,9 +378,11 @@ def sql_code(text):
                 end += 2
             if end < 0:
                 return None
-            code.append(text[index:end + 1])
+            if "\\" in text[index:end + 1]:
+                return None
+            code.append(text[index:end + 1].replace(";", " "))
             index = end + 1
-        elif char == "$":
+        elif char in ("$", "\\") or (sqlite and char == "["):
             return None
         else:
             code.append(char)
@@ -373,9 +406,9 @@ def migration_risk(objects, candidate, change):
     text, _ = commit_file(objects, candidate, change.after, 8 * MAX_RECORD)
     if text is None:
         return REVIEW, ["the SQL could not be read"]
-    if (code := sql_code(text)) is None:
+    if (code := sql_code(text, sqlite=change.after.startswith("subspace-api/drizzle-sqlite/"))) is None:
         return REVIEW, ["SQL this scanner cannot read safely"]
-    if flags := [name for name, pattern in SQL_FLAGS.items() if pattern.search(code)]:
+    if flags := sql_flags(code):
         return FLAGGED, flags
     if SQL_OPAQUE.search(code):
         return REVIEW, ["procedural or dynamic SQL"]

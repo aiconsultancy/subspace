@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_compare import ComparisonError, DeploymentBaseline, bounded_record, compare, sql_code  # noqa: E402
+import engineer_compare  # noqa: E402
+from engineer_compare import ComparisonError, DeploymentBaseline, bounded_record, compare, sql_code, sql_flags  # noqa: E402
 from engineer_git import run  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 from engineer_source_cache import FetchError, SourceCache  # noqa: E402
@@ -67,6 +68,34 @@ class CompareTests(unittest.TestCase):
         classes = {row["after"]: row["classes"] for row in result["paths"]}
         self.assertIn("config-schema", classes["subspace-installer/lib/runtime.py"])
         self.assertIn("stargate-contract", classes["src/area/api/v1/server.ts"])
+
+    def test_renaming_a_manifest_out_of_use_removes_its_dependencies(self):
+        base = self.commit(self.upstream, "Add", {"package.json": '{"dependencies":{"client":"1"}}'})
+        git("mv", "package.json", "package.json.bak", cwd=self.upstream)
+        candidate = self.commit(self.upstream, "Retire", {})
+        with self.cache.work_store(self.upstream.as_uri()) as store:
+            row, = compare(store.objects, base, candidate)["dependencies"]
+        self.assertEqual(row["changes"], [{"name": "dependencies:client", "before": "1", "after": None}])
+
+    def test_stop_collecting_patches_at_the_path_limit(self):
+        def patches():
+            yield engineer_compare.LocalPatch(None, "first", frozenset({"a", "b"}))
+            self.fail("read past the limit")
+
+        with patch("engineer_compare.MAX_ENTRIES", 1), patch("engineer_compare.unmerged_commits", return_value=patches()):
+            with self.assertRaisesRegex(ComparisonError, "too many paths"):
+                engineer_compare.local_patches(None, None, None, None)
+
+    def test_ambiguous_sql_and_row_rewrites(self):
+        self.assertEqual(sql_flags(sql_code('UPDATE "t;s" SET i=0')), ["UPDATE SET"])
+        self.assertEqual(sql_flags(sql_code("SELECT ARRAY[1]; DROP TABLE users;", sqlite=False)), ["DROP"])
+        self.assertEqual(sql_flags("CREATE OR REPLACE VIEW v AS SELECT REPLACE(x, 'a', 'b') FROM t"), [])
+        self.assertIsNone(sql_code("CREATE TABLE [a--b] (id int); DROP TABLE users;"))
+        self.assertIsNone(sql_code(r"SELECT 'a\'; -- '; DROP TABLE users;"))
+        self.assertEqual(sql_flags("INSERT OR REPLACE INTO t VALUES (1); MERGE INTO t"), ["REPLACE", "MERGE"])
+        self.assertEqual(sql_flags("UPDATE ALTER " * 20000 + "; SET x = 1; SELECT TYPE"), [])
+        self.assertEqual(sql_flags("ALTER TABLE t ALTER COLUMN i TYPE int; UPDATE t SET i=0"),
+                         ["ALTER TYPE", "UPDATE SET"])
 
     def test_dependencies_migrations_and_template_drift(self):
         deployment = self.repo("deployment")
