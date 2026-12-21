@@ -136,7 +136,7 @@ def applied_checkout(app, entry):
 
 def git(directory, *args, timeout=30, env=None):
     return subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True, timeout=timeout, check=True,
-                          env=None if env is None else {**os.environ, **env}).stdout.strip()
+                          env={**os.environ, **(env or {})}).stdout.strip()
 
 
 def tracked_files(directory):
