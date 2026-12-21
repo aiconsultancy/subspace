@@ -2,7 +2,7 @@
 components and settings, publish it as one Engineer pull request, follow that pull request to its merge and select
 the merged commit. No service loads it yet; the caller injects every service.
 
-    DeployRepoStep(forge, deployment, scratch, runner, repair=None)(plan, selected, context) -> Outcome
+    DeployRepoStep(forge, deployment, scratch, runner, check_group, repair=None)(plan, selected, context) -> Outcome
 
 One run of the step does what is due and settles:
 1. Prepare (engineer_deploy_repo.DeploymentStore.prepare): pins, templates, the agent kit and the explicit settings
@@ -145,6 +145,7 @@ class DeployRepoStep:
     deployment: Callable[[], AbstractContextManager[DeploymentStore]]
     scratch: Path
     runner: Callable
+    check_group: int | None  # The deployment store's: the scratch area is shared with the check units through it.
     repair: Callable[[Prepared, tuple], tuple[Callable[[Path], None], str] | None] | None = None
 
     def __call__(self, plan, selected, context):
@@ -216,6 +217,8 @@ class Run:
         it is, never repaired or counted again."""
         step, checkpoint = self.step, self.checkpoint
         with step.deployment() as store:
+            if store.check_group != step.check_group:
+                raise DeployRepoError("the deployment store does not share its scratch area with the check group")
             with store.scratch(step.scratch) as workdir:
                 prepared = store.prepare(self.base, self.move, workdir, settings=self.settings)
             if isinstance(prepared, Unchanged):

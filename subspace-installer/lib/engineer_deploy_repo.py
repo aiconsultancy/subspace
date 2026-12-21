@@ -44,9 +44,6 @@ SCRIPT_SECONDS = 300
 # OWNER/NAME, where NAME gives update-pins.py's variable name (pins_url_variable): no dots.
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)")
 NO_SETTINGS = MappingProxyType({})
-# The static group check units join (SupplementaryGroups=): the scratch area and what the Engineer puts in it are
-# Engineer-owned, in this group, mode 0750 (files 0640, or 0750 when executable), and closed to everyone else.
-CHECK_GROUP = "ss-fleet-engineer-check"
 IGNORED = "the deployment's .gitignore leaves it out, so it would not be committed"
 OFFLINE = "A deployment update check runs offline."
 
@@ -408,7 +405,9 @@ class DeploymentStore:
     """A deployment repository's private bare store and the services that update it: the Engineer's Git runner, the
     sandboxed check runner, the Subspace and Stargate stores holding the commits to pin ({"subspace", "stargate"}),
     the commit identity (name, email), a private directory (indexes) the sandbox cannot write, and the check
-    group's ID (CHECK_GROUP), which shares the scratch area with the check runner. Call under the caller's lock on
+    group's ID (engineer_model.ENGINEER_CHECK_GROUP, which check units join through SupplementaryGroups=), which
+    shares the scratch area with the check runner: Engineer-owned, in that group, directories 0750 and files 0640
+    (0750 when executable), and closed to everyone else. Call under the caller's lock on
     store.
 
     workdir is the scratch area (scratch()): Engineer-owned and shared read-only with the check group, so a script
@@ -421,7 +420,7 @@ class DeploymentStore:
     sources: Mapping[str, Path]
     identity: tuple[str, str]
     private: Path
-    check_group: int | None = None  # None leaves the Engineer's own group: for tests and single-user setups
+    check_group: int | None  # None leaves the Engineer's own group: for tests and single-user setups
 
     def share(self, path, *, writable=False):
         """Give path, and everything in it, to the check group, closed to everyone else: directories 0750, files

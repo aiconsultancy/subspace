@@ -6,6 +6,7 @@ from copy import deepcopy
 from dataclasses import dataclass, is_dataclass, replace
 from datetime import date
 from functools import partial
+import grp
 import json
 import os
 from pathlib import Path
@@ -17,11 +18,14 @@ from tempfile import NamedTemporaryFile
 import time
 
 from durable_file import sync_directory, write_durable
+from engineer_checks import run_check
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
+from engineer_deploy_repo import DeploymentStore
 from engineer_forge import ForgeError, branch_ref
+from engineer_git import git
 from engineer_inventory import COMPONENTS, host_for
-from engineer_model import APP, ENGINEER_CONFIG, STATE, SUDO
+from engineer_model import APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, STATE, SUDO
 from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
@@ -31,6 +35,7 @@ from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
+from engineer_update_deploy import DeployRepoStep
 from engineer_update_policy import Reason
 from engineer_updates import Decisions, Outcome, Steps, check, compared, fork_inputs, kept_defaults, release_target, show
 from fleet_validate import COMMIT_SHA, plain_absolute
@@ -39,6 +44,8 @@ from stargate_pin import release_pattern
 from stargate_source import StargateSelection, file_digest
 
 NAMES = ("subspace", "stargate")
+# The Engineer's commit identity, as engineer_integrate's commits carry it.
+IDENTITY = ("Subspace Engineer", "engineer@example.com")
 PROJECTION = "update-check-inputs.json"
 ROOT = frozenset({0})
 
@@ -165,14 +172,23 @@ def check_workspace(source, scope):
 
 
 class Production:
+    """Without an injected deploy_repo, the deploy-repo step is the real DeployRepoStep (deploy()). It publishes
+    through forge_for, the scoped publication credentials, whose token is requested when the step first needs it;
+    deployment_forge(repository) replaces that for tests. check_group is the check group's ID (ENGINEER_CHECK_GROUP),
+    None when it is not installed. deployment_repair is the repair seam for failed checks (the model's repair job);
+    without one, a failed check fails the step."""
+
     def __init__(self, cache, snapshot, inputs, scratch, state, scope, *, integrate=None, deploy_repo=None,
                  decisions=None, publication=None, pair_runner=run_pair, effective_runner=effective_settings,
-                 today=date.today):
+                 today=date.today, deployment_forge=None, check_runner=None, check_group=None,
+                 deployment_repair=None):
         self.cache, self.snapshot, self.inputs = cache, snapshot, inputs
         self.scratch, self.state, self.scope = scratch, state, scope
         self.integrate, self.deploy_repo, self.decisions = integrate, deploy_repo, decisions
         self.publication, self.forges = publication, {}
         self.pair_runner, self.effective_runner, self.today = pair_runner, effective_runner, today
+        self.deployment_forge, self.check_group, self.deployment_repair = deployment_forge, check_group, deployment_repair
+        self.check_runner = check_runner or partial(run_check, spawn=supervisor, run=privileged)
 
     def stream(self, name):
         local = self.snapshot.components[name]
@@ -278,12 +294,71 @@ class Production:
         if outcome.state is StepState.DONE and chosen.get("repository") == forge.repository:
             part = {**part, "deployment": {**chosen, "repository": repository}}
             return replace(outcome, selected=part, result={**result, "selected": part})
+
+    def persistent(self, name):
+        """A directory of the Engineer's own in the state directory, kept across runs."""
+        path = self.state / name
+        path.mkdir(mode=0o700, exist_ok=True)
+        if untrusted_path(path, trusted_uids()):
+            raise ValueError(f"{name} in the state directory must be the Engineer's own")
+        return path
+
+    @contextmanager
+    def deployment_store(self, repository, base, selected, group):
+        """The deployment store, with the locked stores of the selected components as its sources. It is kept in the
+        state directory, unlike the run's source cache, so the Engineer branches it holds (refs/heads/engineer/*,
+        repairs included) outlive a restart: a retry continues the same branch and pull request. Each run brings
+        in the repository's default branch and base as the source cache fetched them now."""
+        private = self.persistent("deployment-private")
+        store = self.persistent("deployment.git")
+        if not (store / "HEAD").exists() and not git(self.cache.runner, store, "init", "--quiet", "--bare",
+                                                     "--template=").ok:
+            raise ValueError("Could not create the deployment store")
+        with ExitStack() as stack:
+            fetched = stack.enter_context(self.cache.work_store(repository, pins=[(repository, base)]))
+            if not git(self.cache.runner, store, "fetch", "--quiet", "--no-tags", "--", str(fetched.path),
+                       "+refs/engineer/mirror/*:refs/engineer/mirror/*",
+                       "+refs/engineer/inputs/*:refs/engineer/inputs/*").ok:
+                raise ValueError("Could not bring the deployment repository into its store")
+            sources = {name: stack.enter_context(self.cache.work_store(
+                entry["repository"], pins=[(entry["repository"], entry["commit"])])).path
+                for name, entry in selected["components"].items()}
+            yield DeploymentStore(self.cache.runner, self.check_runner, store, sources, IDENTITY, private, group)
+
+    def deploy(self, plan, selected, context):
+        """The deploy-repo step: DeployRepoStep for the plan's deployment repository, publishing through its forge.
+        Missing publication inputs block the step and say what to provide."""
+        deployment = plan.base["deployment"]
+        repository, base = deployment["repository"], deployment.get("commit")
+        if self.check_group is None:
+            return Outcome(StepState.BLOCKED, {"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"})
+        publish = self.deployment_forge or (self.forge_for if self.publication else None)
+        if publish is None:
+            return Outcome(StepState.BLOCKED, {"action": "give the update unit a publication credential for the "
+                                                         "deployment repository"})
+        try:
+            forge = publish(repository)  # The token is requested here, when this step first needs it.
+        except ForgeError as error:
+            return Outcome(StepState.BLOCKED, {"action": f"give the update unit a publication credential for the "
+                                                         f"deployment repository ({str(error)[:160]})"})
+        step = DeployRepoStep(forge, partial(self.deployment_store, repository, base, selected, self.check_group),
+                              self.scratch.path, self.cache.runner, self.check_group, self.deployment_repair)
+        # DeployRepoStep names the repository as its forge does (owner/name); the plan keeps the proved remote.
+        bound = replace(plan, base={**plan.base, "deployment": {**deployment, "repository": forge.repository}})
+        outcome = step(bound, selected, context)
+        chosen = (outcome.selected or {}).get("deployment")
+        if chosen is not None:
+            return replace(outcome, selected={"deployment": {**chosen, "repository": repository}})
         return outcome
 
     def steps(self):
+        if self.deploy_repo is None:
+            deploy_repo = self.deploy
+        else:
+            deploy_repo = self.deploy_with_forge if self.publication else self.deploy_repo
         return Steps(self.resolve, compared(self.cache, partial(save_detail, self.state)), self.effective, self.pair,
                      integrate=self.integrate_with_forge if self.publication and self.integrate else self.integrate,
-                     deploy_repo=self.deploy_with_forge if self.publication and self.deploy_repo else self.deploy_repo)
+                     deploy_repo=deploy_repo)
 
     def run(self, db, deployment=None, *, clock=time.time):
         base = base_from_inventory(self.snapshot, self.inputs, deployment)
@@ -375,8 +450,13 @@ def check_installation(config_path, *, integrate=None, deploy_repo=None):
             raise ValueError("A verified source cache is required")
         settings = config.get("publication")
         publication = PublicationCredentials(settings["mode"], settings["repositories"]) if settings else None
+        try:
+            check_group = grp.getgrnam(ENGINEER_CHECK_GROUP).gr_gid
+        except KeyError:
+            check_group = None  # The deploy-repo step then says to install it.
         production = Production(cache, snapshot, inputs, scratch, state, config["fleet"], integrate=integrate,
-                                deploy_repo=deploy_repo, decisions=configured_decisions(config), publication=publication)
+                                deploy_repo=deploy_repo, decisions=configured_decisions(config), publication=publication,
+                                check_group=check_group)
         with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
             return production.run(db, config.get("deploymentRepositoryUrl"))
 
