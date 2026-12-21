@@ -1103,8 +1103,8 @@ class SourceEvidenceTest(unittest.TestCase):
 
 
 class InstalledLibraryTests(unittest.TestCase):
-    def test_checkout_verification_ignores_local_fsmonitor(self):
-        from engineer_acceptance_update import Failure, verify_checkout_inputs
+    def test_checkout_reads_committed_bytes_despite_index_flags_and_ignores_local_fsmonitor(self):
+        from engineer_acceptance_update import checkout_inputs
 
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
@@ -1122,32 +1122,39 @@ class InstalledLibraryTests(unittest.TestCase):
 
             setup_git("init", "--quiet")
             table = repo / "subspace-installer/lib/payload.list"
+            library = table.with_name("fixture.py")
             table.parent.mkdir(parents=True, mode=0o755)
-            table.write_text("# fixture\n")
-            table.chmod(0o644)
-            setup_git("add", "--", str(table.relative_to(repo)))
+            for path in (table, library):
+                path.write_text("# fixture\n")
+                path.chmod(0o644)
+            setup_git("add", "--", table.relative_to(repo), library.relative_to(repo))
             setup_git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture")
+            setup_git("update-index", "--assume-unchanged", table.relative_to(repo))
+            setup_git("update-index", "--skip-worktree", library.relative_to(repo))
             monitor = repo / "fixture-monitor"
             monitor.write_text("#!/bin/sh\nprintf 'monitor ran\\n' > fixture-monitor-called\n")
             monitor.chmod(0o755)
             setup_git("config", "--local", "core.fsmonitor", str(monitor))
-            verify_checkout_inputs(repo, ())
-            table.write_text("# changed fixture\n")
-            with self.assertRaisesRegex(Failure, "clean tracked inputs"):
-                verify_checkout_inputs(repo, ())
+            for path in (table, library):
+                path.write_text("# changed fixture\n")
+            read = checkout_inputs(repo)
+            self.assertEqual(read(table.relative_to(repo)), b"# fixture\n")
+            self.assertEqual(read(library.relative_to(repo)), b"# fixture\n")
             self.assertFalse((repo / "fixture-monitor-called").exists())
 
     def test_root_checkout_verification_drops_privileges_for_every_git_read(self):
-        from engineer_acceptance_update import Failure, verify_checkout_inputs
+        from engineer_acceptance_update import Failure, checkout_inputs
 
         repo = Path("/fixture-checkout")
         with (patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=2201)) as metadata,
               patch("engineer_acceptance_update.os.geteuid", return_value=0),
               patch("engineer_acceptance_update.pwd.getpwuid", return_value=SimpleNamespace(pw_gid=2301)),
               patch("engineer_acceptance_update.subprocess.run", return_value=SimpleNamespace(returncode=0)) as run):
-            verify_checkout_inputs(repo, (Path("fixture.py"),))
-            self.assertEqual(len(run.call_args_list), 2)
-            for call, operation in zip(run.call_args_list, ("ls-files", "diff"), strict=True):
+            run.side_effect = [SimpleNamespace(returncode=0, stdout=b"a" * 40 + b"\n"),
+                               SimpleNamespace(returncode=0, stdout=b"100644 blob " + b"b" * 40 + b"\tsubspace-installer/lib/fixture.py\0"),
+                               SimpleNamespace(returncode=0, stdout=b"fixture")]
+            self.assertEqual(checkout_inputs(repo)(Path("subspace-installer/lib/fixture.py")), b"fixture")
+            for call, operation in zip(run.call_args_list, ("rev-parse", "ls-tree", "cat-file"), strict=True):
                 argv, = call.args
                 self.assertEqual(argv[:5], ("/usr/bin/setpriv", "--reuid=2201", "--regid=2301", "--clear-groups",
                                              "--no-new-privs"))
@@ -1161,7 +1168,7 @@ class InstalledLibraryTests(unittest.TestCase):
             metadata.return_value = SimpleNamespace(st_uid=0)
             run.reset_mock()
             with self.assertRaisesRegex(Failure, "unprivileged-owned checkout"):
-                verify_checkout_inputs(repo, ())
+                checkout_inputs(repo)
             run.assert_not_called()
 
     def test_fixture_unit_replacement_keeps_the_registered_path_on_error(self):

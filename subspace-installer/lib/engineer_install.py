@@ -392,16 +392,17 @@ def update_unit(app, config, *, enabled, user, home, scratch, memory_mib, creden
     # systemd starts mount dependencies before ExecCondition, so a disabled unit must not request the mount.
     mounts = [f"RequiresMountsFor={scratch}"] if enabled else []
     gate = " --enabled" if enabled else ""
-    group = [f"SupplementaryGroups={ENGINEER_CHECK_GROUP}"] if enabled else []
+    update_environment = [f"SupplementaryGroups={ENGINEER_CHECK_GROUP}", "Environment=SUBSPACE_ENGINEER_UPDATE=1"] if enabled else []
+    cleanup = [f"ExecStopPost=+/usr/bin/python3 -EsB {app}/lib/engineer_systemd.py stop-update-writers"] if enabled else []
     network = update_network((options or {}) if enabled else {})
     return "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", *mounts, "",
                       "[Service]", "Type=oneshot", f"TimeoutStartSec={UPDATE_START_TIMEOUT}",
-                      "TimeoutStopSec=5s", "KillMode=control-group",
+                      "TimeoutStopSec=45s", "KillMode=control-group",
                       f"MemoryMax={supervisor_memory_mib(memory_mib)}M",
-                      "MemorySwapMax=0", f"User={user}", *group, f"WorkingDirectory={home}", "UMask=0077",
+                      "MemorySwapMax=0", f"User={user}", *update_environment, f"WorkingDirectory={home}", "UMask=0077",
                       f"Environment=PATH={ENGINEER_PATH}", *network,
                       f"ExecCondition=/usr/bin/python3 -B {app}/lib/engineer_update_entry.py --app {app}{gate}",
-                      *credentials, f"ExecStart=/usr/bin/python3 -B {planner(app)} check --config {config}", ""])
+                      *credentials, f"ExecStart=/usr/bin/python3 -B {planner(app)} check --config {config}", *cleanup, ""])
 
 
 def unit_files(home, etc, app, *, owner, memory_mib, kernel, update=None, check_gid=None):

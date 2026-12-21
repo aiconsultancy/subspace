@@ -24,6 +24,7 @@ from engineer_journal import Journal
 from engineer_model import ENGINEER_CHECK_GROUP, mount_unit_name
 import engineer_requests as requests
 from engineer_scratch import share_check_export
+from engineer_systemd import update_writers, wait_for_unit, writer_prefix
 from engineer_update_entry import Submission, planner
 from payload import MANIFEST, managed_paths, parse
 from payload_manifest import MANIFEST_HEADER
@@ -67,13 +68,21 @@ def emit_unit(path, text, units):
             temporary.unlink(missing_ok=True)
 
 
-def fixture_sources(repo):
+PAYLOAD_TABLE = Path("subspace-installer/lib/payload.list")
+
+
+def archive_input(repo, source):
+    path = repo / source
+    if not stat.S_ISREG(path.lstat().st_mode) or any((repo / parent).is_symlink() for parent in source.parents):
+        raise Failure("a fixture input is not a regular archive file")
+    return path.read_bytes()
+
+
+def fixture_sources(repo, read=None):
     """Copy only ordinary files explicitly shipped in the installer or named as fixture inputs."""
     installer = Path("subspace-installer")
-    table = installer / "lib/payload.list"
-    if not stat.S_ISREG((repo / table).lstat().st_mode) or (repo / installer / "lib").is_symlink():
-        raise Failure("the fixture payload table must be a regular checkout file")
-    entries = parse((repo / table).read_text())
+    table = read(PAYLOAD_TABLE) if read else archive_input(repo, PAYLOAD_TABLE)
+    entries = parse(table.decode("utf-8"))
     managed_paths(entries)
     libs = (installer / source for source, target, _, optional in entries if source == target and not optional
             and Path(source).parent == Path("lib")
@@ -84,7 +93,7 @@ def fixture_sources(repo):
     return (*libs, *tests, Path("deployment-repo/template/scripts/update-pins.py"))
 
 
-def verify_checkout_inputs(repo, sources):
+def checkout_git(repo):
     """Git may use checkout-local configuration. Run every read without root privileges."""
     uid = repo.stat().st_uid
     if uid == 0:
@@ -102,31 +111,51 @@ def verify_checkout_inputs(repo, sources):
     elif os.geteuid() != uid or os.getuid() != uid:
         raise Failure("the fixture checkout must belong to the unprivileged caller")
     git = (*prefix, "/usr/bin/git", "--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false",
-           "-c", "core.hooksPath=/dev/null")
+           "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never")
     env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
-           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0"}
-    paths = ("--", "subspace-installer/lib/payload.list", *sources)
-    for operation in (("ls-files", "--error-unmatch"),
-                      ("diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "HEAD")):
-        if subprocess.run((*git, *operation, *paths), cwd=repo, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False).returncode:
-            raise Failure("the fixture needs clean tracked inputs or a clean source archive")
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1",
+           "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
+    def invoke(*args):
+        result = subprocess.run((*git, *args), cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30, check=False)
+        if result.returncode:
+            raise Failure("cannot read fixture inputs from the committed checkout")
+        return result.stdout
+
+    return invoke
+
+
+def checkout_inputs(repo):
+    """Pin HEAD once and read only regular blob objects, never the index or working tree."""
+    git = checkout_git(repo)
+    commit = git("rev-parse", "--verify", "HEAD^{commit}").strip().decode("ascii")
+    entries = {}
+    for row in git("ls-tree", "-rz", commit, "--", "subspace-installer/lib", "subspace-installer/tests",
+                   "deployment-repo/template/scripts/update-pins.py").split(b"\0"):
+        if row:
+            meta, path = row.split(b"\t", 1)
+            mode, kind, oid = meta.split()
+            if kind == b"blob" and mode in (b"100644", b"100755"):
+                entries[Path(os.fsdecode(path))] = oid.decode("ascii")
+
+    def read(path):
+        oid = entries.get(path)
+        if oid is None:
+            raise Failure("a fixture input is missing from the commit or is not a regular blob")
+        return git("cat-file", "blob", oid)
+
+    return read
 
 
 def fixture_tree(root):
-    """Stage from a clean archive or checkout; no ignored, untracked or local configuration trees are copied."""
+    """Stage from an archive or the committed tree; never copy working tree changes."""
     repo = root / "fixture"
     installer = repo / "subspace-installer"
-    sources = fixture_sources(REPO)
-    if os.path.lexists(REPO / ".git"):
-        verify_checkout_inputs(REPO, sources)
-    for source in sources:
-        path = REPO / source
-        if not stat.S_ISREG(path.lstat().st_mode) or any((REPO / parent).is_symlink() for parent in source.parents):
-            raise Failure("a fixture input is not a regular checkout file")
+    read = checkout_inputs(REPO) if os.path.lexists(REPO / ".git") else lambda source: archive_input(REPO, source)
+    for source in fixture_sources(REPO, read):
         target = repo / source
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(path, target)
+        target.write_bytes(read(source))
     for path in (repo, *repo.rglob("*")):
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() else 0o644)
@@ -261,8 +290,27 @@ def exercise(marker, run):
         fixture_planner.write_bytes(code)
         # Leave a real planner claim running until the shipped unit's own startup deadline stops the process.
         config.write_text(json.dumps({**settings, "hangOnce": True}))
-        if start(UPDATE_START_TIMEOUT + 45) == 0:
-            raise Failure("the fixture planner ignored the startup timeout")
+        checked(run, "fixture timeout start", SYSTEMCTL, "--no-block", "start", "--", update.name)
+        ready = scratch / "discard-on-timeout"
+        deadline = time.monotonic() + 30
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.25)
+        if not ready.exists():
+            raise Failure("the timed fixture did not enter its mounted scratch")
+        invocation = checked(run, "fixture invocation", SYSTEMCTL, "show", "--value", "--property=InvocationID", "--",
+                             update.name, capture=True).stdout.strip()
+        writer = f"{writer_prefix(invocation)}-{uuid4().hex}.service"
+        # Deliberately omit PartOf: this writer requires the mount and must be stopped by ExecStopPost itself.
+        try:
+            checked(run, "fixture writer start", "/usr/bin/systemd-run", "--collect", f"--unit={writer}",
+                    "--service-type=exec", f"--property=User={admin}", "--property=PrivateNetwork=yes",
+                    f"--property=RequiresMountsFor={scratch}", "--property=RuntimeMaxSec=1800", "--", "/usr/bin/sleep", "1800")
+            wait_for_unit(update.name, run, time.sleep, timeout=UPDATE_START_TIMEOUT + 90)
+            if writer in update_writers(invocation, run):
+                raise Failure("the timed-out update left its transient writer running or queued")
+        finally:
+            if writer in update_writers(invocation, run):
+                checked(run, "fixture writer recovery", SYSTEMCTL, "stop", "--", writer)
         timed_out = checked(run, "fixture startup timeout", SYSTEMCTL, "show", "--value", "--property=Result", "--",
                             update.name, capture=True).stdout.strip()
         if timed_out != "timeout":
