@@ -11,11 +11,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from engineer_git import commit_file, run  # noqa: E402
 from engineer_declare import declaration  # noqa: E402
-from engineer_inventory import Provenance  # noqa: E402
-from engineer_releases import (HOLD, RUNTIME, STABLE, Release, Stream, recommended_pair, release_candidates,  # noqa: E402
+from engineer_inventory import COMPONENTS, LocalReport, Provenance  # noqa: E402
+from engineer_releases import (HOLD, RUNTIME, Follows, Release, Stream, recommended_pair, release_candidates,  # noqa: E402
                                release_stream)
 from engineer_source_cache import FetchError, SourceCache, Store  # noqa: E402
-from stargate_pin import ordered_tags, parse_pin, version  # noqa: E402
+from stargate_pin import PinError, ordered_tags, parse_pin, version, write_pin  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 
 
@@ -51,32 +51,43 @@ class ReleaseTests(unittest.TestCase):
         git("tag", "subspace-desktop-v9.0.0-rc.1", cwd=repo)
         git("tag", "product+v2.0.0", cwd=repo)
         pinned = declaration("pins.json", "deployment", repo.as_uri(), first)
-        oss = release_stream("subspace", Provenance(None, "oss", None), (pinned, repo.as_uri()), STABLE["subspace"])
+        subspace = COMPONENTS["subspace"]
+        oss = release_stream(subspace, LocalReport({}, (pinned, repo.as_uri()), False, Provenance(None, "oss", None)))
         self.assertEqual(list(release_candidates(self.cache, oss)), [
             Release(repo.as_uri(), "subspace-desktop-v1.10.0", second),
             Release(repo.as_uri(), "subspace-desktop-v1.9.0", first),
         ])
-        deployment = release_stream("subspace", Provenance(None, "private-deployment", None),
-                                    (pinned, repo.as_uri()), "product+v*")
+        deployment = release_stream(subspace,
+                                    LocalReport({}, (pinned, repo.as_uri()), False,
+                                                Provenance(None, "private-deployment", None)), "product+v*")
         self.assertEqual(list(release_candidates(self.cache, deployment)),
                          [Release(repo.as_uri(), "product+v2.0.0", second)])
         forked = declaration("pins.json", "deployment", "file:///not-the-release-source", first)
-        fork = release_stream("subspace", Provenance(forked.repo, "private-fork", None), (forked, repo.as_uri()),
-                              STABLE["subspace"])
+        fork = release_stream(subspace, LocalReport({}, (forked, repo.as_uri()), False,
+                                                    Provenance(forked.repo, "private-fork", None)))
         self.assertEqual(fork, Stream(repo.as_uri(), oss.pattern))
 
     def test_a_stream_is_chosen_from_the_typed_provenance(self):
         pinned = declaration("pins.json", "deployment", "file:///example-oss/stargate.git", "a" * 40)
-        oss = Provenance(None, "oss", None)
-        self.assertIsNone(release_stream("stargate", oss, (pinned, pinned.repo), STABLE["stargate"]),
-                          "an OSS Stargate follows Subspace's recommendation")
-        self.assertIsNone(release_stream("irc", Provenance(None, "unknown", None), None, STABLE["subspace"]),
-                          "a payload-derived component follows its parent")
+        oss = LocalReport({}, (pinned, pinned.repo), False, Provenance(None, "oss", None))
+        self.assertEqual(release_stream(COMPONENTS["stargate"], oss), Follows("recommendation", "subspace"))
+        self.assertEqual(release_stream(COMPONENTS["irc"], LocalReport({}, None, True, None)),
+                         Follows("parent", "subspace"))
+        # A non-derived report with no remote is not silently treated as a payload.
         with self.assertRaisesRegex(FetchError, "no OSS origin"):
-            release_stream("subspace", Provenance(None, "unknown", "no OSS origin is declared"), None,
-                           STABLE["subspace"])
+            release_stream(COMPONENTS["irc"], LocalReport({}, None, False,
+                                                         Provenance(None, "unknown", "no OSS origin is declared")))
         with self.assertRaisesRegex(FetchError, "exactly one version placeholder"):
-            release_stream("subspace", oss, (pinned, pinned.repo), "v")
+            release_stream(COMPONENTS["subspace"], oss, "v")
+
+    def test_write_pin_validates_both_pins_and_preserves_surrounding_source(self):
+        old, new = "a" * 40, "b" * 40
+        text = f'# fixture\nSTARGATE_RELEASE = "v1.2.3"\n# keep this line\nSTARGATE_REF = "{old}"\n'
+        self.assertEqual(write_pin(text, "v1.3.0", new), text.replace("v1.2.3", "v1.3.0").replace(old, new))
+        with self.assertRaises(PinError):
+            write_pin(text + text, "v1.3.0", new)
+        with self.assertRaises(PinError):
+            write_pin(text, "v1.3.0", "main")
 
     def test_a_repointed_tag_cannot_use_an_old_target_already_in_the_cache(self):
         repo = self.repo("upstream")
