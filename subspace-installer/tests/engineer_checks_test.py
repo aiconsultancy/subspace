@@ -164,6 +164,17 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(guard("nested"))
         self.assertTrue(guard("validate"))
 
+    def test_make_strips_one_continuation_tab_and_shell_joins_quoted_words(self):
+        for prefix in ("verify:\n\t", "verify: ; "):
+            files = {"Makefile": prefix + "bash vali" + chr(92) + "\n\tdate", "validate": "false"}
+            sources = [(files, files.__getitem__)]
+            self.assertTrue(protected_paths((Check("verify", ("make", "verify"), 30),),
+                                            sources=sources)("validate"))
+        for command in ("m'a'ke verify", 'ma"ke" verify', "ma" + chr(92) + "ke verify"):
+            files = {"wrapper": command}
+            with self.assertRaisesRegex(ValueError, "Nested make"):
+                protected_paths((Check("verify", ("bash", "wrapper"), 30),), sources=[(files, files.__getitem__)])
+
     def test_make_recipe_cannot_replace_its_script_or_imported_assertions(self):
         files = {"Makefile": "verify:\n\t@python3 tools/check.py\n\t./ci/run\n",
                  "tools/check.py": "import assertions\n", "tools/assertions.py": "assert False\n",

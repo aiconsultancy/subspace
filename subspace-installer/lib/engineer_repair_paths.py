@@ -248,7 +248,11 @@ def shell_helpers(roots, paths, read, directories, recipes):
             raise ValueError("Too many check helpers to verify for repair")
         # In a shell a trailing backslash does not continue a comment.
         lines = [line if not line.lstrip().startswith("#") else "" for line in read(path).splitlines()]
-        for line in "\n".join(lines).replace("\\\n", "").splitlines():
+        content = "\n".join(lines)
+        if path in recipes:
+            # GNU make strips one recipe prefix before the shell joins a continued command.
+            content = content.replace("\\\n\t", "")
+        for line in content.replace("\\\n", "").splitlines():
             if ".RECIPEPREFIX" in line:
                 raise ValueError("Custom recipe prefixes need independent repair review")
             if path in recipes and not line.startswith("\t"):
@@ -262,6 +266,8 @@ def shell_helpers(roots, paths, read, directories, recipes):
             recipe = path in recipes and line.startswith("\t")
             if recipe:
                 line = line.lstrip().lstrip("@+-")
+            # Adjacent quoted and escaped fragments can form one command or argument.
+            line = line.translate(str.maketrans("", "", "'\"\\"))
             if re.search(r"""(?:^|[;&|()\s])['"]?(?:cd|pushd|popd)\b""", line) or \
                     re.search(r"\b(?:env|git)\s+.*(?:-C|--chdir)", line):
                 raise ValueError("A verifier changing directory needs independent repair review")
