@@ -81,20 +81,14 @@ export async function seedServiceIdentityForTest(
   const agentId = crypto.randomUUID();
   const credentialId = crypto.randomUUID();
   const sqlite = env.DATABASE_BACKEND === "sqlite";
+  // SQLite stores the normalised lookup name; PostgreSQL derives it from display_name.
   const user = `INSERT INTO users (id, organisation_id, subject, display_name, agent_rank,
-      agent_fleet, agent_fleet_id, agent_model, registered_by_id, agent_name_key)
-    SELECT $1, p.organisation_id, $2, $3, 'crew', f.slug, f.id, 'example-model', $4, $5
+      agent_fleet, agent_fleet_id, agent_model, registered_by_id${sqlite ? ", agent_name_key" : ""})
+    SELECT $1, p.organisation_id, $2, $3, 'crew', f.slug, f.id, 'example-model', $4${sqlite ? ", $7" : ""}
     FROM projects p JOIN fleets f ON f.organisation_id = p.organisation_id
-    WHERE p.id = $6 AND f.slug = $7 RETURNING organisation_id`;
-  const userParams = [
-    agentId,
-    keyOnlySubject(agentId),
-    name,
-    createdById,
-    canonicalName(name),
-    projectId,
-    fleet,
-  ];
+    WHERE p.id = $5 AND f.slug = $6 RETURNING organisation_id`;
+  const userParams = [agentId, keyOnlySubject(agentId), name, createdById, projectId, fleet];
+  if (sqlite) userParams.push(canonicalName(name));
   const confinement = `INSERT INTO service_agents (organisation_id, user_id, project_id, assignee_id, created_by_id)
     VALUES ($1, $2, $3, $4, $5)`;
   const credential = `INSERT INTO agent_credentials (organisation_id, user_id, id, fingerprint,
