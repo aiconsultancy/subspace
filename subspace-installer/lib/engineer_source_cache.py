@@ -30,6 +30,9 @@ from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
 from git_source import display_url, proof_key
 
 OSS_REF = "refs/engineer/oss"
+# A work store's refs: the remote's branches and tags, mirrored, and each exact input commit.
+MIRROR_REFS = "refs/engineer/mirror/"
+INPUT_REFS = "refs/engineer/inputs/"
 PIN_REF = "refs/engineer/pin"
 RELEASE_REF = "refs/engineer/release"
 
@@ -104,10 +107,10 @@ class SourceCache:
             raise Terminated(128 + self.signals[0])
         return git(self.runner, directory, *args, umask=0o077, grouped=True, config=(*self.config, *config), **kwargs)
 
-    def fetch(self, directory, *args):
+    def fetch(self, directory, *args, config=()):
         """The cache's one way to fetch: in its own process group, which a timeout or SIGTERM stops whole, with no
         automatic maintenance, which would detach and outlive the caller's lock."""
-        return self.git(directory, "fetch", "--no-auto-maintenance", *args)
+        return self.git(directory, "fetch", "--no-auto-maintenance", *args, config=config)
 
     def init(self, directory):
         return self.git(directory, "init", "--quiet", "--bare", "--template=")
@@ -251,19 +254,31 @@ class SourceCache:
                 raise FetchError("a work store input is not a full commit SHA")
         with self.fetching(repo, Store.INTEGRATION) as dest:
             mirrored = self.fetch(dest, "--quiet", "--atomic", "--prune", "--no-tags", "--refmap=", "--", repo,
-                                  "+refs/heads/*:refs/engineer/mirror/heads/*",
-                                  "+refs/tags/*:refs/engineer/mirror/tags/*")
+                                  f"+refs/heads/*:{MIRROR_REFS}heads/*", f"+refs/tags/*:{MIRROR_REFS}tags/*")
             if not mirrored.ok:
                 raise FetchError(f"could not mirror {display_url(repo)}: Git exit {mirrored.returncode}")
             for remote, commit in pins:
                 self._verify_remote_pin(remote, commit)
-                self._fetch_commit(dest, remote, commit, f"refs/engineer/inputs/{commit}",
+                self._fetch_commit(dest, remote, commit, f"{INPUT_REFS}{commit}",
                                    f"work store input from {display_url(remote)}", "--refmap=", expected=commit)
             shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
             if not shallow.ok or shallow.stdout.strip() != "false":
                 raise FetchError("the work store history is shallow or its completeness is unknown")
             self.compact(dest)
             yield WorkStore(dest, self.local_objects(dest))
+
+    def copy_work_store(self, repo, into, *, pins=()):
+        """Bring work_store(repo, pins=pins)'s mirror and inputs into the bare repository into, made if it is new:
+        a store the caller keeps across runs, whose own branches stay as they are. Raises FetchError."""
+        if not (into / "HEAD").exists() and not self.init(into).ok:
+            raise FetchError(f"could not start a copy of {display_url(repo)}")
+        with self.work_store(repo, pins=pins) as fetched:
+            # A local copy between two of the Engineer's own stores, whatever transports the cache allows remotes.
+            copied = self.fetch(into, "--quiet", "--no-tags", "--refmap=", "--", str(fetched.path),
+                                f"+{MIRROR_REFS}*:{MIRROR_REFS}*", f"+{INPUT_REFS}*:{INPUT_REFS}*",
+                                config=(("protocol.file.allow", "always"),))
+            if not copied.ok:
+                raise FetchError(f"could not copy {display_url(repo)}: Git exit {copied.returncode}")
 
     @contextmanager
     def fetching(self, repo, store=Store.ANCESTRY):

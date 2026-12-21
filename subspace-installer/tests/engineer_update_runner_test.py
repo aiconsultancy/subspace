@@ -263,12 +263,11 @@ def validate(config, *args, **kwargs):
         (output / "update-runner-ac4-plan.json").write_text(evidence)
 
     def test_production_exposes_injected_publication_seams_unchanged(self):
-        production = self.production(integrate=self.fail, deploy_repo=self.fail)
+        production = self.production(integrate=self.fail)
         self.assertEqual(production.steps().integrate, self.fail)
-        self.assertEqual(production.steps().deploy_repo, self.fail)
         self.assertIsNone(self.production().steps().integrate)
         production = self.production()
-        self.assertEqual(production.steps().deploy_repo, production.deploy, "the real step when none is injected")
+        self.assertEqual(production.steps().deploy_repo, production.deploy, "the one deploy-repo path")
 
     def test_base_refuses_a_dirty_revision_even_if_display_json_claims_a_match(self):
         snapshot = self.snapshot()
@@ -385,7 +384,7 @@ class InputTests(unittest.TestCase):
 
         @dataclass(frozen=True)
         class Deploy:
-            forge: object = None
+            forge: object
 
             def __call__(self, plan, selected, context):
                 seen.append(("deployment", self.forge))
@@ -396,13 +395,13 @@ class InputTests(unittest.TestCase):
         class FixturePlan:
             base: dict
 
-        deploy = Deploy()
-        production = runner.Production(None, None, None, None, Path("/fixture-state"), "fixture-fleet",
-                                       integrate=integrate, deploy_repo=deploy,
+        production = runner.Production(SimpleNamespace(runner=None), None, None, SimpleNamespace(path=None),
+                                       Path("/fixture-state"), "fixture-fleet", integrate=integrate,
+                                       deploy_step=lambda forge, *_: Deploy(forge), check_group=os.getgid(),
                                        publication=SimpleNamespace(repositories=set(resources), forge=resources.__getitem__))
         fork_url, deploy_url = (f"https://github.com/{name}.git" for name in (fork, deployment))
         base = {"forks": {"stargate": fork_url}, "components": {"stargate": {"branch": "main"}},
-                "deployment": {"repository": deploy_url}}
+                "deployment": {"repository": deploy_url, "commit": "d" * 40}}
 
         def check(db, steps, *, base, **_):
             plan = FixturePlan(base)
@@ -413,7 +412,6 @@ class InputTests(unittest.TestCase):
         with patch.object(runner, "base_from_inventory", return_value=base), patch.object(runner, "check", side_effect=check):
             production.run(None, deploy_url)
         self.assertEqual(seen, [("stargate", resources[fork]), ("deployment", resources[deployment])])
-        self.assertIsNone(deploy.forge)
 
 
 if __name__ == "__main__":

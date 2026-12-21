@@ -193,8 +193,7 @@ class DeployStepTestCase(PlannerTestCase):
 
     def deploy_step(self):
         forge = Forge(REPO, TOKEN, opener=self.github.open)
-        return engineer_update_deploy.DeployRepoStep(forge, self.deployment, self.scratch, self.transport, CHECK_GID,
-                                                     self.repair)
+        return engineer_update_deploy.DeployRepoStep(forge, self.deployment, self.scratch, self.transport, self.repair)
 
     def plan(self):
         return self.check(self.steps(deploy_repo=self.deploy_step()))
@@ -553,11 +552,14 @@ class BoundPlan:
 
 @dataclass(frozen=True)
 class ScriptedStep:
-    """An injected deploy step with a forge, as Production rebinds DeployRepoStep: it answers outcome."""
+    """A deploy step Production builds through its deploy_step factory, as it builds DeployRepoStep: it records the
+    plan it was given and answers outcome."""
     forge: object
     outcome: object
+    seen: list
 
     def __call__(self, plan, selected, context):
+        self.seen.append((self.forge.repository, plan.base["deployment"]["repository"]))
         return self.outcome
 
 
@@ -567,13 +569,26 @@ class ProductionSelectionTests(unittest.TestCase):
 
     REMOTE = f"https://github.com/{REPO}"
 
-    def production(self, outcome):
-        publication = SimpleNamespace(repositories=frozenset({REPO}),
-                                      forge=lambda repo: SimpleNamespace(repository=repo))
-        production = runner.Production(None, None, None, None, None, "fleet", publication=publication,
-                                       deploy_repo=ScriptedStep(None, outcome), check_group=CHECK_GID)
+    def production(self, outcome, repositories=frozenset({REPO})):
+        self.seen = []
+        publication = SimpleNamespace(repositories=repositories, forge=lambda repo: SimpleNamespace(repository=repo))
+        production = runner.Production(SimpleNamespace(runner=None), None, None, SimpleNamespace(path=None), None,
+                                       "fleet", publication=publication, check_group=CHECK_GID,
+                                       deploy_step=lambda forge, *_: ScriptedStep(forge, outcome, self.seen))
         production.forges = dict.fromkeys(publication.repositories)
         return production
+
+    def test_the_one_deploy_path_binds_the_forge_and_blocks_without_a_scoped_credential(self):
+        plan = BoundPlan({"deployment": {"repository": self.REMOTE, "commit": "a" * 40}})
+        waiting = updates.Outcome(StepState.WAITING, {"pull": 1})
+        production = self.production(waiting)
+        self.assertEqual(production.steps().deploy_repo, production.deploy)
+        production.steps().deploy_repo(plan, {}, None)
+        self.assertEqual(self.seen, [(REPO, REPO)], "the step runs on the forge's owner/name")
+        blocked = self.production(waiting, frozenset({"other/repo"})).deploy(plan, {}, None)
+        self.assertEqual(blocked.state, StepState.BLOCKED)
+        self.assertIn("No scoped publication credential", blocked.result["action"])
+        self.assertEqual(self.seen, [])
 
     def test_waiting_blocked_and_failed_outcomes_pass_through_the_injected_step(self):
         plan = BoundPlan({"deployment": {"repository": self.REMOTE, "commit": "a" * 40}})

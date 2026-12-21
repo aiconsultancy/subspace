@@ -1,8 +1,8 @@
 """The update planner's deploy-repo step (SUB-174 §4): update the deployment repository for a plan's selected
 components and settings, publish it as one Engineer pull request, follow that pull request to its merge and select
-the merged commit. No service loads it yet; the caller injects every service.
+the merged commit. engineer_update_runner.Production composes it from the installation's services.
 
-    DeployRepoStep(forge, deployment, scratch, runner, check_group, repair=None)(plan, selected, context) -> Outcome
+    DeployRepoStep(forge, deployment, scratch, runner, repair=None)(plan, selected, context) -> Outcome
 
 One run of the step does what is due and settles:
 1. Prepare (engineer_deploy_repo.DeploymentStore.prepare): pins, templates, the agent kit and the explicit settings
@@ -38,6 +38,7 @@ from fleet_validate import COMMIT_SHA
 
 STEP = "deploy-repo"
 REPAIR_ROUNDS = 2
+ERROR_TEXT = 256  # characters of an error message kept in the step's result
 TAIL = 1000  # characters of a failed check's output kept in the step's result
 SUPERSEDED = 5  # earlier pull requests a checkpoint remembers
 PASSED = {"success", "neutral", "skipped"}  # check run conclusions that pass the head
@@ -75,6 +76,11 @@ class Checkpoint:
 
     def wire(self):
         return {**asdict(self), "superseded": list(self.superseded)}
+
+
+def error_text(error):
+    """An error's message, bounded, as a step's result keeps it."""
+    return str(error)[:ERROR_TEXT]
 
 
 def brief(receipt):
@@ -145,7 +151,6 @@ class DeployRepoStep:
     deployment: Callable[[], AbstractContextManager[DeploymentStore]]
     scratch: Path
     runner: Callable
-    check_group: int | None  # The deployment store's: the scratch area is shared with the check units through it.
     repair: Callable[[Prepared, tuple], tuple[Callable[[Path], None], str] | None] | None = None
 
     def __call__(self, plan, selected, context):
@@ -165,10 +170,10 @@ class DeployRepoStep:
         try:
             outcome = run.advance()
         except (NoAnswer, Unconfirmed) as error:  # Seen again on the next run, never repeated blindly.
-            outcome = Outcome(StepState.WAITING, {"error": str(error)[:256]})
+            outcome = Outcome(StepState.WAITING, {"error": error_text(error)})
         except (DeployRepoError, ForgeError) as error:
             receipt = getattr(error, "receipt", None)
-            outcome = Outcome(StepState.FAILED, {"error": str(error)[:256],
+            outcome = Outcome(StepState.FAILED, {"error": error_text(error),
                                                  **({"receipt": brief(receipt)} if receipt else {})})
         # The checkpoint as far as this run got, even when it stopped part way: a push it recorded is reconciled.
         checkpoint = run.checkpoint
@@ -217,8 +222,6 @@ class Run:
         it is, never repaired or counted again."""
         step, checkpoint = self.step, self.checkpoint
         with step.deployment() as store:
-            if store.check_group != step.check_group:
-                raise DeployRepoError("the deployment store does not share its scratch area with the check group")
             with store.scratch(step.scratch) as workdir:
                 prepared = store.prepare(self.base, self.move, workdir, settings=self.settings)
             if isinstance(prepared, Unchanged):

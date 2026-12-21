@@ -84,7 +84,7 @@ class Fixture(unittest.TestCase):
         git("clone", "--quiet", "--bare", str(remote), str(store))
         store.chmod(0o700)
         (scratch / "private").mkdir(mode=0o700)
-        return (DeploymentStore(run, run_locally, store, self.sources, identity, scratch / "private", None),
+        return (DeploymentStore(run, run_locally, store, self.sources, identity, scratch / "private", os.getgid()),
                 git("rev-parse", "main", cwd=store))
 
     def workdir(self):
@@ -442,6 +442,26 @@ class DeploymentUpdateTest(Fixture):
         with self.assertRaisesRegex(DeployRepoError, "linked.txt has another hard link"):
             deployment.prepare(base, self.move, workdir)
         self.assertEqual((workdir / "outside.txt").stat().st_mode & 0o777, 0o600)
+
+    def test_the_hand_back_leaves_a_hard_linked_outside_file_as_it_was(self):
+        linked = ("import os\nif not os.path.exists('deployment/linked.txt'):\n"
+                  "    os.link('outside.txt', 'deployment/linked.txt')\n")
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": linked + UPDATE_PINS_TAIL},
+                             "chore: a pin script that links in a file from outside")
+        deployment, base = self.store(self.remote)
+        group = next((gid for gid in os.getgroups() if gid != os.getgid()), os.getgid())
+        deployment = replace(deployment, check_group=group)
+        workdir = self.workdir()
+        outside = workdir / "outside.txt"
+        outside.write_text("not the deployment's")
+        outside.chmod(0o600)
+        before = outside.stat()
+        with self.assertRaisesRegex(DeployRepoError, "linked.txt has another hard link"):
+            deployment.prepare(base, self.move, workdir)
+        after = outside.stat()
+        self.assertEqual((after.st_uid, after.st_gid, stat.S_IMODE(after.st_mode)),
+                         (before.st_uid, before.st_gid, 0o600), "owner, group and mode are the outside file's own")
+        self.assertEqual(outside.read_text(), "not the deployment's")
 
     def test_every_pin_must_be_a_commit_its_store_holds_before_any_script_runs(self):
         deployment, base = self.store(self.remote)

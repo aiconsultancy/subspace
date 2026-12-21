@@ -151,6 +151,18 @@ class CompareTests(unittest.TestCase):
             with self.assertRaisesRegex(FetchError, "busy"), other.work_store(remote):
                 self.fail("acquired the same integration cache twice")
 
+    def test_a_work_store_copy_keeps_its_own_branches_and_takes_in_the_mirror_and_inputs(self):
+        base = self.commit(self.upstream, "Original", {"README": "Original"})
+        kept = self.root / "kept.git"
+        self.cache.copy_work_store(self.upstream.as_uri(), kept, pins=[(self.upstream.as_uri(), base)])
+        self.assertEqual(git("rev-parse", "refs/engineer/mirror/heads/main", cwd=kept), base)
+        self.assertEqual(git("rev-parse", f"refs/engineer/inputs/{base}", cwd=kept), base)
+        git("update-ref", "refs/heads/engineer/update", base, cwd=kept)  # The caller's own branch
+        newer = self.commit(self.upstream, "Newer", {"README": "Newer"})
+        self.cache.copy_work_store(self.upstream.as_uri(), kept)
+        self.assertEqual(git("rev-parse", "refs/engineer/mirror/heads/main", cwd=kept), newer)
+        self.assertEqual(git("rev-parse", "refs/heads/engineer/update", cwd=kept), base, "kept across copies")
+
     def test_large_detail_is_referred_to_by_digest_not_silently_truncated(self):
         base = self.commit(self.upstream, "Original", {"README": "Old"})
         head = self.commit(self.upstream, "New", {"README": "New"})
