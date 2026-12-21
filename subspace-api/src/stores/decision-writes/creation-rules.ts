@@ -3,10 +3,9 @@ import { Effect } from "effect";
 import { approvalTarget } from "../../decision-choices";
 import type { Member, ServiceGrant } from "../../identity";
 import { confirmStanding } from "../../people";
-import { problem } from "../../problems";
-import type { CallerRecheck } from "../people/contract";
-import type { DecisionWriteStore } from "./contract";
-import type { NewDecisionInput } from "./creation";
+import { isProblem, problem } from "../../problems";
+import type { DecisionWriteStore, NewDecisionInput, ProjectRow } from "./contract";
+import { validateAssignee } from "./proposal-routing";
 
 /** Who made a new decision, as `createDecisionWith` records it. */
 export interface Provenance {
@@ -24,30 +23,54 @@ export interface WantedAssignee {
 }
 
 type Failure = ReturnType<typeof problem> | EffectDrizzleQueryError;
+type Project = Pick<ProjectRow, "id" | "initiativeId">;
 
-/** What a caller may put in a new decision, and who made it. */
-export interface CreationRules<E = Failure> {
+/** What a caller may put in a new decision, who made it and who it is assigned to. */
+export interface CreationRules {
   /** Refuses, in the write transaction and before any write, what the caller may not create. */
-  readonly admit: (input: NewDecisionInput) => Effect.Effect<void, E>;
-  readonly maker: (input: NewDecisionInput) => Effect.Effect<Provenance, E>;
-  readonly assignee: (requested: NewDecisionInput["assigneeId"]) => WantedAssignee;
+  readonly admit: (input: NewDecisionInput) => Effect.Effect<void, Failure>;
+  readonly maker: (input: NewDecisionInput) => Effect.Effect<Provenance, Failure>;
+  readonly assignee: (
+    requested: NewDecisionInput["assigneeId"],
+    project: Project,
+  ) => Effect.Effect<WantedAssignee, Failure>;
 }
 
-/** Fields that answer, link, supersede or attribute a decision, none of them a service's to set. */
-const notProposalFields = [
-  "chatAnswerWindowMinutes",
-  "issueIds",
-  "primaryIssueId",
-  "supersedesId",
-  "madeByUserId",
-  "evidenceKind",
-  "evidenceReference",
-  "evidenceExcerpt",
-] as const satisfies readonly (keyof NewDecisionInput)[];
-
-/** A service identity's membership and key credential as they stand under the write lock. */
-export const confirmService = (recheck: CallerRecheck, member: Member) =>
-  Effect.asVoid(confirmStanding(recheck, member));
+/**
+ * Every field of a new decision, as a service identity may give it: `free`, `checked` by its
+ * rules below, or `refused`. A field added to `NewDecision` does not compile until it is placed
+ * here, so none is open to a service identity by default.
+ */
+const serviceFields: { readonly [K in keyof NewDecisionInput]-?: "free" | "checked" | "refused" } =
+  {
+    projectId: "checked",
+    title: "free",
+    decidedOn: "free",
+    decision: "free",
+    context: "free",
+    why: "free",
+    implications: "free",
+    alternatives: "free",
+    tags: "free",
+    choices: "checked",
+    status: "checked",
+    assigneeId: "checked",
+    madeByType: "checked",
+    madeByAgentName: "checked",
+    madeByAgentRank: "checked",
+    madeByAgentModel: "free",
+    chatAnswerWindowMinutes: "refused",
+    issueIds: "refused",
+    primaryIssueId: "refused",
+    supersedesId: "refused",
+    madeByUserId: "refused",
+    evidenceKind: "refused",
+    evidenceReference: "refused",
+    evidenceExcerpt: "refused",
+  };
+const refusedFields = (Object.keys(serviceFields) as (keyof NewDecisionInput)[]).filter(
+  (field) => serviceFields[field] === "refused",
+);
 
 const given = (value: unknown) =>
   value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0);
@@ -56,23 +79,29 @@ const given = (value: unknown) =>
  * A service identity's rules (`service-identity.ts`): it proposes decisions of its own in its own
  * project, assigned to its configured assignee, and nothing else. It cannot accept or reject a
  * decision, supersede one, request a document or design approval, link issues, open a chat answer
- * window or name anyone else as the maker. Its credential and membership are read again under the
- * write lock, so a revocation or deactivation that committed first refuses the write.
+ * window or name anyone else as the maker. Its standing is read again under the write lock, so a
+ * revocation, deactivation or suspension that committed first refuses the write.
  */
 export function serviceProposalRules(
-  store: Pick<DecisionWriteStore, "recheck">,
+  store: Pick<DecisionWriteStore, "recheck" | "approvals" | "authorisation">,
   member: Member,
   service: ServiceGrant,
 ): CreationRules {
+  /** Whether a person can be assigned the project's decisions, by decision creation's rule. */
+  const eligible = (project: Project, person: string) =>
+    validateAssignee(store, member, project, person).pipe(
+      Effect.as(true),
+      Effect.catchIf(isProblem, () => Effect.succeed(false)),
+    );
   return {
     admit: (input) =>
       Effect.gen(function* () {
-        yield* confirmService(store.recheck, member);
+        yield* confirmStanding(store.recheck, member);
         if (input.projectId.toLowerCase() !== service.projectId.toLowerCase())
           return yield* Effect.fail(problem(404, "Project not found."));
         if ((input.status ?? "proposed") !== "proposed")
           return yield* Effect.fail(problem(403, "A service identity may only propose decisions."));
-        const refused = notProposalFields.filter((field) => given(input[field]));
+        const refused = refusedFields.filter((field) => given(input[field]));
         if (refused.length)
           return yield* Effect.fail(
             problem(403, `A service identity's proposal cannot set ${refused.join(", ")}.`),
@@ -81,17 +110,12 @@ export function serviceProposalRules(
           return yield* Effect.fail(
             problem(403, "A service identity cannot request a document or design approval."),
           );
-        if (input.assigneeId && input.assigneeId.toLowerCase() !== service.assigneeId.toLowerCase())
-          return yield* Effect.fail(
-            problem(400, "A service identity's decisions are assigned to its configured assignee."),
-          );
       }),
     maker: (input) =>
       Effect.gen(function* () {
-        const rank = member.agentRank!;
         if (
           input.madeByType === "human" ||
-          (input.madeByAgentRank && input.madeByAgentRank !== rank) ||
+          (input.madeByAgentRank && input.madeByAgentRank !== "crew") ||
           (input.madeByAgentName &&
             input.madeByAgentName.toLowerCase() !== member.displayName.toLowerCase())
         )
@@ -102,10 +126,26 @@ export function serviceProposalRules(
           madeByType: "agent",
           madeByUserId: member.id,
           madeByAgentName: member.displayName,
-          madeByAgentRank: rank,
+          madeByAgentRank: "crew",
           madeByAgentModel: input.madeByAgentModel ?? member.agentModel!,
         };
       }),
-    assignee: () => ({ requested: undefined, fallback: service.assigneeId }),
+    // Its configured assignee, or if they can no longer answer in the project, the administrator
+    // who enrolled it; it may name its configured assignee and no one else.
+    assignee: (requested, project) =>
+      Effect.gen(function* () {
+        if (requested && requested.toLowerCase() !== service.assigneeId.toLowerCase())
+          return yield* Effect.fail(
+            problem(400, "A service identity's decisions are assigned to its configured assignee."),
+          );
+        for (const person of [service.assigneeId, service.enrolledById])
+          if (yield* eligible(project, person)) return { requested: undefined, fallback: person };
+        return yield* Effect.fail(
+          problem(
+            409,
+            "Neither this service identity's assignee nor the administrator who enrolled it can answer in this project. Ask an administrator to enrol it again with another assignee.",
+          ),
+        );
+      }),
   };
 }

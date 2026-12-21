@@ -1,12 +1,11 @@
 import { Effect } from "effect";
 import { approvalTarget, validateChoices } from "../../decision-choices";
 import { approveDesign, approveDocument, requestDesignChanges } from "../../decision-constants";
-import type { NewDecision } from "../../decisions";
 import { type Member, memberKind } from "../../identity";
 import { problem } from "../../problems";
 import { isUuid, today } from "../../validation";
 import { currentApprovalDocument } from "../decision-access/policy";
-import type { DecisionWriteStore, ProjectRow } from "./contract";
+import type { DecisionWriteStore, NewDecisionInput, ProjectRow } from "./contract";
 import { auditDecision, saveRevision } from "./revisions";
 import { chatExpiry, statusFields } from "./answer-fields";
 import {
@@ -18,7 +17,7 @@ import {
 import { predecessor, supersede, supersedePendingApprovalsWith } from "./supersession";
 import { type CreationRules, serviceProposalRules, type WantedAssignee } from "./creation-rules";
 
-export type NewDecisionInput = typeof NewDecision.Type;
+export type { NewDecisionInput } from "./contract";
 
 function resolveMaker(store: DecisionWriteStore, member: Member, input: NewDecisionInput) {
   return Effect.gen(function* () {
@@ -106,7 +105,7 @@ function creationRules(store: DecisionWriteStore, member: Member): CreationRules
     : {
         admit: () => Effect.void,
         maker: (input) => resolveMaker(store, member, input),
-        assignee: (requested) => ({ requested }),
+        assignee: (requested) => Effect.succeed({ requested }),
       };
 }
 
@@ -204,7 +203,7 @@ export function createDecisionWith(
       member,
       project,
       { primaryIssueId },
-      rules.assignee(assigneeId),
+      yield* rules.assignee(assigneeId, project),
       linkedIssueIds,
       status === "proposed" && !approval,
     );

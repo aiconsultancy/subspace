@@ -5,6 +5,7 @@ import type { Member } from "../../identity";
 import type { AgentAdministrationEdits } from "../agent-administration/contract";
 import type { CredentialEdits } from "../credential-management/contract";
 import type { DecisionWriteStore } from "../decision-writes/contract";
+import type { InstanceStore } from "../api-instances/policy";
 import type { CallerRecheck } from "../people/contract";
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
@@ -20,6 +21,8 @@ export interface ServiceProject {
 export interface ServiceAgentEdits {
   readonly agents: AgentAdministrationEdits;
   readonly credentials: CredentialEdits;
+  /** The API instances' heartbeats: no enrolment while an older instance is live. */
+  readonly instances: Pick<InstanceStore, "olderLive">;
   /** The enrolling administrator as they stand under the lock. */
   readonly recheck: CallerRecheck;
   /** What decides whether a person can be assigned the project's decisions (`validateAssignee`). */

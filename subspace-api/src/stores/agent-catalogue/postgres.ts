@@ -2,7 +2,7 @@ import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import { cursorTime } from "../../paging";
-import { fleets, ships, users } from "../../schema";
+import { fleets, serviceAgents, ships, users } from "../../schema";
 import { retiredHolder } from "../../usernames";
 import { usernameKey } from "../usernames/postgres";
 import type {
@@ -33,10 +33,16 @@ export function agentReadsPostgres(db: Db, organisationId: string): AgentReadSto
         fleetSlug: fleets.slug,
         shipName: ships.name,
         cursorTime: cursorTime(users.createdAt),
+        service: {
+          userId: serviceAgents.userId,
+          deactivatedAt: serviceAgents.deactivatedAt,
+          suspendedAt: serviceAgents.suspendedAt,
+        },
       })
       .from(users)
       .leftJoin(fleets, eq(users.agentFleetId, fleets.id))
       .leftJoin(ships, eq(users.agentShipId, ships.id))
+      .leftJoin(serviceAgents, eq(serviceAgents.userId, users.id))
       .where(agentScopePostgres(organisationId, id))
       .$dynamic();
   return {

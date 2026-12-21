@@ -2695,6 +2695,8 @@ export const serviceAgents = sqliteTable(
     assigneeId: uuid("assignee_id").notNull(),
     createdById: uuid("created_by_id").notNull(),
     createdAt: createdAt(),
+    deactivatedAt: timestamp("deactivated_at"),
+    suspendedAt: timestamp("suspended_at"),
   },
   (t) => [
     primaryKey({ columns: [t.userId] }),
@@ -2723,4 +2725,15 @@ export const serviceAgents = sqliteTable(
       foreignColumns: [users.organisationId, users.id],
     }),
   ],
+);
+
+/** The API instances serving this database (`api-instances.ts`); SQLite has one. */
+export const apiInstances = sqliteTable(
+  "api_instances",
+  {
+    id: uuid("id").notNull(),
+    compatibility: integer().notNull(),
+    seenAt: timestamp("seen_at").notNull().default(epochMilliseconds),
+  },
+  (t) => [primaryKey({ columns: [t.id] }), ...canonicalUuids("api_instances", t.id)],
 );

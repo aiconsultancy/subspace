@@ -40,7 +40,9 @@ function sqliteStore(
         now: epochMilliseconds,
       },
     ),
-    mentionPeople: (ids) => mentionPeopleSqlite(db, member.organisationId, ids),
+    // A service identity looks up no one: mentions would name people outside its project.
+    mentionPeople: (ids) =>
+      member.service ? Effect.succeed([]) : mentionPeopleSqlite(db, member.organisationId, ids),
     audit: (fields) => recordDecisionActivitySqlite(db, member, fields, publishAfterCommit),
   };
 }

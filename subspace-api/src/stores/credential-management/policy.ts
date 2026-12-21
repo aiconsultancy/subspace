@@ -4,6 +4,7 @@ import {
   type CredentialScope,
   type ParsedCertificate,
   parseCertificate,
+  serviceScopesFit,
 } from "../../agent-keys";
 import { isAdministrator, type Member } from "../../identity";
 import { problem, validationProblem } from "../../problems";
@@ -68,7 +69,7 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
     const { certificate } = values;
     const scopes = [...new Set(values.scopes)].sort();
     const service = yield* edits.isServiceAgent(values.organisationId, values.userId);
-    if (service ? scopes.join() !== "decisions" : scopes.includes("decisions"))
+    if (!serviceScopesFit(scopes, service))
       return yield* Effect.fail(
         problem(
           409,

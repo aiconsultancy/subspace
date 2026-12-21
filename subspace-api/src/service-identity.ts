@@ -21,7 +21,11 @@ import { Line, Uuid } from "./validation";
  * - the bearer middleware refuses it every endpoint not annotated with `ServiceAccess`;
  * - the decision reads see its project's decisions only, and no linked issues (`decisionQueries`);
  * - it may only propose decisions of its own (`creationRules`);
- * - the agent listener never resolves it, and its rank, fleet, ship and IRC nick never change.
+ * - the agent listener never resolves it, and agent edits cannot change its rank, fleet, ship or
+ *   IRC nick (its key's sign-in also refuses any other placement);
+ * - its agent row stays deactivated, so an API from before service identities never serves it;
+ *   its `service_agents` row records an administrator's deactivation and the API's suspension
+ *   while an older instance is live (`stores/api-instances/policy.ts`).
  */
 
 const ServiceEnrolmentPayload = Schema.Struct({
@@ -57,7 +61,7 @@ export const serviceIdentityGroup = HttpApiGroup.make("serviceIdentities")
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      "An organisation administrator enrols a service identity, such as the Chief Engineer, with its certificate: an agent of the rank crew in the fleet named by slug or ID, with no ship or IRC nick, whose key credential has the scope decisions alone. It may only propose, read and search the decisions of the project projectId and comment on them; every other route refuses it. Revoke its credential or deactivate it with the agent routes. 403 for anyone but a person who administers the organisation; 400 for an assignee who cannot answer in the project; 404 for an unknown fleet or project; 409 for an archived project, a name or IRC nick another account holds, or a certificate registered elsewhere or revoked.",
+      "An organisation administrator enrols a service identity, such as the Chief Engineer, with its certificate: an agent of the rank crew in the fleet named by slug or ID, with no ship or IRC nick, whose key credential has the scope decisions alone. It may only propose, read and search the decisions of the project projectId and comment on them; every other route refuses it. Revoke its credential or deactivate it with the agent routes. 403 for anyone but a person who administers the organisation; 400 for an assignee who cannot answer in the project; 404 for an unknown fleet or project; 409 while an older API instance is live, for an archived project, a name another account holds, or a certificate registered elsewhere or revoked.",
     ),
   )
   .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })

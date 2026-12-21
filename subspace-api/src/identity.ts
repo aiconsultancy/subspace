@@ -31,7 +31,7 @@ export type Member = typeof users.$inferSelect &
     keyCredential?: KeyCredentialUse;
     rearAdmiralDocumentWrites?: boolean;
     /** What confines a service identity signed in with its key; absent for every other member. */
-    service?: ServiceGrant | null;
+    service?: ServiceGrant;
   };
 /**
  * A service identity's confinement (`service-identity.ts`): the one project whose decisions it
@@ -40,6 +40,8 @@ export type Member = typeof users.$inferSelect &
 export interface ServiceGrant {
   readonly projectId: string;
   readonly assigneeId: string;
+  /** The administrator who enrolled it, who takes its proposals if the assignee no longer can. */
+  readonly enrolledById: string;
 }
 /**
  * The key credential an agent or device token was signed with, when the caller signed in that way.

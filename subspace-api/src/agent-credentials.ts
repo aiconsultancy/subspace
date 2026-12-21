@@ -97,7 +97,7 @@ export const agentCredentialGroup = HttpApiGroup.make("agentCredentials")
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      "An organisation administrator registers a certificate with an Ed25519 or ECDSA P-256 key as one of the agent's key credentials, with scopes api, irc or both. 409 when the certificate is already registered, or was revoked in this organisation.",
+      "An organisation administrator registers a certificate with an Ed25519 or ECDSA P-256 key as one of the agent's key credentials, with scopes api, irc or both; a service identity's keys have the scope decisions alone, and no other key may. 409 when the certificate is already registered, was revoked in this organisation, or its scopes do not fit the agent.",
     ),
     HttpApiEndpoint.delete("revokeAgentCredential", "/agents/:agentId/credentials/:credentialId", {
       params: { ...params, credentialId: Uuid },

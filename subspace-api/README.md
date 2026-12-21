@@ -1759,6 +1759,8 @@ confined to the decisions of one project:
   - The administrator's role is read again under the organisation's lock.
   - The assignee must be an active person who can answer in the project, by
     the rule decision creation applies (400 otherwise).
+  - While an older API instance is live (see below), enrolment is refused
+    (409).
   - Its credential has the scope `decisions` alone. Only a service identity's
     key may have it, and its keys may have no other (409), whichever route
     registers them: an administrator can add another `decisions` key to
@@ -1782,9 +1784,13 @@ confined to the decisions of one project:
   ships, enrolment, `/me`, the administrator routes and MCP, answers 403
   before its handler runs.
 
-- Its reads see its project's decisions only, and no issues: another
-  project's decision is missing (404, as one that does not exist), a search
-  finds nothing there, and linked issues are left out.
+- Its reads see its project's decisions only: another project's decision is
+  missing (404, as one that does not exist), and a search finds nothing
+  there. Linked issues and the targets of document and design approvals
+  (their issue, document and answer) are left out of everything it reads,
+  even in its own project.
+- It cannot mention people in its comments (403), and the people mentioned in
+  others' comments are not looked up for it.
 - It only proposes decisions of its own, in its project (404 for another):
   - the status is `proposed`; it cannot accept, reject or supersede a
     decision, request a document or design approval, link issues, open a chat
@@ -1792,21 +1798,51 @@ confined to the decisions of one project:
   - the maker is itself: its maker fields may be left out, or name it with the
     rank `crew` (403 otherwise);
   - the proposal goes to its configured assignee; it may name that assignee
-    and no one else (400).
-- Its credential and membership are read again under the write lock when it
-  proposes or comments, so a revocation or deactivation that committed first
-  refuses the write.
-- Its rank, fleet, ship and IRC nick cannot be edited (409): deactivate it and
-  enrol another. So it never gains officer powers, and fleet enrolment cannot
-  register an officer key for it.
+    and no one else (400). If the assignee can no longer answer in the
+    project, it goes to the administrator who enrolled the identity; if
+    neither can, the proposal is refused (409) until an administrator enrols
+    it again with another assignee.
+- Its credential and standing are read again under the write lock when it
+  proposes or comments, so a revocation, deactivation or suspension that
+  committed first refuses the write.
+- The agent routes cannot edit its rank, fleet, ship or IRC nick (409):
+  deactivate it and enrol another. Its key's sign-in also refuses it if any of
+  them changed another way, so it never gains officer powers, and fleet
+  enrolment cannot register an officer key for it.
 - In an organisation with scoped initiative access, it also needs the
   project's initiative access granted, as any agent does, before it can write
   there.
 - Revoke its credential with the credential routes above, or deactivate it
   with `POST /api/v1/agents/{agentId}/deactivate`: its tokens are then refused
-  (401 and 403).
+  (401 and 403). `POST /api/v1/agents/{agentId}/reactivate` restores it.
 
-Audited: `serviceAgentEnrolled` and `agentCredentialAdded`.
+Audited: `serviceAgentEnrolled` and `agentCredentialAdded`, and
+`agentDeactivated` and `agentReactivated` for its activity.
+
+#### Older API instances and rollback
+
+An API from before service identities knows nothing of them, so a service
+identity is kept in a form that such an API refuses, during a rolling deploy
+or after a rollback, with no step for an operator:
+
+- Its agent row always stays deactivated, and its key has the scope
+  `decisions` alone. An older API refuses a deactivated agent on its agent
+  listener, at key sign-in, at fleet enrolment and at IRC sign-in, and a key
+  without `api` at sign-in. This API reads its activity from its own service
+  record instead: an administrator's deactivation, and a suspension of its
+  own (below).
+- One edge remains: an administrator who reactivates it through an older API
+  makes it an ordinary crew agent on that API's agent listener, until this
+  API's next heartbeat deactivates its agent row again. Don't reactivate a
+  service identity through an older API.
+- Each instance records a heartbeat every 30 seconds in `api_instances`, with
+  the compatibility level of its build. A heartbeat older than 60 seconds
+  (two intervals) is a stopped instance's: it no longer counts, and is
+  deleted. While a live instance records a level older than service
+  identities need (a later release that has to be rolled back past them),
+  every service identity is suspended and enrolment is refused; once none is
+  live, the suspensions are lifted. An administrator's deactivation is
+  recorded apart from a suspension, and is never lifted by it.
 
 ### Audit and logs
 

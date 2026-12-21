@@ -99,6 +99,51 @@ const registrationFields = (
     };
   });
 
+/**
+ * A service identity stays a crew agent of its fleet with no ship or IRC nick, which keeps it from
+ * officer powers, fleet enrolment and IRC (`service-identity.ts`).
+ */
+const servicePlacementKept = (
+  old: AgentRow,
+  registration: Pick<AgentRow, "agentRank" | "agentFleetId" | "agentShipId"> & {
+    readonly agentIrcNick?: string | null;
+  },
+) =>
+  registration.agentRank === old.agentRank &&
+  registration.agentFleetId === old.agentFleetId &&
+  registration.agentShipId === old.agentShipId &&
+  (registration.agentIrcNick ?? null) === old.agentIrcNick;
+
+/**
+ * An administrator's deactivation or reactivation of a service identity, recorded on its service
+ * row: its agent row stays deactivated so that no API from before service identities serves it.
+ */
+function changeServiceActivity(
+  edits: AgentAdministrationEdits,
+  member: Member,
+  agentId: string,
+  service: { readonly deactivatedAt: Date | null },
+  active: boolean,
+) {
+  return Effect.gen(function* () {
+    if ((service.deactivatedAt === null) !== active) {
+      yield* edits.setServiceDeactivated(
+        member.organisationId,
+        agentId,
+        active ? null : new Date(),
+      );
+      yield* edits.audit(member, {
+        action: active ? "agentReactivated" : "agentDeactivated",
+        entityType: "Agent",
+        entityId: agentId,
+        summary: "Changed a service identity's activity.",
+        changes: { rank: "crew", active },
+      });
+    }
+    return yield* getAgentWith(edits.reads(member.organisationId), agentId);
+  });
+}
+
 function changeAgentIn(
   edits: AgentAdministrationEdits,
   member: Member,
@@ -122,6 +167,9 @@ function changeAgentIn(
       );
     const active =
       change.kind === "activate" ? true : change.kind === "deactivate" ? false : undefined;
+    const service = old ? yield* edits.service(member.organisationId, old.id) : undefined;
+    if (old && service && active !== undefined)
+      return yield* changeServiceActivity(edits, member, old.id, service, active);
     if (old && active === old.active)
       return yield* getAgentWith(edits.reads(member.organisationId), old.id);
     const registration =
@@ -132,17 +180,7 @@ function changeAgentIn(
       return yield* Effect.fail(
         problem(409, "Register a new agent to bind a different account subject."),
       );
-    // A service identity stays a crew agent of its fleet with no ship or IRC nick, which is what
-    // keeps it from officer powers, fleet enrolment and IRC (`service-identity.ts`).
-    if (
-      registration &&
-      old &&
-      (registration.agentRank !== old.agentRank ||
-        registration.agentFleetId !== old.agentFleetId ||
-        registration.agentShipId !== old.agentShipId ||
-        (registration.agentIrcNick ?? null) !== old.agentIrcNick) &&
-      (yield* edits.isServiceAgent(member.organisationId, old.id))
-    )
+    if (registration && old && service && !servicePlacementKept(old, registration))
       return yield* Effect.fail(
         problem(
           409,

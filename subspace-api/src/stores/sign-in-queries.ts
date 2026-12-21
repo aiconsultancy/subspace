@@ -100,6 +100,9 @@ export function credentialQuery<S extends Schema>(schema: S) {
       // A service identity's project: what confines it (`service-identity.ts`).
       serviceProjectId: column(column(schema, "serviceAgents"), "projectId"),
       serviceAssigneeId: column(column(schema, "serviceAgents"), "assigneeId"),
+      serviceEnrolledById: column(column(schema, "serviceAgents"), "createdById"),
+      serviceDeactivatedAt: column(column(schema, "serviceAgents"), "deactivatedAt"),
+      serviceSuspendedAt: column(column(schema, "serviceAgents"), "suspendedAt"),
     },
     memberJoin: and(
       eq(member.organisationId, credential.organisationId),

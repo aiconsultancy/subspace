@@ -1,7 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
-import { agentCredentials, users } from "../../db/sqlite-schema";
+import { agentCredentials, serviceAgents, users } from "../../db/sqlite-schema";
 import type { CallerRecheck, PeopleLookup } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -35,6 +35,19 @@ export function callerRecheckSqlite(tx: SqliteTransaction): CallerRecheck {
         .select({ id: agentCredentials.id })
         .from(agentCredentials)
         .where(and(eq(agentCredentials.id, id), isNull(agentCredentials.revokedAt)))
+        .pipe(Effect.map(([row]) => Boolean(row))),
+    serviceActive: (organisationId, memberId) =>
+      tx
+        .select({ id: serviceAgents.userId })
+        .from(serviceAgents)
+        .where(
+          and(
+            eq(serviceAgents.organisationId, organisationId),
+            eq(serviceAgents.userId, memberId),
+            isNull(serviceAgents.deactivatedAt),
+            isNull(serviceAgents.suspendedAt),
+          ),
+        )
         .pipe(Effect.map(([row]) => Boolean(row))),
   };
 }

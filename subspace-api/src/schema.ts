@@ -2299,6 +2299,13 @@ export const serviceAgents = pgTable(
     assigneeId: uuid("assignee_id").notNull(),
     createdById: uuid("created_by_id").notNull(),
     createdAt: createdAt(),
+    /**
+     * When an administrator deactivated it. Its agent row stays deactivated whatever this says, so
+     * an API from before service identities never serves it (`service-identity.ts`).
+     */
+    deactivatedAt: timestamp("deactivated_at", { withTimezone: true }),
+    /** When the API suspended it because an older live instance was seen (`api-instances.ts`). */
+    suspendedAt: timestamp("suspended_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.userId] }),
@@ -2320,3 +2327,14 @@ export const serviceAgents = pgTable(
     }),
   ],
 );
+
+/**
+ * The API instances serving this database, each with the compatibility level of its build and the
+ * time of its last heartbeat (`api-instances.ts`). A row older than the heartbeat lifetime is a
+ * dead instance's and no longer counts.
+ */
+export const apiInstances = pgTable("api_instances", {
+  id: uuid().primaryKey(),
+  compatibility: integer().notNull(),
+  seenAt: timestamp("seen_at", { withTimezone: true }).defaultNow().notNull(),
+});

@@ -9,7 +9,15 @@ type LinkedAgent = {
   readonly agent: AgentRow;
   readonly fleetSlug: string | null;
   readonly shipName: string | null;
+  /** A service identity's own activity, which its always-deactivated agent row cannot show. */
+  readonly service: ServiceActivity | null;
 };
+type ServiceActivity = {
+  readonly userId: string | null;
+  readonly deactivatedAt: Date | null;
+  readonly suspendedAt: Date | null;
+};
+
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
 export type AgentReadStore = {
@@ -20,7 +28,7 @@ export type AgentReadStore = {
   readonly agent: (id: string) => Query<LinkedAgent | undefined>;
 };
 
-function agentDto({ agent, fleetSlug, shipName }: LinkedAgent) {
+function agentDto({ agent, fleetSlug, shipName, service }: LinkedAgent) {
   return {
     userId: agent.id,
     name: agent.displayName,
@@ -32,7 +40,7 @@ function agentDto({ agent, fleetSlug, shipName }: LinkedAgent) {
     defaultModel: agent.agentModel!,
     serviceTokenClientId: agent.subject,
     ircNick: agent.agentIrcNick,
-    isActive: agent.active,
+    isActive: service?.userId ? !service.deactivatedAt && !service.suspendedAt : agent.active,
     deactivatedAt: dateTimeOrNull(agent.deactivatedAt),
     deactivatedByUserId: agent.deactivatedById,
     registeredByUserId: agent.registeredById!,

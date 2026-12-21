@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import { isAdministrator, keyOnlySubject } from "../../identity";
 import { type Caller, confirmCallerWith } from "../../people";
 import { problem } from "../../problems";
@@ -10,6 +10,7 @@ import {
   profileFields,
 } from "../agent-catalogue/policy";
 import { isUuid } from "../../validation";
+import { olderInstanceLive } from "../api-instances/policy";
 import { addAgentCredential, readCertificate } from "../credential-management/policy";
 import { validateAssignee } from "../decision-writes/proposal-routing";
 import type { ServiceAgentStore } from "./contract";
@@ -60,6 +61,13 @@ export function enrolServiceAgentWith(
       Effect.gen(function* () {
         const caller = yield* confirmCallerWith(tx.recheck, member);
         if (!isAdministrator(caller)) return yield* Effect.fail(adminOnly());
+        if (yield* olderInstanceLive(tx.instances, new Date(yield* Clock.currentTimeMillis)))
+          return yield* Effect.fail(
+            problem(
+              409,
+              "An older API instance is serving this database. Enrol a service identity once every instance runs this version.",
+            ),
+          );
         const fleet = yield* tx.agents.lockFleet(
           organisationId,
           isUuid(payload.fleet) ? { id: payload.fleet } : { slug: payload.fleet },
@@ -78,8 +86,11 @@ export function enrolServiceAgentWith(
           subject: keyOnlySubject(id),
         };
         yield* checkAgentNames(tx.agents, organisationId, registration);
+        // Its agent row stays deactivated, so that an API from before service identities never
+        // serves it; its `service_agents` row is what makes it active here.
         const agent = yield* insertRegistration(tx.agents, {
           ...registration,
+          active: false,
           id,
           organisationId,
           registeredById: caller.id,

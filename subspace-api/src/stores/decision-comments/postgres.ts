@@ -34,7 +34,8 @@ function postgresStore(db: Db, member: Member): CommentStore {
         now: sql`now()`,
       },
     ),
-    mentionPeople: (ids) => mentionPeople(db, member, ids),
+    // A service identity looks up no one: mentions would name people outside its project.
+    mentionPeople: (ids) => (member.service ? Effect.succeed([]) : mentionPeople(db, member, ids)),
     audit: (fields) => recordAuditPostgres(db, member, fields).pipe(Effect.asVoid),
   };
 }

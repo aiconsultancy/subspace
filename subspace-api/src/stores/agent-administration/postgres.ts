@@ -2,14 +2,13 @@ import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import { lockOrganisation } from "../../organisation-lock";
-import { agentCredentials, fleets, organisations, ships, users } from "../../schema";
+import { agentCredentials, fleets, organisations, serviceAgents, ships, users } from "../../schema";
 import {
   agentEditsPostgres,
   agentReadsPostgres,
   agentScopePostgres,
 } from "../agent-catalogue/postgres";
 import { recordAuditPostgres } from "../audit/postgres";
-import { credentialReadsPostgres } from "../credential-management/postgres";
 import { placeShipPostgres } from "../ship-placement/postgres";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
@@ -20,7 +19,26 @@ export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdi
   return {
     ...agentEditsPostgres(tx),
     reads: (organisationId) => agentReadsPostgres(tx, organisationId),
-    isServiceAgent: credentialReadsPostgres(tx).isServiceAgent,
+    service: (organisationId, agentId) =>
+      tx
+        .select({ deactivatedAt: serviceAgents.deactivatedAt })
+        .from(serviceAgents)
+        .where(
+          and(eq(serviceAgents.organisationId, organisationId), eq(serviceAgents.userId, agentId)),
+        )
+        .pipe(Effect.map(([row]) => row)),
+    setServiceDeactivated: (organisationId, agentId, at) =>
+      Effect.asVoid(
+        tx
+          .update(serviceAgents)
+          .set({ deactivatedAt: at })
+          .where(
+            and(
+              eq(serviceAgents.organisationId, organisationId),
+              eq(serviceAgents.userId, agentId),
+            ),
+          ),
+      ),
     lockOrganisation: (organisationId) => Effect.asVoid(lockOrganisation(tx, organisationId)),
     signupProvider: (organisationId) =>
       tx

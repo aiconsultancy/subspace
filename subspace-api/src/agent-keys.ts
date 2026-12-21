@@ -63,11 +63,13 @@ export const fingerprintPattern = /^[0-9a-f]{64}$/u;
 export const CredentialScope = Schema.Literals(["api", "irc", "decisions"]);
 export type CredentialScope = typeof CredentialScope.Type;
 
+/** Whether these scopes fit the key's holder: `decisions` alone for a service identity, else without it. */
+export const serviceScopesFit = (scopes: readonly CredentialScope[], service: boolean) =>
+  service ? scopes.length === 1 && scopes[0] === "decisions" : !scopes.includes("decisions");
+
 /** Whether a credential with these scopes, of a service identity or not, signs API requests. */
 export const signsApiRequests = (scopes: readonly CredentialScope[], service: boolean) =>
-  service
-    ? scopes.length === 1 && scopes[0] === "decisions"
-    : scopes.includes("api") && !scopes.includes("decisions");
+  serviceScopesFit(scopes, service) && (service || scopes.includes("api"));
 export const CredentialScopes = Schema.Array(CredentialScope).check(
   Schema.isMinLength(1),
   Schema.isMaxLength(2),
@@ -307,14 +309,21 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
         yield* revokedRefusal({ store, policy, token, header, kind, audience, fingerprint });
       return yield* refuse("unknown credential", fingerprint);
     }
-    const { credential, member, provider, fleet, ship, serviceProjectId, serviceAssigneeId } =
-      rows[0]!;
+    const { credential, member, provider, fleet, ship, ...row } = rows[0]!;
     const service =
-      serviceProjectId && serviceAssigneeId
-        ? { projectId: serviceProjectId, assigneeId: serviceAssigneeId }
-        : null;
-    if (!signsApiRequests(credential.scopes, service !== null))
+      row.serviceProjectId && row.serviceAssigneeId && row.serviceEnrolledById
+        ? {
+            projectId: row.serviceProjectId,
+            assigneeId: row.serviceAssigneeId,
+            enrolledById: row.serviceEnrolledById,
+          }
+        : undefined;
+    if (!signsApiRequests(credential.scopes, service !== undefined))
       return yield* refuse("scope", fingerprint);
+    // A service identity keeps the placement it was enrolled with, whatever an older API may have
+    // written to its agent row.
+    if (service && (member.agentRank !== "crew" || member.agentShipId || member.agentIrcNick))
+      return yield* refuse("service placement", fingerprint);
     if (credential.algorithm !== header.alg) return yield* refuse("algorithm", fingerprint);
 
     const checked = yield* checkToken({
@@ -332,7 +341,15 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
       return yield* refuse(kind.agent ? "not an agent" : "not a person", fingerprint);
     // An organisation whose identity provider this deployment does not accept is not served.
     if (!policy.providers.has(provider)) return yield* refuse("organisation", fingerprint);
-    if (!member.active)
+    // A service identity's agent row stays deactivated, for older APIs; its own row decides.
+    if (service && row.serviceSuspendedAt)
+      return yield* Effect.fail(
+        problem(
+          403,
+          `Service identity '${member.displayName}' is suspended while an older API instance serves this database.`,
+        ),
+      );
+    if (service ? row.serviceDeactivatedAt : !member.active)
       return yield* Effect.fail(
         problem(
           403,
@@ -356,7 +373,8 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
         ...member,
         agentFleet: fleet ?? member.agentFleet,
         agentShip: ship ?? member.agentShip,
-        service,
+        active: true,
+        ...(service ? { service } : {}),
       },
       credential: { id: credential.id, scopes: credential.scopes },
       expiresAt: payload.exp!,

@@ -176,10 +176,15 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
 
   const currentActor = Effect.fnUntraced(function* <M extends InitiativeCaller>(member: M) {
     const current = yield* reads.actor(member);
-    if (!current?.active) return yield* Effect.fail(problem(403, "This membership is inactive."));
+    // A service identity's agent row stays deactivated for older APIs; its writes re-read its own
+    // standing under the lock (`confirmStanding`).
+    const service = "service" in member && member.service !== undefined;
+    if (!current || (!current.active && !service))
+      return yield* Effect.fail(problem(403, "This membership is inactive."));
     return {
       ...member,
       ...current,
+      active: true,
       role: current.agentRank
         ? ("member" as const)
         : requestRole(current, {

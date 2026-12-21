@@ -13,6 +13,9 @@ import type { ApprovalReads } from "../decision-access/policy";
 import type { DecisionDetailDto, DecisionDto, DecisionRecord } from "../decision-reads/contract";
 import type { initiativeAuthorisation } from "../initiative-access/policy";
 import type { CallerRecheck } from "../people/contract";
+import type { NewDecision } from "../../decisions";
+
+export type NewDecisionInput = typeof NewDecision.Type;
 
 type Query<A, E = never> = Effect.Effect<A, EffectDrizzleQueryError | E>;
 type ProblemError = ReturnType<typeof problem>;
