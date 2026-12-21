@@ -137,6 +137,15 @@ class EffectiveConfigTests(unittest.TestCase):
         self.assertEqual(body["settings"]["proxy"]["key"], "[redacted]")
         self.assertIn({"path": ["proxyKey"], "length": len(private["proxyKey"])}, body["secretLengths"])
 
+    def test_enabled_engineer_reports_request_users_in_stable_order(self):
+        config, private = example_config(), officer_secrets()
+        config["engineer"] = {"enabled": True, "account": "example-engineer",
+                              "requestUsers": ["zoe", "amy"]}
+        first = self.effective_config(config, private).stdout
+        self.assertEqual(json.loads(first)["settings"]["engineer"]["requestUsers"], ["amy", "zoe"])
+        config["engineer"]["requestUsers"].reverse()
+        self.assertEqual(first, self.effective_config(config, private).stdout)
+
     def test_runtime_starts_without_the_effective_config_module(self):
         # An interrupted upgrade can publish runtime.py before engineer_effective.py: every other command still runs.
         code = "import sys, runtime; sys.exit('engineer_effective' in sys.modules)"
