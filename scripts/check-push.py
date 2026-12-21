@@ -18,6 +18,9 @@ PROJECT_DEPENDENCIES = {
     "subspace-web": {"subspace-api"},
 }
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
+# Set by fleet-job (subspace-installer/lib/fleet_job.py) for a push it runs: a file to which a step name, here
+# `check:<project>`, is appended as a line when it starts, which fleet-job shows as the job's step.
+EVENTS = "FLEET_JOB_EVENTS"
 
 
 def git(*args, stderr=None):
@@ -173,8 +176,31 @@ def project_checks(paths):
         yield "subspace-web", ("mise", "run", "check")
 
 
+def report_step(project, warned):
+    """Append `check:<project>` to the file FLEET_JOB_EVENTS names, if any: fleet-job made it, so it is opened
+    for appending as it is, never created and never through a symbolic link. The step only informs, so a failure
+    warns once and the check runs all the same. Returns whether it has warned."""
+    path = os.environ.get(EVENTS)
+    if not path:
+        return warned
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+        try:
+            os.write(fd, f"check:{project}\n".encode())
+        finally:
+            os.close(fd)
+    except OSError as error:
+        if not warned:
+            print(f"check-push: cannot record the step check:{project} in {EVENTS}: {error}", file=sys.stderr,
+                  flush=True)
+        return True
+    return warned
+
+
 def main():
+    warned = False
     for project, command in project_checks(changed_paths()):
+        warned = report_step(project, warned)
         print(f"{project}: {' '.join(command)}", flush=True)
         subprocess.run(command, cwd=ROOT / project, check=True)
 

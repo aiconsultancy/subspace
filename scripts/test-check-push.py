@@ -1,5 +1,7 @@
 """Verify project routing without running application builds."""
 
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import os
 from pathlib import Path
 import runpy
@@ -111,6 +113,61 @@ class CheckPush(unittest.TestCase):
                     capture_output=True,
                     text=True,
                 )
+
+
+class StepEvents(unittest.TestCase):
+    """The steps check-push.py reports to fleet-job through FLEET_JOB_EVENTS."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.events = self.base / "job.events"
+        self.events.touch(mode=0o600)
+
+    def run_checks(self, events):
+        """main() over two projects' checks, each a command that copies the events file as it is when the
+        command starts; returns the copies and standard error."""
+        seen = self.base / "seen"
+        checks = [(project, ("sh", "-c", f'cat "$FLEET_JOB_EVENTS" >> "{seen}" 2>/dev/null; echo --- >> "{seen}"'))
+                  for project in ("subspace-api", "subspace-api", "subspace-web")]
+        environment = {key: value for key, value in os.environ.items() if key != HOOK["EVENTS"]}
+        if events is not None:
+            environment[HOOK["EVENTS"]] = str(events)
+        stderr = io.StringIO()
+        routed = {"project_checks": lambda paths: checks, "changed_paths": lambda: []}
+        with patch.dict(HOOK["main"].__globals__, routed), patch.dict(os.environ, environment, clear=True), \
+                redirect_stderr(stderr), redirect_stdout(io.StringIO()):
+            HOOK["main"]()
+        return seen.read_text().split("---\n")[:-1], stderr.getvalue()
+
+    def test_each_check_is_reported_before_its_command_runs(self):
+        seen, stderr = self.run_checks(self.events)
+        self.assertEqual(seen, ["check:subspace-api\n", "check:subspace-api\n" * 2,
+                                "check:subspace-api\n" * 2 + "check:subspace-web\n"])
+        self.assertEqual(stderr, "")
+        self.assertRegex(self.events.read_text().splitlines()[0], r"\A[a-z0-9][a-z0-9._:/-]{0,79}\Z")
+
+    def test_nothing_is_written_without_the_variable(self):
+        for events in (None, ""):
+            with self.subTest(events=events):
+                seen, stderr = self.run_checks(events)
+                self.assertEqual(seen, ["", "", ""])
+                self.assertEqual((self.events.read_text(), stderr), ("", ""))
+                (self.base / "seen").unlink()
+
+    def test_a_step_that_cannot_be_written_warns_once_and_the_checks_still_run(self):
+        target = self.base / "elsewhere"
+        target.write_text("")
+        link = self.base / "link.events"
+        link.symlink_to(target)
+        for events in (self.base / "missing" / "job.events", link, self.base):
+            with self.subTest(events=events):
+                seen, stderr = self.run_checks(events)
+                self.assertEqual(len(seen), 3)
+                self.assertEqual(stderr.count("check-push: cannot record the step"), 1, stderr)
+                (self.base / "seen").unlink()
+        self.assertEqual(target.read_text(), "")
 
 
 class PushHistory(unittest.TestCase):
