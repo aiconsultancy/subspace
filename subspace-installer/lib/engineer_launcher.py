@@ -15,8 +15,8 @@ import time
 
 from engineer_model import (ANSWER_BYTES, ATTEMPT_RECEIPT_BYTES, ENGINEER_PATH, ENGINEER_USER, MODEL_STEPS, ModelStatus,
                             clip)
-from engineer_systemd import (ATTEMPT_PREFIX, STOPPED_UNIT_STATES, command, receipt_file, sync_directory,
-                              transient, unit_activity, wait_for_unit)
+from durable_file import open_regular, sync_directory
+from engineer_systemd import ATTEMPT_PREFIX, STOPPED_UNIT_STATES, command, transient, unit_activity, wait_for_unit
 from engineer_model import LockState
 from engineer_reapplier import Lease
 from fleet_proxy import PROXY_KEY_ENV
@@ -154,16 +154,18 @@ def attempt(private, settings):
     return ModelResult(ModelStatus.UNVERIFIED)
 
 
-def attempt_path(state_dir, job_id):
+def checked_job_id(job_id):
     if type(job_id) is not int or job_id <= 0:
         raise ValueError("Invalid model job identifier")
-    return state_dir / "attempts" / str(job_id)
+    return job_id
+
+
+def attempt_path(state_dir, job_id):
+    return state_dir / "attempts" / str(checked_job_id(job_id))
 
 
 def unit_name(job_id):
-    if type(job_id) is not int or job_id <= 0:
-        raise ValueError("Invalid model job identifier")
-    return f"{ATTEMPT_PREFIX}-attempt-{job_id}.service"
+    return f"{ATTEMPT_PREFIX}-attempt-{checked_job_id(job_id)}.service"
 
 
 def active_attempt(run, job_id):
@@ -180,12 +182,12 @@ def discard_attempt(state_dir, job_id):
 
 def read_receipt(private) -> ModelResult | None:
     try:
-        with receipt_file(private / "result.json", "rb") as receipt:
+        with open_regular(private / "result.json", "rb") as receipt:
             data = receipt.read(RECEIPT_LIMIT + 1)
         # Only accept a published result whose writer also completed the claim.
         # Both processes are trusted as the same administrator. This detects stray
         # files and incomplete writes, not deliberate tampering by that administrator.
-        with receipt_file(private / ATTEMPT_STARTED, "rb") as marker:
+        with open_regular(private / ATTEMPT_STARTED, "rb") as marker:
             complete = marker.read(33) == hashlib.sha256(data).digest()
         if complete and len(data) <= RECEIPT_LIMIT:
             result = json.loads(data)
@@ -207,7 +209,7 @@ def write_receipt(private, result):
         os.fsync(receipt.fileno())
         os.link(receipt.name, private / "result.json")
         sync_directory(private)
-        with receipt_file(private / ATTEMPT_STARTED, "wb") as marker:
+        with open_regular(private / ATTEMPT_STARTED, "wb") as marker:
             marker.write(hashlib.sha256(data).digest())
             marker.flush()
             os.fsync(marker.fileno())

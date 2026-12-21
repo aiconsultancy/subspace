@@ -2,13 +2,12 @@
 
 import os
 import selectors
-import stat
 import subprocess
 import time
 from typing import Callable, Literal, NamedTuple
 from uuid import uuid4
 
-from engineer_model import ENGINEER_PATH
+from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH
 
 SYSTEMCTL = "/usr/bin/systemctl"
 ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
@@ -36,7 +35,7 @@ def command(*args, timeout=8, capture=False, input=None):
                               stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                               stderr=subprocess.PIPE if capture else subprocess.DEVNULL, errors="replace")
     except (OSError, subprocess.TimeoutExpired):
-        return subprocess.CompletedProcess(args, 125, "")
+        return subprocess.CompletedProcess(args, COMMAND_TIMEOUT, "")
 
 
 def flags(output):
@@ -80,25 +79,6 @@ def stop_unit(unit, root, run):
         root(SYSTEMCTL, "stop", "--job-mode=replace", "--", unit)
         if unit_activity(unit, run) not in STOPPED_UNIT_STATES:
             raise OSError("Could not confirm unit stopped")
-
-
-def receipt_file(path, mode):
-    def open_regular(name, flags):
-        fd = os.open(name, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            os.close(fd)
-            raise ValueError("Invalid receipt file")
-        return fd
-
-    return open(path, mode, opener=open_regular)
-
-
-def sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def literal_argv(argv):
