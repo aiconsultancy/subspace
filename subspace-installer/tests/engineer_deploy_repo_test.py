@@ -40,19 +40,27 @@ def move(subspace, stargate, subspace_release="", stargate_release=""):
 
 class LocalPublication:
     """engineer_forge's Forge and Publication over LocalForge, for one deployment repository. push has the real
-    Forge.push signature and contract: the store's branch must name the commit, it is never the base or the default
-    branch, and the remote branch moves only by fast-forward."""
+    Forge.push signature and contract (#535): the store's branch must name the commit and is never the base or the
+    default branch. An already published head is not written again; otherwise previous=None only creates the branch,
+    and previous=<head> moves it by fast-forward from exactly that published head."""
 
     def __init__(self, forge, default="main"):
         self.forge, self.default = forge, default
 
-    def push(self, store, runner, branch, commit, *, base):
+    def push(self, store, runner, branch, commit, *, base, previous=None):
         if branch in (base, self.default):
             raise ForgeError("the publication branch is the plan base or the default branch")
         if git("rev-parse", f"refs/heads/{branch}", cwd=store) != commit:
             raise ForgeError("the local Engineer branch no longer names the tested commit")
-        git("push", "--quiet", str(self.forge.repositories[REPO]), f"{commit}^{{commit}}:refs/heads/{branch}",
-            cwd=store)
+        remote = str(self.forge.repositories[REPO])
+        published = git("ls-remote", remote, f"refs/heads/{branch}").partition("\t")[0] or None
+        if published == commit:
+            return
+        if published != previous or previous is not None and subprocess.run(
+                ("git", "merge-base", "--is-ancestor", previous, commit), cwd=store).returncode != 0:
+            raise ForgeError("the published branch is not the expected head to create or fast-forward")
+        git("push", "--quiet", remote, f"--force-with-lease=refs/heads/{branch}:{previous or ''}",
+            f"{commit}^{{commit}}:refs/heads/{branch}", cwd=store)
 
     def publication(self, branch, base):
         self.branch, self.base = branch, base
@@ -141,7 +149,9 @@ class DeploymentUpdateTest(Fixture):
         fixed = deployment.add_fix(prepared, self.workdir(), fix, "fix(kit): list the synced helper")
         self.assertEqual(git("rev-parse", f"{fixed.commit}^", cwd=deployment.store), prepared.commit)
         self.assertEqual([receipt.exit_code for receipt in fixed.receipts], [0])
-        again = deployment.publish(LocalPublication(forge), fixed, "main")
+        with self.assertRaisesRegex(ForgeError, "expected head to create or fast-forward"):
+            deployment.publish(LocalPublication(forge), fixed, "main")
+        again = deployment.publish(LocalPublication(forge), fixed, "main", previous=first.commit)
         self.assertEqual(again.number, first.number)
         self.assertEqual(forge.run_ci(REPO, again.number)["conclusion"], "success")
         self.assertEqual(len(forge.commits(REPO, again.number)), 2)

@@ -552,12 +552,16 @@ class DeploymentStore:
         return replace(prepared, commit=head, changed=self.changed(prepared.base, head),
                        receipts=self.checks(head, workdir))
 
-    def publish(self, forge, prepared, base_branch):
+    def publish(self, forge, prepared, base_branch, *, previous=None):
         """Push the prepared branch and find or create its one pull request against base_branch (engineer_forge).
-        Forge.push checks that the branch still names the prepared commit and is neither the base nor the default
-        branch."""
+        previous is the head an earlier publish pushed (its Pull's commit), when the branch is published already
+        and add_fix has moved it on: Forge.push then moves the published branch by a verified fast-forward from
+        exactly that head. Without it, Forge.push only creates the branch. Forge.push also checks that the branch
+        still names the prepared commit and is neither the base nor the default branch."""
         if prepared.commit is None:
             raise DeployRepoError("nothing was prepared to publish")
-        forge.push(self.store, self.runner, prepared.branch, prepared.commit, base=base_branch)
+        if previous is not None and not self.descends(previous, prepared.commit):
+            raise DeployRepoError(f"{prepared.branch} does not descend from the head published before")
+        forge.push(self.store, self.runner, prepared.branch, prepared.commit, base=base_branch, previous=previous)
         return forge.publication(prepared.branch, base_branch).find_or_create(prepared.commit, prepared.title,
                                                                               prepared.body)
