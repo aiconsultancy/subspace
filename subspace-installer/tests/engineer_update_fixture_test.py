@@ -135,7 +135,8 @@ class DeploymentTests(FixtureTestCase):
         private = self.fx.root / "template-fixture-private"
         private.mkdir(mode=0o700)
         store = DeploymentStore(runner=run, run_check=self.fail, store=remote, sources={"subspace": self.fx.subspace_oss},
-                                identity=("Fixture User", "fixture@example.com"), private=private, check_group=os.getgid())
+                                identity=("Fixture User", "fixture@example.com"), private=private, check_group=os.getgid(),
+                                plain_runner=run)
         copy = ScratchCopy(workdir=self.fx.root, tree=Path(work), index=private / "index")
         store.refresh_templates(self.fx.base, Move(Pin(candidate), Pin(self.fx.st2)), copy)
         failed = run_checks(work)
@@ -411,7 +412,7 @@ print(home)
         self.assertEqual(message.count("Upstream-Commit:"), 2)
         head = git("rev-parse", "HEAD", cwd=work)
         evidence = merge_record(Pull(1, head, "merged", merged), partial(engineer_git, run, self.fx.fork),
-                                default_head=merged, tested_head=head, plan_upstream=self.fx.base)
+                                base_head=merged, tested_head=head, plan_upstream=self.fx.base)
         self.assertEqual(evidence["upstreamEvidence"], "plan")
 
     def test_merge_commit_and_squash(self):

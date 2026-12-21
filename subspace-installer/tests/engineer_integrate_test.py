@@ -28,7 +28,7 @@ from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_acceptance_test import QUESTION  # noqa: E402
 from engineer_update_fixture import (CHECKS, LocalForge, LocalTransport, PORT, RESOLUTION, ScriptedModel, UpdateFixture,  # noqa: E402
-                                     checks_file, run_check)
+                                     checks_file, run_check_locally)
 from engineer_updates import HELD, Outcome as StepOutcome, Planner, Steps, done  # noqa: E402
 from git_source import remote_key  # noqa: E402
 
@@ -133,7 +133,7 @@ class IntegrationTests(unittest.TestCase):
         return outcome, self.plans.step(plan.id, STEP).result
 
     @contextmanager
-    def integration(self, fork, repair, *, check_runner=run_check, builtins=()):
+    def integration(self, fork, repair, *, check_runner=run_check_locally, builtins=()):
         # A fake verifies the fixture scratch; no mounts or supervisor permissions are changed.
         verify = lambda path, _: Scratch(path, path.stat().st_dev, Path.stat)
         transport = LocalTransport(self.forge, fork.repository)
