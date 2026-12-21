@@ -89,7 +89,7 @@ const BUSINESS_TERMS = Object.freeze({
 // section the map has still there.
 const MAP_PANELS = Object.freeze({
   fleetEyebrow: () => "Fleet · L1 · context",
-  fleet: ["admiral", "host", "system", "ships", "issues", "idle", "features"],
+  fleet: ["admiral", "host", "system", "engineer", "ships", "issues", "idle", "features"],
   shipEyebrow: () => "Ship · L2 · containers",
   ship: ["queue", "crew", "issues", "features"],
   crewEyebrow: (ship) => `Crew · ${ship.name} · L3`,
@@ -124,12 +124,12 @@ export const UNIVERSES = Object.freeze({
   space: Object.freeze({ key: "space", words: SPACE, terms: SPACE_TERMS, status: Object.freeze({}), glyphs: Object.freeze({}), panels: MAP_PANELS, board: null }),
   movies: Object.freeze({
     key: "movies", words: MOVIES, terms: MOVIES_TERMS, status: MOVIE_STATUS, glyphs: movieGlyphs,
-    panels: Object.freeze({ ...BOARD_PANELS, fleet: ["admiral", "ships", "host", "system", "issues", "idle", "features"], crew: ["live", "current", "outcome", "queued", "recent", "subagents", "issues", "git", "pr", "projects"] }),
+    panels: Object.freeze({ ...BOARD_PANELS, fleet: ["admiral", "ships", "host", "system", "engineer", "issues", "idle", "features"], crew: ["live", "current", "outcome", "queued", "recent", "subagents", "issues", "git", "pr", "projects"] }),
     board: Object.freeze({ clapMs: CLAP_MS, duration: (dir) => (dir > 0 ? CLAP_MS + FILM_ROLL_MS : FILM_ROLL_MS), crewMark: Object.freeze({ w: 7, h: 10, gap: 2, r: 1 }) }),
   }),
   business: Object.freeze({
     key: "business", words: BUSINESS, terms: BUSINESS_TERMS, status: BUSINESS_STATUS, glyphs: businessGlyphs,
-    panels: Object.freeze({ ...BOARD_PANELS, fleet: ["admiral", "ships", "look", "host", "system", "issues", "idle", "features"], crew: MAP_PANELS.crew }),
+    panels: Object.freeze({ ...BOARD_PANELS, fleet: ["admiral", "ships", "look", "host", "system", "engineer", "issues", "idle", "features"], crew: MAP_PANELS.crew }),
     board: Object.freeze({ duration: () => PANEL_SLIDE_MS, done: "completed", crewMark: Object.freeze({ w: 11, h: 6, gap: 3, r: 2 }) }),
   }),
 });
