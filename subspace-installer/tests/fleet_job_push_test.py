@@ -655,6 +655,51 @@ sys.exit(status)
                 self.assertEqual(self.git(self.work, "cat-file", "-t", theirs), "commit")
                 self.assertEqual(self.git(self.work, "for-each-ref"), refs)
 
+    def diverged_remote(self):
+        """The remote's feature at a commit the checkout has not, so that remote_check() runs the fallback fetch,
+        and a supervisor ready to run it; returns the supervisor and that commit."""
+        theirs = self.base / "theirs"
+        self.git(self.base, "clone", "--quiet", str(self.remote), str(theirs))
+        self.git(theirs, "switch", "--quiet", "-c", "feature")
+        self.git(theirs, "commit", "--quiet", "--allow-empty", "-m", "theirs")
+        self.git(theirs, "push", "--quiet", "origin", "HEAD:refs/heads/feature")
+        supervisor = self.supervisor(str(self.remote))
+        supervisor.record["head"] = self.git(self.work, "rev-parse", "HEAD")
+        return supervisor, self.git(theirs, "rev-parse", "HEAD")
+
+    def assert_fallback_fetch_ran(self, supervisor, theirs):
+        self.assertEqual(supervisor.remote_check(), 1)
+        self.assertEqual(supervisor.record["reason"], "remote-diverged")
+        self.assertEqual(self.git(self.work, "cat-file", "-t", theirs), "commit")
+
+    def test_the_fallback_fetch_fetches_no_submodule(self):
+        library = self.bare("library")
+        published = self.base / "library"
+        self.git(self.base, "clone", "--quiet", str(library), str(published))
+        self.git(published, "commit", "--quiet", "--allow-empty", "-m", "published")
+        self.git(published, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        self.git(self.work, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(library), "library")
+        self.commit("library")
+        # The submodule's own fetch would force its victim branch to the library's newer main.
+        sub = self.work / "library"
+        self.git(sub, "branch", "victim")
+        self.git(sub, "config", "remote.origin.fetch", "+refs/heads/main:refs/heads/victim")
+        self.git(published, "commit", "--quiet", "--allow-empty", "-m", "newer")
+        self.git(published, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        self.git(self.work, "config", "fetch.recurseSubmodules", "true")
+        supervisor, theirs = self.diverged_remote()
+        refs, sub_refs = self.git(self.work, "for-each-ref"), self.git(sub, "for-each-ref")
+        self.assert_fallback_fetch_ran(supervisor, theirs)
+        self.assertEqual((self.git(self.work, "for-each-ref"), self.git(sub, "for-each-ref")), (refs, sub_refs))
+
+    def test_the_fallback_fetch_leaves_fetch_head_alone(self):
+        self.commit("one")
+        fetch_head = self.work / ".git" / "FETCH_HEAD"
+        fetch_head.write_text(f"{'b' * 40}\t\tbranch 'main' of example\n")
+        supervisor, theirs = self.diverged_remote()
+        self.assert_fallback_fetch_ran(supervisor, theirs)
+        self.assertEqual(fetch_head.read_text(), f"{'b' * 40}\t\tbranch 'main' of example\n")
+
     def test_a_relative_push_url_is_read_as_written_not_by_a_rewritable_absolute_form(self):
         head = self.commit("one")
         release, mirror = self.bare("release"), self.bare("mirror")

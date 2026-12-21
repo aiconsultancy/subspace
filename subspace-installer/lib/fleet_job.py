@@ -423,8 +423,10 @@ class Supervisor:
         if remote is None:
             return None
         if self.git("cat-file", "-e", "--end-of-options", commit(remote), check=False).returncode:
-            # Objects only: an empty --refmap keeps any configured or legacy refspec from updating a local ref.
-            self.git("fetch", "--quiet", "--no-tags", "--refmap=", "--end-of-options", self.destination,
+            # Objects only, into this repository: no local ref updated by a configured or legacy refspec (an empty
+            # --refmap), no submodule fetched (fetch.recurseSubmodules, submodule.recurse), no FETCH_HEAD written.
+            self.git("fetch", "--quiet", "--no-tags", "--refmap=", "--recurse-submodules=no", "--no-write-fetch-head",
+                     "--end-of-options", self.destination,
                      f"refs/heads/{self.record['branch']}", check=False)
         if self.git("merge-base", "--is-ancestor", "--end-of-options", commit(remote), commit(head),
                     check=False).returncode:
