@@ -24,15 +24,18 @@ export interface ServiceSwitchStore {
   /** The switch, or undefined when its row is missing. */
   readonly enabled: () => Query<boolean | undefined>;
   /**
-   * The switch as it stands, locked FOR UPDATE first in the transaction, or undefined when its row
-   * is missing. Enrolment, reactivation and key registration read it FOR SHARE before their
-   * organisation lock (`serviceGuardedTransaction`), so they finish first or wait.
+   * Puts back a missing switch row, off, and says whether this transaction did. The insert ignores
+   * a conflict, so a second `disable` repairing at the same time waits for the first and then finds
+   * the row: only one repairs.
    */
-  readonly lockSwitch: () => Query<boolean | undefined>;
-  /** Turns the switch off and returns how many rows changed: one, or the row is missing. */
-  readonly turnOff: (at: Date) => Query<number>;
-  /** Puts back a missing switch row, off. */
-  readonly restoreOff: (at: Date) => Query<void>;
+  readonly repairRow: (at: Date) => Query<boolean>;
+  /**
+   * Whether the switch is on, locked FOR UPDATE: enrolment, reactivation and key registration read
+   * it FOR SHARE before their organisation lock (`serviceGuardedTransaction`), so they finish first
+   * or wait. Read after `repairRow`, so the row is there; were it not, it would read as on.
+   */
+  readonly lockSwitch: () => Query<boolean>;
+  readonly turnOff: (at: Date) => Query<void>;
   /**
    * Locks every organisation (`lockOrganisations`), after the switch and before any agent or key:
    * the order every gated write takes (switch, organisation, then its users and keys) and the lock
@@ -107,7 +110,7 @@ const switchedOff = (store: ServiceSwitchStore) =>
     ),
   );
 
-/** What `disable` did; `restoredSwitchRow` means the row was missing, and the command fails. */
+/** What `disable` did; `restoredSwitchRow` means this command put back a missing row. */
 export interface ServiceSwitchDisabled {
   readonly available: true;
   readonly deactivated: number;
@@ -116,28 +119,31 @@ export interface ServiceSwitchDisabled {
 }
 
 /**
- * Turns service identities off before an older API may serve the database. It locks the switch
- * first, so that enrolment, reactivation and key writes in progress finish before it or see it off.
- * When the switch is off and no service identity exists, there is nothing to retire, and it stops
+ * Turns service identities off before an older API may serve the database. It first puts back a
+ * missing switch row, off, then locks the switch, so that enrolment, reactivation and key writes in
+ * progress finish before it or see it off. When the switch is off, this command repaired nothing,
+ * and no service identity is active or holds an unrevoked key, there is nothing to retire: it stops
  * there, holding no organisation. Otherwise it locks every organisation, turns the switch off, then
- * deactivates every service identity and revokes every service key, auditing each change, in the
- * same transaction. Only a change of the switch is timestamped and audited, so a retry records
+ * deactivates every active service identity and revokes every service key, auditing each change, in
+ * the same transaction. Only a change of the switch is timestamped and audited, so a retry records
  * nothing new. Re-enabling needs new keys.
  *
- * A missing switch row is put back, off, and everything is retired as usual, so that no identity
- * stays active; the result says so, and the command then fails. A database without the switch has
- * nothing to disable.
+ * The shortcut is safe while the switch is held off FOR UPDATE: the guarded operations see it off,
+ * and the database refuses an older writer's reactivation or service key. A database without the
+ * switch has nothing to disable.
  */
 export const disableServiceIdentities = (store: ServiceSwitchStore, at: Date) =>
   Effect.gen(function* () {
     if (!(yield* store.available())) return { available: false as const };
-    const was = yield* store.lockSwitch();
-    if (was === false && (yield* store.identities()).length === 0)
-      return { available: true, deactivated: 0, revoked: 0 } satisfies ServiceSwitchDisabled;
+    const repaired = yield* store.repairRow(at);
+    const on = yield* store.lockSwitch();
+    if (!on && !repaired) {
+      const live = (yield* store.identities()).some(({ active }) => active);
+      if (!live && (yield* store.activeKeys()) === 0)
+        return { available: true, deactivated: 0, revoked: 0 } satisfies ServiceSwitchDisabled;
+    }
     yield* store.lockOrganisations();
-    if (was === undefined) yield* store.restoreOff(at);
-    else if (was && (yield* store.turnOff(at)) !== 1)
-      return yield* Effect.fail(new Error("The service identity switch row is missing."));
+    if (on) yield* store.turnOff(at);
     const active = yield* store.deactivate(at);
     for (const identity of active)
       yield* store.audit(
@@ -160,11 +166,20 @@ export const disableServiceIdentities = (store: ServiceSwitchStore, at: Date) =>
           changes: { agentId: key.userId, fingerprint: key.fingerprint },
         }),
       );
-    if (was !== false) yield* switchedOff(store);
+    if (on || repaired) yield* switchedOff(store);
     return {
       available: true,
       deactivated: active.length,
       revoked: revoked.length,
-      ...(was === undefined ? { restoredSwitchRow: true as const } : {}),
+      ...(repaired ? { restoredSwitchRow: true as const } : {}),
     } satisfies ServiceSwitchDisabled;
   });
+
+/**
+ * Why the command must exit 1 for this result, or undefined: a missing switch row, which `status`
+ * reports and `disable` repairs, is neither on nor retired.
+ */
+export const serviceSwitchFailure = (result: ServiceSwitchStatus | { restoredSwitchRow?: true }) =>
+  ("enabled" in result && result.enabled === null) || "restoredSwitchRow" in result
+    ? "the service identity switch row is missing"
+    : undefined;

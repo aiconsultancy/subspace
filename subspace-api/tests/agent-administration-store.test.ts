@@ -122,9 +122,10 @@ const failingAudit = (store: AgentAdministrationStore): AgentAdministrationStore
       work({ ...edits, audit: () => Effect.die("audit failed") }),
     ),
   reactivation: (organisationId, work) =>
-    store.reactivation(organisationId, (edits, switchOn) =>
-      work({ ...edits, audit: () => Effect.die("audit failed") }, switchOn),
+    store.reactivation(organisationId, (edits) =>
+      work({ ...edits, audit: () => Effect.die("audit failed") }),
     ),
+  isServiceAgent: store.isServiceAgent,
 });
 
 interface Engine {

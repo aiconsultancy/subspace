@@ -4,6 +4,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import type { CredentialScope, KeyAlgorithm } from "../../agent-keys";
 import type { agentCredentials } from "../../schema";
 import type { AuditActor, AuditFields } from "../audit/contract";
+import type { ServiceSwitch } from "../service-switch/guard";
 
 export type CredentialRow = typeof agentCredentials.$inferSelect;
 
@@ -63,11 +64,11 @@ export interface CredentialStore {
     organisationId: string,
   ) => Effect.Effect<A, E | SqlError | EffectDrizzleQueryError>;
   /**
-   * Runs a key's registration, which may add a service identity's key, in one transaction under
+   * Runs the registration of a key that may be a service identity's, in one transaction under
    * `serviceGuardedTransaction`: the switch, then the organisation's lock. The work gets the switch.
    */
   readonly keyTransaction: <A, E>(
-    work: (tx: CredentialEdits, switchOn: boolean) => Effect.Effect<A, E>,
+    work: (tx: CredentialEdits, serviceSwitch: ServiceSwitch) => Effect.Effect<A, E>,
     organisationId: string,
   ) => Effect.Effect<A, E | SqlError | EffectDrizzleQueryError>;
 }

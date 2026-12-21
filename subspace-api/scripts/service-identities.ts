@@ -8,6 +8,7 @@ import { openSqlite } from "../src/db/sqlite";
 import { databaseSelection } from "../src/db/settings";
 import {
   disableServiceIdentities,
+  serviceSwitchFailure,
   type ServiceSwitchStore,
   serviceSwitchStatus,
 } from "../src/stores/service-switch/policy";
@@ -64,24 +65,20 @@ const run = <A>(work: (store: ServiceSwitchStore) => Effect.Effect<A, unknown>) 
   );
 };
 
-const missingRow = "the service identity switch row is missing";
+const advice = {
+  status: "Run disable to restore it, off.",
+  disable: "It was put back off and every service identity retired; check how it went missing.",
+};
 try {
-  if (name === "status") {
-    const status = await run(serviceSwitchStatus);
-    console.log(JSON.stringify(status));
-    if (status.available && status.enabled === null) {
-      console.error(`service-identities status: ${missingRow}. Run disable to restore it, off.`);
-      process.exitCode = 1;
-    }
-  } else {
-    const disabled = await run((store) => disableServiceIdentities(store, new Date()));
-    console.log(JSON.stringify(disabled));
-    if ("restoredSwitchRow" in disabled) {
-      console.error(
-        `service-identities disable: ${missingRow}. It was put back off and every service identity retired; check how it went missing.`,
-      );
-      process.exitCode = 1;
-    }
+  const result =
+    name === "status"
+      ? await run(serviceSwitchStatus)
+      : await run((store) => disableServiceIdentities(store, new Date()));
+  console.log(JSON.stringify(result));
+  const failure = serviceSwitchFailure(result);
+  if (failure) {
+    console.error(`service-identities ${name}: ${failure}. ${advice[name]}`);
+    process.exitCode = 1;
   }
 } catch (error) {
   console.error(

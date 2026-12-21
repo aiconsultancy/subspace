@@ -8,9 +8,11 @@ import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { placeShipSqlite } from "../ship-placement/sqlite";
 import { credentialReadsSqlite } from "../credential-management/sqlite";
 import {
-  markServiceReactivationSqlite,
+  type ServiceSwitch,
   serviceGuardedTransactionSqlite,
-} from "../service-switch/sqlite";
+  serviceIdentitiesDisabled,
+} from "../service-switch/guard";
+import { markServiceReactivationSqlite } from "../service-switch/sqlite";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -22,12 +24,17 @@ type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]
 export function agentAdministrationEditsSqlite(
   tx: SqliteTransaction,
   accessChanged: (organisationId: string) => Effect.Effect<void>,
+  serviceSwitch?: ServiceSwitch,
 ): AgentAdministrationEdits {
   return {
     ...publishingAgentEditsSqlite(tx, accessChanged),
     reads: (organisationId) => agentReadsSqlite(tx, organisationId),
     isServiceAgent: credentialReadsSqlite(tx).isServiceAgent,
-    markServiceReactivation: (agentId) => markServiceReactivationSqlite(tx, agentId),
+    markServiceReactivation: (agentId) =>
+      Effect.andThen(
+        serviceSwitch?.require() ?? Effect.fail(serviceIdentitiesDisabled()),
+        markServiceReactivationSqlite(tx, agentId),
+      ),
     signupProvider: (organisationId) =>
       tx
         .select({ provider: sqlite.organisations.provider })
@@ -88,11 +95,12 @@ export function agentAdministrationEditsSqlite(
 export function agentAdministrationSqlite(activity: SqliteIssueActivity): AgentAdministrationStore {
   const accessChanged = activity.publishAccessChanged;
   return {
+    isServiceAgent: credentialReadsSqlite(activity.db).isServiceAgent,
     transaction: (_organisationId, work) =>
       activity.db.transaction((tx) => work(agentAdministrationEditsSqlite(tx, accessChanged))),
     reactivation: (_organisationId, work) =>
-      serviceGuardedTransactionSqlite(activity.db, (switchOn, tx) =>
-        work(agentAdministrationEditsSqlite(tx, accessChanged), switchOn),
+      serviceGuardedTransactionSqlite(activity.db, (serviceSwitch, tx) =>
+        work(agentAdministrationEditsSqlite(tx, accessChanged, serviceSwitch)),
       ),
   };
 }

@@ -19,6 +19,7 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
   let database: Awaited<ReturnType<typeof isolatedDatabase>>;
   let api: Awaited<ReturnType<typeof startApi>>;
   let holder: pg.Client;
+  let holderPid: number;
   let admin: string;
   let adminId: string;
   let organisationId: string;
@@ -58,6 +59,7 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     own = ((await project.json()) as { id: string }).id;
     holder = new pg.Client({ connectionString: database.url });
     await holder.connect();
+    holderPid = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
   });
   afterAll(async () => {
     await holder?.end();
@@ -65,8 +67,13 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     await database?.drop();
   });
 
-  /** Until PostgreSQL reports `count` backends of this database, `disable`'s among them, waiting on a lock. */
-  const waitingOnLocks = async (count: number, disable: boolean) => {
+  /**
+   * Until PostgreSQL reports `count` backends of this database waiting on a lock, `disables` of them
+   * `disable` commands. It polls every 10 ms, which only paces the polling: the condition is what
+   * PostgreSQL reports, not a time.
+   */
+  const waitingOnLocks = async (count: number, disables: number | boolean) => {
+    const wanted = Number(disables);
     const deadline = Date.now() + 10_000;
     for (;;) {
       const { rows } = await sql(
@@ -74,10 +81,37 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
          FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
         [disableApplication],
       );
-      if (rows[0].waiting >= count && rows[0].disable === (disable ? 1 : 0)) return;
+      if (rows[0].waiting >= count && rows[0].disable === wanted) return;
       if (Date.now() > deadline)
         throw new Error(`waiting on locks: ${JSON.stringify(rows[0])}, wanted ${count}`);
+      await Bun.sleep(10);
     }
+  };
+  /** The backends blocking `pid`, as PostgreSQL reports them. */
+  const blockers = async (pid: number) =>
+    (await sql("SELECT pg_blocking_pids($1) AS pids", [pid])).rows[0].pids as number[];
+  /**
+   * That `disable` waits on the request, and the request on the held organisation: the request
+   * holds the switch FOR SHARE and waits for the organisation, and `disable` waits for the switch.
+   */
+  const chainedBehindRequest = async () => {
+    const [{ pid }] = (
+      await sql("SELECT pid FROM pg_stat_activity WHERE application_name = $1", [
+        disableApplication,
+      ])
+    ).rows;
+    const waitingOn = await blockers(pid);
+    expect(waitingOn).toHaveLength(1);
+    expect(waitingOn[0]).not.toBe(holderPid);
+    expect(await blockers(waitingOn[0]!)).toEqual([holderPid]);
+  };
+  /** A command's exit and JSON line. */
+  const outcome = async (disabling: ReturnType<typeof spawnDisable>) => {
+    const timer = setTimeout(() => disabling.kill(), 15_000);
+    const exit = await disabling.exited;
+    clearTimeout(timer);
+    const out = (await new Response(disabling.stdout).text()).trim();
+    return { exit, output: out ? JSON.parse(out) : null };
   };
   const spawnDisable = () =>
     Bun.spawn(["bun", "scripts/service-identities.ts", "disable"], {
@@ -137,6 +171,9 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     });
 
   test("with the switch off and no service identity, disable holds no organisation", async () => {
+    const [{ identities }] = (await sql("SELECT count(*)::int AS identities FROM service_agents"))
+      .rows;
+    expect(identities).toBe(0);
     await hold("update");
     try {
       const disabling = spawnDisable();
@@ -155,6 +192,7 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     await waitingOnLocks(1, false);
     const disabling = spawnDisable();
     await waitingOnLocks(2, true);
+    await chainedBehindRequest();
     await release();
     const response = await enrolling;
     expect([response.status, response.status === 201 ? "" : await response.text()]).toEqual([
@@ -176,6 +214,7 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     await waitingOnLocks(1, false);
     const disabling = spawnDisable();
     await waitingOnLocks(2, true);
+    await chainedBehindRequest();
     await release();
     expect((await adding).status).toBe(201);
     expect(await finished(disabling)).toMatchObject({ deactivated: 1, revoked: 2 });
@@ -242,5 +281,143 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     expect(await finished(disabling)).toMatchObject({ deactivated: 1 });
     const [row] = (await sql("SELECT version, active FROM users WHERE id = $1", [agentId])).rows;
     expect(row).toEqual({ version: version + 2, active: false });
+  });
+
+  test("a service identity's reactivation in flight commits, and disable then retires it", async () => {
+    const { agentId } = await enrolled("Engineer-reactivated");
+    expect((await api.call(`/api/v1/agents/${agentId}/deactivate`, admin, "POST", {})).status).toBe(
+      200,
+    );
+    await hold("no key update");
+    const reactivating = api.call(`/api/v1/agents/${agentId}/reactivate`, admin, "POST", {});
+    await waitingOnLocks(1, false);
+    const disabling = spawnDisable();
+    await waitingOnLocks(2, true);
+    await chainedBehindRequest();
+    await release();
+    expect((await reactivating).status).toBe(200);
+    expect(await finished(disabling)).toMatchObject({ deactivated: 1 });
+    expect((await retired(agentId)).active).toBe(false);
+  });
+
+  test("disable takes the switch before any organisation", async () => {
+    await enrolled("Engineer-ordered");
+    // A guarded operation holds the switch FOR SHARE; disable waits for it holding no organisation,
+    // so a lock on the organisation is granted at once.
+    await holder.query("BEGIN");
+    await holder.query("SELECT enabled FROM service_identity_switch WHERE id = 1 FOR SHARE");
+    const disabling = spawnDisable();
+    try {
+      await waitingOnLocks(1, true);
+      await holder.query("SET LOCAL lock_timeout = '2s'");
+      await holder.query("SELECT id FROM organisations WHERE id = $1 FOR NO KEY UPDATE", [
+        organisationId,
+      ]);
+    } finally {
+      await release();
+    }
+    expect(await finished(disabling)).toMatchObject({ available: true });
+  });
+
+  /** An ordinary officer, enrolled with a fleet token, and its ID. */
+  const officer = async (name: string) => {
+    const issued = await api.call("/api/v1/fleets/alpha/enrolment-tokens", admin, "POST", {});
+    const response = await api.call(
+      "/api/v1/agents/enrol",
+      ((await issued.json()) as { token: string }).token,
+      "POST",
+      {
+        name,
+        rank: "captain",
+        ship: `${name}-ship`,
+        model: "example-model",
+        ircNick: name,
+        certificate: agentKey().certificate,
+        scopes: ["api"],
+      },
+    );
+    expect(response.status).toBe(201);
+    const [{ id }] = (
+      await sql("SELECT id FROM users WHERE organisation_id = $1 AND display_name = $2", [
+        organisationId,
+        name,
+      ])
+    ).rows;
+    return id as string;
+  };
+
+  test("an ordinary reactivation and key never wait for the switch", async () => {
+    const id = await officer("Ordinary-officer");
+    expect((await api.call(`/api/v1/agents/${id}/deactivate`, admin, "POST", {})).status).toBe(200);
+    // Held exclusively, as disable holds it.
+    await holder.query("BEGIN");
+    await holder.query("SELECT enabled FROM service_identity_switch WHERE id = 1 FOR UPDATE");
+    try {
+      const timeout = AbortSignal.timeout(5000);
+      const reactivated = await api.call(`/api/v1/agents/${id}/reactivate`, admin, "POST", {});
+      const added = await api.call(`/api/v1/agents/${id}/credentials`, admin, "POST", {
+        certificate: agentKey("p256").certificate,
+        scopes: ["api"],
+      });
+      expect(timeout.aborted).toBe(false);
+      expect([reactivated.status, added.status]).toEqual([200, 201]);
+    } finally {
+      await release();
+    }
+  });
+
+  test("two disables repair a missing switch row once, and only one reports it", async () => {
+    const { agentId } = await enrolled("Engineer-repaired");
+    const since = new Date();
+    await sql("DELETE FROM service_identity_switch");
+    await hold("update");
+    // The first repairs the row and waits for the organisation; the second waits on its repair.
+    const first = spawnDisable();
+    await waitingOnLocks(1, 1);
+    const second = spawnDisable();
+    await waitingOnLocks(2, 2);
+    await release();
+    const results = [await outcome(first), await outcome(second)];
+    expect(results).toEqual([
+      {
+        exit: 1,
+        output: expect.objectContaining({ restoredSwitchRow: true, deactivated: 1, revoked: 1 }),
+      },
+      { exit: 0, output: { available: true, deactivated: 0, revoked: 0 } },
+    ]);
+    expect((await retired(agentId)).active).toBe(false);
+    const audits = await sql(
+      `SELECT count(*)::int AS n FROM audit_logs WHERE action = 'serviceIdentitiesDisabled'
+       AND occurred_at >= $1`,
+      [since],
+    );
+    const organisations = await sql("SELECT count(*)::int AS n FROM organisations");
+    expect(audits.rows[0].n).toBe(organisations.rows[0].n);
+    expect((await sql("SELECT enabled FROM service_identity_switch")).rows).toEqual([
+      { enabled: false },
+    ]);
+  });
+
+  test("with the switch off, disable holds no organisation unless something is left to retire", async () => {
+    // Every identity is retired, its key revoked: nothing to do, though identities exist.
+    const { agentId } = await enrolled("Engineer-left");
+    await finished(spawnDisable());
+    await hold("update");
+    try {
+      expect(await finished(spawnDisable())).toEqual({
+        available: true,
+        deactivated: 0,
+        revoked: 0,
+      });
+    } finally {
+      await release();
+    }
+    // A deactivated identity whose key an older writer left unrevoked is still swept.
+    await sql("UPDATE agent_credentials SET revoked_at = NULL WHERE user_id = $1", [agentId]);
+    await hold("update");
+    const disabling = spawnDisable();
+    await waitingOnLocks(1, true);
+    await release();
+    expect(await finished(disabling)).toEqual({ available: true, deactivated: 0, revoked: 1 });
   });
 });

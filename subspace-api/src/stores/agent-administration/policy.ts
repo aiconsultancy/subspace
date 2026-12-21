@@ -125,30 +125,12 @@ const serviceAgentChange = (old: AgentRow, registration: Registration) =>
         ),
       );
 
-/**
- * A service identity's reactivation, only while service identities are enabled, as the guarded
- * transaction read the switch (`serviceGuardedTransaction`). The database refuses it unless this code
- * marks it, which it does only here.
- */
-const serviceReactivation = (
-  edits: AgentAdministrationEdits,
-  old: AgentRow,
-  switchOn: boolean | undefined,
-) =>
-  switchOn === true
-    ? edits.markServiceReactivation(old.id)
-    : Effect.fail(problem(409, "Service identities are disabled for this installation."));
-
-/**
- * One change, in the transaction the store opened with the organisation's lock. `switchOn` is the
- * service identity switch when the store took it first, as it does for a reactivation only.
- */
+/** One change, in the transaction the store opened with the organisation's lock. */
 function changeAgentIn(
   edits: AgentAdministrationEdits,
   member: Member,
   change: AgentChange,
   id: string | undefined,
-  switchOn?: boolean,
 ) {
   return Effect.gen(function* () {
     const old = id ? yield* edits.agentById(member.organisationId, id) : undefined;
@@ -169,7 +151,9 @@ function changeAgentIn(
     if (old && active === old.active)
       return yield* getAgentWith(edits.reads(member.organisationId), old.id);
     const service = old ? yield* edits.isServiceAgent(member.organisationId, old.id) : false;
-    if (old && service && active) yield* serviceReactivation(edits, old, switchOn);
+    // The database refuses it unless marked; only the guarded `reactivation` transaction's edits
+    // mark it, and only with the switch read on.
+    if (old && service && active) yield* edits.markServiceReactivation(old.id);
     const registration =
       "registration" in change
         ? yield* registrationFields(edits, member, change.registration, old)
@@ -250,10 +234,16 @@ export function changeAgentWith(
         problem(403, "Agent registration changes require an organisation administrator."),
       );
     const organisationId = member.organisationId;
-    return yield* change.kind === "activate"
-      ? store.reactivation(organisationId, (edits, switchOn) =>
-          changeAgentIn(edits, member, change, id, switchOn),
-        )
-      : store.transaction(organisationId, (edits) => changeAgentIn(edits, member, change, id));
+    // Only a service identity's reactivation reads the switch; any other change takes the
+    // organisation's lock alone. A target that turns out to be a service identity is refused there
+    // (409), so a wrong guess fails closed.
+    const guarded =
+      change.kind === "activate" &&
+      id !== undefined &&
+      (yield* store.isServiceAgent(organisationId, id));
+    const work = (edits: AgentAdministrationEdits) => changeAgentIn(edits, member, change, id);
+    return yield* guarded
+      ? store.reactivation(organisationId, work)
+      : store.transaction(organisationId, work);
   });
 }

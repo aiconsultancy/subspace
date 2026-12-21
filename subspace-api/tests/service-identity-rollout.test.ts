@@ -388,6 +388,11 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
       "UPDATE agent_credentials SET user_id = $2, scopes = ARRAY['api'] WHERE id = $1",
       [credentialId, officerId],
     );
+    // Nor does any key mix the scope decisions with another, on either side.
+    for (const id of [officerKeyId, credentialId])
+      await expect(
+        sql("UPDATE agent_credentials SET scopes = ARRAY['api', 'decisions'] WHERE id = $1", [id]),
+      ).rejects.toThrow();
   });
 
   test("a missing switch row: status fails, and disable retires everything, restores it off and fails", async () => {
@@ -607,6 +612,13 @@ describe("service identity rollout on SQLite", () => {
         device.user_id,
         credentialId,
       );
+      // Nor does any key mix the scope decisions with another, on either side.
+      for (const id of [device.id, credentialId])
+        expect(() =>
+          file
+            .query(`UPDATE agent_credentials SET scopes = '["api","decisions"]' WHERE id = ?`)
+            .run(id),
+        ).toThrow();
     } finally {
       file.close();
       await stack.close();

@@ -7,15 +7,12 @@ import { CurrentMember, type Member } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
 import {
-  credentialEditsPostgres,
   credentialReadsPostgres,
   credentialStorePostgres,
 } from "./stores/credential-management/postgres";
 import {
   addCredentialWith,
-  type CertificateRegistration,
   listCredentialsWith,
-  registerCertificate,
   revokeCredentialWith,
 } from "./stores/credential-management/policy";
 import type { CredentialStore } from "./stores/credential-management/contract";
@@ -51,13 +48,6 @@ const NewCredential = Schema.Struct({
 /** The active credential with a fingerprint, in any organisation, if there is one. */
 export const activeCredential = (db: Db, fingerprint: string) =>
   credentialReadsPostgres(db).activeCredential(fingerprint);
-
-/**
- * Registers a certificate as a credential of an agent, or of a person's device, in the caller's
- * PostgreSQL transaction. See `registerCertificate` for the refusals.
- */
-export const insertCredential = (db: Db, values: CertificateRegistration) =>
-  registerCertificate(credentialEditsPostgres(db), values);
 
 const params = { agentId: Uuid };
 

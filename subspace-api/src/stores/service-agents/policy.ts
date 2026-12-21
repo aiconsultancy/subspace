@@ -56,14 +56,11 @@ export function enrolServiceAgentWith(
     if (!isAdministrator(member)) return yield* Effect.fail(adminOnly());
     const certificate = yield* readCertificate(payload.certificate);
     const organisationId = member.organisationId;
-    return yield* store.transaction(member, (tx, switchOn) =>
+    return yield* store.transaction(member, (tx, serviceSwitch) =>
       Effect.gen(function* () {
         const caller = yield* confirmCallerWith(tx.recheck, member);
         if (!isAdministrator(caller)) return yield* Effect.fail(adminOnly());
-        if (!switchOn)
-          return yield* Effect.fail(
-            problem(409, "Service identities are disabled for this installation."),
-          );
+        yield* serviceSwitch.require();
         const fleet = yield* tx.agents.lockFleet(
           organisationId,
           isUuid(payload.fleet) ? { id: payload.fleet } : { slug: payload.fleet },
@@ -113,7 +110,7 @@ export function enrolServiceAgentWith(
             scopes: ["decisions"],
             label: payload.label ?? null,
             createdById: caller.id,
-            switchOn,
+            serviceSwitch,
           },
           "Added a key credential to a service identity.",
         );

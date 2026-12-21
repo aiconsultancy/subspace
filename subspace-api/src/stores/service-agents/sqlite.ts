@@ -6,7 +6,7 @@ import type { Member } from "../../identity";
 import { credentialEditsSqlite } from "../credential-management/sqlite";
 import { decisionApprovalReadsSqlite } from "../decision-access/sqlite";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
-import { serviceGuardedTransactionSqlite } from "../service-switch/sqlite";
+import { serviceGuardedTransactionSqlite } from "../service-switch/guard";
 import { callerRecheckSqlite } from "../people/sqlite";
 import type { SqliteIssueActivity } from "../issue-activity/sqlite";
 import type { ServiceAgentEdits, ServiceAgentStore } from "./contract";
@@ -70,8 +70,8 @@ function serviceAgentEditsSqlite(
 export function serviceAgentStoreSqlite(activity: SqliteIssueActivity): ServiceAgentStore {
   return {
     transaction: (member, work) =>
-      serviceGuardedTransactionSqlite(activity.db, (switchOn, tx) =>
-        work(serviceAgentEditsSqlite(tx, activity.publishAccessChanged, member), switchOn),
+      serviceGuardedTransactionSqlite(activity.db, (serviceSwitch, tx) =>
+        work(serviceAgentEditsSqlite(tx, activity.publishAccessChanged, member), serviceSwitch),
       ),
   };
 }

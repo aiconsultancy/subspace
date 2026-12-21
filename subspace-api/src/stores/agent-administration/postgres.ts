@@ -12,20 +12,32 @@ import { recordAuditPostgres } from "../audit/postgres";
 import { placeShipPostgres } from "../ship-placement/postgres";
 import { credentialReadsPostgres } from "../credential-management/postgres";
 import {
-  markServiceReactivationPostgres,
+  type ServiceSwitch,
   serviceGuardedTransaction,
-} from "../service-switch/postgres";
+  serviceIdentitiesDisabled,
+} from "../service-switch/guard";
+import { markServiceReactivationPostgres } from "../service-switch/postgres";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type Db = (typeof Database)["Service"];
 
-/** The PostgreSQL operations of an administrator agent change, on the transaction the caller holds. */
-export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdits {
+/**
+ * The PostgreSQL operations of an administrator agent change, on the transaction the caller holds.
+ * A service identity's reactivation is marked only with the switch a guarded transaction read on.
+ */
+export function agentAdministrationEditsPostgres(
+  tx: Db,
+  serviceSwitch?: ServiceSwitch,
+): AgentAdministrationEdits {
   return {
     ...agentEditsPostgres(tx),
     reads: (organisationId) => agentReadsPostgres(tx, organisationId),
     isServiceAgent: credentialReadsPostgres(tx).isServiceAgent,
-    markServiceReactivation: (agentId) => markServiceReactivationPostgres(tx, agentId),
+    markServiceReactivation: (agentId) =>
+      Effect.andThen(
+        serviceSwitch?.require() ?? Effect.fail(serviceIdentitiesDisabled()),
+        markServiceReactivationPostgres(tx, agentId),
+      ),
     signupProvider: (organisationId) =>
       tx
         .select({ provider: organisations.provider })
@@ -76,6 +88,7 @@ export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdi
 
 export function agentAdministrationPostgres(db: Db): AgentAdministrationStore {
   return {
+    isServiceAgent: credentialReadsPostgres(db).isServiceAgent,
     transaction: (organisationId, work) =>
       db.transaction((tx) =>
         Effect.andThen(
@@ -84,8 +97,8 @@ export function agentAdministrationPostgres(db: Db): AgentAdministrationStore {
         ),
       ),
     reactivation: (organisationId, work) =>
-      serviceGuardedTransaction(db, organisationId, (switchOn, tx) =>
-        work(agentAdministrationEditsPostgres(tx), switchOn),
+      serviceGuardedTransaction(db, organisationId, (serviceSwitch, tx) =>
+        work(agentAdministrationEditsPostgres(tx, serviceSwitch)),
       ),
   };
 }

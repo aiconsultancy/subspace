@@ -1862,19 +1862,25 @@ writes an older API could make to one.
     `serviceIdentitiesDisabled` in each organisation). Run it before any
     instance is rolled back past this version. It does nothing on a database
     without the switch, and holds no organisation when the switch is already
-    off and no service identity exists. Run again, it revokes and
-    deactivates only what is left and audits only those changes; the
-    switch's own change is recorded once. If the switch's row is missing, it
-    puts it back, off, retires everything as usual, and then exits 1.
+    off and no service identity is active or holds an unrevoked key. Run
+    again, it revokes and deactivates only what is left and audits only those
+    changes; the switch's own change is recorded once. If the switch's row is
+    missing, it puts it back, off, retires everything as usual, and then
+    exits 1. Two at once repair it once: the second waits for the first,
+    then finds nothing left to do.
   - After `disable`, the old keys stay revoked: re-enabling needs, for each
     identity, a reactivation by an administrator and a new `decisions` key
     added with the credential route.
-  - Only enrolment, reactivation and a key's registration can activate a
-    service identity or give it a key. Each reads the switch row `FOR SHARE`
-    and then takes its organisation lock (`serviceGuardedTransaction`), and
-    `disable` locks the switch first, so one in progress either finishes
-    before `disable` sweeps or sees the switch off. No other path reads the
-    switch. `disable` then locks every organisation `FOR NO KEY UPDATE`
+  - Only enrolment, a service identity's reactivation and the registration
+    of a `decisions` key or of any key for a service identity can activate
+    one or give it a key. Each reads the switch row `FOR SHARE` and then takes
+    its organisation lock (`serviceGuardedTransaction`), and `disable` locks
+    the switch first, so one in progress either finishes before `disable`
+    sweeps or sees the switch off. No other path reads the switch: an
+    ordinary agent's reactivation or key takes its organisation alone, and if
+    its target turns out to be a service identity it is refused (409). Only
+    the guarded transaction can hand on the switch it read
+    (`ServiceSwitch`), so no caller can claim it. `disable` then locks every organisation `FOR NO KEY UPDATE`
     before any agent or key, the lock proposals, comments and agent changes
     take first, so it neither deadlocks with one in flight nor slips between
     an agent change's version check and its write.

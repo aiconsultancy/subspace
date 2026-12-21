@@ -6,6 +6,7 @@ import type { AgentAdministrationEdits } from "../agent-administration/contract"
 import type { CredentialEdits } from "../credential-management/contract";
 import type { DecisionWriteStore } from "../decision-writes/contract";
 import type { CallerRecheck } from "../people/contract";
+import type { ServiceSwitch } from "../service-switch/guard";
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
@@ -45,6 +46,6 @@ export interface ServiceAgentStore {
    */
   readonly transaction: <A, E>(
     member: Member,
-    work: (tx: ServiceAgentEdits, switchOn: boolean) => Effect.Effect<A, E>,
+    work: (tx: ServiceAgentEdits, serviceSwitch: ServiceSwitch) => Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | SqlError | EffectDrizzleQueryError>;
 }

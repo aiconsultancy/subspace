@@ -7,7 +7,7 @@ import { agentAdministrationEditsPostgres } from "../agent-administration/postgr
 import { credentialEditsPostgres } from "../credential-management/postgres";
 import { decisionApprovalReadsPostgres } from "../decision-access/postgres";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
-import { serviceGuardedTransaction } from "../service-switch/postgres";
+import { serviceGuardedTransaction } from "../service-switch/guard";
 import { callerRecheckPostgres } from "../people/postgres";
 import type { ServiceAgentEdits, ServiceAgentStore } from "./contract";
 
@@ -41,8 +41,8 @@ export function serviceAgentEditsPostgres(tx: EffectPgDatabase, member: Member):
 export function serviceAgentStorePostgres(db: EffectPgDatabase): ServiceAgentStore {
   return {
     transaction: (member, work) =>
-      serviceGuardedTransaction(db, member.organisationId, (switchOn, tx) =>
-        work(serviceAgentEditsPostgres(tx, member), switchOn),
+      serviceGuardedTransaction(db, member.organisationId, (serviceSwitch, tx) =>
+        work(serviceAgentEditsPostgres(tx, member), serviceSwitch),
       ),
   };
 }

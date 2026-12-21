@@ -9,6 +9,7 @@ import {
 import { isAdministrator, type Member } from "../../identity";
 import { problem, validationProblem } from "../../problems";
 import { dateTime, dateTimeOrNull } from "../../validation";
+import { type ServiceSwitch, serviceIdentitiesDisabled } from "../service-switch/guard";
 import type { CredentialEdits, CredentialRow, CredentialStore } from "./contract";
 
 export interface AddCredential {
@@ -27,11 +28,11 @@ export interface CertificateRegistration {
   readonly enrolmentTokenId?: string | null;
   readonly pairingInviteId?: string | null;
   /**
-   * The service identity switch, as the caller's `serviceGuardedTransaction` read it. A service
-   * identity's key is registered only with it on: never without it, so no caller that already holds
-   * the organisation's lock reads the switch after it.
+   * The service identity switch, as the caller's `serviceGuardedTransaction` read it; only that
+   * transaction can make one. A service identity's key is registered only with it on: never without
+   * it, so no caller that already holds the organisation's lock reads the switch after it.
    */
-  readonly switchOn?: boolean;
+  readonly serviceSwitch?: ServiceSwitch;
 }
 
 /** A certificate read strictly, or a 400 naming the field. */
@@ -75,10 +76,7 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
     const { certificate } = values;
     const scopes = [...new Set(values.scopes)].sort();
     const service = yield* edits.isServiceAgent(values.organisationId, values.userId);
-    if (service && values.switchOn !== true)
-      return yield* Effect.fail(
-        problem(409, "Service identities are disabled for this installation."),
-      );
+    if (service) yield* values.serviceSwitch?.require() ?? Effect.fail(serviceIdentitiesDisabled());
     if (!serviceScopesFit(scopes, service))
       return yield* Effect.fail(
         problem(
@@ -163,24 +161,31 @@ export function addCredentialWith(
   return Effect.gen(function* () {
     yield* adminOnly(member);
     const certificate = yield* readCertificate(payload.certificate);
-    return yield* store.keyTransaction(
-      (tx, switchOn) =>
-        Effect.gen(function* () {
-          if (!(yield* tx.agentExists(member.organisationId, agentId)))
-            return yield* Effect.fail(agentNotFound());
-          const row = yield* addAgentCredential(tx, member, {
-            organisationId: member.organisationId,
-            userId: agentId,
-            certificate,
-            scopes: payload.scopes,
-            label: payload.label,
-            createdById: member.id,
-            switchOn,
-          });
-          return credentialDto(row);
-        }),
-      member.organisationId,
-    );
+    const organisationId = member.organisationId;
+    const add = (tx: CredentialEdits, serviceSwitch?: ServiceSwitch) =>
+      Effect.gen(function* () {
+        if (!(yield* tx.agentExists(organisationId, agentId)))
+          return yield* Effect.fail(agentNotFound());
+        const row = yield* addAgentCredential(tx, member, {
+          organisationId,
+          userId: agentId,
+          certificate,
+          scopes: payload.scopes,
+          label: payload.label,
+          createdById: member.id,
+          serviceSwitch,
+        });
+        return credentialDto(row);
+      });
+    // Only a key that may be a service identity's reads the switch: an ordinary agent's key with an
+    // ordinary scope takes the organisation's lock alone. Inside, a service key without the switch
+    // is still refused (`registerCertificate`), so a wrong guess fails closed.
+    const mayBeService =
+      payload.scopes.includes("decisions") ||
+      (yield* store.reads.isServiceAgent(organisationId, agentId));
+    return yield* mayBeService
+      ? store.keyTransaction(add, organisationId)
+      : store.transaction((tx) => add(tx), organisationId);
   });
 }
 

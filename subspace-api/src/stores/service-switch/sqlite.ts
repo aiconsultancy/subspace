@@ -9,27 +9,10 @@ import {
   serviceIdentitySwitch,
   users,
 } from "../../db/sqlite-schema";
+import { switchRowSqlite } from "./guard";
 import type { ServiceSwitchStore } from "./policy";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
-
-/** Whether service identities are enabled; a missing row reads as off. */
-const serviceSwitchOnSqlite = (tx: Pick<SqliteDatabase, "select">) =>
-  tx
-    .select({ enabled: serviceIdentitySwitch.enabled })
-    .from(serviceIdentitySwitch)
-    .where(eq(serviceIdentitySwitch.id, 1))
-    .pipe(Effect.map(([row]) => row?.enabled === true));
-
-/**
- * SQLite's form of `serviceGuardedTransaction` (`postgres.ts`): the write transaction is
- * `BEGIN IMMEDIATE`, which already holds the database's one write lock, so the work gets the switch
- * as it stands for the whole transaction.
- */
-export const serviceGuardedTransactionSqlite = <A, E>(
-  db: Pick<SqliteDatabase, "transaction">,
-  work: (switchOn: boolean, tx: SqliteTransaction) => Effect.Effect<A, E>,
-) => db.transaction((tx) => Effect.flatMap(serviceSwitchOnSqlite(tx), (on) => work(on, tx)));
 
 /**
  * Lets this transaction reactivate one service identity (`postgres.ts`): a mark the database's
@@ -52,31 +35,24 @@ export function serviceSwitchStoreSqlite(tx: SqliteTransaction): ServiceSwitchSt
         .from(sql`sqlite_master`)
         .where(sql`type = 'table' and name = 'service_identity_switch'`)
         .pipe(Effect.map((rows) => rows.length > 0)),
-    enabled: () =>
-      tx
-        .select({ enabled: serviceIdentitySwitch.enabled })
-        .from(serviceIdentitySwitch)
-        .where(eq(serviceIdentitySwitch.id, 1))
-        .pipe(Effect.map(([row]) => row?.enabled)),
+    enabled: () => switchRowSqlite(tx).pipe(Effect.map(([row]) => row?.enabled)),
     // BEGIN IMMEDIATE already holds the database's one write lock.
-    lockSwitch: () =>
+    lockSwitch: () => switchRowSqlite(tx).pipe(Effect.map(([row]) => row?.enabled !== false)),
+    repairRow: (at) =>
       tx
-        .select({ enabled: serviceIdentitySwitch.enabled })
-        .from(serviceIdentitySwitch)
-        .where(eq(serviceIdentitySwitch.id, 1))
-        .pipe(Effect.map(([row]) => row?.enabled)),
-    lockOrganisations: () => Effect.void,
-    turnOff: (at) =>
-      tx
-        .update(serviceIdentitySwitch)
-        .set({ enabled: false, changedAt: at })
-        .where(eq(serviceIdentitySwitch.id, 1))
+        .insert(serviceIdentitySwitch)
+        .values({ id: 1, enabled: false, changedAt: at })
+        .onConflictDoNothing()
         .returning({ id: serviceIdentitySwitch.id })
-        .pipe(Effect.map((rows) => rows.length)),
-    restoreOff: (at) =>
+        .pipe(Effect.map((rows) => rows.length > 0)),
+    turnOff: (at) =>
       Effect.asVoid(
-        tx.insert(serviceIdentitySwitch).values({ id: 1, enabled: false, changedAt: at }),
+        tx
+          .update(serviceIdentitySwitch)
+          .set({ enabled: false, changedAt: at })
+          .where(eq(serviceIdentitySwitch.id, 1)),
       ),
+    lockOrganisations: () => Effect.void,
     identities: () =>
       tx
         .select({ organisationId: users.organisationId, id: users.id, active: users.active })

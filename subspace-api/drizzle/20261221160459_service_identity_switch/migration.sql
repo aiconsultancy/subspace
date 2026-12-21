@@ -5,7 +5,9 @@ CREATE TABLE "service_identity_switch" (
 	CONSTRAINT "service_identity_switch_one" CHECK ("id" = 1)
 );
 --> statement-breakpoint
--- Off until a deployment that runs every API instance at this version turns it on (scripts/service-identities.ts).
+-- Migrated off. Nothing in this release turns it on: that needs proof that no older or unverified API
+-- listener can serve this database or its copies (the API README, "Enabling service identities, and
+-- rolling back"). scripts/service-identities.ts only reads it or turns it off.
 INSERT INTO "service_identity_switch" ("id", "enabled") VALUES (1, false);
 --> statement-breakpoint
 -- A service identity's placement never changes, and it is reactivated only by code that marks the

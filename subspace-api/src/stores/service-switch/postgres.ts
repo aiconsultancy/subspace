@@ -9,39 +9,9 @@ import {
   serviceIdentitySwitch,
   users,
 } from "../../schema";
-import { lockOrganisation, lockOrganisations } from "../../organisation-lock";
+import { lockOrganisations } from "../../organisation-lock";
+import { switchRowPostgres } from "./guard";
 import type { ServiceSwitchStore } from "./policy";
-
-/**
- * Whether service identities are enabled, read FOR SHARE: a concurrent `disable`, which locks the
- * switch row FOR UPDATE first, waits for this transaction, and this one waits for a `disable` in
- * progress. A missing row reads as off.
- */
-const serviceSwitchOnPostgres = (tx: EffectPgDatabase) =>
-  tx
-    .select({ enabled: serviceIdentitySwitch.enabled })
-    .from(serviceIdentitySwitch)
-    .where(eq(serviceIdentitySwitch.id, 1))
-    .for("share")
-    .pipe(Effect.map(([row]) => row?.enabled === true));
-
-/**
- * The one lock order for an operation that can activate a service identity or add a service key
- * (enrolment, reactivation, a key's registration): the switch FOR SHARE, then the organisation, then
- * the work, which gets the switch as it read it. `disable` (`policy.ts`) takes the switch FOR UPDATE,
- * then every organisation, then users and keys, so neither waits on the other in a cycle. Nothing
- * else takes the switch, so no path that already holds an organisation can reverse the order.
- */
-export const serviceGuardedTransaction = <A, E>(
-  db: EffectPgDatabase,
-  organisationId: string,
-  work: (switchOn: boolean, tx: EffectPgDatabase) => Effect.Effect<A, E>,
-) =>
-  db.transaction((tx) =>
-    Effect.flatMap(serviceSwitchOnPostgres(tx), (switchOn) =>
-      Effect.andThen(lockOrganisation(tx, organisationId), work(switchOn, tx)),
-    ),
-  );
 
 /**
  * Lets this transaction reactivate one service identity: the database refuses any other change of
@@ -64,31 +34,26 @@ export function serviceSwitchStorePostgres(tx: EffectPgDatabase): ServiceSwitchS
           sql`select to_regclass('service_identity_switch')::text as name`,
         )
         .pipe(Effect.map(({ rows }) => Boolean(rows[0]?.name))),
-    enabled: () =>
-      tx
-        .select({ enabled: serviceIdentitySwitch.enabled })
-        .from(serviceIdentitySwitch)
-        .where(eq(serviceIdentitySwitch.id, 1))
-        .pipe(Effect.map(([row]) => row?.enabled)),
+    enabled: () => switchRowPostgres(tx).pipe(Effect.map(([row]) => row?.enabled)),
     lockSwitch: () =>
-      tx
-        .select({ enabled: serviceIdentitySwitch.enabled })
-        .from(serviceIdentitySwitch)
-        .where(eq(serviceIdentitySwitch.id, 1))
+      switchRowPostgres(tx)
         .for("update")
-        .pipe(Effect.map(([row]) => row?.enabled)),
-    lockOrganisations: () => Effect.asVoid(lockOrganisations(tx)),
-    turnOff: (at) =>
+        .pipe(Effect.map(([row]) => row?.enabled !== false)),
+    repairRow: (at) =>
       tx
-        .update(serviceIdentitySwitch)
-        .set({ enabled: false, changedAt: at })
-        .where(eq(serviceIdentitySwitch.id, 1))
+        .insert(serviceIdentitySwitch)
+        .values({ id: 1, enabled: false, changedAt: at })
+        .onConflictDoNothing()
         .returning({ id: serviceIdentitySwitch.id })
-        .pipe(Effect.map((rows) => rows.length)),
-    restoreOff: (at) =>
+        .pipe(Effect.map((rows) => rows.length > 0)),
+    turnOff: (at) =>
       Effect.asVoid(
-        tx.insert(serviceIdentitySwitch).values({ id: 1, enabled: false, changedAt: at }),
+        tx
+          .update(serviceIdentitySwitch)
+          .set({ enabled: false, changedAt: at })
+          .where(eq(serviceIdentitySwitch.id, 1)),
       ),
+    lockOrganisations: () => Effect.asVoid(lockOrganisations(tx)),
     identities: () =>
       tx
         .select({ organisationId: users.organisationId, id: users.id, active: users.active })

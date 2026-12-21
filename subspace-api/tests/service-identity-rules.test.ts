@@ -6,6 +6,7 @@ import type { Member } from "../src/identity";
 import type { Caller } from "../src/people";
 import { serviceMayCall } from "../src/service-access";
 import { serviceProposalRules } from "../src/stores/decision-writes/creation-rules";
+import type { ServiceSwitch } from "../src/stores/service-switch/guard";
 import type { ServiceAgentEdits } from "../src/stores/service-agents/contract";
 import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
 import { agentKey } from "./certificates";
@@ -103,13 +104,15 @@ describe("service identity rules", () => {
     const store = {
       transaction: <A, E>(
         _member: Member,
-        work: (tx: ServiceAgentEdits, switchOn: boolean) => Effect.Effect<A, E>,
+        work: (tx: ServiceAgentEdits, serviceSwitch: ServiceSwitch) => Effect.Effect<A, E>,
       ) =>
         work(
           {
             recheck: recheck({ active: true, role: "member", credential: true }),
           } as unknown as ServiceAgentEdits,
-          true,
+          // Never read: the demoted administrator is refused first, and only a guarded transaction
+          // can make a switch reading.
+          undefined as unknown as ServiceSwitch,
         ),
     };
     const refused = await Effect.runPromise(

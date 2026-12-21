@@ -1,8 +1,12 @@
 /**
- * What the API image ships has no way to turn service identities on: that needs proof this release
- * cannot validate (the README's "Enabling service identities, and rolling back"). This reads every
- * file the Dockerfile copies into the image and checks that each write of the switch turns it off,
- * and that nothing names an activation.
+ * A tripwire, not a proof: what the API image ships has no reviewed way to turn service identities
+ * on, which needs proof this release cannot validate (the README's "Enabling service identities, and
+ * rolling back"). It reads every file the Dockerfile copies into the image and fails on any change to
+ * how the switch is referenced, so a new reference is reviewed before it ships:
+ * - only the inventoried files mention the switch table, each exactly as often as reviewed;
+ * - every write of the switch, in Drizzle, an `sql` template or migration SQL, is one of the reviewed
+ *   forms that set it off, with no upsert that could set it on;
+ * - the command refuses `enable` before it reads a database.
  */
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -28,13 +32,59 @@ function filesUnder(path: string): string[] {
 const shipped = () =>
   shippedPaths()
     .flatMap(filesUnder)
-    .filter((path) => /\.(ts|sql|json)$/u.test(path) && !path.endsWith("snapshot.json"))
+    .filter((path) => /\.(ts|js|mjs|sql|json)$/u.test(path) && !path.endsWith("snapshot.json"))
     .map((path) => ({
       path: relative(root, join(root, path)),
       text: readFileSync(join(root, path), "utf8"),
     }));
 
-describe("the shipped API has no activation operation", () => {
+const reference = /serviceIdentitySwitch|service_identity_switch/gu;
+
+/**
+ * Every shipped file that names the switch table, and how often, as last reviewed. A change here
+ * means a new reference to review: a read, or a write the checks below must classify.
+ */
+const inventory: Record<string, number> = {
+  "src/schema.ts": 3,
+  "src/db/sqlite-schema.ts": 4,
+  "src/stores/sign-in-queries.ts": 3,
+  "src/stores/key-token/postgres.ts": 3,
+  "src/stores/key-token/sqlite.ts": 2,
+  "src/stores/service-switch/guard.ts": 7,
+  "src/stores/service-switch/postgres.ts": 6,
+  "src/stores/service-switch/sqlite.ts": 6,
+  "drizzle/20261221160459_service_identity_switch/migration.sql": 3,
+  "drizzle-sqlite/20261221160500_service_identity_switch/migration.sql": 4,
+};
+
+/** Each write of the switch in text, as far as its statement or chain runs. */
+function switchWrites(text: string) {
+  const writes = [
+    // Drizzle, the table named directly or through a namespace: the chain up to the next property.
+    ...text.matchAll(
+      /\.(?:update|insert)\(\s*(?:\w+\.)*serviceIdentitySwitch\s*\)[\s\S]*?(?=\n\s*\w+: |\n\s*\}[;,)]|$)/gu,
+    ),
+    // An sql template or migration SQL, up to the end of the statement.
+    ...text.matchAll(
+      /\b(?:update|insert\s+(?:or\s+\w+\s+)?into)\s+(?:\$\{\s*(?:\w+\.)*serviceIdentitySwitch\s*\}|["`]?service_identity_switch["`]?)[^;]*/giu,
+    ),
+  ];
+  return writes.map((match) => match[0]);
+}
+
+/** Whether a write is one of the reviewed forms: it sets the switch off, and nothing else. */
+function setsOff(write: string) {
+  if (/onConflictDoUpdate|\bdo\s+update\b|\bset\s+["`]?enabled["`]?\s*=|\$\{/iu.test(write))
+    return false;
+  const drizzle = write.startsWith(".");
+  if (drizzle) {
+    const values = [...write.matchAll(/enabled:\s*([^,}\s]+)/gu)].map((match) => match[1]);
+    return values.length > 0 && values.every((value) => value === "false");
+  }
+  return /values\s*\(\s*1\s*,\s*(?:false|0)\s*\)/iu.test(write);
+}
+
+describe("the shipped API has no activation operation (a tripwire)", () => {
   test("the image copies the sources, scripts, migrations and package.json", () => {
     expect(shippedPaths()).toEqual(
       expect.arrayContaining(["src", "scripts", "drizzle", "drizzle-sqlite", "package.json"]),
@@ -42,34 +92,55 @@ describe("the shipped API has no activation operation", () => {
     expect(shipped().length).toBeGreaterThan(100);
   });
 
-  test("nothing shipped names an activation", () => {
-    const named = shipped()
-      .filter(({ text }) => /enableServiceIdentities|serviceIdentitiesEnabled/u.test(text))
-      .map(({ path }) => path);
-    expect(named).toEqual([]);
+  test("only the inventoried files name the switch table, each as often as reviewed", () => {
+    const found = Object.fromEntries(
+      shipped()
+        .map(({ path, text }) => [path, text.match(reference)?.length ?? 0] as const)
+        .filter(([, count]) => count > 0),
+    );
+    expect(found).toEqual(inventory);
   });
 
-  test("every write of the switch in shipped code turns it off", () => {
+  test("every write of the switch in shipped code sets it off", () => {
     const writes = shipped().flatMap(({ path, text }) =>
-      [
-        ...text.matchAll(
-          /\.(update|insert)\(serviceIdentitySwitch\)[^;]*?\.(set|values)\(\{([^}]*)\}/gu,
-        ),
-        ...text.matchAll(/(UPDATE|INSERT INTO)\s+["`]?service_identity_switch["`]?([^;]*)/giu),
-      ].map((match) => ({ path, write: match[0] })),
+      switchWrites(text).map((write) => ({ path, write })),
     );
-    expect(writes.length).toBeGreaterThanOrEqual(4);
-    const activating = writes.filter(
-      ({ write }) => !/enabled: false/u.test(write) && !/VALUES \(1, (false|0)\)/iu.test(write),
-    );
-    expect(activating).toEqual([]);
+    // Two migrations' inserts, and each store's repair insert and its turn-off update.
+    expect(writes.length).toBe(6);
+    expect(writes.filter(({ write }) => !setsOff(write))).toEqual([]);
+  });
+
+  test("the write check catches the forms that could turn it on", () => {
+    const activations = [
+      ".update(schema.serviceIdentitySwitch)\n        .set({ enabled: true })",
+      ".update(serviceIdentitySwitch).set({ enabled: sql`true` })",
+      ".insert(serviceIdentitySwitch)\n        .values({ id: 1, enabled: false })\n        .onConflictDoUpdate({ target: serviceIdentitySwitch.id, set: { enabled: true } })",
+      ".insert(serviceIdentitySwitch).values({ id: 1, enabled: on })",
+      "tx.execute(sql`update ${serviceIdentitySwitch} set enabled = true`)",
+      "tx.run(sql`insert or replace into ${sqlite.serviceIdentitySwitch} values (1, 1, 0)`)",
+      'INSERT INTO "service_identity_switch" ("id", "enabled") VALUES (1, true);',
+      "INSERT INTO service_identity_switch VALUES (1, false) ON CONFLICT (id) DO UPDATE SET enabled = true;",
+      "UPDATE service_identity_switch SET enabled = 1;",
+    ];
+    for (const text of activations) {
+      const writes = switchWrites(text);
+      expect([text, writes.length > 0 && writes.every(setsOff)]).toEqual([text, false]);
+    }
   });
 
   test("the command refuses enable before it reads any argument or database", () => {
-    const script = readFileSync(join(root, "scripts/service-identities.ts"), "utf8");
-    expect(script).toMatch(
-      /if \(name === "enable"\) \{\n\s+console\.error\(refusedEnable\);\n\s+process\.exit\(2\);/u,
-    );
+    for (const env of [
+      { DATABASE_URL: "postgresql://nobody@unreachable.invalid:1/none" },
+      { DATABASE_BACKEND: "sqlite", SQLITE_DATABASE_PATH: "/nonexistent/subspace.sqlite" },
+      {},
+    ]) {
+      const done = Bun.spawnSync(
+        ["bun", "scripts/service-identities.ts", "enable", "--verified-instances", "all"],
+        { cwd: root, env: { PATH: process.env.PATH ?? "", ...env } },
+      );
+      expect([env, done.exitCode]).toEqual([env, 2]);
+      expect(done.stderr.toString()).toContain("Enabling service identities, and rolling back");
+    }
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
       scripts: Record<string, string>;
     };
