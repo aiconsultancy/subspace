@@ -272,15 +272,23 @@ class Supervisor:
         self.record = dict(spec["record"])
         self.child = None
         self.attempted_event = None  # The (line, text) of the last step event tried, saved or not.
+        self.stopping = None  # The stop signal, once one has arrived: whatever fails after it, the supervisor exits.
         self.destination = None  # The checked push URL, as git push takes it and the reads name it.
         self.redirect_rules = None  # A private config file with the checked URL's own redirect rule.
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
 
     def save(self, **changes):
         """Write the record with changes, and take them into the record once it is written: a save that fails
-        leaves the record as the ledger has it."""
+        leaves the record as the ledger has it, which is the new one when the failure came after the rename
+        (the directory's sync)."""
         record = {**self.record, **changes}
-        write_record(self.directory, record)
+        try:
+            write_record(self.directory, record)
+        except OSError:
+            with contextlib.suppress(OSError, ValueError):
+                if json.loads((self.directory / f"{record['job']}.json").read_text()) == record:
+                    self.record = record
+            raise
         self.record = record
 
     def say(self, message):
@@ -508,9 +516,10 @@ class Supervisor:
     def stop(self, signum, _frame):
         """The stop signal's handler: whatever recording the ending does, even failing, the supervisor exits
         (SystemExit), so a stop that lands in a step's save is never taken for that save failing."""
-        if self.child is not None:
-            terminate(self.child)
+        self.stopping = signum
         try:
+            if self.child is not None:
+                terminate(self.child)
             self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
         finally:
             sys.exit(128 + signum)
@@ -521,6 +530,8 @@ class Supervisor:
         try:
             return self.supervise()
         except (JobError, OSError, ValueError):
+            if self.stopping:  # An error that replaced the stop while it unwound: stop() recorded the ending.
+                sys.exit(128 + self.stopping)
             return self.end("failed", "supervisor-error")
         finally:
             if self.child is not None:
@@ -623,6 +634,8 @@ class Supervisor:
         try:
             self.save(step=step)
         except OSError as error:  # The step's own save only: a stop that lands in it exits (stop()).
+            if self.stopping:  # An error that replaced the stop while it unwound.
+                raise SystemExit(128 + self.stopping) from error
             with contextlib.suppress(OSError):
                 self.say(f"the step {step} was not recorded: {error}")
 

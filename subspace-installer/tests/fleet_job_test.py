@@ -491,6 +491,57 @@ class FleetJobTests(unittest.TestCase):
         self.assertEqual(self.fleet.record("alpha")["state"], "started")  # Never finished; readers derive it.
         self.assertNotIn("was not recorded", said.getvalue())
 
+    def test_a_stop_survives_an_error_the_real_writer_raises_while_it_unwinds(self):
+        """The stop lands inside the real writer during a step's save (here in its prepare callback); the stop's
+        own save records the ending; then the writer's cleanup, removing the step's temporary file, fails once,
+        and that OSError replaces the stop's SystemExit. The supervisor still exits as stopped."""
+        supervisor = self.supervisor(startedAt="2026-12-21T00:00:00Z")
+        supervisor.save(state="started")
+        events = self.base / "job.events"
+        events.write_text("check:a\n")
+        real_share, real_unlink, failed = fleet_job.share, Path.unlink, []
+
+        def share_then_stop(fd, directory):
+            real_share(fd, directory)
+            if supervisor.stopping is None:
+                supervisor.stop(signal.SIGTERM, None)
+
+        def unlink(path, missing_ok=False):
+            if supervisor.stopping and path.exists() and not failed:  # The step's own temporary file.
+                failed.append(path)
+                raise OSError(5, "Input/output error")
+            return real_unlink(path, missing_ok=missing_ok)
+
+        with mock.patch.object(fleet_job, "share", share_then_stop), mock.patch.object(Path, "unlink", unlink), \
+                redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit) as exited:
+            supervisor.follow_step(events)
+        self.assertEqual(exited.exception.code, 143)
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(self.fleet.record("alpha")["state"], "interrupted")
+        self.assertNotIn("was not recorded", said.getvalue())
+        with self.assertRaises(SystemExit) as exited:  # run()'s failure path takes the same exit, writing nothing.
+            with mock.patch.object(supervisor, "supervise", side_effect=OSError(5, "Input/output error")):
+                supervisor.run()
+        self.assertEqual((exited.exception.code, self.fleet.record("alpha")["state"]), (143, "interrupted"))
+
+    def test_a_save_that_fails_after_publishing_keeps_what_it_published(self):
+        supervisor = self.supervisor()
+        supervisor.save(state="started")
+        real, calls = fleet_job.durable_file.sync_directory, []
+
+        def fails_once(path):
+            calls.append(path)
+            if len(calls) == 1:
+                raise OSError(5, "Input/output error")
+            real(path)
+
+        with mock.patch.object(fleet_job.durable_file, "sync_directory", fails_once), self.assertRaises(OSError):
+            supervisor.save(remoteSha="a" * 40)  # Published by the rename; the directory's sync then fails.
+        self.assertEqual(supervisor.record["remoteSha"], "a" * 40)
+        supervisor.end("failed", "supervisor-error")  # As run() does.
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["remoteSha"]), ("failed", "a" * 40))
+
     def test_a_log_directory_whose_descriptor_will_not_close_is_still_made_0700(self):
         logs = self.base / "logs"
         logs.mkdir()
