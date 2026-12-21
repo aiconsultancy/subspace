@@ -4375,10 +4375,13 @@ records it in a job ledger:
   its ship. A job that times out or stops before it starts releases every lock
   it took. A busy lock waits under `sharedBuildCapacity` `flock` and exits 75
   under `coordinated`, unless `--wait` or `--no-wait` says otherwise.
-- `fleet-job push --repo KEY --branch NAME --head SHA [--signed]` skips a head
-  that already landed, refuses a remote that has moved elsewhere, and pushes
-  with the normal hooks from a clean checkout of the branch at that head.
-  `--signed` pushes through `subspace-github-officer push`.
+- `fleet-job push --repo KEY --branch NAME --head SHA [--remote NAME]` skips a
+  head that already landed, refuses a remote that has moved elsewhere, and
+  pushes exactly that SHA with the normal hooks from a clean checkout of the
+  branch at that head, to the remote's single push URL. `--signed` is refused
+  for now: Stargate's signed adapter publishes the checkout's HEAD, not an
+  expected head, so use `subspace-github-officer push` directly until it takes
+  one.
 - `fleet-job status [--json]` shows the running job, then the waiting jobs in
   the order they joined the queue, then jobs that left the queue, were refused
   or were interrupted. The rear admiral may run only this verb.

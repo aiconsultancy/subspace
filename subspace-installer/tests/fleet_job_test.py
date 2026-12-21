@@ -428,60 +428,28 @@ class FleetJobPushTests(unittest.TestCase):
         self.assertEqual((record["state"], record["reason"]), ("refused", "push-destination-ambiguous"))
         self.assertEqual((self.head_of(first), self.head_of(second), self.remote_head()), (None, None, None))
 
-    def signed(self, owner_name, head, *, start=False):
-        """A signed push through stub git and adapter: git reaches https://github.com/example/demo.git at the local
-        bare remote, and the adapter records its arguments and pushes the branch from the directory it is given."""
-        stubs = self.base / "stubs"
-        stubs.mkdir(exist_ok=True)
-        (stubs / "git").write_text(f"""#!{sys.executable}
-import os, sys
-url = "https://github.com/example/demo.git"
-os.execv("/usr/bin/git", ["git", *({str(self.remote)!r} if arg == url else arg for arg in sys.argv[1:])])
-""")
-        (stubs / "subspace-github-officer").write_text(f"""#!/bin/sh
-printf '%s\\n' "$@" > "{self.base}/adapter-args"
-exec /usr/bin/git -C "$5" push --quiet "{self.remote}" "refs/heads/$7:refs/heads/$7"
-""")
-        for stub in stubs.iterdir():
-            stub.chmod(0o755)
-        config = self.base / "officer-github.json"
-        user = fleet_job.pwd.getpwuid(os.getuid()).pw_name
-        owner, name = owner_name.split("/")
-        config.write_text(json.dumps({user: {"repos": {"demo": {"owner": owner, "name": name}}}}))
-        self.git(self.work, "remote", "set-url", "origin", "https://github.com/example/demo.git")
-        extra = {"PATH": f"{stubs}:{os.environ['PATH']}", "FLEET_JOB_GITHUB_CONFIG": str(config)}
-        if start:
-            return self.fleet.start("alpha", "push", "--repo", "demo", "--branch", "feature", "--head", head,
-                                    "--signed", cwd=self.work, extra=extra)
-        return self.push(head, "--signed", extra=extra)
-
-    def test_a_signed_push_goes_to_the_repository_the_push_url_names(self):
+    def test_a_signed_push_is_refused_before_anything_runs(self):
         head = self.commit("one")
-        completed = self.signed("Example/Demo", head)
-        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
-        self.assertEqual((self.base / "adapter-args").read_text().split(),
-                         ["push", "--repo", "demo", "--directory", str(self.work), "--branch", "feature"])
-        record = self.fleet.record("alpha")
-        self.assertEqual((record["state"], record["remoteSha"]), ("finished", head))
-
-    def test_a_signed_push_whose_branch_moved_while_it_waited_is_refused_before_the_adapter_runs(self):
-        head = self.commit("checked")
-        self.fleet.hold()
+        stubs = self.base / "stubs"
+        stubs.mkdir()
+        adapter = stubs / "subspace-github-officer"
+        adapter.write_text(f'#!/bin/sh\ntouch "{self.base}/adapter-ran"\n')
+        adapter.chmod(0o755)
+        self.fleet.hold()  # A push that reached the lock would wait or be refused there, not here.
         self.addCleanup(lambda: self.fleet.held is not None and self.fleet.release())
-        pusher = self.signed("example/demo", head, start=True)
-        self.addCleanup(lambda: pusher.stdout.close())
-        wait_for(lambda: (r := self.fleet.record("alpha", "queued")) and r.get("waitingOn"), message="the queued push")
-        self.commit("moved meanwhile")
-        self.fleet.release()
-        self.assertEqual(pusher.wait(timeout=60), 1)
-        self.assertEqual(self.fleet.record("alpha")["reason"], "checkout-mismatch")
-        self.assertFalse((self.base / "adapter-args").exists())
+        completed = self.push(head, "--signed", extra={"PATH": f"{stubs}:{os.environ['PATH']}"})
+        self.assertEqual(completed.returncode, 2, completed.stdout + completed.stderr)
+        self.assertIn("signed pushes need a Stargate adapter that accepts an expected head", completed.stderr)
+        self.assertIn("subspace-github-officer push directly", completed.stderr)
+        self.assertEqual(list((self.fleet.root / "alpha").iterdir()), [])
+        self.assertFalse((self.base / "adapter-ran").exists())
+        self.assertFalse((self.base / "home-alpha" / ".local").exists())
         self.assertIsNone(self.remote_head())
 
     def test_git_pushes_the_checked_sha_itself(self):
         head = "a" * 40
         supervisor = fleet_job.Supervisor({
-            "root": str(self.fleet.root), "timeout": None, "signed": False, "remote": "origin", "cwd": str(self.work),
+            "root": str(self.fleet.root), "timeout": None, "remote": "origin", "cwd": str(self.work),
             "record": {"officer": "alpha", "branch": "feature", "head": head, "repository": "demo"}})
         self.assertEqual(supervisor.push_command(),
                          ["git", "push", "--end-of-options", "origin", f"{head}:refs/heads/feature"])
@@ -495,15 +463,6 @@ exec /usr/bin/git -C "$5" push --quiet "{self.remote}" "refs/heads/$7:refs/heads
                 self.assertIn("invalid remote name", completed.stderr)
         self.assertEqual(self.fleet.records("alpha"), [])
         self.assertFalse((self.work / "pwned").exists())
-
-    def test_a_signed_push_to_another_repository_is_refused(self):
-        head = self.commit("one")
-        completed = self.signed("example/other", head)
-        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
-        record = self.fleet.record("alpha")
-        self.assertEqual((record["state"], record["reason"]), ("refused", "repository-mismatch"))
-        self.assertFalse((self.base / "adapter-args").exists())
-        self.assertIsNone(self.remote_head())
 
     def test_a_push_lands_and_records_the_remote_sha(self):
         head = self.commit("one")

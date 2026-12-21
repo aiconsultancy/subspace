@@ -3,7 +3,7 @@
 
     fleet-job run --label KIND:NAME [--ship-lock NAME] [--wait | --no-wait] [--timeout SECONDS] [--detach]
                   [--crew ID] [--repo KEY] [--branch NAME] [--head SHA] -- COMMAND...
-    fleet-job push --repo KEY --branch NAME --head SHA [--remote NAME] [--signed] [same lock options]
+    fleet-job push --repo KEY --branch NAME --head SHA [--remote NAME] [same lock options]
     fleet-job status [--json] [--since HOURS]
 
 A detached supervisor (setsid) takes the ship lock, if any, then the fleet lock (flock on /opt/subspace-fleet, the
@@ -16,6 +16,10 @@ The ledger is /var/lib/subspace-fleet/jobs/<officer>/<job>.json: owned by the of
 shares (GROUP), directories 0750 and files 0640. It records what job ran where and how it ended, never a command
 line, environment or output; each job's output goes to a private log in the officer's home. A job may report its
 current step by appending a step name as a line to the file FLEET_JOB_EVENTS names.
+
+`push --signed` is refused for now: Stargate's signed adapter publishes the checkout's HEAD, not an expected head,
+so it could publish a commit other than the one checked. Use `subspace-github-officer push` directly until it
+accepts one.
 """
 
 import argparse
@@ -36,7 +40,6 @@ COMMAND = "fleet-job"
 GROUP = "ss-fleet-jobs"
 ROOT = Path("/var/lib/subspace-fleet/jobs")
 FLEET_LOCK = Path("/opt/subspace-fleet")
-GITHUB_CONFIG = "/etc/subspace-fleet/officer-github.json"
 EXIT_BUSY = 75
 POLICIES = ("coordinated", "flock")
 
@@ -89,8 +92,6 @@ def settings(env):
         "fleetLock": Path(env.get("FLEET_JOB_FLEET_LOCK") or FLEET_LOCK),
         "policy": policy if policy in POLICIES else "coordinated",
         "logs": Path(env.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/subspace/fleet-jobs",
-        # The signed adapter's repository map, which subspace-github-officer reads the same way.
-        "githubConfig": (env.get("FLEET_JOB_STATE") and env.get("FLEET_JOB_GITHUB_CONFIG")) or GITHUB_CONFIG,
     }
 
 
@@ -326,13 +327,9 @@ class Supervisor:
         return None
 
     def push_command(self):
-        """The push of exactly the checked head. git pushes the SHA itself, through the remote's name so the push
-        hooks read it as an ordinary push to that remote. The signed adapter takes only a branch, so the checkout
-        is checked again right before it runs, and the remote SHA is compared with the head afterwards."""
+        """The push of exactly the checked head: git pushes the SHA itself, through the remote's name so the push
+        hooks read it as an ordinary push to that remote."""
         branch, head = self.record["branch"], self.record["head"]
-        if self.spec["signed"]:
-            return ["subspace-github-officer", "push", "--repo", self.record["repository"],
-                    "--directory", self.spec["cwd"], "--branch", branch]
         return ["git", "push", "--end-of-options", self.spec["remote"], f"{head}:refs/heads/{branch}"]
 
     def stop(self, signum, _frame):
@@ -359,8 +356,6 @@ class Supervisor:
             self.destination = self.push_destination()
             if self.destination is None:
                 return self.end("refused", "push-destination-ambiguous", 1)
-            if self.spec["signed"] and not signed_repository_matches(self.spec, self.record, self.destination):
-                return self.end("refused", "repository-mismatch", 1)
             if (status := self.remote_check()) is not None:
                 return status
         # Always the ship lock first: a job never holds the fleet lock while it waits for its ship.
@@ -411,22 +406,6 @@ class Supervisor:
         step = next((line for line in reversed(lines) if STEP.fullmatch(line)), None)
         if step and step != self.record.get("step"):
             self.save(step=step)
-
-
-GITHUB_REMOTE = re.compile(r"(?:https://(?:[^@/]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)"
-                           r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?")
-
-
-def signed_repository_matches(spec, record, destination):
-    """Whether the signed adapter's repository for --repo (its config, as subspace-github-officer reads it) is the
-    one the push destination names, so the skip check, the push and the check after it all see one repository."""
-    try:
-        config = json.loads(Path(spec["githubConfig"]).read_text())
-        repo = config[pwd.getpwuid(os.getuid()).pw_name]["repos"][record["repository"]]
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
-    named = GITHUB_REMOTE.fullmatch(destination)
-    return bool(named) and (named[1].lower(), named[2].lower()) == (repo["owner"].lower(), repo["name"].lower())
 
 
 def job_session():
@@ -490,8 +469,8 @@ def job_spec(args, config, env):
     wait = config["policy"] == "flock" if args.wait is None else args.wait
     return {"record": record, "command": command, "cwd": os.getcwd(), "env": dict(env), "wait": wait,
             "timeout": args.timeout, "shipLock": checked(args.ship_lock, NAME, "ship lock name"),
-            "remote": checked(args.remote, REMOTE, "remote name"), "signed": bool(getattr(args, "signed", False)),
-            "root": str(config["root"]), "fleetLock": str(config["fleetLock"]), "githubConfig": config["githubConfig"]}
+            "remote": checked(args.remote, REMOTE, "remote name"),
+            "root": str(config["root"]), "fleetLock": str(config["fleetLock"])}
 
 
 def launch(args, config, env):
@@ -617,7 +596,7 @@ def parser():
             sub.add_argument("command", nargs=argparse.REMAINDER)
         else:
             sub.add_argument("--remote", default="origin")
-            sub.add_argument("--signed", action="store_true", help="push through subspace-github-officer")
+            sub.add_argument("--signed", action="store_true", help="refused for now; see the module docstring")
     show = verbs.add_parser("status")
     show.add_argument("--json", action="store_true")
     show.add_argument("--since", type=float, default=24, help="hours of ended jobs to show (default 24)")
@@ -631,6 +610,11 @@ def main(argv=None, env=None):
     if argv[:1] == ["_supervise"]:
         return supervise()
     args = parser().parse_args(argv)
+    if args.verb == "push" and args.signed:
+        # Before any lock or record: the adapter would publish HEAD, not the checked head.
+        print(f"{COMMAND}: signed pushes need a Stargate adapter that accepts an expected head; until then, use "
+              "subspace-github-officer push directly", file=sys.stderr)
+        return 2
     config = settings(env)
     try:
         persist_derived(config)
