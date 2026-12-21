@@ -252,6 +252,9 @@ class LeaseTest(Rollout):
 
         self.assertEqual(self.state(), S.HALTED.value)
 
+        a.deploy.running = dict(TARGET)
+        self.run_until(lambda: self.pins.opened)
+
     def test_lease_expiring_during_pins_lookup_cannot_authorise_a_write(self):
         a = self.fleets()["fleet-a"]
         self.run_until(lambda: self.state() == S.SHARED.value)
@@ -371,6 +374,10 @@ class LeaseTest(Rollout):
         self.time += LEASE
         self.round()
         self.pins.merge(1)
+        self.pins.deployed = lambda *_: None
+        self.round()
+        self.assertEqual(self.document()["targets"]["shared:api"], TargetState.FAILED.value)
+        self.pins.deployed = lambda *_: True
         self.run_until(lambda: self.state() != S.HALTED.value)
         self.assertEqual(self.pins.opened, 1)
 

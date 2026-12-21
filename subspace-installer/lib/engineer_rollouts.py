@@ -315,7 +315,7 @@ class RolloutStore:
                         and result["attempt"] >= (target.verification or {}).get("attempt", 0)):
                     db.execute("UPDATE rollout_targets SET state=?, deploy_key=?, verification=?, updated=? "
                                "WHERE rollout=? AND target=?",
-                               (TargetState.FAILED.value, result["key"], encoded({"attempt": result["attempt"]}),
+                               (TargetState.FAILED.value, result["key"], encoded({k: result[k] for k in ("attempt", "driftAt") if k in result}),
                                 self.now(), rollout.id, name))
         return True
 
