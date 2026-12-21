@@ -258,12 +258,16 @@ def write_regular(root, relative, data, mode, *, create):
 
 
 def check_files(tree):
-    """Refuse anything in the scratch copy but directories and regular files: only those are imported."""
+    """Refuse anything in the scratch copy but directories and regular files, and any file with another hard link,
+    which a script could have linked in from outside the copy: only what is left is imported."""
     for folder, directories, files in os.walk(tree):
         for name in (*directories, *files):
-            mode = os.lstat(os.path.join(folder, name)).st_mode
-            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
-                raise DeployRepoError(f"{os.path.relpath(os.path.join(folder, name), tree)} is not a regular file")
+            info = os.lstat(os.path.join(folder, name))
+            relative = os.path.relpath(os.path.join(folder, name), tree)
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                raise DeployRepoError(f"{relative} is not a regular file")
+            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                raise DeployRepoError(f"{relative} has another hard link, which could be outside the scratch copy")
 
 
 def sorted_keys(value):
@@ -294,6 +298,16 @@ def json_like(text, data):
     whether it ends with a newline, so a file that follows that layout changes only where a setting is added."""
     indent = next((match[1] for match in re.finditer(r"\n([ \t]+)\S", text)), "  ")
     return json.dumps(data, indent=indent, ensure_ascii=False) + ("\n" if text.endswith("\n") else "")
+
+
+def require_pins(tree, pins, by, receipts=None):
+    """Refuse a scratch copy whose pins.json does not record exactly pins ({name: Pin}) after by ran; the error
+    carries the receipt (receipts, by name) of a pin found wrong, when there is one."""
+    moved = read_pins(read_regular(tree, PINS) or b"")
+    wrong = [name for name in PINNED if moved[name].pin != pins[name]]
+    if wrong:
+        raise DeployRepoError(f"{PINS} does not record the requested pins for {', '.join(wrong)} after {by}",
+                              (receipts or {}).get(wrong[0]))
 
 
 def template_source(objects, commit, path):
@@ -433,11 +447,7 @@ class DeploymentStore:
         for name, pin in move.pins.items():
             receipts[name] = self.script(copy, f"update-pins-{name}", "deployment/scripts/update-pins.py",
                                          f"--{name}", pin.release or pin.commit, env=mirrors.get(name, ()))
-        moved = read_pins(read_regular(copy.tree, PINS) or b"")
-        wrong = [name for name in PINNED if moved[name].pin != move.pins[name]]
-        if wrong:
-            raise DeployRepoError("update-pins.py did not record the requested pins for " + ", ".join(wrong),
-                                  receipts[wrong[0]])
+        require_pins(copy.tree, move.pins, "update-pins.py", receipts)
         return list(receipts.values())
 
     def refresh_templates(self, previous, move, tree):
@@ -578,6 +588,9 @@ class DeploymentStore:
         engineer_forge.Forge.push."""
         branch = self.branch_for(base, move, settings)
         pins = self.baseline(base)
+        for name, pin in move.pins.items():
+            require_commit(self.objects(self.sources[name]), pin.commit, error=DeployRepoError,
+                           message=f"the {name} pin {pin.commit[:12]} is not a commit the {name} store holds")
         copy = self.export(base, workdir, "deployment")
         # The Engineer's Git writes in workdir only before any of the repository's code runs there.
         mirrors = {name: (f"{pins_url_variable(pins[name].repository)}={self.tag_mirror(workdir, name, pin)}",)
@@ -587,6 +600,7 @@ class DeploymentStore:
         kept = self.refresh_templates(pins["subspace"].pin.commit, move, copy.tree)
         if isinstance(deployed(copy.tree, "scripts/agent-kit.py"), Present):
             receipts.append(self.sync_kit(copy, source))
+            require_pins(copy.tree, move.pins, "agent-kit.py", {"subspace": receipts[-1], "stargate": receipts[-1]})
         added = self.make_explicit(copy.tree, settings)
         title, body = message(move, kept, added)
         commit = self.commit_tree(copy, base, title, body)
@@ -603,7 +617,9 @@ class DeploymentStore:
         if prepared.commit is None:
             raise DeployRepoError("nothing was prepared to fix")
         copy = self.export(prepared.commit, workdir, "fix")
+        pins = read_pins(read_regular(copy.tree, PINS) or b"")
         change(copy.tree)
+        require_pins(copy.tree, {name: pinned.pin for name, pinned in pins.items()}, "the repair")
         commit = self.commit_tree(copy, prepared.commit, summary, "")
         if commit is None:
             return prepared

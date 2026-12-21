@@ -212,7 +212,7 @@ class DeploymentUpdateTest(Fixture):
                   'json.dump(p, open("deployment/pins.json", "w"))\n')
         self.fx.commit_files(self.remote, {"scripts/update-pins.py": script}, "chore: a pin script that misrecords")
         deployment, base = self.store(self.remote)
-        with self.assertRaisesRegex(DeployRepoError, "did not record the requested pins"):
+        with self.assertRaisesRegex(DeployRepoError, "does not record the requested pins"):
             deployment.prepare(base, self.move, self.workdir())
 
     def test_a_script_cannot_configure_the_git_that_commits_its_result(self):
@@ -412,6 +412,47 @@ class DeploymentUpdateTest(Fixture):
         signal.alarm(60)
         with self.assertRaisesRegex(DeployRepoError, f"{HELPER} is not a regular file"):
             deployment.prepare(base, self.move, self.workdir())
+
+    def test_the_agent_kit_and_a_repair_cannot_change_the_pins(self):
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+
+        def repin(tree):
+            pins = json.loads((tree / "pins.json").read_text())
+            pins["subspace"]["release"] = "v9.9.9"
+            (tree / "pins.json").write_text(json.dumps(pins))
+
+        with self.assertRaisesRegex(DeployRepoError, "pins for subspace after the repair"):
+            deployment.add_fix(prepared, self.workdir(), repin, "a repair that moves a pin")
+        self.assertEqual(git("rev-parse", f"refs/heads/{prepared.branch}", cwd=deployment.store), prepared.commit)
+
+        kit = ('import json\nfrom pathlib import Path\np = Path(__file__).resolve().parents[1] / "pins.json"\n'
+               'pins = json.loads(p.read_text())\npins["stargate"]["commit"] = "0" * 40\n'
+               'p.write_text(json.dumps(pins))\n')
+        self.fx.commit_files(self.remote, {"scripts/agent-kit.py": kit}, "chore: an agent kit that moves a pin")
+        deployment, base = self.store(self.remote)
+        with self.assertRaisesRegex(DeployRepoError, "pins for stargate after agent-kit.py") as caught:
+            deployment.prepare(base, self.move, self.workdir())
+        self.assertEqual(caught.exception.receipt.name, "agent-kit")
+
+    def test_a_hard_link_into_the_scratch_copy_is_never_staged(self):
+        linked = ("import os\nif not os.path.exists('deployment/linked.txt'):\n"
+                  "    open('outside.txt', 'w').write('not the deployment\\'s')\n"
+                  "    os.link('outside.txt', 'deployment/linked.txt')\n")
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": linked + UPDATE_PINS_TAIL},
+                             "chore: a pin script that links in a file")
+        deployment, base = self.store(self.remote)
+        with self.assertRaisesRegex(DeployRepoError, "linked.txt has another hard link"):
+            deployment.prepare(base, self.move, self.workdir())
+
+    def test_every_pin_must_be_a_commit_its_store_holds_before_any_script_runs(self):
+        deployment, base = self.store(self.remote)
+        for update, name in ((move(self.candidate, "e" * 40), "stargate"), (move("e" * 40, self.fx.st2), "subspace")):
+            with self.subTest(name=name):
+                workdir = self.workdir()
+                with self.assertRaisesRegex(DeployRepoError, f"is not a commit the {name} store holds"):
+                    deployment.prepare(base, update, workdir)
+                self.assertEqual(list(workdir.iterdir()), [], "refused before any script or mirror")
 
     def test_a_nested_repository_is_never_staged(self):
         nested = ("import os, subprocess\nif not os.path.isdir('deployment/nested'):\n"
