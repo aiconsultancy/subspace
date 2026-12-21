@@ -2,7 +2,7 @@
 components and settings, publish it as one Engineer pull request, follow that pull request to its merge and select
 the merged commit. No service loads it yet; the caller injects every service.
 
-    DeployRepoStep(forge, deployment, workdir, runner, checkpoint, repair=None)(plan, selected) -> Outcome
+    DeployRepoStep(forge, deployment, workdir, runner, repair=None)(plan, selected, context) -> Outcome
 
 One run of the step does what is due and settles:
 1. Prepare (engineer_deploy_repo.DeploymentStore.prepare): pins, templates, the agent kit and the explicit settings
@@ -18,8 +18,9 @@ One run of the step does what is due and settles:
 
 The publication is checkpointed in the step's external field (Checkpoint), which a planner reset keeps: the same
 inputs follow the same pull request without preparing again, and new inputs record the pull request they replace.
-The commit a push is for, and the repairs counted, are recorded before the push, so a push or lookup whose answer
-is lost is reconciled with the same pull request on the next run, never repaired or counted again."""
+The commit a push is for, and the repairs counted, are saved to the journal under the step's claim before the push
+(StepContext.save), so a push whose answer is lost, or a run that dies after it, is reconciled with the same pull
+request on the next run: never repaired or counted again, and delivered again if it never landed."""
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -137,17 +138,16 @@ class DeployRepoStep:
       fetched for this run and its sources the commits to pin;
     - workdir(): a fresh scratch area for prepare() (see DeploymentStore);
     - runner: the Engineer's Git runner, for Publication.push;
-    - checkpoint(plan): the step's stored external field (PlanStore.step(plan.id, STEP).external), or None;
     - repair(prepared, failures): (change(tree), commit summary) to add after failed checks, or None to give up.
+    The planner's StepContext gives the stored checkpoint (previous.external) and saves it before a push (save).
     """
     forge: Forge
     deployment: Callable[[], AbstractContextManager[DeploymentStore]]
     workdir: Callable[[], AbstractContextManager[Path]]
     runner: Callable
-    checkpoint: Callable[[object], dict | None]
     repair: Callable[[Prepared, tuple], tuple[Callable[[Path], None], str] | None] | None = None
 
-    def __call__(self, plan, selected):
+    def __call__(self, plan, selected, context):
         deployment = plan.base.get("deployment") or {}
         repository, base = deployment.get("repository"), deployment.get("commit")
         if repository != self.forge.repository or not (isinstance(base, str) and COMMIT_SHA.fullmatch(base)):
@@ -159,7 +159,8 @@ class DeployRepoStep:
             return Outcome(StepState.BLOCKED, {"action": str(error)})
         inputs = digest([repository, base, [list(pin) for pin in move], sorted([list(path), value]
                                                                             for path, value in settings.items())])
-        run = Run(self, repository, base, move, settings, Checkpoint.resume(self.checkpoint(plan), inputs))
+        stored = context.previous.external if context.previous is not None else None
+        run = Run(self, repository, base, move, settings, Checkpoint.resume(stored, inputs), context.save)
         try:
             outcome = run.advance()
         except (NoAnswer, Unconfirmed) as error:  # Seen again on the next run, never repeated blindly.
@@ -184,6 +185,13 @@ class Run:
     move: Move
     settings: dict
     checkpoint: Checkpoint
+    save: Callable[[dict], bool] | None = None
+
+    def record(self, checkpoint):
+        """Keep checkpoint, saved to the journal under the step's claim before anything is pushed for it."""
+        if self.save is not None and not self.save(checkpoint.wire()):
+            raise DeployRepoError("the deploy-repo step no longer holds its claim; nothing was pushed")
+        self.checkpoint = checkpoint
 
     def advance(self):
         """The Outcome after doing what is due: prepare and publish until a pull request exists, then follow it,
@@ -193,12 +201,12 @@ class Run:
             if published is not None:
                 return published
         outcome, failed = self.follow()
-        if failed:
+        if outcome is None:  # A repair to make, or an intended commit to deliver again.
             published = self.publish(tuple(failed))
             if published is not None:
                 return published
             return Outcome(StepState.WAITING, {"pull": self.checkpoint.pull, "testedHead": self.checkpoint.head,
-                                               "repaired": failed})
+                                               **({"repaired": failed} if failed else {"delivered": True})})
         return outcome
 
     def publish(self, failures=()):
@@ -211,8 +219,8 @@ class Run:
             with step.workdir() as workdir:
                 prepared = store.prepare(self.base, self.move, workdir, settings=self.settings)
             if isinstance(prepared, Unchanged):
-                return done({"selected": {"deployment": {"repository": self.repository, "commit": self.base}},
-                             "unchanged": True, "kept": dict(prepared.kept)})
+                return done({"unchanged": True, "kept": dict(prepared.kept)},
+                            selected={"deployment": {"repository": self.repository, "commit": self.base}})
             repairs = checkpoint.repairs
             if prepared.commit == checkpoint.intended:
                 failures = ()
@@ -230,9 +238,11 @@ class Run:
             publication = step.forge.publication(prepared.branch, checkpoint.base or step.forge.default_branch())
             # A head already published moves on only by a fast-forward from it (Publication.push, previous=).
             previous = checkpoint.head if checkpoint.head not in (None, prepared.commit) else None
-            # The intent first: a push whose acknowledgement is lost is reconciled on the next run, not repeated.
-            self.checkpoint = checkpoint = replace(checkpoint, branch=prepared.branch, base=publication.base,
-                                                   intended=prepared.commit, repairs=repairs)
+            # The intent first, in the journal: a push whose answer is lost, or a run that dies after it, is
+            # reconciled on the next run, not repaired or counted again.
+            self.record(replace(checkpoint, branch=prepared.branch, base=publication.base, intended=prepared.commit,
+                                repairs=repairs))
+            checkpoint = self.checkpoint
             publication.push(store.store, step.runner, prepared.commit, previous=previous)
         self.checkpoint = checkpoint = replace(checkpoint, head=prepared.commit, intended=None)
         pull = publication.find_or_create(prepared.commit, prepared.title, prepared.body)
@@ -249,12 +259,20 @@ class Run:
             self.checkpoint = checkpoint = replace(checkpoint, head=checkpoint.intended, intended=None)
         require_commit(pull.commit, checkpoint.head, "the deployment pull request")
         reference = {"pull": pull.number, "testedHead": checkpoint.head}
-        if pull.state == "merged":
-            return self.merged(pull.merged_commit, reference), ()
         if pull.state == "closed":
             return Outcome(StepState.BLOCKED, {**reference, "action": f"pull request #{pull.number} was closed "
                                                                     "without merging; reopen it"}), ()
+        if pull.state == "open" and checkpoint.intended is not None:
+            return None, ()  # The intended commit never landed: deliver it, as it is.
         failed, state = forge_checks(self.step.forge.checks(checkpoint.head))
+        if pull.state == "merged":
+            if state == "pending" and not failed:
+                return Outcome(StepState.WAITING, {**reference, "checks": state}), ()
+            if failed or state != "passed":
+                return Outcome(StepState.BLOCKED, {**reference, "checks": state, "failed": failed,
+                                                   "action": f"pull request #{pull.number} merged without its checks "
+                                                             "passing on the tested head; review it"}), ()
+            return self.merged(pull.merged_commit, reference), ()
         if failed and (self.step.repair is None or checkpoint.repairs >= REPAIR_ROUNDS):
             return Outcome(StepState.FAILED, {**reference, "failed": failed}), ()
         if failed:
@@ -285,4 +303,4 @@ class Run:
         if not (same_tree and same_files):
             return Outcome(StepState.BLOCKED, {**reference, "action": "the merged deployment commit is not the tested "
                                                                     "update landed on its base; review it"})
-        return done({**reference, "selected": {"deployment": {"repository": self.repository, "commit": merged}}})
+        return done(reference, selected={"deployment": {"repository": self.repository, "commit": merged}})

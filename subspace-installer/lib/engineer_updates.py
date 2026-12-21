@@ -10,8 +10,8 @@ state that says what it waits on. It never deploys: SUB-175 deploys a READY plan
 
 Steps, in the plan store's stage order: resolve (the target), compare, effective (settings kept or a question),
 integrate:<component> for a fork, decide:<key> for a question, deploy-repo for a deployment repository, and
-pair-test. Each is a callable seam (Steps) returning an Outcome; integrate is PR 8's and stays None until it lands,
-and deploy-repo is engineer_update_deploy.DeployRepoStep. A step is re-run only when what it reads changes
+pair-test. Each is a callable seam (Steps) returning an Outcome; integrate is engineer_integrate's and deploy-repo
+engineer_update_deploy.DeployRepoStep. A step is re-run only when what it reads changes
 (PlanStore.evaluate), started and settled under a claim, so a step interrupted by a restart is requeued once
 (recover_running) and never settled twice.
 
@@ -68,10 +68,13 @@ def done(result=None, external=None, *, selected=None):
 
 @dataclass(frozen=True)
 class StepContext:
+    """The running step: its name, input digest, claim token and the step as stored before this run. save(external)
+    records its external reference under the claim before it acts outside (False if the claim is lost)."""
     name: str
     digest: str
     token: str
     previous: Step
+    save: Callable[[dict], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -88,7 +91,7 @@ class Steps:
     effective: Callable[[dict, dict, dict], Outcome]  # (base, target, answers) -> settings kept, or a question
     pair_test: Callable[[dict], Outcome]  # selected -> the pair test's receipts
     integrate: Callable[[object, str, StepContext], Outcome] | None = None
-    deploy_repo: Callable[[object, dict], Outcome] | None = None  # (plan, selected): PR 9's deployment update
+    deploy_repo: Callable[[object, dict, StepContext], Outcome] | None = None  # (plan, selected, context)
 
 
 @dataclass(frozen=True)
@@ -280,7 +283,9 @@ class Planner:
         if claim is None:
             return None
         try:
-            outcome = self.perform(plan, StepContext(name, inputs, claim.token, steps[name]), steps)
+            context = StepContext(name, inputs, claim.token, steps[name], lambda external: self.store.checkpoint_step(
+                plan.id, name, inputs, external, claim=claim.token))
+            outcome = self.perform(plan, context, steps)
         except DecisionsUnavailable as error:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": str(error)[:256]})
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
@@ -321,10 +326,9 @@ class Planner:
         if stage == "deploy-repo":
             if self.steps.deploy_repo is None:
                 return Outcome(StepState.BLOCKED, {"action": "configure deployment repository updates"})
-            outcome = self.steps.deploy_repo(plan, self.deployment_inputs(plan, steps))
+            outcome = self.steps.deploy_repo(plan, self.deployment_inputs(plan, steps), context)
             if outcome.state is StepState.DONE:
-                part = outcome.selected or (outcome.result or {}).get("selected") or {}
-                deployment = part.get("deployment", {})
+                deployment = (outcome.selected or {}).get("deployment", {})
                 if not selected_revision(deployment, plan.base["deployment"]["repository"]):
                     return Outcome(StepState.BLOCKED, {"action": "verify the merged deployment revision"})
                 return replace(outcome, selected={"deployment": deployment})

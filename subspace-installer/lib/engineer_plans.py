@@ -430,6 +430,14 @@ class PlanStore:
                            "selected=excluded.selected", (plan_id, step, failed, selected))
             return changed
 
+    def checkpoint_step(self, plan_id, step, input_digest, external, *, claim: str):
+        """Record a running step's external reference before it acts outside, under its claim: a run that dies
+        after acting is reconciled from it. False when the claim no longer owns the step (nothing is written)."""
+        with self.write() as db:
+            return db.execute(f"UPDATE plan_steps SET external=:external WHERE {RUNNING_CLAIM}",
+                              {**claim_params(plan_id, step, input_digest, claim),
+                               "external": encoded(external)}).rowcount > 0
+
     def incorporation_records(self, component, repo):
         """Recent, completed merge proofs from this repository, newest plan first."""
         for result, in self.db.execute("SELECT result FROM plan_steps WHERE step=? AND state='done' "

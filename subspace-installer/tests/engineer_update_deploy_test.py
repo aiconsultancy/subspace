@@ -5,7 +5,6 @@ AC1b (the deployment pin's pull request, followed to its squash merge), AC3a (a 
 the deployment's inputs) and AC3c (a failed check, failed or repaired forward). Local only."""
 
 from contextlib import contextmanager
-from dataclasses import replace
 from io import BytesIO
 import json
 from pathlib import Path
@@ -14,6 +13,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -26,7 +26,8 @@ from engineer_git import Result, run  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
 from engineer_plans import PlanStore  # noqa: E402
 from engineer_update_acceptance_test import PlannerTestCase  # noqa: E402
-from engineer_update_deploy import STEP, Checkpoint, DeployRepoStep  # noqa: E402
+import engineer_update_deploy  # noqa: E402
+from engineer_update_deploy import STEP, Checkpoint  # noqa: E402
 from engineer_update_fixture import KIT_FIX, TEMPLATE_HELPER, LocalForge, git, tag  # noqa: E402
 import engineer_updates as updates  # noqa: E402
 
@@ -108,6 +109,7 @@ class DeployStepTestCase(PlannerTestCase):
         self.github = LocalGitHub(self.forge)
         self.lose_push = False  # the next push lands, but Git reports a failure
         self.drop_push = False  # the next push never reaches the forge
+        self.die_after_push = False  # the process dies as soon as the next push lands
 
     def deployment_remote(self, fixed=True):
         """The fixture's deployment repository, with its kit file list already naming the synced helper (fixed) or
@@ -147,6 +149,10 @@ class DeployStepTestCase(PlannerTestCase):
             argv = [*argv[:index], "-c", "protocol.file.allow=always", "-c",
                     f"url.{self.forge.repositories[REPO].as_uri()}.insteadOf={URL}", *argv[index:]]
             env = {key: value for key, value in env.items() if not key.startswith("GIT_CONFIG_")}
+            if self.die_after_push:
+                self.die_after_push = False
+                run(argv, env, **kwargs)
+                raise SystemExit("the Engineer stopped")
             if self.drop_push:
                 self.drop_push = False
                 return Result(128, "", "the connection closed")
@@ -156,13 +162,9 @@ class DeployStepTestCase(PlannerTestCase):
                 return Result(128, "", "the connection closed")
         return run(argv, env, **kwargs)
 
-    def checkpoint(self, plan):
-        stored = PlanStore(self.db).step(plan.id, STEP)
-        return stored.external if stored else None
-
     def deploy_step(self):
-        return DeployRepoStep(Forge(REPO, TOKEN, opener=self.github.open), self.deployment, self.workdir,
-                              self.transport, self.checkpoint, self.repair)
+        forge = Forge(REPO, TOKEN, opener=self.github.open)
+        return engineer_update_deploy.DeployRepoStep(forge, self.deployment, self.workdir, self.transport, self.repair)
 
     def plan(self):
         return self.check(self.steps(deploy_repo=self.deploy_step()))
@@ -205,8 +207,8 @@ class PrivateDeploymentPinTests(DeployStepTestCase):
         # The merged deployment already holds the update: the same step selects it as it is and publishes nothing.
         plan = SimpleNamespace(id=first["plan"], target=self.resolve(self.base),
                                base={**self.base, "deployment": {"repository": REPO, "commit": merged}})
-        outcome = replace(self.deploy_step(), checkpoint=lambda plan: None)(plan, selected)
-        self.assertEqual((outcome.state, outcome.result["selected"]["deployment"]),
+        outcome = self.deploy_step()(plan, selected, SimpleNamespace(previous=None, save=None))
+        self.assertEqual((outcome.state, outcome.selected["deployment"]),
                          (StepState.DONE, {"repository": REPO, "commit": merged}))
         self.assertTrue(outcome.result["unchanged"])
         self.assertEqual(len(self.forge.pulls(REPO)), 1)
@@ -221,6 +223,7 @@ class PrivateDeploymentPinTests(DeployStepTestCase):
         self.assertEqual(self.plan()["state"], "waiting")
         self.assertEqual(len(self.checks_run), prepared, "the checkpoint is followed, not rebuilt")
         self.assertEqual(len(self.forge.pulls(REPO)), 1)
+        self.forge.run_ci(REPO, 1)
         merged = self.forge.merge(REPO, 1, "merge")
         self.assertEqual(self.plan()["state"], "ready")
         self.assertEqual(updates.show(self.db, plan)["selected"]["deployment"]["commit"], merged)
@@ -307,6 +310,33 @@ class ForgeCheckTests(DeployStepTestCase):
         self.assertEqual(len(self.forge.commits(REPO, number)), 2, "the recorded repair is pushed, not made again")
         self.assertEqual(self.deploy(plan).external["repairs"], 1)
 
+    def test_a_run_that_dies_after_its_repair_push_is_reconciled_from_the_journal(self):
+        plan, number, first = self.published()
+        self.die_after_push = True
+        with self.assertRaises(SystemExit):
+            self.plan()
+        repaired = self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"])
+        self.assertNotEqual(repaired, first, "the push landed before the run died")
+        stored = self.deploy(plan)
+        self.assertEqual((stored.state, stored.external["intended"], stored.external["repairs"]),
+                         (StepState.RUNNING, repaired, 1), "the intent was saved before the push")
+        self.assertEqual(self.plan()["state"], "waiting")
+        checkpoint = self.deploy(plan).external
+        self.assertEqual((checkpoint["head"], checkpoint["intended"], checkpoint["repairs"]), (repaired, None, 1))
+        self.assertEqual(len(self.forge.commits(REPO, number)), 2, "never repaired again")
+
+    def test_the_final_repair_is_delivered_again_without_another_round(self):
+        with patch.object(engineer_update_deploy, "REPAIR_ROUNDS", 1):
+            plan, number, first = self.published()
+            self.drop_push = True
+            self.assertEqual(self.plan()["state"], "failed")
+            intended = self.deploy(plan).external["intended"]
+            self.clock.now += 3600
+            self.assertEqual(self.plan()["state"], "waiting")
+            self.assertEqual(self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"]), intended)
+            self.assertEqual(self.deploy(plan).external["repairs"], 1)
+            self.assertEqual(len(self.forge.commits(REPO, number)), 2)
+
     def test_a_cancelled_check_is_waited_on_and_never_repaired(self):
         plan, number, head = self.published()
         self.github.verdicts[head] = "cancelled"
@@ -322,6 +352,7 @@ class MergeVerificationTests(DeployStepTestCase):
         remote = self.deployment_remote()
         plan = self.plan()["plan"]
         self.fx.commit_files(remote, {"README.md": "Example fleet deployment.\n"}, "docs: describe the deployment")
+        self.forge.run_ci(REPO, 1)
         merged = self.forge.merge(REPO, 1, "squash")
         self.assertEqual(self.plan()["state"], "ready")
         self.assertEqual(updates.show(self.db, plan)["selected"]["deployment"]["commit"], merged)
@@ -330,6 +361,7 @@ class MergeVerificationTests(DeployStepTestCase):
         self.fx.clean_release()
         remote = self.deployment_remote()
         plan = self.plan()["plan"]
+        self.forge.run_ci(REPO, 1)
         self.forge.merge(REPO, 1, "squash")
         self.fx.commit_files(remote, {"README.md": "Example fleet deployment.\n"}, "docs: describe the deployment")
         other = git("rev-parse", "main", cwd=remote)  # The same pins and inputs, but more than was tested.
@@ -338,10 +370,26 @@ class MergeVerificationTests(DeployStepTestCase):
         self.assertIn("not the tested update", self.deploy(plan).result["action"])
         self.assertIsNone(updates.show(self.db, plan)["selected"])
 
+    def test_a_pull_request_merged_without_passing_checks_is_not_selected(self):
+        self.fx.clean_release()
+        self.deployment_remote()
+        plan = self.plan()["plan"]
+        self.forge.merge(REPO, 1, "squash")  # No CI ran on the tested head.
+        self.assertEqual(self.plan()["state"], "blocked")
+        self.assertEqual(self.deploy(plan).result["checks"], "none")
+        self.assertIsNone(updates.show(self.db, plan)["selected"])
+        self.forge.run_ci(REPO, 1)
+        self.github.verdicts[self.forge.ref(REPO, self.forge.find_number(REPO, 1)["head"])] = "failure"
+        self.clock.now += 3600
+        self.assertEqual(self.plan()["state"], "blocked")
+        self.assertEqual([check["name"] for check in self.deploy(plan).result["failed"]], ["kit"])
+        self.assertIsNone(updates.show(self.db, plan)["selected"])
+
     def test_a_malformed_or_unknown_merged_commit_is_not_selected(self):
         self.fx.clean_release()
         self.deployment_remote()
         plan = self.plan()["plan"]
+        self.forge.run_ci(REPO, 1)
         self.forge.update(REPO, 1, state="merged", merge_commit_sha="not-a-commit")
         self.assertEqual(self.plan()["state"], "failed")
         self.forge.update(REPO, 1, merge_commit_sha="e" * 40)
@@ -355,6 +403,7 @@ class MergeVerificationTests(DeployStepTestCase):
         remote = self.deployment_remote()
         plan = self.plan()["plan"]
         self.fx.commit_files(remote, {"fleet/fleet.json": '{"irc": {"auth": "certificate"}}\n'}, "chore: sign in")
+        self.forge.run_ci(REPO, 1)
         self.forge.merge(REPO, 1, "squash")  # A clean merge, but not of the inputs that were tested.
         self.assertEqual(self.plan()["state"], "blocked")
         self.assertIsNone(updates.show(self.db, plan)["selected"])
