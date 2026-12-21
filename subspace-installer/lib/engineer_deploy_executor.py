@@ -79,6 +79,7 @@ SETTING = re.compile(r"[A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64}){0,15}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 ARTEFACTS = 16
 FAILED, DEFERRED = "failed", "deferred"  # what follows an unwind
+EMPTY = object()  # a step's evidence that is SQL NULL: nothing recorded
 REASONS = frozenset({"request", "quiesce-unknown", "quiesce-interrupted", "capture-unknown", "capture-unproved",
                      "capture-changed", "admission", "step-unreadable"})
 
@@ -318,13 +319,14 @@ class Driver:
 
     def row(self, name, entry):
         """(state, evidence) of a step, read without writing: state is None when absent, or a StepState; evidence
-        is decoded JSON. Unknown("step-unreadable") for an unknown state or undecodable evidence."""
+        is decoded JSON, or EMPTY for SQL NULL (unlike the JSON text null, which decodes to None).
+        Unknown("step-unreadable") for an unknown state or undecodable evidence."""
         found = self.db.execute("SELECT state, evidence FROM deploy_steps WHERE deploy=? AND step=?",
                                 (self.id, f"{name}:{entry}")).fetchone()
         if found is None:
             return None, None
         try:
-            return StepState(found[0]), None if found[1] is None else json.loads(found[1])
+            return StepState(found[0]), EMPTY if found[1] is None else json.loads(found[1])
         except (ValueError, TypeError):
             raise Unknown("step-unreadable") from None
 
@@ -426,7 +428,7 @@ class Driver:
             state, evidence = self.row("unwind", entry)
         except Unknown:
             return "malformed", None
-        if state is None or state is StepState.PENDING and evidence is None:
+        if state is None or state is StepState.PENDING and evidence is EMPTY:
             return None, None
         valid = (state in (StepState.RUNNING, StepState.DONE) and isinstance(evidence, dict)
                  and set(evidence) == {"reason", "then"} and type(evidence["reason"]) is str
@@ -435,18 +437,34 @@ class Driver:
                      evidence["reason"] == "request"))
         return state if valid else "malformed", evidence["then"] if valid else None
 
+    def released(self, entry):
+        """Whether the entry's own pause is observed released, undoing it only if it is still there."""
+        if observe(self.ports.quiesce, entry) is Pause.NONE:  # Observe first: never undo twice.
+            return True
+        attempt(self.ports.quiesce.undo, entry)
+        return observe(self.ports.quiesce, entry) is Pause.NONE
+
     def reconcile(self, deploy, entry):
         """Carry a recorded unwind through: None to read again, an Outcome to stop, or False with none recorded."""
+        try:
+            cleanup, _ = self.row("cleanup", entry)
+        except Unknown:
+            cleanup = "unreadable"
+        if cleanup is not None:  # A fail-only cleanup, recorded before a release: it only ever fails.
+            if not self.released(entry):
+                return Outcome.BLOCKED
+            return Outcome.FAILED if self.move(deploy, S.FAILED, failure=Failure.OUTSIDE.value) else None
         state, then = self.decoded(entry)
         if state is None:
             return False
-        seen = observe(self.ports.quiesce, entry)
-        if seen is not Pause.NONE:  # Observe first: never undo twice; a done record with its pause back is stale.
-            attempt(self.ports.quiesce.undo, entry)
-            if observe(self.ports.quiesce, entry) is not Pause.NONE:
-                return Outcome.BLOCKED
-            if state is StepState.DONE:
-                then = None
+        if state is StepState.DONE and observe(self.ports.quiesce, entry) is not Pause.NONE:
+            # A done unwind whose pause is back is stale. Its record stays as it is; a separate fail-only cleanup is
+            # recorded before anything is released, so a crash after the release can never honour the old defer.
+            deploys.step(self.db, self.id, f"cleanup:{entry}", clock=self.clock)
+            self.mark("cleanup", entry, StepState.RUNNING, {"reason": "stale-unwind", "then": FAILED})
+            return None
+        if not self.released(entry):
+            return Outcome.BLOCKED
         if state is StepState.RUNNING:
             self.mark("unwind", entry, StepState.DONE)
         if then == DEFERRED:
@@ -531,8 +549,10 @@ class Driver:
             generation = self.generation(entry)
             seen = proof(observe(self.ports.capture, entry), entry, generation, writes)
             committed = handover(seen) == (deploy["previous"], deploy["recovery"])
-            self.fenced(entry, generation)  # Last, after the recovery point is observed, as at the handover.
-            return state is StepState.DONE and seen == record and committed
+            self.fenced(entry, generation)  # After the recovery point is observed, as at the handover.
+            # The same accepted plan, still ready with the same selection and scope, after both observations.
+            still = admitted(self.db, self.read(), self.settings()) == writes
+            return state is StepState.DONE and seen == record and committed and still
         except (Unknown, Unreadable):
             return False
 

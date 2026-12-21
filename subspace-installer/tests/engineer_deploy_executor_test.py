@@ -474,7 +474,7 @@ class Driver(unittest.TestCase):
                  ("done", json.dumps({"reason": {"request": 1}, "then": {"deferred": 1}})),
                  ("running", json.dumps({**request, "extra": 1})), ("running", json.dumps(["deferred"])),
                  ("running", "not json"), ("running", None), ("failed", json.dumps(request)),
-                 ("skipped", json.dumps(request)), ("pending", json.dumps(request)),
+                 ("skipped", json.dumps(request)), ("pending", json.dumps(request)), ("pending", "null"),
                  ("unheard-of", json.dumps(request))]
         for state, evidence in cases:
             with self.subTest(state=state, evidence=evidence):
@@ -494,14 +494,33 @@ class Driver(unittest.TestCase):
                 self.assertEqual((self.get(deploy_id)["failure"], self.quiesce.undone[-1]), ("outside", entry))
 
     def test_a_stale_done_unwind_with_its_pause_back_is_released_and_fails(self):
-        deploy_id, key, entry = self.draining()
-        self.quiesce.take(entry)
-        deploys.hold(self.db, key, clock=self.clock)
-        self.db.execute("INSERT INTO deploy_steps (deploy, step, state, evidence) VALUES (?, ?, 'done', ?)",
-                        (deploy_id, f"unwind:{entry}", json.dumps({"reason": "request", "then": "deferred"})))
-        self.db.commit()
-        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-        self.assertFalse(self.quiesce.paused)
+        for crash in (False, True):
+            with self.subTest(crash=crash):
+                self.setUp()
+                deploy_id, key, entry = self.draining()
+                self.quiesce.take(entry)
+                deploys.hold(self.db, key, clock=self.clock)
+                done = json.dumps({"reason": "request", "then": "deferred"})
+                self.db.execute("INSERT INTO deploy_steps (deploy, step, state, evidence) VALUES (?, ?, 'done', ?)",
+                                (deploy_id, f"unwind:{entry}", done))
+                self.db.commit()
+                undo, marked = self.quiesce.undo, []
+
+                def releasing(released_entry):
+                    marked.append(self.steps(deploy_id).get(f"cleanup:{entry}"))
+                    undo(released_entry)
+                    if crash:
+                        self.quiesce.undo = undo
+                        raise Crash  # After the release, before the deploy settles.
+                self.quiesce.undo = releasing
+                if crash:
+                    with self.assertRaises(Crash):
+                        self.advance(deploy_id)
+                    self.reopen()
+                self.assertIs(self.advance(deploy_id), Outcome.FAILED, "never the old defer")
+                self.assertEqual((marked, self.quiesce.paused, self.capture.applied), (["running"], False, []))
+                self.assertEqual(self.db.execute("SELECT state, evidence FROM deploy_steps WHERE step=?",
+                                                 (f"unwind:{entry}",)).fetchone(), ("done", done), "kept as it was")
 
     def test_a_forward_step_skipped_by_another_hand_unwinds_its_pause(self):
         deploy_id, _, entry = self.draining()
@@ -518,7 +537,6 @@ class Driver(unittest.TestCase):
         shapes = [{"verified": False}, {"revisions": {"subspace": "b" * 40}}, {"data_point": None},
                   {"handle": "/var/lib/example/receipt-fixture"}, {"handle": Text("rp-fixture-0001")},
                   {"artefacts": ()}, {"artefacts": {LONG_ID}}, {"artefacts": ("https://example.com/locator",)},
-                  {"artefacts": tuple(f"rs:{index:02d}" + "x" * 196 for index in range(16))},  # over the limit
                   {"config_digest": "short"}, {"deployment": None}, {"pause": "gen-9999"}, {"entry": "0" * 16},
                   {"footprint": WriteSet(WRITTEN, True, ())}, {"footprint": (WRITTEN, True, ("engineer.example",))}]
         for shape in shapes:
@@ -530,6 +548,32 @@ class Driver(unittest.TestCase):
                 self.assertNotIn("receipt-fixture", self.journal())
                 self.assertNotIn("example.com", self.journal())
                 self.assertFalse(self.quiesce.paused)
+
+    def test_an_aggregate_proof_over_the_byte_limit_is_refused_though_each_id_is_valid(self):
+        extra = ("hub", "relay")
+        shape = {"handle": "rp-" + "h" * 197, "data_point": "dp-" + "p" * 197,
+                 "artefacts": tuple(f"rs:{index:02d}" + "x" * 195 for index in range(16))}
+        self.assertTrue(all(executor.plain(value, executor.STORE_ID) and len(value) <= 200
+                            for value in (shape["handle"], shape["data_point"], *shape["artefacts"])))
+        for artefacts, expected in ((16, Outcome.FAILED), (15, Outcome.APPLYING)):
+            with self.subTest(artefacts=artefacts):
+                self.setUp()
+                self.config = {**CONFIG, "components": {name: {} for name in (*WRITTEN, *extra)}}
+                deploy_id, _ = self.submit(self.ready(selected(extra=extra)))
+                self.capture.shape = {**shape, "artefacts": shape["artefacts"][:artefacts]}
+                writes = WriteSet(tuple(sorted((*WRITTEN, *extra))), True, ("engineer.example",))
+                record = {"handle": shape["handle"], "revisions": dict.fromkeys(writes.components, "b" * 40),
+                          "deployment": "7" * 40, "artefacts": list(shape["artefacts"][:artefacts]),
+                          "configDigest": "d" * 64, "dataPoint": shape["data_point"]}
+                over = len(json.dumps(record).encode()) > deploys.EVIDENCE_LIMIT
+                self.assertEqual(over, expected is Outcome.FAILED, "the combined proof, and only it, is too big")
+                self.assertIs(self.advance(deploy_id), expected)
+                if over:
+                    entry = self.entry(deploy_id)
+                    reason = self.db.execute("SELECT evidence FROM deploy_steps WHERE step=?",
+                                             (f"unwind:{entry}",)).fetchone()[0]
+                    self.assertEqual(json.loads(reason)["reason"], "capture-unproved")
+                    self.assertFalse(self.quiesce.paused)
 
     def test_a_confirmed_absence_differs_from_an_unknown_previous_revision(self):
         deploy_id, _ = self.submit()
@@ -601,6 +645,21 @@ class Driver(unittest.TestCase):
                     plan = self.plans.get(self.get(deploy_id)["plan"])
                     self.plans.invalidate_ready(plan.scope, {"moved": True})
                 self.assertFalse(self.revalidate(deploy_id))
+        for port in ("capture", "quiesce"):
+            with self.subTest(withdrawn_during=port):
+                self.setUp()
+                deploy_id, _ = self.submit()
+                self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+                self.assertTrue(self.revalidate(deploy_id))
+                target = getattr(self.ports, port)
+                original = target.observe
+
+                def withdrawing(entry, original=original):
+                    plan = self.plans.get(self.get(deploy_id)["plan"])
+                    self.plans.invalidate_ready(plan.scope, {"moved": True})  # Withdrawn during the observation.
+                    return original(entry)
+                target.observe = withdrawing
+                self.assertFalse(self.revalidate(deploy_id), "no permission to apply")
 
 
 if __name__ == "__main__":
