@@ -126,24 +126,33 @@ class Unwritable(io.StringIO):
 
 
 class StepEvents(unittest.TestCase):
-    """The steps check-push.py reports to fleet-job through FLEET_JOB_EVENTS."""
+    """The steps check-push.py reports to fleet-job through FLEET_JOB_EVENTS, in fleet-job's own events file:
+    <FLEET_JOB_ID>.events in a 0700 directory."""
+
+    JOB = "20261221T000000Z-0123abcd"
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.base = Path(directory.name)
-        self.events = self.base / "job.events"
+        self.private = self.base / "fleet-jobs"
+        self.private.mkdir()
+        self.private.chmod(0o700)
+        self.events = self.private / f"{self.JOB}.events"
         self.events.touch(mode=0o600)
 
-    def run_checks(self, events, stderr=None):
+    def run_checks(self, events, job=JOB, stderr=None):
         """main() over two projects' checks, each a command that copies the events file, when it is a regular
         file, as it is when the command starts, all within ten seconds; returns the copies and standard error."""
         seen = self.base / "seen"
+        seen.unlink(missing_ok=True)
         copy = f'[ -f "$FLEET_JOB_EVENTS" ] && cat "$FLEET_JOB_EVENTS" >> "{seen}"; echo --- >> "{seen}"'
         checks = [(project, ("sh", "-c", copy)) for project in ("subspace-api", "subspace-api", "subspace-web")]
-        environment = {key: value for key, value in os.environ.items() if key != HOOK["EVENTS"]}
+        environment = {key: value for key, value in os.environ.items() if key not in (HOOK["EVENTS"], "FLEET_JOB_ID")}
         if events is not None:
             environment[HOOK["EVENTS"]] = str(events)
+        if job is not None:
+            environment["FLEET_JOB_ID"] = job
         stderr = stderr or io.StringIO()
         routed = {"project_checks": lambda paths: checks, "changed_paths": lambda: []}
 
@@ -161,12 +170,22 @@ class StepEvents(unittest.TestCase):
             signal.signal(signal.SIGALRM, previous)
         return seen.read_text().split("---\n")[:-1], stderr.getvalue() if isinstance(stderr, io.StringIO) else ""
 
+    def assert_refused(self, events, job=JOB):
+        """Every check runs, with no step written to events (if it is a file) and one warning."""
+        before = events.read_bytes() if events.is_file() else None
+        seen, stderr = self.run_checks(events, job)
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(stderr.count("check-push: cannot record"), 1, stderr)
+        if before is not None:
+            self.assertEqual(events.read_bytes(), before)
+
     def test_each_check_is_reported_before_its_command_runs(self):
         seen, stderr = self.run_checks(self.events)
         self.assertEqual(seen, ["check:subspace-api\n", "check:subspace-api\n" * 2,
                                 "check:subspace-api\n" * 2 + "check:subspace-web\n"])
         self.assertEqual(stderr, "")
         self.assertRegex(self.events.read_text().splitlines()[0], r"\A[a-z0-9][a-z0-9._:/-]{0,79}\Z")
+        self.assertRegex(self.JOB, HOOK["JOB"])
 
     def test_nothing_is_written_without_the_variable(self):
         for events in (None, ""):
@@ -174,48 +193,68 @@ class StepEvents(unittest.TestCase):
                 seen, stderr = self.run_checks(events)
                 self.assertEqual(seen, ["", "", ""])
                 self.assertEqual((self.events.read_text(), stderr), ("", ""))
-                (self.base / "seen").unlink()
+
+    def test_a_file_not_named_for_the_job_is_refused(self):
+        stray = self.private / "package.json"
+        stray.write_text('{"name": "example"}\n')
+        self.assert_refused(stray)
+
+    def test_a_missing_or_malformed_job_id_is_refused(self):
+        for job in (None, "", f"{self.JOB}x", "../" + self.JOB):
+            with self.subTest(job=job):
+                self.assert_refused(self.events, job)
+        # A file named for an ID that is not one of fleet-job's.
+        named = self.private / "package.events"
+        named.write_text("")
+        self.assert_refused(named, "package")
+
+    def test_a_directory_others_can_enter_is_refused(self):
+        self.private.chmod(0o750)
+        self.assert_refused(self.events)
+
+    def test_a_directory_reached_through_a_symbolic_link_is_refused(self):
+        link = self.base / "linked"
+        link.symlink_to(self.private)
+        self.assert_refused(link / self.events.name)
+        self.assertEqual(self.events.read_text(), "")
 
     def test_a_step_that_cannot_be_written_warns_once_and_the_checks_still_run(self):
-        target = self.base / "elsewhere"
+        target = self.private / "elsewhere"
         target.write_text("")
-        link = self.base / "link.events"
-        link.symlink_to(target)
-        for events in (self.base / "missing" / "job.events", link, self.base):
-            with self.subTest(events=events):
-                seen, stderr = self.run_checks(events)
-                self.assertEqual(len(seen), 3)
-                self.assertEqual(stderr.count("check-push: cannot record the step"), 1, stderr)
-                (self.base / "seen").unlink()
+        self.events.unlink()
+        self.events.symlink_to(target)
+        self.assert_refused(self.events)
         self.assertEqual(target.read_text(), "")
+        self.events.unlink()
+        self.events.mkdir()
+        self.assert_refused(self.events)
+        self.assert_refused(self.base / "missing" / self.events.name)
 
     def test_a_fifo_never_blocks_and_is_never_written(self):
-        fifo = self.base / "fifo.events"
-        os.mkfifo(fifo)
+        self.events.unlink()
+        os.mkfifo(self.events)
         for reader in (False, True):
             with self.subTest(reader=reader):
-                read_end = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK) if reader else None
+                read_end = os.open(self.events, os.O_RDONLY | os.O_NONBLOCK) if reader else None
                 try:
-                    seen, stderr = self.run_checks(fifo)
+                    self.assert_refused(self.events)
                     written = os.read(read_end, 4096) if reader else b""
                 except BlockingIOError:
                     written = b""
                 finally:
                     if read_end is not None:
                         os.close(read_end)
-                self.assertEqual((len(seen), stderr.count("check-push: cannot record the step"), written),
-                                 (3, 1, b""), stderr)
-                (self.base / "seen").unlink()
+                self.assertEqual(written, b"")
 
     def test_a_file_with_another_link_is_refused(self):
         other = self.base / "other"
         os.link(self.events, other)
-        seen, stderr = self.run_checks(self.events)
-        self.assertEqual((len(seen), stderr.count("check-push: cannot record the step")), (3, 1), stderr)
+        self.assert_refused(self.events)
         self.assertEqual(other.read_text(), "")
 
     def test_a_standard_error_that_fails_does_not_stop_the_checks(self):
-        seen, _ = self.run_checks(self.base / "missing" / "job.events", stderr=Unwritable())
+        self.private.chmod(0o750)
+        seen, _ = self.run_checks(self.events, stderr=Unwritable())
         self.assertEqual(seen, ["", "", ""])
 
 
