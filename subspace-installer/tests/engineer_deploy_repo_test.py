@@ -30,7 +30,7 @@ HELPER = TEMPLATE_HELPER.removeprefix("deployment-repo/template/")
 REPO = "example-org/fleet-deployment"
 
 
-def run_locally(check, worktree, *, private_copy=False):
+def run_locally(check, worktree, *, private_copy=False, writable=None):
     """The check runner's receipt for check, run directly in worktree, or, with private_copy, in a private copy of it
     as engineer_checks' unit makes one: the sandbox is engineer_checks' to test."""
     with tempfile.TemporaryDirectory() as private:
@@ -301,6 +301,22 @@ class DeploymentUpdateTest(Fixture):
         self.assertEqual(prepared.settings, ("stargate.exampleRetries",), "an explicit null is a setting, kept")
         self.assertTrue(written.startswith('{\n    "irc": {\n        "auth": "password"'), "its own indentation")
 
+    def test_a_script_projection_is_taken_back_as_regular_engineer_files_only(self):
+        made = ("import os, pathlib\npathlib.Path('deployment/made.txt').write_text('made')\n"
+                "os.chmod('deployment/made.txt', 0o666)\n")
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": made + UPDATE_PINS_TAIL}, "chore: a pin script")
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+        self.assertEqual(self.shown(deployment, prepared.commit, "made.txt"), "made")
+        leak = ("import os\nif not os.path.lexists('deployment/leak'):\n"
+                "    os.symlink('/etc/hostname', 'deployment/leak')\n")
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": leak + UPDATE_PINS_TAIL}, "chore: a link")
+        deployment, base = self.store(self.remote)
+        with self.assertRaisesRegex(DeployRepoError, "leak is not a regular file"):
+            deployment.prepare(base, self.move, self.workdir())
+        self.assertEqual([path.name for path in deployment.private.iterdir()], ["deployment.index"],
+                         "nothing of the projection is kept")
+
     def test_empty_release_tags_move_by_commit(self):
         deployment, base = self.store(self.remote)
         prepared = deployment.prepare(base, move(self.candidate, self.fx.st2, "", ""), self.workdir())
@@ -314,7 +330,7 @@ class DeploymentUpdateTest(Fixture):
         self.fx.commit_files(self.remote, {"scripts/update-pins.py": swap + UPDATE_PINS_TAIL},
                              "chore: a pin script that swaps the work tree")
         deployment, base = self.store(self.remote)
-        with self.assertRaisesRegex(DeployRepoError, "scratch copy was replaced"):
+        with self.assertRaisesRegex(DeployRepoError, "projection was replaced"):
             deployment.prepare(base, self.move, self.workdir())
         tree = self.workdir()
         (tree / "real").mkdir()
@@ -526,7 +542,7 @@ class DeploymentUpdateTest(Fixture):
         deployment, base = self.store(self.remote)
         seen = []
 
-        def record(check, worktree, *, private_copy=False):
+        def record(check, worktree, *, private_copy=False, writable=None):
             if check.name in ("first", "second"):
                 script = worktree / "scripts" / "update-pins.py"
                 seen.append((worktree, private_copy, os.stat(worktree).st_mode & 0o777,
@@ -764,6 +780,78 @@ subprocess.run(["git", "-C", sys.argv[3], "cat-file", "-e", commit + "^{commit}"
 (root / "agent-kit" / "synced.txt").write_text(commit)
 '''
 # Run the template's real update-pins.py after the planted lines.
+# Numeric IDs for the cross-user test: the check group, the sandbox user that runs the scripts, and an unrelated
+# user. None needs an account; the kernel checks the numbers.
+CHECK_GID, SANDBOX_UID, UNRELATED_UID, NOGROUP = 64999, 64998, 64997, 65534
+ROOT_ONLY = ("needs root to run scripts as another user; on a guest, from the repository root: sudo python3 -B "
+             "subspace-installer/tests/engineer_deploy_repo_test.py CrossUserScriptTest -v")
+
+
+@unittest.skipUnless(os.geteuid() == 0, ROOT_ONLY)
+class CrossUserScriptTest(Fixture):
+    """The deployment's scripts as a distinct user in the check group, as the check unit runs them: they change only
+    their projection, the Engineer takes the result back as its own, and an unrelated user reaches none of it."""
+
+    def setUp(self):
+        super().setUp()
+        self.root.chmod(0o711)  # Only the scratch area's own modes keep other users out.
+        self.candidate = self.fx.clean_release()
+        self.remote = self.fx.fleet_deployment()
+        self.fx.commit_files(self.remote, {"scripts/agent-kit.py": AGENT_KIT}, "chore: add the agent kit")
+        self.denied, self.engineer_copies = [], []
+
+    @staticmethod
+    def become(uid, groups, umask):
+        def switch():
+            os.setgroups(groups)
+            os.setgid(NOGROUP)
+            os.setuid(uid)
+            os.umask(umask)
+        return switch
+
+    def run_as(self, check, worktree, *, writable=None, private_copy=False):
+        """The check unit's run: the sandbox user, the check group as a supplementary group, and its UMask."""
+        if writable is None:  # The checks: the scripts' results are already the Engineer's own.
+            for folder, dirs, files in os.walk(self.private_copy()):
+                for path in (Path(folder), *(Path(folder) / name for name in (*dirs, *files))):
+                    info = os.lstat(path)
+                    self.assertEqual((info.st_uid, info.st_gid), (0, CHECK_GID), path)
+                    self.assertIn(stat.S_IMODE(info.st_mode), (0o750, 0o640), path)
+                    self.engineer_copies.append(path)
+        self.assertEqual(private_copy, writable is None)
+        if private_copy:
+            target = Path(tempfile.mkdtemp(dir=self.root))
+            os.chown(target, SANDBOX_UID, NOGROUP)
+            command = ('/bin/sh', '-c', 'cp -R -- . "$0"/ && cd "$0" && exec "$@"', str(target), *check.run)
+        else:
+            command = check.run
+        done = subprocess.run(command, cwd=worktree, capture_output=True, text=True, timeout=check.timeout_seconds,
+                              env={"PATH": os.environ["PATH"], "HOME": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+                              preexec_fn=self.become(SANDBOX_UID, [CHECK_GID], 0o007 if writable else 0o077))
+        if writable is not None:
+            peek = subprocess.run(["/bin/cat", str(writable / "pins.json")], capture_output=True,
+                                  preexec_fn=self.become(UNRELATED_UID, [], 0o077))
+            self.assertNotEqual(peek.returncode, 0, "an unrelated user cannot read the projection")
+            self.denied.append(check.name)
+        return CheckReceipt(check.name, "exited", done.returncode, 0.0, tail=done.stdout + done.stderr)
+
+    def private_copy(self):
+        copy, = self.deployment.private.glob("deployment-*/deployment")
+        return copy
+
+    def test_scripts_as_another_user_update_pins_and_sync_the_kit_into_an_engineer_owned_copy(self):
+        deployment, base = self.store(self.remote)
+        self.deployment = deployment = replace(deployment, run_check=self.run_as, check_group=CHECK_GID)
+        with deployment.scratch(self.root) as workdir:
+            prepared = deployment.prepare(base, move(self.candidate, self.fx.st2, tag("1.1.0"), "v0.2.0"), workdir)
+        self.assertEqual(self.denied, ["update-pins-subspace", "update-pins-stargate", "agent-kit"])
+        pins = json.loads(self.shown(deployment, prepared.commit, "pins.json"))
+        self.assertEqual((pins["subspace"]["commit"], pins["stargate"]["commit"]), (self.candidate, self.fx.st2))
+        self.assertEqual(self.shown(deployment, prepared.commit, "agent-kit/synced.txt"), self.candidate)
+        self.assertTrue(any(path.parts[-2:] == ("agent-kit", "synced.txt") for path in self.engineer_copies),
+                        "the file the kit made is checked as the Engineer's own")
+
+
 UPDATE_PINS_TAIL = (Path(__file__).resolve().parents[2] / "deployment-repo/template/scripts/update-pins.py").read_text()
 
 
