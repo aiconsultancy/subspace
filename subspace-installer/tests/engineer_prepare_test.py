@@ -18,12 +18,22 @@ import engineer_install  # noqa: E402
 from engineer_install_test import LOCAL_IRC  # noqa: E402
 from engineer_source_test import as_root, copy_payload  # noqa: E402
 from payload import snapshot  # noqa: E402
-from policy_test import example_config, officer_secrets  # noqa: E402
+from policy_test import engineer_grant_under, example_config, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
 from runtime import Invalid  # noqa: E402
 from engineer_sudo_test import RULE  # noqa: E402
 
 require_bootstrap = runtime.require_bootstrap
+
+
+def without_engineer_account(lookup):
+    """lookup (pwd.getpwnam or grp.getgrnam), with no Engineer account: a fleet VM with the Engineer installed has
+    one, which these fixtures do not register."""
+    def look(name):
+        if name == engineer_install.USER:
+            raise KeyError(name)
+        return lookup(name)
+    return look
 
 
 def command(verb, work, inputs, directory="", prune="false", *flags):
@@ -45,6 +55,12 @@ class PrepareTests(unittest.TestCase):
         self.enterContext(patch.object(runtime.stargate_source_tools, "acquire_bun"))
         self.enterContext(patch.object(runtime, "prepare_stargate_install"))
         self.enterContext(patch.object(runtime, "unserved_models", return_value=[]))
+        # The host's Engineer, if installed, is not this test's: its account and its admission grant and lock.
+        host = tempfile.TemporaryDirectory()
+        self.addCleanup(host.cleanup)
+        self.enterContext(engineer_grant_under(Path(host.name)))
+        for module, name in ((engineer_install.pwd, "getpwnam"), (engineer_install.grp, "getgrnam")):
+            self.enterContext(patch.object(module, name, without_engineer_account(getattr(module, name))))
 
     def test_plan_and_prepare_refuse_reusing_a_retired_engineer_account(self):
         with tempfile.TemporaryDirectory() as folder:

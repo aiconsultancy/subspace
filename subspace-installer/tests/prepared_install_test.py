@@ -2,6 +2,7 @@
 and prune, and install.sh's apply around them."""
 
 import copy
+import errno
 import fcntl
 import hashlib
 import io
@@ -194,7 +195,9 @@ class PreparedInstallTest(SourcePreflightCase):
             receipt.unlink()
             os.mkfifo(receipt)
         for name, damage in (("fifo", fifo), ("oversized", lambda receipt: os.truncate(receipt, 1 << 30)),
-                             ("bad UTF-8", lambda receipt: receipt.write_bytes(b'{"files": "\xff"}'))):
+                             ("bad UTF-8", lambda receipt: receipt.write_bytes(b'{"files": "\xff"}')),
+                             # A few KiB, but an integer beyond CPython's digit limit: ValueError, not a decode error.
+                             ("huge integer", lambda receipt: receipt.write_text('{"files": ' + "1" * 5000 + "}"))):
             with self.subTest(name):
                 self.prepare_over_a_refused_receipt(damage, source_tools.BUILD_RECEIPT)
 
@@ -344,6 +347,125 @@ class PreparedInstallTest(SourcePreflightCase):
             runtime.main(["publish-stargate", str(stage)])
             self.assertEqual(runtime.PreparedInstall.parse(stage).generation, generation)
         self.assertEqual(legacy.read_bytes(), b"old running gateway Bun\n")
+
+    def test_a_linked_pin_directory_is_refused_at_the_cutover_gate(self):
+        stage = self.root / "gate"
+        stage.mkdir(mode=0o700)
+        with patch.object(runtime, "STATE", self.root / "state"), \
+                patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            handoff = self.stage_handoff(stage)
+            runtime.check_prepared(handoff)
+            elsewhere = self.root / "elsewhere"
+            elsewhere.mkdir()
+            (runtime.APP / "src" / source_tools.PINS).symlink_to(elsewhere)
+            with self.assertRaisesRegex(runtime.Invalid, "pins cannot be trusted"):
+                runtime.check_prepared(handoff)
+            # Guided setup's gate, under the installer lock and before any live change, refuses it the same way.
+            cutover = setup.InstallerCutover(handoff)
+            with patch.object(runtime, "INSTALL_LOCK", self.root / "install.lock"), \
+                    patch.object(setup, "run", side_effect=AssertionError("a live change")), \
+                    self.assertRaisesRegex(setup.SetupError, "pins cannot be trusted"):
+                cutover.acquire()
+            self.assertIsNone(cutover.lock)
+            with self.assertRaisesRegex(runtime.Invalid, "pins cannot be trusted"):
+                runtime.publish_prepared(stage)
+        self.assertFalse((self.root / "state").exists(), "nothing was published")
+        # install.sh's apply checks the handoff and its pins before its first live change.
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        body = re.search(r"(?ms)^install_fleet\(\) \{\n.*?^\}", script).group(0)
+        self.assertLess(body.index('check-prepared "$prepared_install"'), body.index("ensure_base_packages"))
+
+    def test_a_pins_lock_publication_cannot_open_or_take_is_refused_at_the_cutover_gate(self):
+        stage = self.root / "readonly-gate"
+        stage.mkdir(mode=0o700)
+        real_open, real_flock = source_tools.os.open, source_tools.fcntl.flock
+
+        def read_only(path, *args, **kwargs):
+            if path == source_tools.PINS_LOCK:
+                raise OSError(errno.EROFS, "Read-only file system")
+            return real_open(path, *args, **kwargs)
+
+        def unlockable(fd, operation):  # The gate's non-blocking attempt; the installer lock still works.
+            if operation & fcntl.LOCK_NB:
+                raise OSError(errno.ENOLCK, "No locks available")
+            return real_flock(fd, operation)
+
+        with patch.object(runtime, "STATE", self.root / "state"), \
+                patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            handoff = self.stage_handoff(stage)
+            for name, patched, cause in (("open", patch.object(source_tools.os, "open", side_effect=read_only),
+                                          "Cannot open the Stargate pins lock .*: Read-only file system"),
+                                         ("flock", patch.object(source_tools.fcntl, "flock", side_effect=unlockable),
+                                          "Cannot lock the Stargate pins lock .*: No locks available")):
+                with self.subTest(name), patched:
+                    with self.assertRaisesRegex(runtime.Invalid, cause):
+                        runtime.check_prepared(handoff)
+                    cutover = setup.InstallerCutover(handoff)
+                    with patch.object(runtime, "INSTALL_LOCK", self.root / "install.lock"), \
+                            patch.object(setup, "run", side_effect=AssertionError("a live change")), \
+                            self.assertRaisesRegex(setup.SetupError, cause):
+                        cutover.acquire()
+                    self.assertIsNone(cutover.lock)
+            # A prepare holding the lock (another open description) is not a failure: publication waits for it.
+            with source_tools.pins_lock(runtime.APP):
+                runtime.check_prepared(handoff)
+        self.assertFalse((self.root / "state").exists(), "nothing was published")
+
+    def test_prepare_never_reuses_without_the_pins_lock(self):
+        shutil.rmtree(runtime.APP / "src")
+        stage = self.root / "first-install"
+        stage.mkdir(mode=0o700)
+        (stage / "bun").write_bytes(BUN_BINARY)
+        built = source_tools.PreparedStargate(REPO, self.commit, stage / "stargate", bun_digest=BUN_DIGEST,
+                                              lock_digest="b" * 64, bun_asset=BUN_ASSET)
+        with patch.object(source_tools, "reusable", side_effect=AssertionError("reused without the lock")), \
+                patch.object(source_tools, "build_candidate", return_value=built) as build, \
+                patch.object(runtime, "plan_result", return_value=runtime.PlanResult(None, (), False, False, False)):
+            handoff = runtime.prepare_stargate_install(stage, built, {"repositories": {}}, BUN_ASSET, (), (), {})
+        build.assert_called_once()
+        self.assertEqual(handoff.source, built)
+
+    def test_prune_waits_while_prepare_pins_and_records_a_reused_generation(self):
+        first = self.build(stage_stargate(REPO, self.commit, self.root / "first"))
+        cached = self.publish(first)
+        replacement = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "other"),
+                                              binary=b"other fixture Bun\n"))
+        # The cached generation is selected again, so prepare can reuse it for its own Bun.
+        selector = runtime.stargate_source_tools.checkout_path(runtime.APP, REPO, self.commit).with_suffix(".current")
+        selector.unlink()
+        selector.symlink_to(cached.name)
+        stage = self.root / "overlap"
+        stage.mkdir(mode=0o700)
+        (stage / "bun").write_bytes(BUN_BINARY)
+        pinned, release, real_pin = threading.Event(), threading.Event(), source_tools.pin
+
+        def pin_then_pause(*args):
+            real_pin(*args)
+            pinned.set()
+            release.wait(10)  # Prepare still holds the pins lock and has not recorded its handoff.
+
+        def prepare():
+            runtime.prepare_stargate_install(stage, first, {"repositories": {}}, BUN_ASSET, (), (),
+                                             runtime.installed_inputs())
+
+        with patch.object(source_tools, "pin", side_effect=pin_then_pause), \
+                patch.object(runtime, "plan_result", return_value=runtime.PlanResult(None, (), False, False, False)):
+            preparing = threading.Thread(target=prepare, daemon=True)
+            preparing.start()
+            self.assertTrue(pinned.wait(10))
+            # Another install selects the replacement and prunes meanwhile: it must wait for prepare's handoff.
+            selector.unlink()
+            selector.symlink_to(replacement.name)
+            pruning = threading.Thread(target=source_tools.prune, args=(runtime.APP, REPO, self.commit), daemon=True)
+            pruning.start()
+            pruning.join(0.5)
+            self.assertTrue(pruning.is_alive(), "prune waits for the pins lock")
+            release.set()
+            preparing.join(10)
+            pruning.join(10)
+        self.assertFalse(preparing.is_alive() or pruning.is_alive())
+        self.assertTrue((stage / "prepared.json").is_file())
+        self.assertTrue(cached.is_dir(), "the generation prepare pinned survives the prune")
 
     def test_a_warm_stage_keeps_its_generation_through_another_installs_prune(self):
         first = self.build(stage_stargate(REPO, self.commit, self.root / "first"))
