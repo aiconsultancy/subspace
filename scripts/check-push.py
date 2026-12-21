@@ -9,6 +9,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_PROJECTS = ("subspace-framework", "subspace-desktop")
+# Cross-project Cargo paths in subspace-desktop/Cargo.toml and subspace-ios/core/Cargo.toml.
+RUST_DEPENDENCIES = {
+    "subspace-desktop": {"subspace-framework"},
+    "subspace-ios": {"subspace-desktop", "subspace-framework"},
+}
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
 
 
@@ -68,6 +73,22 @@ def merged_main_paths(before, after):
         return None
 
 
+def path_fields(output):
+    # An empty field is a separator, never a path.
+    return [path for path in os.fsdecode(output).split("\0") if path]
+
+
+def dependent_paths(before, after, branch_paths):
+    """Keep the old coverage where main changed a project built against the branch."""
+    branch_projects = {path.partition("/")[0] for path in branch_paths}
+    dependents = {project for project, dependencies in RUST_DEPENDENCIES.items()
+                  if dependencies & branch_projects}
+    if dependents:
+        for path in path_fields(git("diff", *PATH_DIFF, before, after, "--")):
+            if path.partition("/")[0] in dependents:
+                yield path
+
+
 def changed_paths():
     before = os.environ.get("PRE_COMMIT_FROM_REF")
     after = os.environ.get("PRE_COMMIT_TO_REF")
@@ -76,11 +97,13 @@ def changed_paths():
         return sys.argv[1:]
     # Prek excludes deleted paths. Keep both sides of a rename so moving
     # code across projects checks both of them.
-    paths = merged_main_paths(before, after)
-    if paths is None:
-        paths = git("diff", *PATH_DIFF, before, after, "--")
-    # An empty field is a separator, never a path.
-    return list(dict.fromkeys(path for path in os.fsdecode(paths).split("\0") if path))
+    merged = merged_main_paths(before, after)
+    if merged is None:
+        paths = path_fields(git("diff", *PATH_DIFF, before, after, "--"))
+    else:
+        branch_paths = path_fields(merged)
+        paths = [*branch_paths, *dependent_paths(before, after, branch_paths)]
+    return list(dict.fromkeys(paths))
 
 
 def project_checks(paths):
