@@ -2,6 +2,7 @@
 publication and feature evidence."""
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -364,6 +365,125 @@ class SourceTest(SourcePreflightCase):
         with self.assertRaisesRegex(runtime.Invalid, "Unreadable Stargate receipt"):
             source_tools.publish(runtime.APP, self.pending, built)
         self.assertEqual(sorted((runtime.APP / "src").iterdir()), before)
+
+    def test_a_copy_with_linked_git_metadata_is_refused_before_its_receipts_are_created(self):
+        staged = stage_stargate(REPO, self.commit, self.root / "original")
+        outside = self.root / "outside"
+        outside.mkdir()
+        (staged.path / ".git/refs/tags/linked").symlink_to(outside)
+        imported = self.root / "imported"
+        with self.assertRaisesRegex(runtime.Invalid, "self-contained Git metadata"):
+            source_tools.import_checkout(REPO, self.commit, staged.path, imported)
+        self.assertFalse((imported / source_tools.RECEIPT).exists(), "no receipt is created in the refused copy")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_pin_that_cannot_be_opened_keeps_its_generation(self):
+        first = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
+        stage = self.root / "live-stage"
+        stage.mkdir()
+        (stage / "prepared.json").write_text("{}\n")
+        source_tools.pin(runtime.APP, first, stage)
+        self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "second")))
+        name, real_open = source_tools.pin_name(first, stage), os.open
+
+        def failing(path, *args, **kwargs):
+            if path == name:
+                raise OSError(errno.EIO, "fixture I/O error")
+            return real_open(path, *args, **kwargs)
+
+        stderr = io.StringIO()
+        with patch.object(source_tools.os, "open", side_effect=failing), contextlib.redirect_stderr(stderr):
+            source_tools.prune(runtime.APP, REPO, self.commit)
+        self.assertTrue(first.is_dir())
+        self.assertIn("kept every Stargate generation", stderr.getvalue())
+
+    def test_a_pin_read_short_keeps_its_generation(self):
+        first = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
+        stage = self.root / "live-stage"
+        stage.mkdir()
+        (stage / "prepared.json").write_text("{}\n")
+        source_tools.pin(runtime.APP, first, stage)
+        self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "second")))
+        real_read, reads = os.read, []
+
+        def short(fd, size):
+            reads.append(size)
+            return real_read(fd, size)[:-1] if len(reads) == 1 else b""  # Cut short, then end of file.
+
+        stderr = io.StringIO()
+        with patch.object(source_tools.os, "read", side_effect=short), contextlib.redirect_stderr(stderr):
+            source_tools.prune(runtime.APP, REPO, self.commit)
+        self.assertTrue(first.is_dir())
+        self.assertIn("kept every Stargate generation", stderr.getvalue())
+        self.assertIn(source_tools.pin_name(first, stage), stderr.getvalue())
+
+    def test_pin_refuses_and_unpin_keeps_a_linked_pin_directory(self):
+        generation = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        stage = self.root / "stage"
+        lure = elsewhere / source_tools.pin_name(generation, stage)
+        lure.write_text(f"{stage}\n")
+        (runtime.APP / "src" / source_tools.PINS).symlink_to(elsewhere)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):  # After the selector moved, unpin warns instead of failing apply.
+            source_tools.unpin(runtime.APP, generation, stage)
+        self.assertIn(f"kept the pin for {generation.name}", stderr.getvalue())
+        self.assertTrue(lure.is_file(), "unpin removes nothing through the link")
+        lure.unlink()
+        with self.assertRaisesRegex(runtime.Invalid, "pins cannot be trusted"):
+            source_tools.pin(runtime.APP, generation, stage)
+        self.assertEqual(list(elsewhere.iterdir()), [], "pin writes nothing through the link")
+
+    def test_the_build_receipt_limit_is_the_same_for_writing_and_reading(self):
+        built = self.build(stage_stargate(REPO, self.commit, self.root / "measured"))
+        size = (built.path / source_tools.BUILD_RECEIPT).stat().st_size
+        owners = source_tools.engineer_trust.trusted_uids()
+        for limit, accepted in ((size, True), (size - 1, False)):
+            with self.subTest(limit=limit), patch.dict(source_tools.RECEIPT_LIMITS,
+                                                       {source_tools.BUILD_RECEIPT: limit}):
+                staged = stage_stargate(REPO, self.commit, self.root / f"limit-{limit}")
+                if accepted:
+                    self.assertEqual((self.build(staged).path / source_tools.BUILD_RECEIPT).stat().st_size, size)
+                    self.assertTrue(source_tools.read_receipt(built.path, source_tools.BUILD_RECEIPT, owners))
+                else:
+                    with self.assertRaisesRegex(runtime.Invalid, f"would be {size} bytes, over the installer's limit"):
+                        self.build(staged)
+                    self.assertFalse((staged.path / source_tools.BUILD_RECEIPT).exists())
+                    with self.assertRaisesRegex(runtime.Invalid, "Unreadable Stargate receipt"):
+                        source_tools.read_receipt(built.path, source_tools.BUILD_RECEIPT, owners)
+
+    def test_pruning_never_follows_or_breaks_on_pins_it_cannot_trust(self):
+        first = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
+        stage = self.root / "live-stage"
+        stage.mkdir()
+        (stage / "prepared.json").write_text("{}\n")
+        source_tools.pin(runtime.APP, first, stage)
+        second = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "second")))
+        pins = runtime.APP / "src" / source_tools.PINS
+        # A directory named like a pin, and a pin naming an overlong path component: neither fails pruning, and
+        # the directory is not removed, recursively or at all.
+        odd = pins / f"{second.name}--{'0' * 16}"
+        odd.mkdir()
+        (odd / "kept").write_text("fixture\n")
+        overlong = pins / f"other--{'1' * 16}"
+        overlong.write_text("/" + "a" * 300 + "/stage\n")
+        source_tools.prune(runtime.APP, REPO, self.commit)
+        self.assertTrue(first.is_dir(), "a live pin keeps its generation")
+        self.assertTrue((odd / "kept").is_file())
+        self.assertFalse(overlong.exists(), "a pin naming no usable stage is stale")
+        # A symlinked .pins is never followed: no pin it leads to is read or removed, and no generation is pruned.
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        lure = elsewhere / f"{first.name}--{'2' * 16}"
+        lure.write_text("/missing-stage\n")
+        shutil.rmtree(pins)
+        pins.symlink_to(elsewhere)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            source_tools.prune(runtime.APP, REPO, self.commit)
+        self.assertTrue(first.is_dir() and lure.is_file())
+        self.assertIn("kept every Stargate generation", stderr.getvalue())
 
     def test_repair_uses_local_objects_and_requires_dependencies_and_release(self):
         staged = stage_stargate(REPO, self.commit, self.root / "first")
