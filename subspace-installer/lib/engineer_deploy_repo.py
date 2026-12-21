@@ -67,7 +67,8 @@ class Prepared:
 
 def branch_for(base, move, settings):
     """The deterministic Engineer branch for an update of base: the same inputs always name the same branch."""
-    return f"engineer/pins-{digest([base, move.subspace, move.stargate, move.releases, settings or {}])[:12]}"
+    explicit = sorted([list(path), value] for path, value in (settings or {}).items())
+    return f"engineer/pins-{digest([base, move.subspace, move.stargate, move.releases, explicit])[:12]}"
 
 
 class Repository:
@@ -181,66 +182,9 @@ def refresh_templates(source, move, tree):
     return kept
 
 
-def leaves(value, path=()):
-    """{dotted path: value} of every non-mapping value in a settings mapping."""
-    if not isinstance(value, dict):
-        return {path: value}
-    return {key: leaf for name, child in value.items() for key, leaf in leaves(child, (*path, name)).items()}
-
-
-def nested(flat):
-    result = {}
-    for path, value in flat.items():
-        into = result
-        for name in path[:-1]:
-            into = into.setdefault(name, {})
-        into[path[-1]] = value
-    return result
-
-
-@dataclass(frozen=True)
-class Defaults:
-    """The candidate's changed defaults: those kept by setting the old value explicitly (keep, settings for
-    make_explicit) and the paths whose old behaviour the candidate cannot keep, which need a decision; refused when the
-    candidate refuses the installation's inputs as they are, which needs a decision whatever changed."""
-    keep: dict
-    cannot: tuple
-    refused: bool = False
-
-
-def preserved_defaults(inputs, installed, evaluate):
-    """Which of the candidate's changed settings the installation can keep as they behave now.
-
-    inputs are the installation's fleet inputs; installed is the effective settings the installed release computes
-    from them; evaluate(inputs) is the candidate's own effective settings for inputs (its effective-config, run in
-    the check sandbox), raising ValueError when the candidate refuses them. A changed setting the inputs leave to its
-    default is kept when the candidate accepts the old value explicitly and nothing else then differs from its own
-    result. A changed setting the inputs do set, or one whose old value the candidate refuses, cannot be kept."""
-    old, given = leaves(installed), leaves(inputs)
-    try:
-        new = leaves(evaluate(inputs))
-    except ValueError:
-        return Defaults({}, (), refused=True)
-    changed = sorted(path for path in old.keys() | new.keys() if old.get(path) != new.get(path))
-    keep, cannot = {}, []
-    for path in changed:
-        if path in given or path not in old:
-            cannot.append(".".join(path))
-            continue
-        try:
-            trial = leaves(evaluate(nested({**given, **keep, path: old[path]})))
-        except ValueError:
-            trial = None
-        expected = {**new, **keep, path: old[path]}
-        if trial == expected:
-            keep[path] = old[path]
-        else:
-            cannot.append(".".join(path))
-    return Defaults(nested(keep), tuple(cannot))
-
-
 def make_explicit(tree, settings):
-    """Add each setting fleet/fleet.json does not already set, keeping every value it sets; the dotted keys added."""
+    """Set each {path: value} of settings, as engineer_update_policy.preserve_defaults returns them, that
+    fleet/fleet.json does not already set, keeping every value it sets; the dotted paths added."""
     inputs = inside(tree, FLEET_INPUTS)
     if not settings or not inputs.is_file():
         return ()
@@ -251,15 +195,13 @@ def make_explicit(tree, settings):
     if not isinstance(data, dict):
         raise DeployRepoError(f"the deployment's {FLEET_INPUTS} is not a JSON object")
 
-    def merge(into, values, prefix):
-        for key, value in values.items():
-            if isinstance(value, dict) and isinstance(into.get(key, {}), dict):
-                merge(into.setdefault(key, {}), value, f"{prefix}{key}.")
-            elif key not in into:
-                into[key] = value
-                added.append(prefix + key)
-
-    merge(data, settings, "")
+    for path, value in sorted(settings.items()):
+        into = data
+        for key in path[:-1]:
+            into = into.setdefault(key, {}) if isinstance(into, dict) else None
+        if isinstance(into, dict) and path[-1] not in into:
+            into[path[-1]] = value
+            added.append(".".join(path))
     if added:
         inputs.write_text(json.dumps(data, indent=2) + "\n")
     return tuple(added)

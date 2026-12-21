@@ -11,10 +11,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from engineer_deploy_repo import (DeployRepoError, Move, add_fix, inside, prepare, preserved_defaults,  # noqa: E402
-                                  publish)
+from engineer_deploy_repo import DeployRepoError, Move, add_fix, inside, prepare, publish  # noqa: E402
 from engineer_forge import Pull  # noqa: E402
 from engineer_git import run  # noqa: E402
+from engineer_update_policy import preserve_defaults  # noqa: E402
 from engineer_update_fixture import (KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
                                      git, load_runtime, tag)
 
@@ -76,7 +76,7 @@ class DeploymentUpdateTest(unittest.TestCase):
 
     def test_pins_templates_and_settings_move_together_and_the_kit_check_is_recorded(self):
         store, base = self.store()
-        prepared = self.prepare(store, base, settings={"stargate": {"exampleTimeout": 30}, "irc": {"auth": "x"}})
+        prepared = self.prepare(store, base, settings={("stargate", "exampleTimeout"): 30, ("irc", "auth"): "x"})
         pins = json.loads(self.shown(store, prepared.commit, "pins.json"))
         self.assertEqual((pins["subspace"]["commit"], pins["subspace"]["release"]), (self.candidate, tag("1.1.0")))
         self.assertEqual((pins["stargate"]["commit"], pins["stargate"]["release"]), (self.fx.st2, "v0.2.0"))
@@ -151,7 +151,7 @@ class DeploymentUpdateTest(unittest.TestCase):
         self.fx.commit_files(self.remote, {"fleet/fleet.json": "[]\n"}, "chore: not an object")
         store, base = self.store()
         with self.assertRaisesRegex(DeployRepoError, "fleet/fleet.json is not a JSON object"):
-            self.prepare(store, base, settings={"stargate": {"exampleTimeout": 30}})
+            self.prepare(store, base, settings={("stargate", "exampleTimeout"): 30})
 
     def test_a_failed_check_is_repaired_forward_and_rechecked_on_the_same_pull_request(self):
         store, base = self.store()
@@ -178,38 +178,50 @@ class DeploymentUpdateTest(unittest.TestCase):
 
 
 class PreservedDefaultsTest(unittest.TestCase):
+    """The update policy's preserved defaults, made explicit in the deployment's fleet inputs."""
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.fx = UpdateFixture(Path(folder.name) / "fixture")
+        self.root = Path(folder.name)
+        self.fx = UpdateFixture(self.root / "fixture")
 
-    def evaluate(self, commit):
+    def validate(self, commit):
+        """The candidate's validator as preserve_defaults takes it: settings, or None when it refuses the inputs."""
         runtime = load_runtime(self.fx.subspace_oss, commit)
 
-        def evaluate(inputs):
+        def validate(inputs):
             try:
                 return runtime["validate"](inputs, {})
-            except runtime["Invalid"] as error:
-                raise ValueError(str(error)) from None
+            except runtime["Invalid"]:
+                return None
 
-        return evaluate
+        return validate
 
-    def test_a_changed_default_is_kept_explicitly_and_the_deployment_records_it(self):
+    def test_a_changed_default_is_kept_explicitly_in_the_deployment(self):
         inputs = {"irc": {"auth": "password"}}
-        installed = self.evaluate(self.fx.base)(inputs)
-        found = preserved_defaults(inputs, installed, self.evaluate(self.fx.default_change_release()))
-        self.assertEqual((found.keep, found.cannot), ({"stargate": {"exampleTimeout": 30}}, ()))
+        before = self.validate(self.fx.base)(inputs)
+        candidate = self.fx.default_change_release()
+        validate = self.validate(candidate)
+        preserved, remaining = preserve_defaults(before, validate(inputs), inputs, validate)
+        self.assertEqual((preserved, remaining), ({("stargate", "exampleTimeout"): 30}, {}))
+        remote = self.fx.fleet_deployment(inputs)
+        store = self.root / "deployment.git"
+        git("clone", "--quiet", "--bare", str(remote), str(store))
+        store.chmod(0o700)
+        move = Move(self.fx.base, candidate, self.fx.st2, {"subspace": tag("1.1.0"), "stargate": "v0.2.0"})
+        prepared = prepare(run, run_locally, store, git("rev-parse", "main", cwd=store),
+                           {"subspace": self.fx.subspace_oss, "stargate": self.fx.stargate_oss}, move,
+                           Path(tempfile.mkdtemp(dir=self.root)), identity=IDENTITY, settings=preserved)
+        self.assertEqual(json.loads(git("show", f"{prepared.commit}:fleet/fleet.json", cwd=store)),
+                         {"irc": {"auth": "password"}, "stargate": {"exampleTimeout": 30}})
+        self.assertIn("Made explicit: stargate.exampleTimeout.", git("log", "-1", "--format=%B", prepared.commit,
+                                                                      cwd=store))
 
-    def test_an_incompatible_change_cannot_be_kept_and_needs_a_decision(self):
+    def test_an_incompatible_change_is_left_for_a_decision(self):
         inputs = {"irc": {"auth": "password"}}
-        installed = self.evaluate(self.fx.base)(inputs)
-        found = preserved_defaults(inputs, installed, self.evaluate(self.fx.incompatible_release()))
-        self.assertEqual((found.keep, found.cannot, found.refused), ({}, (), True))
-        candidate = self.evaluate(self.fx.releases["1.1.0"])
-        bundle = {"irc": {"auth": "certificate", "certificateBundle": "fleet.pem"}}
-        chosen = preserved_defaults(bundle, self.evaluate(self.fx.base)({"irc": {"auth": "password"}}), candidate)
-        self.assertEqual((chosen.keep, chosen.cannot, chosen.refused), ({}, ("irc.auth", "irc.certificateBundle"),
-                                                                          False), "an explicit change is not a default")
+        validate = self.validate(self.fx.incompatible_release())
+        self.assertIsNone(validate(inputs), "the candidate refuses the installation's inputs as they are")
 
 
 AGENT_KIT = '''import subprocess, sys
