@@ -6,7 +6,13 @@ import type { LinkableAccount, SignInAccount } from "./member-lookup/lookup";
 
 type Schema = Pick<
   typeof postgres | typeof sqlite,
-  "agentCredentials" | "users" | "organisations" | "fleets" | "ships" | "memberIdentities"
+  | "agentCredentials"
+  | "users"
+  | "organisations"
+  | "fleets"
+  | "ships"
+  | "memberIdentities"
+  | "serviceAgents"
 >;
 
 type Credentials = Schema["agentCredentials"];
@@ -77,6 +83,7 @@ export function ircQueries<S extends Schema>(schema: S) {
 
 export function credentialQuery<S extends Schema>(schema: S) {
   const { agentCredentials: credential, users: member, organisations, fleets, ships } = schema;
+  const { serviceAgents } = schema;
   const credentials = column(schema, "agentCredentials");
   return {
     fields: {
@@ -90,10 +97,17 @@ export function credentialQuery<S extends Schema>(schema: S) {
       provider: column(column(schema, "organisations"), "provider"),
       fleet: column(column(schema, "fleets"), "slug"),
       ship: column(column(schema, "ships"), "name"),
+      // A service identity's project: what confines it (`service-identity.ts`).
+      serviceProjectId: column(column(schema, "serviceAgents"), "projectId"),
+      serviceAssigneeId: column(column(schema, "serviceAgents"), "assigneeId"),
     },
     memberJoin: and(
       eq(member.organisationId, credential.organisationId),
       eq(member.id, credential.userId),
+    ),
+    serviceJoin: and(
+      eq(serviceAgents.organisationId, member.organisationId),
+      eq(serviceAgents.userId, member.id),
     ),
     organisationJoin: eq(organisations.id, credential.organisationId),
     fleetJoin: eq(fleets.id, member.agentFleetId),

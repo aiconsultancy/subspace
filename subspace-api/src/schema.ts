@@ -2282,3 +2282,40 @@ export const pullRequestActivity = pgTable(
     }).onDelete("cascade"),
   ],
 );
+
+/**
+ * A service identity: an agent an administrator enrolled for one installation service, such as
+ * the Chief Engineer, that may use only the decisions of one project. Its agent row has the rank
+ * `crew`, no ship and a key credential; this row is what confines it (`service-identity.ts`).
+ */
+export const serviceAgents = pgTable(
+  "service_agents",
+  {
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    /** The person its decisions are assigned to unless a linked issue's owner takes them. */
+    assigneeId: uuid("assignee_id").notNull(),
+    createdById: uuid("created_by_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.assigneeId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.createdById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);

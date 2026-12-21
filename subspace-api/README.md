@@ -1741,6 +1741,52 @@ An organisation administrator manages an agent's credentials:
 
 These routes are on the main listener only.
 
+### Service identities
+
+An organisation administrator can enrol a service identity for an installation
+service that asks people to decide questions, such as the Chief Engineer. It
+is an agent of the rank `crew` with no ship, no IRC nick and no officer role,
+confined to the decisions of one project:
+
+- `POST /api/v1/service-identities` with
+  `{ "name", "model", "fleet", "projectId", "certificate", "assigneeId"?, "label"? }`
+  enrols one: 201 `{ "agentId", "credentialId", "fingerprint", "projectId", "assigneeId" }`.
+  - Only a person who administers the organisation may call it (403 otherwise).
+  - `fleet` is the installation's fleet, by slug or ID.
+  - `assigneeId` is the person its proposals are assigned to, by default the
+    administrator who enrols it.
+  - Its one credential has the scope `api` only, and no IRC credential can be
+    added to it later (409).
+  - 404 for an unknown fleet, project or assignee; 409 for an archived
+    project, a name another account holds, or a certificate registered
+    elsewhere or revoked.
+- It signs short-lived agent tokens with its own key, exactly as an enrolled
+  officer does (above). The agent listener never resolves it.
+- With those tokens it may only:
+  - search its project's decisions (`GET /api/v1/decisions`, confined to its
+    project; naming another project is 403);
+  - read one (`GET /api/v1/decisions/{reference}`; another project's is 404);
+  - create one in its project (`POST /api/v1/decisions`; another project is 403);
+  - read and add comments on its project's decisions
+    (`GET` and `POST /api/v1/decisions/{reference}/comments`, and reading one
+    comment or its replies).
+
+  Every other route, including issues, fleets and ships, enrolment, `/me`,
+  the administrator routes and MCP, answers 403 before its handler runs.
+
+- It records its own decisions as the agent maker. A proposal goes to its
+  configured assignee unless a linked issue's owner takes it; it may name that
+  assignee and no one else. It cannot open a chat answer window, which is a
+  captain's.
+- In an organisation with scoped initiative access, it also needs the
+  project's initiative access granted, as any agent does, before it can write
+  there.
+- Revoke its credential with the credential routes above, or deactivate it
+  with `POST /api/v1/agents/{agentId}/deactivate`: its tokens are then refused
+  (401 and 403).
+
+Audited: `serviceAgentEnrolled` and `agentCredentialAdded`.
+
 ### Audit and logs
 
 Audited: `agentCredentialAdded`, `agentCredentialRevoked`,

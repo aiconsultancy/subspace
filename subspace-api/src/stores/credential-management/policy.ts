@@ -125,6 +125,14 @@ export function addCredentialWith(
         Effect.gen(function* () {
           if (!(yield* tx.agentExists(member.organisationId, agentId)))
             return yield* Effect.fail(agentNotFound());
+          // A service identity signs API requests only: an IRC credential would reach IRC.
+          if (
+            payload.scopes.some((scope) => scope !== "api") &&
+            (yield* tx.isServiceAgent(member.organisationId, agentId))
+          )
+            return yield* Effect.fail(
+              problem(409, "A service identity's credentials have the scope api only."),
+            );
           const row = yield* registerCertificate(tx, {
             organisationId: member.organisationId,
             userId: agentId,

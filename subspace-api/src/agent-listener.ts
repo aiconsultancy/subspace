@@ -7,7 +7,7 @@ import { onBackend, SelectedDatabase } from "./db/selected";
 import { CurrentMember, type Member, signedInAs } from "./identity";
 import { BearerAuth } from "./middleware";
 import { problem } from "./problems";
-import { fleets, organisations, ships, users } from "./schema";
+import { fleets, organisations, serviceAgents, ships, users } from "./schema";
 import { findAgentsSqlite } from "./stores/agent-directory/sqlite";
 import { withAgentPlacement } from "./stores/member-lookup/lookup";
 import { canonicalName, usernameKey } from "./usernames";
@@ -128,6 +128,8 @@ export const agentLookup = (
         eq(organisations.provider, listener.provider),
         eq(organisations.externalId, listener.externalOrganisation),
         isNotNull(users.agentRank),
+        // A service identity signs in with its own key only, never through the listener.
+        sql`not exists (select 1 from ${serviceAgents} where ${serviceAgents.userId} = ${users.id})`,
         or(
           sql`${usernameKey(users.displayName)} = ${key}`,
           sql`${usernameKey(users.agentIrcNick)} = ${key}`,

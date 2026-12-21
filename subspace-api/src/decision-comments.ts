@@ -1,12 +1,13 @@
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { DecisionMember } from "./decision-answer-contract";
-import { DecisionRef } from "./decisions";
-import { CurrentMember } from "./identity";
+import { DecisionRef, getDecision } from "./decisions";
+import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { CommentInput, Mention } from "./issue-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
+import { serviceDecisionVisible } from "./service-identity";
 import {
   changeDecisionComment,
   createDecisionComment,
@@ -80,6 +81,17 @@ export const decisionCommentGroup = HttpApiGroup.make("decisionComments")
   .middleware(BearerAuth)
   .middleware(ValidationErrors);
 
+/** For a service identity, first refuses a decision of another project (`service-identity.ts`). */
+const scoped = <A, E, R>(member: Member, id: string, work: Effect.Effect<A, E, R>) =>
+  member.serviceProjectId
+    ? Effect.andThen(
+        Effect.flatMap(getDecision(member, id), (decision) =>
+          serviceDecisionVisible(member, decision),
+        ),
+        work,
+      )
+    : work;
+
 export const decisionCommentHandlers = (
   handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<
     typeof decisionCommentGroup
@@ -88,27 +100,29 @@ export const decisionCommentHandlers = (
   handlers
     .handle("listDecisionComments", ({ params, query }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => listDecisionComments(member, params.id, query)),
+        Effect.flatMap(CurrentMember, (member) =>
+          scoped(member, params.id, listDecisionComments(member, params.id, query)),
+        ),
       ),
     )
     .handle("listDecisionCommentReplies", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          listDecisionComments(member, params.id, query, params.root),
+          scoped(member, params.id, listDecisionComments(member, params.id, query, params.root)),
         ),
       ),
     )
     .handle("createDecisionComment", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          createDecisionComment(member, params.id, payload),
+          scoped(member, params.id, createDecisionComment(member, params.id, payload)),
         ),
       ),
     )
     .handle("getDecisionComment", ({ params }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          getDecisionComment(member, params.id, params.commentId),
+          scoped(member, params.id, getDecisionComment(member, params.id, params.commentId)),
         ),
       ),
     )

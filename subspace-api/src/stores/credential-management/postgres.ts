@@ -3,7 +3,7 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { hasConstraint } from "../../fleets";
 import { lockOrganisation } from "../../organisation-lock";
-import { agentCredentials, users } from "../../schema";
+import { agentCredentials, serviceAgents, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { activeCredentialFingerprint } from "../sign-in-queries";
 import type { CredentialEdits, CredentialReads, CredentialStore } from "./contract";
@@ -43,6 +43,19 @@ export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
               eq(users.organisationId, organisationId),
               eq(users.id, agentId),
               isNotNull(users.agentRank),
+            ),
+          ),
+        (rows) => rows.length > 0,
+      ),
+    isServiceAgent: (organisationId, agentId) =>
+      Effect.map(
+        db
+          .select({ id: serviceAgents.userId })
+          .from(serviceAgents)
+          .where(
+            and(
+              eq(serviceAgents.organisationId, organisationId),
+              eq(serviceAgents.userId, agentId),
             ),
           ),
         (rows) => rows.length > 0,

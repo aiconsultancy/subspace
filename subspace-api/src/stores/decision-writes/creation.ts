@@ -63,7 +63,12 @@ function resolveMaker(store: DecisionWriteStore, member: Member, input: NewDecis
       );
     const relayed = member.relayedCrew;
     const rank = input.madeByAgentRank ?? (relayed ? "crew" : member.agentRank);
-    const relay = rank === "crew" && (input.madeByAgentRank === "crew" || relayed != null);
+    // A service identity, a crew agent of its own, records its own decisions; any other crew
+    // decision is a relay, an officer recording a crew member's.
+    const relay =
+      rank === "crew" &&
+      !member.serviceProjectId &&
+      (input.madeByAgentRank === "crew" || relayed != null);
     if (relay && member.agentRank !== "captain" && member.agentRank !== "rearAdmiral")
       return yield* Effect.fail(
         problem(
@@ -120,8 +125,19 @@ function initialAssignment(
       fields.primaryIssueId,
       !!member.agentRank,
     );
-    const assigneeId = member.agentRank && primary ? primary.ownerId : fields.assigneeId;
-    if (member.agentRank && (fields.assigneeId !== undefined || (primary && !assigneeId)))
+    // A service identity's proposals go to its configured assignee unless a linked issue's owner
+    // takes them; it may name that assignee, and no one else.
+    const service = member.serviceAssigneeId ?? null;
+    if (service && fields.assigneeId && fields.assigneeId.toLowerCase() !== service.toLowerCase())
+      return yield* Effect.fail(
+        problem(400, "A service identity's decisions are assigned to its configured assignee."),
+      );
+    const assigneeId =
+      member.agentRank && primary ? primary.ownerId : (service ?? fields.assigneeId);
+    if (
+      member.agentRank &&
+      ((fields.assigneeId !== undefined && !service) || (primary && !assigneeId))
+    )
       return yield* Effect.fail(
         problem(400, "Link an issue with a human owner and let the API assign the decision."),
       );

@@ -35,6 +35,7 @@ import {
   enrolmentTokenGroup,
   enrolmentTokenHandlers,
 } from "./enrolment";
+import { serviceIdentityGroup, serviceIdentityHandlers } from "./service-identity";
 import { purgeAgentTokenIds } from "./agent-keys";
 import { bearerAuthLayer } from "./api-auth";
 import { agentGroup, agentHandlers } from "./agents";
@@ -531,6 +532,7 @@ const api = HttpApi.make("subspace")
     agentCredentialGroup,
     enrolmentTokenGroup,
     enrolmentGroup,
+    serviceIdentityGroup,
     pairingGroup,
     deviceGroup,
     inviteGroup,
@@ -958,6 +960,7 @@ function routes(
     HttpApiBuilder.group(api, "agentCredentials", agentCredentialHandlers),
     HttpApiBuilder.group(api, "enrolmentTokens", enrolmentTokenHandlers),
     HttpApiBuilder.group(api, "enrolment", enrolmentHandlers),
+    HttpApiBuilder.group(api, "serviceIdentities", serviceIdentityHandlers),
     HttpApiBuilder.group(
       api,
       "pairing",

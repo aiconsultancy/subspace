@@ -56,6 +56,11 @@ import {
   supersedePendingApprovalsSqlite,
 } from "./stores/decision-writes/sqlite";
 import {
+  requireServiceProject,
+  serviceDecisionQuery,
+  serviceDecisionVisible,
+} from "./service-identity";
+import {
   DateOnly,
   Line,
   NullableString,
@@ -560,13 +565,25 @@ export const decisionHandlers = (
 ) =>
   handlers
     .handle("decisions", ({ query }) =>
-      handleDb(Effect.flatMap(CurrentMember, (member) => listDecisions(member, query))),
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          Effect.flatMap(serviceDecisionQuery(member, query), (scoped) =>
+            listDecisions(member, scoped),
+          ),
+        ),
+      ),
     )
     .handle("decisionCounts", ({ query }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => countDecisions(member, query))),
     )
     .handle("decision", ({ params }) =>
-      handleDb(Effect.flatMap(CurrentMember, (member) => getDecision(member, params.id))),
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          Effect.flatMap(getDecision(member, params.id), (decision) =>
+            serviceDecisionVisible(member, decision),
+          ),
+        ),
+      ),
     )
     .handle("updateDecision", ({ params, payload }) =>
       handleDb(
@@ -596,5 +613,12 @@ export const decisionHandlers = (
       ),
     )
     .handle("logDecision", ({ payload }) =>
-      handleDb(Effect.flatMap(CurrentMember, (member) => createDecision(member, payload))),
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          Effect.andThen(
+            requireServiceProject(member, payload.projectId),
+            createDecision(member, payload),
+          ),
+        ),
+      ),
     );

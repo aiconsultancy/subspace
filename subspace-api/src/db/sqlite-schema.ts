@@ -2682,3 +2682,44 @@ export const cycleResults = sqliteTable(
     }).onDelete("cascade"),
   ],
 );
+
+/** A service identity confined to the decisions of one project: see `serviceAgents` in `schema.ts`. */
+export const serviceAgents = sqliteTable(
+  "service_agents",
+  {
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    /** The person its decisions are assigned to unless a linked issue's owner takes them. */
+    assigneeId: uuid("assignee_id").notNull(),
+    createdById: uuid("created_by_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId] }),
+    ...canonicalUuids(
+      "service_agents",
+      t.organisationId,
+      t.userId,
+      t.projectId,
+      t.assigneeId,
+      t.createdById,
+    ),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.assigneeId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.createdById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);

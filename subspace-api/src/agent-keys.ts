@@ -294,7 +294,8 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
         yield* revokedRefusal({ store, policy, token, header, kind, audience, fingerprint });
       return yield* refuse("unknown credential", fingerprint);
     }
-    const { credential, member, provider, fleet, ship } = rows[0]!;
+    const { credential, member, provider, fleet, ship, serviceProjectId, serviceAssigneeId } =
+      rows[0]!;
     if (!credential.scopes.includes("api")) return yield* refuse("scope", fingerprint);
     if (credential.algorithm !== header.alg) return yield* refuse("algorithm", fingerprint);
 
@@ -337,6 +338,8 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
         ...member,
         agentFleet: fleet ?? member.agentFleet,
         agentShip: ship ?? member.agentShip,
+        serviceProjectId,
+        serviceAssigneeId,
       },
       credential: { id: credential.id, scopes: credential.scopes },
       expiresAt: payload.exp!,

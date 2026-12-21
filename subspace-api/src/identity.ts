@@ -30,6 +30,13 @@ export type Member = typeof users.$inferSelect &
     relayedCrew?: { name: string; model: string } | null;
     keyCredential?: KeyCredentialUse;
     rearAdmiralDocumentWrites?: boolean;
+    /**
+     * The project a service identity signed in with a key is confined to (`service-identity.ts`);
+     * absent or null for every other member.
+     */
+    serviceProjectId?: string | null;
+    /** The person a service identity's decisions are assigned to (`service-identity.ts`). */
+    serviceAssigneeId?: string | null;
   };
 /**
  * The key credential an agent or device token was signed with, when the caller signed in that way.

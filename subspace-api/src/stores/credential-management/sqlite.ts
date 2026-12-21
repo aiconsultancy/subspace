@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
-import { agentCredentials, users } from "../../db/sqlite-schema";
+import { agentCredentials, serviceAgents, users } from "../../db/sqlite-schema";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { activeCredentialFingerprint } from "../sign-in-queries";
 import type { CredentialEdits, CredentialReads, CredentialStore } from "./contract";
@@ -39,6 +39,14 @@ export function credentialReadsSqlite(db: Pick<SqliteDatabase, "select">): Crede
             eq(users.id, agentId),
             isNotNull(users.agentRank),
           ),
+        )
+        .pipe(Effect.map((rows) => rows.length > 0)),
+    isServiceAgent: (organisationId, agentId) =>
+      db
+        .select({ id: serviceAgents.userId })
+        .from(serviceAgents)
+        .where(
+          and(eq(serviceAgents.organisationId, organisationId), eq(serviceAgents.userId, agentId)),
         )
         .pipe(Effect.map((rows) => rows.length > 0)),
     listCredentials: (organisationId, agentId) =>

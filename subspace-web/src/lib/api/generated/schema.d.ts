@@ -2570,6 +2570,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/service-identities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description An organisation administrator enrols a service identity, such as the Chief Engineer, with its certificate: an agent of the rank crew in the fleet named by slug or ID, with no ship or IRC nick, whose one key credential has the scope api. It may only create, read and search the decisions of the project projectId and comment on them; every other route refuses it. Revoke its credential or deactivate it with the agent routes. 403 for anyone but a person who administers the organisation; 404 for an unknown fleet or project; 409 for an archived project, a name or IRC nick another account holds, or a certificate registered elsewhere or revoked. */
+        post: operations["serviceIdentities.enrolServiceIdentity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/pairing": {
         parameters: {
             query?: never;
@@ -3398,6 +3415,27 @@ export interface components {
             /** @enum {string} */
             redeemPath: "/api/v1/pairing/redeem";
             deviceToken: components["schemas"]["DeviceTokenProfile"] | null;
+        };
+        ServiceIdentityEnrolled: {
+            /** Format: uuid */
+            agentId: string;
+            /** Format: uuid */
+            credentialId: string;
+            fingerprint: string;
+            /** Format: uuid */
+            projectId: string;
+            /** Format: uuid */
+            assigneeId: string;
+        };
+        ServiceIdentityEnrolment: {
+            name: string;
+            model: string;
+            fleet: string;
+            /** Format: uuid */
+            projectId: string;
+            assigneeId?: string | null;
+            certificate: string;
+            label?: string | null;
         };
         AgentEnrolmentCheckResult: {
             items: {
@@ -28496,6 +28534,102 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem401"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "serviceIdentities.enrolServiceIdentity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServiceIdentityEnrolment"];
+            };
+        };
+        responses: {
+            /** @description ServiceIdentityEnrolled */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceIdentityEnrolled"];
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
