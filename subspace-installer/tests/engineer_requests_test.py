@@ -655,6 +655,18 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
         self.assertNotIn("updateError", result)
         self.assertFalse(self.database.exists())
 
+    def test_planner_availability_failure_keeps_intake_and_repair_status(self):
+        self.handle(submission())
+        with patch.object(engineer, "load_config", return_value=self.status_config), \
+                patch.object(intake.updates, "installed_planner", side_effect=OSError("unreadable manifest")), \
+                redirect_stdout(StringIO()) as output:
+            engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
+        result = json.loads(output.getvalue())
+        self.assertIn("localIntake", result)
+        self.assertEqual(result["modelJobs"], {"queued": 1})
+        self.assertEqual(result["updateError"], "Engineer update status unavailable (OSError)")
+        self.assertNotIn("plans", result["update"])
+
     def test_the_grant_file_is_read_for_every_connection_and_fails_closed(self):
         self.assertEqual(self.handle(submission())[1][0], {"reply": "ready"})
         self.grant_file.write_text(encode_grant({0: "root"}))  # An install revokes the operator: no restart.

@@ -14,6 +14,7 @@ from engineer_config import read_inventory_config
 from engineer_git import run
 import engineer_inventory as inventory
 from engineer_journal import Journal
+from engineer_model import printable
 from engineer_source_cache import FetchError, credential_config
 from fleet_validate import channel
 from irc_client import LINE_LIMIT
@@ -69,9 +70,7 @@ def report_changes(journal, room, found, *, partial=False):
             if previous.get(key) == [observed, cause]:
                 continue
             def report(run_id, target=target, observed=observed, cause=cause):
-                line = f"Engineer #{run_id}: {target} {observed}; {cause}"
-                clean = "".join(char if char.isprintable() else " " for char in line)
-                return clean.encode()[:limit].decode(errors="ignore") + suffix
+                return printable(f"Engineer #{run_id}: {target} {observed}; {cause}", limit) + suffix
 
             journal.write_observation(target, observed, cause, report)
         journal.put_status(SIGNATURE, {**(previous if partial else {}),
