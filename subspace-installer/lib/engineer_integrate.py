@@ -20,7 +20,7 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, included_makefiles, make_invocation, parse_checks, protected_paths, run_check
 from engineer_forge import ForgeError, HTTPFailure, NoAnswer, Pull, branch_ref, commit_sha, merge_record
-from engineer_git import commit_file, git, run
+from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_plan_model import PlanState, StepState
 from engineer_plans import digest
@@ -36,7 +36,7 @@ MAX_CHECKS = 96
 COMPONENT = re.compile(r"[a-z][a-z0-9-]{0,31}")
 OFFLINE_GIT = (("protocol.allow", "never"), ("commit.gpgSign", "false"), ("rerere.enabled", "false"),
                ("user.name", "Subspace Engineer"), ("user.email", "engineer@example.com"))
-OFFLINE_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
+OFFLINE_ENV = {"GIT_NO_LAZY_FETCH": "1", **ORIGINAL_OBJECTS}
 CHECK_MANIFEST = ".subspace/engineer-checks.json"
 
 
@@ -397,8 +397,13 @@ class Integrator:
             if not path.is_dir() or path.resolve(strict=True) != path:
                 raise IntegrationError("The private integration checkout is unavailable")
             self.scratch.require(path)
+            if _checked(self._git(path, "symbolic-ref", "HEAD"), "the checkout branch") != ref:
+                raise IntegrationError("The integration checkout does not name its owned branch")
         except (IntegrationError, OSError, ValueError):
-            _checked(objects("worktree", "remove", "--force", "--", str(path)), "reclaiming the invalid checkout")
+            # Do not let a cleanup cross a substituted symlink or an unverified filesystem.
+            if path.is_dir() and path.resolve(strict=True) == path:
+                self.scratch.require(path)
+                _checked(objects("worktree", "remove", "--force", "--", str(path)), "reclaiming the invalid checkout")
             raise
         return path
 

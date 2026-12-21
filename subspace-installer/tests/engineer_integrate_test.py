@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_checks import Check, CheckReceipt  # noqa: E402
 from engineer_declare import declaration  # noqa: E402
 from engineer_forge import Forge, ForgeError, HTTPFailure  # noqa: E402
-from engineer_git import run  # noqa: E402
+from engineer_git import Result, run  # noqa: E402
 from engineer_integrate import ForgePublication, Fork, IntegrationError, Integrator, StepRepair  # noqa: E402
 from engineer_integration import IntegrationResult  # noqa: E402
 from engineer_inventory import Host, incorporated  # noqa: E402
@@ -29,7 +29,7 @@ from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_acceptance_test import QUESTION  # noqa: E402
 from engineer_update_fixture import CHECKS, LocalForge, PORT, RESOLUTION, ScriptedModel, UpdateFixture, checks_file  # noqa: E402
-from engineer_updates import Planner, Steps, done  # noqa: E402
+from engineer_updates import HELD, Planner, Steps, done  # noqa: E402
 from git_source import remote_key  # noqa: E402
 
 STEP = "integrate:subspace"
@@ -452,6 +452,20 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(self.plans.recover_running(plan.id), 1)
             self.assertIn("testedHead", self.phase(integration, plan))
 
+    def test_invalid_checkout_is_reclaimed_and_the_owned_branch_can_retry(self):
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+        path = self.scratch / f"plan-{plan.id}-subspace"
+        with self.integration(fork, self.fail) as integration:
+            with patch.object(integration, "_git", return_value=Result(0, "refs/heads/unexpected", "")):
+                blocked = self.phase(integration, plan)
+            self.assertEqual(blocked["reason"], "The integration checkout does not name its owned branch")
+            self.assertFalse(path.exists())
+            self.assertNotIn(str(path), integration.mirror.objects("worktree", "list", "--porcelain").stdout)
+            due = self.plans.step(plan.id, STEP).due
+            self.plans.clock = lambda: due
+            self.assertIn("testedHead", self.phase(integration, plan))
+
     def test_explicit_advance_leases_the_published_tip_without_reusing_plan_evidence(self):
         fork = self.fork(self.fixture.newer_release())
         plan = self.plan(fork)
@@ -584,6 +598,21 @@ class IntegrationTests(unittest.TestCase):
                     result = self.phase(integration, plan)
                 self.assertEqual(result["reason"], why)
                 self.assertFalse(self.forge.pulls())
+
+    def test_persistent_blocked_integration_uses_the_planner_budget_and_holds(self):
+        self.fixture.private = self.fixture.commit(self.fixture.fork, CHECKS, '{"checks": []}')
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+        with self.integration(fork, self.fail) as integration:
+            for failures in range(1, 4):
+                self.phase(integration, plan)
+                step = self.plans.step(plan.id, STEP)
+                self.assertEqual((step.state, step.failures), (StepState.BLOCKED, failures))
+                if step.due != HELD:
+                    self.plans.clock = lambda due=step.due: due
+            self.assertEqual(step.due, HELD)
+            self.phase(integration, plan)
+            self.assertEqual(self.plans.step(plan.id, STEP).attempts, 3)
 
     def test_repair_cannot_import_after_the_parent_claim_is_retired(self):
         fork = self.fork(self.fixture.breaking_release())

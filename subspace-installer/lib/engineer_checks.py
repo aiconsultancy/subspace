@@ -145,6 +145,9 @@ SHELLS = frozenset({"bash", "sh", "dash"})
 INTERPRETER_FLAGS = {"python": "BIESSsuO", "python3": "BIESSsuO", "bash": "neuxvfbBCEHPT", "sh": "neuxvf",
                      "dash": "neuxvf", "bun": "", "node": ""}
 INPUT_CHECKS = frozenset({"test", "true", "false", "shellcheck"})
+MAKE_SIMPLE_OPTIONS = frozenset({"--silent", "--quiet", "--no-print-directory", "--print-directory",
+                                 "--dry-run", "--just-print", "--keep-going", "--no-builtin-rules",
+                                 "--no-builtin-variables"})
 
 
 def makefile_path(path):
@@ -160,6 +163,8 @@ def make_invocation(check):
     args = iter(args)
     for arg in args:
         if arg == "--":
+            if any("=" in target for target in args):
+                raise ValueError("Indirect make check code needs independent repair review")
             break
         flag, equal, value = arg.partition("=")
         if flag in {"-C", "--directory", "-f", "--file", "--makefile"}:
@@ -169,6 +174,8 @@ def make_invocation(check):
             flag, value = arg[:2], arg[2:]
         elif arg.startswith(("--eval", "-E", "-I", "--include-dir")) or "=" in arg:
             raise ValueError("Indirect make check code needs independent repair review")
+        elif arg.startswith("-") and not (arg in MAKE_SIMPLE_OPTIONS or re.fullmatch(r"-j\d*|-[snkrRqwB]+", arg)):
+            raise ValueError("Unidentified make options need independent repair review")
         else:
             continue
         if not value:

@@ -47,6 +47,8 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(shield("build/nested/Rules"))
         self.assertTrue(shield("build/shared/Options"))
         self.assertFalse(shield("Rules"))
+        with self.assertRaisesRegex(ValueError, "independent repair review"):
+            protected_paths((Check("ambiguous-make", ("make", "-sC", "build", "-f", "Rules"), 30),))
 
     def test_repair_guard_distinguishes_check_programs_from_product_inputs(self):
         checks = (Check("syntax", ("bash", "-n", "install.sh"), 30),
