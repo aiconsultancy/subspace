@@ -10,7 +10,7 @@ import os
 from pathlib import PurePosixPath
 import re
 
-from engineer_git import Result, commit_file, tree_entries
+from engineer_git import Result, commit_file, git_output, require_commit, tree_entries
 from fleet_validate import COMMIT_SHA
 from stargate_source import CONTRACT, ReleaseRow, feature_pattern
 from toolchains import jsonc, mise_versions, toml_load
@@ -51,17 +51,10 @@ class DeploymentBaseline:
     current: str
 
 
-def checked(objects, *args, binary=False):
-    result = objects(*args, binary=binary)
-    if not result.ok:
-        raise ComparisonError(f"Git {args[0]} could not read the comparison: exit {result.returncode}")
-    return result.stdout
+checked = partial(git_output, error=ComparisonError, what="read the comparison")
 
 
-def require_commit(objects, commit):
-    if (not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit)
-            or checked(objects, "cat-file", "-t", commit).strip() != "commit"):
-        raise ComparisonError("comparison inputs must be full verified commit SHAs")
+INPUTS = "comparison inputs must be full verified commit SHAs"
 
 
 def changes(objects, before, after):
@@ -464,11 +457,11 @@ def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_ca
     Call once per component (including Stargate); effective settings and agent-kit checks are separate steps.
     """
     for commit in (base, candidate, *((fork,) if fork is not None else ())):
-        require_commit(objects, commit)
+        require_commit(objects, commit, error=ComparisonError, message=INPUTS)
     checked(objects, "merge-base", "--is-ancestor", base, candidate)
     if deployment is not None:
         for commit in (deployment.scaffold, deployment.current):
-            require_commit(deployment.objects, commit)
+            require_commit(deployment.objects, commit, error=ComparisonError, message=INPUTS)
     contracts = contract_paths(stargate_catalogue) if stargate_catalogue is not None else ()
     upstream = changes(objects, base, candidate)
     upstream_paths = {path for change in upstream for path in change.paths()}
