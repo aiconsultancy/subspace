@@ -6,47 +6,50 @@ journal another way.
     advance(db, deploy_id, ports, *, config, clock) -> Outcome
     revalidate(db, deploy_id, ports, *, config, clock) -> bool   the apply consumer's check before its first effect
 
-The write set (WriteSet) is derived from the deploy's own target and scope and the Engineer settings, never guessed:
-under the fleet scope, the selected components that are not shared (shared ones are verify-only there), and the
-deployment repository and settings when the target selects them; under shared:a,b, exactly those components, each
-one this fleet owns. A target that is empty or malformed, a key that the settings and target no longer give, or an
-empty write set, is refused before any effect (failure "config").
+Admission. A deploy starts only from a plan that is still ready with the same selection, a target that the planner's
+own rules accept (full commits, repositories git_source.remote_key knows, settings that are dotted paths outside the
+generated roots and hold no redacted value), and a key the Engineer settings still give. Its write set (WriteSet) is
+the selected components the Engineer settings configure on this fleet and do not share (a shared component is
+verify-only under the fleet scope; a pipeline always is), the deployment repository when selected, and the setting
+paths selected. A selected component the settings neither configure nor share has no known classification and is
+refused, and so is a shared scope: nothing local says whether a shared component is installed on a VM or built by a
+pipeline (a wiring condition). The write set is frozen in phase_inputs with the entry when quiescing starts; on every
+later pass the plan, the target and the settings must still give the same one.
 
 The ports are the injected local effects (Ports), each keyed by the quiesce entry:
 - quiesce.apply(entry) pauses new assignments under a pause that entry owns and lets active work finish or
-  checkpoint; quiesce.undo(entry) releases only that entry's pause, never another actor's, and may be repeated;
-  quiesce.observe(entry) says Owned(generation) (the entry's pause is in place and work has drained; a new generation
-  means the pause was interrupted and taken again), Pause.PARTIAL (paused but not drained, or partly released) or
-  Pause.NONE (the entry owns no pause). Anything else is unknown.
-- capture.apply(entry, write_set) takes a recovery point for the write set under the entry's current pause, and
-  capture.observe(entry) gives that Recovery, Absent.NONE if there is none, or anything else for unknown. A Recovery
-  is typed proof, projected field by field: the pause generation it was taken under, recovery-store IDs (never paths
-  or locators) for its handle, artefacts and data point, the previous revision of exactly the write set's components
-  (and of the deployment repository when it is written) as a commit or Prior.ABSENT (confirmed not installed; an
-  unknown revision is no proof), the configuration digest, and the port's verification that it is durable and
-  restorable. Revision 6 has no stateless exception and no local policy grants one, so a verified data point is
-  always required; a port cannot exempt itself. In previous, null means confirmed absent.
+  checkpoint; quiesce.undo(entry) releases only that entry's pause and may be repeated; quiesce.observe(entry) says
+  Owned(generation) (in place and drained), Pause.PARTIAL or Pause.NONE. A generation is never repeated, not after an
+  interruption nor a reboot; the driver refuses one an earlier entry of the deploy recorded.
+- capture.apply(entry, generation, write_set) takes a recovery point only while that exact generation still holds the
+  pause, checked atomically with taking it; capture.observe(entry) gives that Recovery, Absent.NONE, or anything else
+  for unknown. A Recovery attests the exact write set it covers (its footprint, settings included) and the
+  generation, carries recovery-store IDs (never paths or locators) for its handle, artefacts and data point, the
+  previous revision of each written component (and of the deployment repository when written) as a commit or
+  Prior.ABSENT (confirmed not installed; unknown is no proof), and the configuration digest, verified by the port.
+  Revision 6 has no stateless exception, so a data point is always required. Every value must be a plain str, bool,
+  tuple, list or mapping of them, as stated; anything else is no proof.
 
 The rules:
-- No side effects for a deploy that has ended, is held, backs off (deferred with its due to come) or is already past
-  capturing. A due, hold or back-off is never changed here: every move is a transition with the expected state.
-- Each entry into quiescing has a fresh random identity, written in phase_inputs with the transition that enters it,
-  so its steps (quiesce:<entry>, capture:<entry>, unwind:<entry>) are its own. The quiesce step records the pause's
-  generation; every later check, the capture's proof and the apply handover require that same generation, so a
-  recovery point is used only while the pause it was taken under has stayed in place without interruption.
-- Every step observes before it acts, pending included, and the unwind observes before undoing: an undo already
-  done is never repeated, even after the journal is reopened.
+- No side effects for a deploy that has ended, is held, backs off or is already past capturing; every move is a
+  transition with the expected state. Unreadable settings leave a queued or deferred deploy where it is (BLOCKED).
+- Each entry into quiescing has a fresh identity, so its steps (quiesce:<entry>, capture:<entry>, unwind:<entry>)
+  are its own. The quiesce step records the pause's generation; every later check, the capture and the handover
+  require it unchanged, so a recovery point is used only under the uninterrupted pause it was taken under.
 - Leaving quiescing or capturing other than to applying is an unwind, recorded before any undo as a running
-  unwind:<entry> step with a bounded reason and what follows: "deferred" for a hold or supersede request, else
-  "failed"; a missing or unknown instruction fails. Every pass reconciles a recorded unwind before any forward work:
-  once Pause.NONE is observed it is recorded done (else BLOCKED, and nothing moves), then settled. Settling at
-  "deferred" becomes the requested state, or with the request withdrawn meanwhile, deferred, from which the deploy
-  enters afresh. A failure takes priority over a request received while failing: failed clears it, as the store does.
-- Nothing raw is journalled: steps hold typed records, the receipt column holds the recovery-store handle, and
-  diagnostics are fixed reason codes, never port output.
-- One driver per VM: a running step is a record, not a claim. Wiring this driver into a service needs a lease or lock
-  first, so that no second driver advances the same deploy; until then, nothing calls it outside tests. Captures are
-  retained by the capture port under their entry; disposing of them is a later change.
+  unwind:<entry> step with a reason code and what follows ("deferred" only for a request, else "failed"). Every pass
+  reconciles it first, from the journal alone, before the settings are read: it observes, undoes only the entry's own
+  pause if it is still there, and settles once Pause.NONE is observed (else BLOCKED, and nothing moves). One strict
+  decoder reads the record: anything malformed (its JSON, shape, state or reason, or a done record whose pause is
+  still there) is released the same way and fails, never going forward or honouring a request. Settling at
+  "deferred" becomes the requested state, or with the request withdrawn, deferred, from which the deploy enters
+  afresh. A failure takes priority over a request received while failing, as the store allows.
+- A forward step found failed or skipped by another hand, or unreadable, unwinds.
+- Nothing raw is journalled: steps hold projected records, the receipt column the recovery-store handle, and
+  diagnostics fixed reason codes, never port output or exception text.
+- Wiring gates: one driver per VM (a running step is a record, not a claim); a drain bound for PARTIAL; the apply
+  effect's own fence (revalidate first, then hold the generation through the effect); real recovery storage and the
+  disposal of captures, which the capture port retains under their entry; and the shared-component classification.
 """
 
 from collections.abc import Mapping
@@ -58,21 +61,26 @@ import secrets
 import time
 from typing import NamedTuple, Protocol
 
-from engineer_config import COMPONENT_NAME, CONFIG_PATH, read_inventory_config
+from engineer_config import CONFIG_PATH, check_inventory, read_inventory_config
 import engineer_deploys as deploys
 from engineer_deploy_model import ENDING, REQUESTABLE, DeployState, Failure, StepState
+from engineer_plan_model import PlanState
 from engineer_plans import digest
+from engineer_update_policy import GENERATED_ROOTS, REDACTED
+from fleet_validate import COMMIT_SHA, Invalid
+from git_source import remote_key
 
 S = DeployState
 PASSES = 12  # store reads in one advance; each pass moves the deploy or returns
 ENTRY = re.compile(r"[0-9a-f]{16}")
 GENERATION = re.compile(r"[A-Za-z0-9_-]{8,64}")
 STORE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]{7,199}")  # a recovery-store ID: no path, host or URL
-COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+SETTING = re.compile(r"[A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64}){0,15}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
-TARGET_KEYS = frozenset({"components", "deployment", "settings"})
 ARTEFACTS = 16
 FAILED, DEFERRED = "failed", "deferred"  # what follows an unwind
+REASONS = frozenset({"request", "quiesce-unknown", "quiesce-interrupted", "capture-unknown", "capture-unproved",
+                     "capture-changed", "admission", "step-unreadable"})
 
 
 class Outcome(str, Enum):
@@ -84,7 +92,7 @@ class Outcome(str, Enum):
     APPLYING = "applying"  # reached the durable apply boundary, quiesced and captured
     HONOURED = "honoured"  # a hold or supersede request was carried out after the pause was released
     FAILED = "failed"  # failed closed, after the pause was released (or before any effect)
-    BLOCKED = "blocked"  # the pause's release is not proved, or the store kept refusing: nothing moved
+    BLOCKED = "blocked"  # nothing moved: the release is not proved, the settings are unreadable, or the store refused
 
 
 class Pause(Enum):
@@ -94,7 +102,7 @@ class Pause(Enum):
 
 @dataclass(frozen=True)
 class Owned:
-    generation: str  # this pause instance: taken again after an interruption, it has another
+    generation: str  # this pause instance: never repeated
 
 
 class Absent(Enum):
@@ -102,22 +110,23 @@ class Absent(Enum):
 
 
 class Prior(Enum):
-    ABSENT = "absent"  # confirmed not installed before: unlike an unknown revision (None), which is no proof
+    ABSENT = "absent"  # confirmed not installed before: unlike an unknown revision, which is no proof
 
 
 class WriteSet(NamedTuple):
     components: tuple  # sorted component names this deploy writes
     deployment: bool  # it writes the deployment repository
-    settings: bool  # it applies settings
+    settings: tuple  # sorted setting paths it applies
 
 
 @dataclass(frozen=True)
 class Recovery:
     entry: str
-    pause: str  # the generation of the pause it was taken under
+    pause: str  # the generation it was taken under
+    footprint: WriteSet  # exactly what it covers
     handle: str
-    revisions: Mapping  # {component: commit | Prior.ABSENT} for the write set's components
-    deployment: "str | Prior | None"  # the deployment repository's: commit or Prior.ABSENT if written, else None
+    revisions: Mapping  # {component: commit | Prior.ABSENT} for the footprint's components
+    deployment: "str | Prior | None"  # commit or Prior.ABSENT when the footprint writes it, else None
     artefacts: tuple
     config_digest: str
     data_point: str
@@ -132,7 +141,7 @@ class Quiesce(Protocol):
 
 class Capture(Protocol):
     def observe(self, entry: str) -> "Recovery | Absent": ...
-    def apply(self, entry: str, write_set: WriteSet) -> None: ...
+    def apply(self, entry: str, generation: str, write_set: WriteSet) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -145,42 +154,71 @@ class Unknown(Exception):
     """The step cannot be shown safe: unwind, then fail. Its argument is a fixed reason code."""
 
 
+class Unreadable(Exception):
+    """The Engineer settings cannot be read now."""
+
+
+def plain(value, pattern):
+    return type(value) is str and pattern.fullmatch(value) is not None
+
+
 def pinned(value):
-    return (isinstance(value, dict) and isinstance(value.get("repository"), str) and value["repository"]
-            and isinstance(value.get("commit"), str) and COMMIT.fullmatch(value["commit"]) is not None)
+    return (isinstance(value, dict) and plain(value.get("commit"), COMMIT_SHA)
+            and type(value.get("repository")) is str and remote_key(value["repository"]) is not None)
 
 
-def write_set(deploy, config):
-    """The deploy's WriteSet (the module docstring), or None when its target, key or scope cannot give one."""
+def redacted(value):
+    if isinstance(value, dict):
+        return any(redacted(child) for child in value.values())
+    if isinstance(value, list):
+        return any(redacted(child) for child in value)
+    return value == REDACTED
+
+
+def admitted(db, deploy, config):
+    """The deploy's WriteSet from its still-ready plan, its target and the settings (the module docstring), or None."""
     target, scope = deploy["target"], deploy["scope"]
+    row = db.execute("SELECT state, selected FROM update_plans WHERE id=?", (deploy["plan"],)).fetchone() if (
+        type(deploy["plan"]) is int) else None
     try:
-        fleet, shared = deploys.settings(config)
-        if not isinstance(target, dict) or set(target) - TARGET_KEYS or not isinstance(scope, str):
+        if (row is None or row[0] != PlanState.READY.value or digest(json.loads(row[1])) != digest(target)
+                or scope != "fleet" or not isinstance(target, dict)
+                or set(target) - {"components", "deployment", "settings"}):
             return None
+        fleet, shared = deploys.settings(config)
         components, settings = target.get("components"), target.get("settings", {})
         if (not isinstance(components, dict) or not components or not isinstance(settings, dict)
                 or "deployment" in target and not pinned(target["deployment"])
-                or not all(isinstance(name, str) and COMPONENT_NAME.fullmatch(name) and pinned(pin)
-                           for name, pin in components.items())
+                or not all(plain(name, SETTING) and name.split(".")[0] not in GENERATED_ROOTS and not redacted(value)
+                           for name, value in settings.items())
+                or not all(pinned(pin) for pin in components.values())
                 or deploys.deploy_key(fleet, scope, digest(target)) != deploy["key"]):
             return None
     except (deploys.DeployRefused, ValueError, TypeError):
         return None
-    if scope == "fleet":
-        found = WriteSet(tuple(sorted(set(components) - set(shared))), "deployment" in target, bool(settings))
-    elif scope.startswith("shared:"):
-        names = scope.removeprefix("shared:").split(",")
-        if not all(shared.get(name) == fleet and name in components for name in names):
-            return None
-        found = WriteSet(tuple(sorted(names)), False, False)  # The fleet's deployment and settings: its own scope.
-    else:
-        return None
-    return found if found.components or found.deployment or found.settings else None
+    configured = config["components"]
+    if any(name not in configured and name not in shared for name in components):
+        return None  # No known classification: never treated as writable.
+    writes = WriteSet(tuple(sorted(name for name in components if name in configured and name not in shared)),
+                      "deployment" in target, tuple(sorted(settings)))
+    return writes if writes.components or writes.deployment or writes.settings else None
+
+
+def frozen(inputs):
+    """(entry, WriteSet) decoded strictly from phase_inputs; either is None when absent or malformed."""
+    inputs = inputs if isinstance(inputs, dict) else {}
+    entry = inputs.get("entry") if plain(inputs.get("entry"), ENTRY) else None
+    raw = inputs.get("writes")
+    if (not isinstance(raw, dict) or set(raw) != set(WriteSet._fields) or type(raw["deployment"]) is not bool
+            or not all(isinstance(raw[key], list) and all(type(item) is str for item in raw[key])
+                       for key in ("components", "settings"))):
+        return entry, None
+    return entry, WriteSet(tuple(raw["components"]), raw["deployment"], tuple(raw["settings"]))
 
 
 def proof(seen, entry, generation, writes):
-    """seen projected into the record to journal, if it is a verified Recovery taken under this entry's pause for
-    exactly the write set; Unknown otherwise, whatever the port's objects do while they are read."""
+    """seen projected into the record to journal, if it is a verified Recovery taken under this entry's generation for
+    exactly the frozen write set; Unknown otherwise, whatever the port's objects do while they are read."""
     try:
         return projected(seen, entry, generation, writes)
     except Unknown:
@@ -190,47 +228,51 @@ def proof(seen, entry, generation, writes):
 
 
 def projected(seen, entry, generation, writes):
-    if (type(seen) is not Recovery or seen.entry != entry or seen.pause != generation or seen.verified is not True
-            or not isinstance(seen.revisions, Mapping)):
+    footprint = seen.footprint if type(seen) is Recovery else None
+    if (type(seen) is not Recovery or not plain(seen.entry, ENTRY) or seen.entry != entry
+            or not plain(seen.pause, GENERATION) or seen.pause != generation or seen.verified is not True
+            or type(footprint) is not WriteSet or type(footprint.components) is not tuple
+            or type(footprint.settings) is not tuple or type(footprint.deployment) is not bool
+            or not all(type(item) is str for item in (*footprint.components, *footprint.settings))
+            or tuple(footprint) != tuple(writes) or not isinstance(seen.revisions, Mapping)
+            or not all(type(name) is str for name in seen.revisions) or set(seen.revisions) != set(writes.components)):
         raise Unknown("capture-unproved")
-    # Only the write set, nothing unrelated. A confirmed absence is journalled as null; an unknown never is.
     revisions = {name: prior(seen.revisions[name]) for name in writes.components}
-    deployment = prior(seen.deployment) if writes.deployment else seen.deployment
-    artefacts = list(seen.artefacts) if isinstance(seen.artefacts, (tuple, list)) else []
-    record = {"entry": entry, "pause": generation, "handle": seen.handle, "revisions": revisions,
-              **({"deployment": deployment} if writes.deployment else {}), "artefacts": artefacts,
-              "configDigest": seen.config_digest, "dataPoint": seen.data_point}
-    if (not store_id(seen.handle) or not store_id(seen.data_point)
-            or not writes.deployment and deployment is not None
-            or not 0 < len(artefacts) <= ARTEFACTS or not all(store_id(item) for item in artefacts)
-            or not isinstance(seen.config_digest, str) or not DIGEST.fullmatch(seen.config_digest)
-            or len(json.dumps(record).encode()) > deploys.EVIDENCE_LIMIT):
+    if writes.deployment:
+        deployment = {"deployment": prior(seen.deployment)}
+    elif seen.deployment is None:
+        deployment = {}
+    else:
         raise Unknown("capture-unproved")
+    artefacts = list(seen.artefacts) if type(seen.artefacts) in (tuple, list) else []
+    if (not plain(seen.handle, STORE_ID) or not plain(seen.data_point, STORE_ID)
+            or not plain(seen.config_digest, DIGEST) or not 0 < len(artefacts) <= ARTEFACTS
+            or not all(plain(item, STORE_ID) for item in artefacts)):
+        raise Unknown("capture-unproved")
+    record = {"handle": seen.handle, "revisions": revisions, **deployment, "artefacts": artefacts,
+              "configDigest": seen.config_digest, "dataPoint": seen.data_point}
+    if len(json.dumps(record).encode()) > deploys.EVIDENCE_LIMIT:
+        raise Unknown("capture-unproved")  # A deterministic refusal, never a truncated proof.
     return record
-
-
-def handover(record):
-    """(previous, recovery) the applying transition commits for a capture record."""
-    return record["revisions"], {key: record[key] for key in ("handle", "deployment", "artefacts", "configDigest",
-                                                              "dataPoint") if key in record}
-
-
-def owned(seen):
-    """seen is exactly an Owned with a well-formed generation: nothing a port object could override."""
-    return type(seen) is Owned and type(seen.generation) is str and GENERATION.fullmatch(seen.generation) is not None
 
 
 def prior(value):
     """A previous revision as journalled: its commit, or null for Prior.ABSENT; Unknown for anything else."""
     if value is Prior.ABSENT:
         return None
-    if type(value) is str and COMMIT.fullmatch(value):
+    if plain(value, COMMIT_SHA):
         return value
     raise Unknown("capture-unproved")
 
 
-def store_id(value):
-    return isinstance(value, str) and STORE_ID.fullmatch(value) is not None
+def handover(record):
+    """(previous, recovery) the applying transition commits for a capture record."""
+    return record["revisions"], {key: value for key, value in record.items() if key != "revisions"}
+
+
+def owned(seen):
+    """seen is exactly an Owned with a well-formed generation: nothing a port object could override."""
+    return type(seen) is Owned and plain(seen.generation, GENERATION)
 
 
 def observe(port, entry):
@@ -249,15 +291,16 @@ def attempt(effect, *args):
         pass
 
 
-def entry_of(deploy):
-    entry = deploy["phase_inputs"].get("entry") if isinstance(deploy["phase_inputs"], dict) else None
-    return entry if isinstance(entry, str) and ENTRY.fullmatch(entry) else None
-
-
 class Driver:
     def __init__(self, db, deploy_id, ports, config, clock):
-        self.db, self.id, self.ports, self.clock = db, deploy_id, ports, clock
-        self.config = read_inventory_config(CONFIG_PATH) if config is None else config
+        self.db, self.id, self.ports, self.clock, self.given = db, deploy_id, ports, clock, config
+
+    def settings(self):
+        """The Engineer settings, checked; Unreadable when they cannot be read. Read only after cleanup."""
+        try:
+            return check_inventory(read_inventory_config(CONFIG_PATH) if self.given is None else self.given)
+        except (Invalid, OSError, ValueError):
+            raise Unreadable from None
 
     def read(self):
         deploy = deploys.get(self.db, id=self.id, clock=self.clock)
@@ -273,32 +316,38 @@ class Driver:
         except deploys.DeployRefused:
             return False
 
-    def step(self, name, entry):
-        row = deploys.step(self.db, self.id, f"{name}:{entry}", clock=self.clock)
-        return StepState(row["state"]), row
+    def row(self, name, entry):
+        """(state, evidence) of a step, read without writing: state is None when absent, or a StepState; evidence
+        is decoded JSON. Unknown("step-unreadable") for an unknown state or undecodable evidence."""
+        found = self.db.execute("SELECT state, evidence FROM deploy_steps WHERE deploy=? AND step=?",
+                                (self.id, f"{name}:{entry}")).fetchone()
+        if found is None:
+            return None, None
+        try:
+            return StepState(found[0]), None if found[1] is None else json.loads(found[1])
+        except (ValueError, TypeError):
+            raise Unknown("step-unreadable") from None
+
+    def forward_step(self, name, entry):
+        """A forward step's (state, evidence), created pending when absent; Unknown if another hand failed or
+        skipped it, or it cannot be read."""
+        state, evidence = self.row(name, entry)
+        if state is None:
+            deploys.step(self.db, self.id, f"{name}:{entry}", clock=self.clock)
+            return StepState.PENDING, None
+        if state in (StepState.FAILED, StepState.SKIPPED):
+            raise Unknown("step-unreadable")
+        return state, evidence
 
     def mark(self, name, entry, state, evidence=None, receipt=None):
         deploys.mark_step(self.db, self.id, f"{name}:{entry}", state, evidence=evidence, receipt=receipt,
                           clock=self.clock)
 
-    def running(self, name, entry, state):
-        if state is not StepState.RUNNING:
-            self.mark(name, entry, StepState.RUNNING)
-
-    def recorded(self, name, entry):
-        """A done step's evidence, read without writing (no transaction, no row created); None otherwise."""
-        row = self.db.execute("SELECT state, evidence FROM deploy_steps WHERE deploy=? AND step=?",
-                              (self.id, f"{name}:{entry}")).fetchone()
-        try:
-            return json.loads(row[1]) if row and row[0] == StepState.DONE.value and row[1] else None
-        except ValueError:
-            return None
-
     def generation(self, entry):
         """The generation the entry's done quiesce step recorded, or None."""
-        evidence = self.recorded("quiesce", entry)
-        generation = evidence.get("generation") if isinstance(evidence, dict) else None
-        return generation if isinstance(generation, str) and GENERATION.fullmatch(generation) else None
+        state, evidence = self.row("quiesce", entry)
+        generation = evidence.get("generation") if state is StepState.DONE and isinstance(evidence, dict) else None
+        return generation if plain(generation, GENERATION) else None
 
     def fenced(self, entry, generation):
         """Unknown unless the entry's pause is in place now, as the same uninterrupted generation."""
@@ -306,22 +355,35 @@ class Driver:
         if generation is None or not (owned(seen) and seen.generation == generation):
             raise Unknown("quiesce-interrupted")
 
+    def used(self, generation):
+        """Whether another entry of this deploy recorded generation."""
+        for evidence, in self.db.execute("SELECT evidence FROM deploy_steps WHERE deploy=? AND step LIKE 'quiesce:%' "
+                                         "AND state='done'", (self.id,)):
+            try:
+                recorded = json.loads(evidence)
+            except (TypeError, ValueError):
+                return True  # Unreadable: it might have been this one.
+            if not isinstance(recorded, dict) or recorded.get("generation") == generation:
+                return True
+        return False
+
     def quiesce(self, entry):
         """True once the entry's pause is in place and drained, recording its generation; False while it drains."""
-        state, _ = self.step("quiesce", entry)
+        state, _ = self.forward_step("quiesce", entry)
         if state is StepState.DONE:
             self.fenced(entry, self.generation(entry))
             return True
         seen = observe(self.ports.quiesce, entry)
         if not (owned(seen) or seen is Pause.PARTIAL or seen is Pause.NONE):
             raise Unknown("quiesce-unknown")
-        self.running("quiesce", entry, state)
+        if state is StepState.PENDING:
+            self.mark("quiesce", entry, StepState.RUNNING)
         if seen is Pause.NONE:
             attempt(self.ports.quiesce.apply, entry)
             seen = observe(self.ports.quiesce, entry)
         if seen is Pause.PARTIAL:
             return False
-        if not owned(seen):
+        if not owned(seen) or self.used(seen.generation):
             raise Unknown("quiesce-unknown")
         self.mark("quiesce", entry, StepState.DONE, {"pause": "owned", "generation": seen.generation})
         return True
@@ -330,16 +392,15 @@ class Driver:
         """Take or adopt the entry's recovery point under its uninterrupted pause, then hand over to applying."""
         generation = self.generation(entry)
         self.fenced(entry, generation)
-        state, row = self.step("capture", entry)
-        if state is StepState.DONE:
-            record = row["evidence"]
-        else:
+        state, record = self.forward_step("capture", entry)
+        if state is not StepState.DONE:
             seen = observe(self.ports.capture, entry)
             if not (type(seen) is Recovery or seen is Absent.NONE):
                 raise Unknown("capture-unknown")
-            self.running("capture", entry, state)
+            if state is StepState.PENDING:
+                self.mark("capture", entry, StepState.RUNNING)
             if seen is Absent.NONE:
-                attempt(self.ports.capture.apply, entry, writes)
+                attempt(self.ports.capture.apply, entry, generation, writes)
                 seen = observe(self.ports.capture, entry)
             record = proof(seen, entry, generation, writes)
             self.fenced(entry, generation)
@@ -351,31 +412,61 @@ class Driver:
         return Outcome.APPLYING if self.move(deploy, S.APPLYING, previous=previous, recovery=recovery) else None
 
     def unwind(self, entry, reason, then):
-        """Record the decision to unwind before undoing anything."""
-        state, _ = self.step("unwind", entry)
-        if state is StepState.PENDING:
+        """Record the decision to unwind before undoing anything (only over an absent or pending record)."""
+        state, _ = self.row("unwind", entry)
+        if state is None:
+            deploys.step(self.db, self.id, f"unwind:{entry}", clock=self.clock)
+        if state in (None, StepState.PENDING):
             self.mark("unwind", entry, StepState.RUNNING, {"reason": reason, "then": then})
+
+    def decoded(self, entry):
+        """(state, then) of the entry's unwind record, strictly: (None, None) with none; then is None for a malformed
+        record, which can only fail."""
+        try:
+            state, evidence = self.row("unwind", entry)
+        except Unknown:
+            return "malformed", None
+        if state is None or state is StepState.PENDING and evidence is None:
+            return None, None
+        valid = (state in (StepState.RUNNING, StepState.DONE) and isinstance(evidence, dict)
+                 and set(evidence) == {"reason", "then"} and evidence["reason"] in REASONS
+                 and evidence["then"] in (FAILED, DEFERRED) and (evidence["then"] == DEFERRED) == (
+                     evidence["reason"] == "request"))
+        return state if valid else "malformed", evidence["then"] if valid else None
 
     def reconcile(self, deploy, entry):
         """Carry a recorded unwind through: None to read again, an Outcome to stop, or False with none recorded."""
-        state, row = self.step("unwind", entry)
-        if state is StepState.PENDING:
+        state, then = self.decoded(entry)
+        if state is None:
             return False
-        if state is not StepState.DONE:  # Running, or failed or skipped by another hand: confirm the release first.
-            if observe(self.ports.quiesce, entry) is not Pause.NONE:  # Observe first: never undo twice.
-                attempt(self.ports.quiesce.undo, entry)
-                if observe(self.ports.quiesce, entry) is not Pause.NONE:
-                    return Outcome.BLOCKED
-            if state is StepState.FAILED:
-                self.mark("unwind", entry, StepState.RUNNING)
-            if state is not StepState.SKIPPED:  # A skipped step never moves: it is confirmed again on every pass.
-                self.mark("unwind", entry, StepState.DONE)
-        evidence = row["evidence"]
-        if isinstance(evidence, dict) and evidence.get("then") == DEFERRED:
+        seen = observe(self.ports.quiesce, entry)
+        if seen is not Pause.NONE:  # Observe first: never undo twice; a done record with its pause back is stale.
+            attempt(self.ports.quiesce.undo, entry)
+            if observe(self.ports.quiesce, entry) is not Pause.NONE:
+                return Outcome.BLOCKED
+            if state is StepState.DONE:
+                then = None
+        if state is StepState.RUNNING:
+            self.mark("unwind", entry, StepState.DONE)
+        if then == DEFERRED:
             if self.move(deploy, S.DEFERRED):  # The requested state; deferred if the request was withdrawn.
                 return Outcome.HONOURED if self.read()["state"] in (S.HELD.value, S.SUPERSEDED.value) else None
             return None
         return Outcome.FAILED if self.move(deploy, S.FAILED, failure=Failure.OUTSIDE.value) else None
+
+    def start(self, deploy):
+        """Admit a queued or deferred deploy and enter quiescing with a fresh entry and the frozen write set."""
+        try:
+            writes = admitted(self.db, deploy, self.settings())
+        except Unreadable:
+            return Outcome.BLOCKED
+        if writes is None:
+            return Outcome.FAILED if self.move(deploy, S.FAILED, failure=Failure.CONFIG.value) else None
+        inputs = deploy["phase_inputs"] if isinstance(deploy["phase_inputs"], dict) else {}
+        self.move(deploy, S.QUIESCING, phase_inputs={**inputs, "entry": secrets.token_hex(8),
+                                                     "writes": {key: list(value) if isinstance(value, tuple) else value
+                                                                for key, value in writes._asdict().items()}})
+        return None
 
     def advance(self):
         for _ in range(PASSES):
@@ -387,63 +478,61 @@ class Driver:
                 return Outcome.HELD
             if state is S.DEFERRED and deploy["due"] > int(self.clock()):
                 return Outcome.WAITING
-            if state not in (S.QUEUED, S.DEFERRED, *REQUESTABLE):
-                return Outcome.LATER
-            writes, entry = write_set(deploy, self.config), entry_of(deploy)
-            if state in (S.QUEUED, S.DEFERRED) and writes is None:
-                if self.move(deploy, S.FAILED, failure=Failure.CONFIG.value):  # Before any effect.
-                    return Outcome.FAILED
-                continue
             if state in (S.QUEUED, S.DEFERRED):
-                inputs = deploy["phase_inputs"] if isinstance(deploy["phase_inputs"], dict) else {}
-                self.move(deploy, S.QUIESCING, phase_inputs={**inputs, "entry": secrets.token_hex(8)})
-                continue
-            if entry is None:  # None of this driver's pauses can exist without an entry.
-                if self.move(deploy, S.FAILED, failure=Failure.OUTSIDE.value):
-                    return Outcome.FAILED
-                continue
-            outcome = self.reconcile(deploy, entry)
-            if outcome is not False:
-                if outcome is not None:
-                    return outcome
-                continue
-            if deploy["control"].get("request"):
-                self.unwind(entry, "request", DEFERRED)
-                continue
-            try:
-                if writes is None:
-                    raise Unknown("target-invalid")
-                outcome = self.forward(deploy, state, entry, writes)
-            except Unknown as error:
-                self.unwind(entry, str(error), FAILED)
-                continue
+                outcome = self.start(deploy)
+            elif state in REQUESTABLE:
+                outcome = self.preapply(deploy, state)
+            else:
+                return Outcome.LATER
             if outcome is not None:
                 return outcome
         return Outcome.BLOCKED
 
-    def forward(self, deploy, state, entry, writes):
-        if state is S.CAPTURING:
-            return self.capture(deploy, entry, writes)
-        if not self.quiesce(entry):
-            return Outcome.DRAINING
-        self.move(deploy, S.CAPTURING)  # Refused under a request: the next pass unwinds for it.
+    def preapply(self, deploy, state):
+        """One pass at quiescing or capturing: cleanup first, from the journal alone, then forward work."""
+        entry, writes = frozen(deploy["phase_inputs"])
+        if entry is None:  # None of this driver's pauses can exist without an entry.
+            return Outcome.FAILED if self.move(deploy, S.FAILED, failure=Failure.OUTSIDE.value) else None
+        outcome = self.reconcile(deploy, entry)
+        if outcome is not False:
+            return outcome
+        if deploy["control"].get("request"):
+            self.unwind(entry, "request", DEFERRED)
+            return None
+        try:
+            try:
+                same = writes is not None and admitted(self.db, deploy, self.settings()) == writes
+            except Unreadable:
+                same = False
+            if not same:
+                raise Unknown("admission")
+            if state is S.CAPTURING:
+                return self.capture(deploy, entry, writes)
+            if not self.quiesce(entry):
+                return Outcome.DRAINING
+            self.move(deploy, S.CAPTURING)  # Refused under a request: the next pass unwinds for it.
+        except Unknown as error:
+            self.unwind(entry, str(error), FAILED)
         return None
 
     def revalidate(self):
-        """True only for a deploy at applying whose recovery point is observed as its capture step and its applying
-        transition journalled it, and whose entry's pause is then still the same uninterrupted generation: what the
-        apply consumer checks before its first effect. It only reads the journal."""
+        """True only for a deploy at applying, still admitted with its frozen write set, whose recovery point is
+        observed as its capture step and its applying transition journalled it, and whose entry's pause is then
+        still the same uninterrupted generation: what the apply consumer checks before its first effect. It only
+        reads the journal."""
         deploy = self.read()
-        entry, writes = entry_of(deploy), write_set(deploy, self.config)
-        if deploy["state"] != S.APPLYING.value or entry is None or writes is None:
-            return False
-        record, generation = self.recorded("capture", entry), self.generation(entry)
+        entry, writes = frozen(deploy["phase_inputs"])
         try:
+            if (deploy["state"] != S.APPLYING.value or entry is None or writes is None
+                    or admitted(self.db, deploy, self.settings()) != writes):
+                return False
+            state, record = self.row("capture", entry)
+            generation = self.generation(entry)
             seen = proof(observe(self.ports.capture, entry), entry, generation, writes)
             committed = handover(seen) == (deploy["previous"], deploy["recovery"])
             self.fenced(entry, generation)  # Last, after the recovery point is observed, as at the handover.
-            return record is not None and seen == record and committed
-        except Unknown:
+            return state is StepState.DONE and seen == record and committed
+        except (Unknown, Unreadable):
             return False
 
 
