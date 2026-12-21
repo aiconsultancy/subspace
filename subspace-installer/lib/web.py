@@ -123,6 +123,11 @@ class Officer:
     key: str
 
 
+def officer_tls(options):
+    """The certificate and private key supplied for the officer code view."""
+    return Path(options["tlsCertificate"]).read_text(), Path(options["tlsPrivateKey"]).read_text()
+
+
 def require(condition, message):
     if not condition:
         raise Invalid(message)

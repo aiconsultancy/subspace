@@ -8,10 +8,16 @@ created, moved or removed (confine). Host commands are refused, failing the rend
 emulated in the stage; and host provisioning and the DNS-dependent firewall (PROVISIONING, NETWORK), not made but
 listed under "actions" in the manifest.
 
-Host state is replaced, never read: accounts and groups by a synthetic table (service accounts from UID 2100 in the
-order render provisions them, other names from 3000, root 0); chown is recorded, never applied; modes are recorded as
-asked and applied without setuid, setgid or sticky bits, under install.sh's umask (077); memory is --memory-mib; the
-engine seed (--seed, by default the inputs' SHA-256) keys every secrets token; repository readability is not checked.
+Host state is replaced, never read:
+- Accounts and groups: a synthetic table. Service accounts get UIDs from 2100 in the order render provisions them,
+  other names from 3000, root 0. The manifest has names.
+- chown is recorded, never applied; modes are recorded as asked, applied without setuid, setgid or sticky bits. The
+  umask is install.sh's (077) and everything the preview makes itself has an explicit mode.
+- Memory is --memory-mib (default 64154, a 64 GB VM), never /proc/meminfo.
+- The engine seed (--seed, by default the SHA-256 of the inputs) keys every secrets token.
+- The preview renders site routes, listeners and units with placeholders for TLS files and credentials.
+  The manifest lists deferred checks and Caddy adaptation. Never deploy a preview tree.
+- Repository readability, a network check in validate, is not checked.
 
 The staging path is removed where it names a path (unprefixed). A file that is not world-readable is written only
 as `sha256:<digest>`. DIR/.render.json lists each path's SHA-256 (of its rendered contents), mode, owner and the
@@ -257,8 +263,11 @@ def deterministic(seed):
 
 
 def unprefixed(data, root):
-    """data with root replaced by "/" where it names a path: not inside one, before "/" or no name character."""
-    return re.sub(rb"(?<![\w./])" + re.escape(bytes(root)) + rb"(/|(?![\w.-]))", b"/", data)
+    """data with root removed where it names a path: not inside another path, and before "/" or no name character
+    (root alone stands for "/")."""
+    # Caddy embeds absolute token paths in {file./path} placeholders.
+    boundary = rb"(?:(?<![\w./])|(?<=\{file\.))"
+    return re.sub(boundary + re.escape(bytes(root)) + rb"(/|(?![\w.-]))", b"/", data)
 
 
 def finish(root, owners, modes, identities, actions):
@@ -297,6 +306,27 @@ def create(path, text, mode):
 
 def move(name, source, target):
     os.rename(name, name, src_dir_fd=source, dst_dir_fd=target)
+
+
+def preview_web(runtime, cfg, actions):
+    """Render the real routes, listener list and units. Do not read site secrets or invoke a host Caddy.
+    The live installer must still validate certificates and listeners and adapt the Caddyfile."""
+    web = runtime.web
+    if not web.enabled(cfg):
+        return
+    actions.extend(("web.migrate", "web.check_listeners", "web.check_files", "web.adapt"))
+    web.migrate = lambda *_: []
+    web.adapt = lambda *_: {"preview": "adaptation deferred"}
+
+    # A stable placeholder per name preserves changes to the references, without opening their targets.
+    def placeholder(name):
+        return "preview-" + hashlib.sha256(name.encode()).hexdigest()
+
+    web.site_files = lambda sites, *_: {name: placeholder(name).encode() for name in web.files_named(sites)}
+    if web.management(cfg):
+        actions.append("web.management_hash")
+        web.management_hash = lambda _caddy, _cache, _key: "preview-management-hash"
+    web.officer_tls = lambda options: (placeholder(options["tlsCertificate"]), placeholder(options["tlsPrivateKey"]))
 
 
 def render_root(options):
@@ -417,6 +447,7 @@ def render_stage(root, options, runtime):
         make(path, mode)
     create(runtime.STATE / "engine.seed", (options.seed or seed_text) + "\n", 0o600)
     cfg = runtime.validate(config, secrets, check_files=False)
+    preview_web(runtime, cfg, actions)
     runtime.render(cfg, extra, features, bundles=runtime.effective_irc_bundles(cfg, {}, generate_missing=False))
     shutil.rmtree(root / ".tmp")
     finish(root, owners, modes, identities, actions)
