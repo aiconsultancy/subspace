@@ -39,6 +39,9 @@ GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c"
 NO_TRANSPORT = (("protocol.allow", "never"),)
 # Git on another account's objects: no transport, and no commit-graph, which it would otherwise read and trust.
 ISOLATED = (*NO_TRANSPORT, ("core.commitGraph", "false"))
+# The environment for Git that must read the original commits: no replace refs, and a graft file that cannot exist
+# (a path under the null device), so no info/grafts applies in any Git directory Git might use.
+ORIGINAL_OBJECTS = MappingProxyType({"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": f"{os.devnull}/grafts"})
 # What Git reads in an object directory besides the objects themselves: loose object directories, pack/ (packs,
 # their indexes, a multi-pack-index) and info/ (commit-graphs, alternates).
 LOOSE_DIRECTORY = re.compile(r"[0-9a-f]{2}")
@@ -322,7 +325,7 @@ def read_subtree(directory, trusted, runner, commit, path, *, check=None):
 
             def objects(*args, binary=False):
                 return git(runner, scratch, *args, config=ISOLATED, binary=binary,
-                           env={"GIT_OBJECT_DIRECTORY": str(gitdir / "objects"), "GIT_NO_REPLACE_OBJECTS": "1"})
+                           env={"GIT_OBJECT_DIRECTORY": str(gitdir / "objects"), **ORIGINAL_OBJECTS})
 
             return subtree_id(objects, commit, path, check=check)
     except OSError:
