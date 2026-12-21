@@ -229,7 +229,8 @@ class StepTest(Store):
         for name in self.STEPS:
             claim = self.plans.start_step(self.plan, name, self.inputs[name])
             self.assertIsNotNone(claim)
-            self.assertTrue(self.plans.finish_step(self.plan, name, self.inputs[name], StepState.DONE, claim=claim,
+            self.assertTrue(self.plans.finish_step(self.plan, name, self.inputs[name], StepState.DONE,
+                                                   claim=claim.token,
                                                    result={"step": name}, external={"pr": 7}))
 
     def states(self):
@@ -265,7 +266,7 @@ class StepTest(Store):
         self.assertIsNotNone(claim)
         self.assertFalse(self.plans.start_step(self.plan, "merged", moved), "already running")
         self.plans.evaluate(self.plan, {"merged": digest("newest")})
-        self.assertFalse(self.plans.finish_step(self.plan, "merged", moved, StepState.DONE, claim=claim,
+        self.assertFalse(self.plans.finish_step(self.plan, "merged", moved, StepState.DONE, claim=claim.token,
                                                 result={"old": True}))
         self.assertIs(self.states()["merged"], StepState.PENDING)
 
@@ -278,8 +279,8 @@ class StepTest(Store):
         other.evaluate(self.plan, {"compare": digest("second")})
         current = other.start_step(self.plan, "merged", key)
         self.assertNotEqual(old, current)
-        self.assertFalse(self.plans.finish_step(self.plan, "merged", key, StepState.DONE, claim=old))
-        self.assertTrue(other.finish_step(self.plan, "merged", key, StepState.DONE, claim=current))
+        self.assertFalse(self.plans.finish_step(self.plan, "merged", key, StepState.DONE, claim=old.token))
+        self.assertTrue(other.finish_step(self.plan, "merged", key, StepState.DONE, claim=current.token))
 
     def test_reset_invalidates_an_earlier_ready_transition(self):
         plan = self.plans.get(self.plan)
@@ -294,7 +295,8 @@ class StepTest(Store):
         self.plans.evaluate(self.plan, {name: key})
         claim = self.plans.start_step(self.plan, name, key)
         self.assertIsNotNone(claim)
-        self.assertTrue(self.plans.finish_step(self.plan, name, key, StepState.WAITING, claim=claim, external={"pr": 8}, due=2000))
+        self.assertTrue(self.plans.finish_step(self.plan, name, key, StepState.WAITING,
+                                               claim=claim.token, external={"pr": 8}, due=2000))
         self.assertEqual(self.plans.recover_running(self.plan), 0)
         self.assertFalse(self.plans.start_step(self.plan, name, key))
         self.time = 2000
@@ -303,25 +305,26 @@ class StepTest(Store):
         resumed = PlanStore(self.db, lambda: self.time)
         self.assertEqual(resumed.recover_running(self.plan), 1)
         self.assertEqual(resumed.recover_running(self.plan), 0)
-        self.assertFalse(self.plans.finish_step(self.plan, name, key, StepState.DONE, claim=claim))
+        self.assertFalse(self.plans.finish_step(self.plan, name, key, StepState.DONE, claim=claim.token))
         claim = resumed.start_step(self.plan, name, key)
         self.assertIsNotNone(claim)
         step = next(s for s in resumed.steps(self.plan) if s.name == name)
         self.assertEqual((step.external, step.attempts), ({"pr": 8}, 3))
-        self.assertTrue(resumed.finish_step(self.plan, name, key, StepState.DONE, claim=claim))
+        self.assertTrue(resumed.finish_step(self.plan, name, key, StepState.DONE, claim=claim.token))
 
     def test_a_step_waits_until_it_is_due(self):
         self.plans.evaluate(self.plan, {"merged": digest("retry")})
         claim = self.plans.start_step(self.plan, "merged", digest("retry"))
         self.assertIsNotNone(claim)
-        self.assertTrue(self.plans.finish_step(self.plan, "merged", digest("retry"), StepState.FAILED, claim=claim,
+        self.assertTrue(self.plans.finish_step(self.plan, "merged", digest("retry"), StepState.FAILED,
+                                               claim=claim.token,
                                                due=2000))
         self.assertFalse(self.plans.start_step(self.plan, "merged", digest("retry")))
         self.time = 2000
         claim = self.plans.start_step(self.plan, "merged", digest("retry"))
         self.assertIsNotNone(claim)
         with self.assertRaisesRegex(ValueError, "settles"):
-            self.plans.finish_step(self.plan, "merged", digest("retry"), StepState.RUNNING, claim=claim)
+            self.plans.finish_step(self.plan, "merged", digest("retry"), StepState.RUNNING, claim=claim.token)
 
 
 class StepApiTest(Store):
@@ -334,7 +337,7 @@ class StepApiTest(Store):
     def settle(self, name, key, state, **fields):
         claim = self.plans.start_step(self.plan, name, key)
         self.assertIsNotNone(claim)
-        self.assertTrue(self.plans.finish_step(self.plan, name, key, state, claim=claim, **fields))
+        self.assertTrue(self.plans.finish_step(self.plan, name, key, state, claim=claim.token, **fields))
         return claim
 
     def test_step_and_ensure_step(self):
@@ -372,7 +375,7 @@ class StepApiTest(Store):
         with self.assertRaisesRegex(ValueError, "only a done step selects"):
             self.plans.finish_step(self.plan, "integrate:subspace", inputs["integrate:subspace"], StepState.WAITING,
                                    claim=self.plans.start_step(self.plan, "integrate:subspace",
-                                                               inputs["integrate:subspace"]),
+                                                               inputs["integrate:subspace"]).token,
                                    selected={"components": {}})
         self.plans.recover_running(self.plan)
         self.settle("integrate:subspace", inputs["integrate:subspace"], StepState.DONE,
@@ -433,10 +436,60 @@ class StepApiTest(Store):
             reader = PlanStore.reader(db)
             self.assertEqual(reader.step(self.plan, "compare").failures, 0)
             self.assertEqual([plan.id for plan in reader.unfinished()], [self.plan])
-        self.db.execute("DROP TABLE plan_step_outcomes")  # A journal no planner has opened since the outcomes table.
+            with self.assertRaisesRegex(PermissionError, "cannot write"):
+                reader.evaluate(self.plan, {"compare": digest(2)})
+        self.db.execute("DROP TABLE plan_step_outcomes")  # A journal no current planner has prepared yet.
         self.db.commit()
         with closing(sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
-            self.assertEqual(PlanStore.reader(db).step(self.plan, "compare").failures, 0)
+            self.assertIsNone(PlanStore.reader(db))
+
+    def test_a_later_section_replaces_all_but_components(self):
+        inputs = {"merged:subspace": digest(1), "deploy-repo": digest(2), "pair-test": digest(3)}
+        self.plans.evaluate(self.plan, inputs)
+        self.settle("merged:subspace", inputs["merged:subspace"], StepState.DONE,
+                    selected={"settings": {"irc.auth": "password", "stargate.exampleTimeout": 30}})
+        self.settle("deploy-repo", inputs["deploy-repo"], StepState.DONE,
+                    selected={"deployment": {"repository": "example-org/fleet", "commit": "a" * 40,
+                                             "pins": "pins.json"}})
+        self.settle("pair-test", inputs["pair-test"], StepState.DONE,
+                    selected={"settings": {"irc.auth": "certificate"},
+                              "deployment": {"repository": "example-org/fleet", "commit": "b" * 40}})
+        self.assertEqual(self.plans.selection(self.plan), {
+            "settings": {"irc.auth": "certificate"},
+            "deployment": {"repository": "example-org/fleet", "commit": "b" * 40}})
+
+    def test_ensure_step_is_one_transaction_and_refuses_other_inputs_untouched(self):
+        self.plans.ensure_step(self.plan, "compare", digest(1))
+        version = self.plans.get(self.plan).version
+        with self.assertRaisesRegex(ValueError, "other inputs"):
+            self.plans.ensure_step(self.plan, "compare", digest(2))
+        self.assertFalse(self.db.in_transaction)
+        self.assertEqual((self.plans.step(self.plan, "compare").input_digest, self.plans.get(self.plan).version),
+                         (digest(1), version))
+
+    def test_an_interrupted_attempt_is_requeued_without_a_failure_by_its_own_claim_only(self):
+        key = digest("launch")
+        self.plans.evaluate(self.plan, {"integrate:subspace": key})
+        claim = self.plans.start_step(self.plan, "integrate:subspace", key)
+        self.assertFalse(self.plans.requeue_step(self.plan, "integrate:subspace", key, "stale-token"))
+        self.assertFalse(self.plans.requeue_step(self.plan, "integrate:subspace", digest("other"), claim.token))
+        self.assertTrue(self.plans.requeue_step(self.plan, "integrate:subspace", key, claim.token))
+        step = self.plans.step(self.plan, "integrate:subspace")
+        self.assertEqual((step.state, step.failures, step.attempts), (StepState.PENDING, 0, 1))
+        self.assertFalse(self.plans.finish_step(self.plan, "integrate:subspace", key, StepState.DONE,
+                                                claim=claim.token), "the requeued attempt cannot settle")
+
+    def test_a_legacy_checks_step_stays_readable_but_is_never_recorded(self):
+        self.plans.evaluate(self.plan, {"integrate:subspace": digest(1), "deploy-repo": digest(2)})
+        self.db.execute("INSERT INTO plan_steps (plan, step, state, input_digest) VALUES (?, 'checks', 'done', ?)",
+                        (self.plan, digest(3)))
+        self.db.commit()
+        self.assertEqual([step.name for step in self.plans.steps(self.plan)],
+                         ["integrate:subspace", "checks", "deploy-repo"])
+        self.assertEqual(self.plans.evaluate(self.plan, {"integrate:subspace": digest(4)}),
+                         ["integrate:subspace", "checks", "deploy-repo"])
+        with self.assertRaisesRegex(ValueError, "name a stage"):
+            self.plans.evaluate(self.plan, {"checks": digest(5)})
 
     def test_write_observation_reports_within_the_callers_transaction(self):
         journal = Journal(self.db)

@@ -53,6 +53,13 @@ PLAN_SCHEMA = ("""CREATE TABLE IF NOT EXISTS update_plans (
     plan INTEGER NOT NULL REFERENCES update_plans(id), key TEXT NOT NULL, standing INTEGER NOT NULL DEFAULT 0,
     decision_id TEXT, identifier TEXT, answer TEXT, answered INTEGER,
     PRIMARY KEY (plan, key)
+)""", """CREATE TABLE IF NOT EXISTS plan_step_claims (
+    plan INTEGER NOT NULL, step TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY (plan, step),
+    FOREIGN KEY (plan, step) REFERENCES plan_steps(plan, step)
+)""", """CREATE TABLE IF NOT EXISTS plan_step_outcomes (
+    plan INTEGER NOT NULL, step TEXT NOT NULL, failures INTEGER NOT NULL DEFAULT 0, selected TEXT,
+    PRIMARY KEY (plan, step), FOREIGN KEY (plan, step) REFERENCES plan_steps(plan, step)
 )""")
 EXPECTED_OBJECTS = (("table", "update_plans"), ("index", "plan_target"), ("index", "active_plan"),
-                    ("table", "plan_steps"), ("table", "plan_decisions"))
+                    ("table", "plan_steps"), ("table", "plan_decisions"), ("table", "plan_step_claims"),
+                    ("table", "plan_step_outcomes"))
