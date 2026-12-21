@@ -128,7 +128,7 @@ function requireIdleDatabase(db: Db) {
            to_char(backend_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS backend_start
     FROM pg_stat_activity
     WHERE datname = current_database() AND pid <> pg_backend_pid()
-      AND (backend_type = 'client backend' OR backend_type IS NULL)
+      AND (backend_type = 'client backend' OR (backend_type IS NULL AND usesysid IS NOT NULL))
       ORDER BY pid
   `,
       "objects",
