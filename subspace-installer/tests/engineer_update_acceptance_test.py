@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -419,6 +420,25 @@ class DecisionTests(PlannerTestCase):
         PlanStore(self.db).answer(result["plan"], QUESTION.key, "keep-release")  # a local answer
         self.assertEqual(self.check()["state"], "blocked")
         self.assertIsNone(updates.show(self.db, result["plan"])["selected"])
+
+    def test_created_decision_without_display_identifier_is_attached_and_answered(self):
+        with FakeDecisionsAPI() as api:
+            client = DecisionsClient(api.base_url, lambda: "example-agent-token")
+            decisions = Decisions(client, PROJECT, ADMIN, ("Chief Engineer", "example-model"), lambda: "2026-12-21")
+            create = client.create
+
+            def without_identifier(body):
+                result = create(body)
+                return {key: value for key, value in result.items() if key != "identifier"}
+
+            with patch.object(client, "create", side_effect=without_identifier):
+                first = self.check(decisions=decisions)
+            saved = PlanStore(self.db).decision(first["plan"], QUESTION.key)
+            self.assertIsInstance(saved.decision_id, str)
+            self.assertIsNone(saved.identifier)
+            api.answer("D-1", "certificate")
+            self.assertEqual(self.check(decisions=decisions)["state"], "ready")
+            self.assertEqual(len(api.created()), 1)
 
     def test_prepare_keep_labels_do_not_make_an_unrelated_adapter_skip_evaluation(self):
         question = replace(QUESTION, reason=Reason.BEHAVIOUR_CHOICE, recommended="keep",

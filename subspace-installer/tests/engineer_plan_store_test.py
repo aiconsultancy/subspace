@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_journal  # noqa: E402
+import engineer_updates  # noqa: E402
 from engineer_journal import JOB_SCHEMA, SCHEMA, Journal  # noqa: E402
 from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
 
@@ -108,6 +109,27 @@ class MigrationTest(unittest.TestCase):
         before = self.path.read_bytes()
         self.assertEqual(Journal.summary_at(self.path)["reports"], {"queued": 1})
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_merge_base_plans_and_standing_answers_read_before_a_writer_migrates(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            store = PlanStore(db)
+            plan = store.create(SCOPE, target("a" * 40), BASE)
+            store.ask(plan.id, "choice", standing=True)
+            store.answer(plan.id, "choice", "keep")
+            # The merge base has the same plan schema minus this additive table.
+            db.execute("DROP TABLE plan_answer_order")
+        before = self.path.read_bytes()
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(engineer_updates.status(db)["updates"][0]["plan"], plan.id)
+            self.assertEqual(engineer_updates.show(db, plan.id)["decisions"][0]["answer"], "keep")
+            self.assertEqual(PlanStore.reader(db).standing_answer("choice").answer, "keep")
+        self.assertEqual(self.path.read_bytes(), before)
+        with closing(sqlite3.connect(self.path)) as db:
+            store = PlanStore(db, clock=lambda: 1)  # Deliberately older wall clock than the historical answer.
+            other = store.create("other-scope", target("b" * 40), BASE)
+            store.ask(other.id, "choice", standing=True)
+            store.answer(other.id, "choice", "prepare")
+            self.assertEqual(store.standing_answer("choice").answer, "prepare")
 
     def test_a_new_journal_is_version_2_and_preparing_again_is_a_no_op(self):
         with closing(sqlite3.connect(self.path)) as db:

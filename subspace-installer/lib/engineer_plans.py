@@ -71,9 +71,12 @@ ALLOWED = {**{state: frozenset(PlanState) - {PlanState.QUEUED, state} for state 
 
 
 STARTABLE = (StepState.PENDING, StepState.WAITING, StepState.FAILED, StepState.BLOCKED)
+ANSWER_ORDER = ("table", "plan_answer_order")
+READ_OBJECTS = tuple(item for item in PLAN_OBJECTS if item != ANSWER_ORDER)
+UNFINISHED_PLANS = f"SELECT id FROM update_plans WHERE {UNFINISHED_SQL}"
 RUNNING_CLAIM = ("plan=:plan AND step=:step AND input_digest=:digest AND state='running' AND EXISTS "
                  "(SELECT 1 FROM plan_step_claims WHERE plan=:plan AND step=:step AND token=:claim) "
-                 f"AND EXISTS (SELECT 1 FROM update_plans WHERE id=:plan AND {UNFINISHED_SQL})")
+                 f"AND plan IN ({UNFINISHED_PLANS})")
 
 
 def claim_params(plan_id, step, input_digest, claim):
@@ -178,17 +181,14 @@ def loaded(text):
     return None if text is None else json.loads(text)
 
 
+def checked_text(value, error):
+    if not isinstance(value, str) or not value or not value.isprintable() or len(value.encode()) > NAME_LIMIT:
+        raise ValueError(error)
+    return value
+
+
 def checked_name(value):
-    if not isinstance(value, str) or not value or len(value.encode()) > NAME_LIMIT or not value.isprintable():
-        raise ValueError("Invalid plan name")
-    return value
-
-
-def decision_text(value):
-    # These are opaque identifiers. Refuse rather than truncate them into different identifiers.
-    if not isinstance(value, str) or not value.isprintable() or len(value.encode()) > NAME_LIMIT:
-        raise ValueError("Invalid decision field")
-    return value
+    return checked_text(value, "Invalid plan name")
 
 
 def stage(step):
@@ -215,21 +215,20 @@ class PlanStore:
     def __init__(self, db, clock=time.time, *, create=True):
         self.db, self.clock, self.read_only = db, clock, not create
         if create:
-            db.execute("PRAGMA foreign_keys = ON")
-            if db.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
-                raise ValueError("Plan writes require SQLite foreign key enforcement")
             self.journal = Journal(db, clock)
         else:
             prepare(db, create=False)
+        self.has_answer_order = create or db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type=? AND name=?", ANSWER_ORDER).fetchone() is not None
 
     @classmethod
     def reader(cls, db, clock=time.time):
         """A store that only reads, or None until every plan table exists: reading changes no schema, and a reader's
         writes are refused."""
         found = db.execute(f"SELECT count(*) FROM sqlite_master WHERE (type, name) IN "
-                           f"({','.join('(?, ?)' for _ in PLAN_OBJECTS)})",
-                           [part for item in PLAN_OBJECTS for part in item]).fetchone()[0]
-        return cls(db, clock, create=False) if found == len(PLAN_OBJECTS) else None
+                           f"({','.join('(?, ?)' for _ in READ_OBJECTS)})",
+                           [part for item in READ_OBJECTS for part in item]).fetchone()[0]
+        return cls(db, clock, create=False) if found == len(READ_OBJECTS) else None
 
     def now(self):
         return int(self.clock())
@@ -383,11 +382,11 @@ class PlanStore:
         """The step, recorded for input_digest if the plan has no such step yet (as evaluate records it); ValueError
         if it is recorded for other inputs."""
         with self.write() as db:
-            self._require_unfinished(db, plan_id)
             found = self.step(plan_id, step)
             if found is None:
                 self._evaluate(db, plan_id, {step: input_digest})
                 return self.step(plan_id, step)
+            self._require_unfinished(db, plan_id)
             if found.input_digest != input_digest:
                 raise ValueError("The step is recorded for other inputs")
             return found
@@ -412,7 +411,7 @@ class PlanStore:
         with self.write() as db:
             changed = db.execute(f"UPDATE plan_steps SET state='running', attempts=attempts+1 WHERE plan=? AND step=? "
                                  f"AND input_digest=? AND due<=? AND state IN {states} "
-                                 f"AND plan IN (SELECT id FROM update_plans WHERE {UNFINISHED_SQL})",
+                                 f"AND plan IN ({UNFINISHED_PLANS})",
                                  (plan_id, step, input_digest, self.now(), *values))
             if not changed.rowcount:
                 return None
@@ -500,7 +499,7 @@ class PlanStore:
 
     @staticmethod
     def _require_unfinished(db, plan_id):
-        if db.execute(f"SELECT 1 FROM update_plans WHERE id=? AND {UNFINISHED_SQL}", (plan_id,)).fetchone() is None:
+        if db.execute(f"SELECT 1 WHERE ? IN ({UNFINISHED_PLANS})", (plan_id,)).fetchone() is None:
             raise ValueError("Unknown or final update plan")
 
     def ask(self, plan_id, key, standing=False):
@@ -514,7 +513,10 @@ class PlanStore:
 
     def attach(self, plan_id, key, decision_id, identifier):
         """Record the tracker's decision for the question once; an attached decision is never replaced."""
-        values = decision_text(decision_id), decision_text(identifier), plan_id, checked_name(key)
+        # These are opaque identifiers. Refuse rather than truncate them into different identifiers.
+        decision_id = checked_text(decision_id, "Invalid decision field")
+        identifier = None if identifier is None else checked_text(identifier, "Invalid decision field")
+        values = (decision_id, identifier, plan_id, checked_name(key))
         with self.write() as db:
             self._require_unfinished(db, plan_id)
             return db.execute("UPDATE plan_decisions SET decision_id=?, identifier=? "
@@ -522,11 +524,11 @@ class PlanStore:
 
     def answer(self, plan_id, key, answer):
         """Record the answer to an open decision; an answered decision keeps its first answer."""
-        answer, key = decision_text(answer), checked_name(key)
+        answer, key = checked_text(answer, "Invalid decision field"), checked_name(key)
         with self.write() as db:
             changed = db.execute("UPDATE plan_decisions SET answer=?, answered=? "
                                  "WHERE plan=? AND key=? AND answered IS NULL "
-                                 f"AND plan IN (SELECT id FROM update_plans WHERE {UNFINISHED_SQL})",
+                                 f"AND plan IN ({UNFINISHED_PLANS})",
                                  (answer, self.now(), plan_id, key)
                                  ).rowcount > 0
             if changed:
@@ -545,7 +547,7 @@ class PlanStore:
 
     def standing_answer(self, key):
         """The latest standing answer to a question, from any plan: a new release alone never asks it again."""
+        sequence = ("(SELECT sequence FROM plan_answer_order a WHERE a.plan=plan_decisions.plan "
+                    "AND a.key=plan_decisions.key) DESC, " if self.has_answer_order else "")
         return next(iter(self._decisions("WHERE key=? AND standing=1 AND answered IS NOT NULL "
-                                         "ORDER BY (SELECT sequence FROM plan_answer_order a "
-                                         "WHERE a.plan=plan_decisions.plan AND a.key=plan_decisions.key) DESC, "
-                                         "answered DESC, plan DESC LIMIT 1", key)), None)
+                                         f"ORDER BY {sequence}answered DESC, plan DESC LIMIT 1", key)), None)

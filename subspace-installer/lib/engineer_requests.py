@@ -177,7 +177,7 @@ def answer_decision(journal, query):
         return Reply.INVALID, {}
     plans.answer(plan, key, option)
     recorded = plans.decision(plan, key)
-    if recorded is None or recorded.answer is None:
+    if recorded.answer is None:  # Existing but no longer answerable; preserve the protocol's existing refusal.
         return Reply.NOT_FOUND, {}
     return Reply.ANSWERED, {"answer": recorded.answer}
 

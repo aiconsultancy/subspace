@@ -148,6 +148,9 @@ def prepare(db, *, create=True):
         raise ValueError("Unsupported Engineer journal schema")
     if not create:
         return
+    db.execute("PRAGMA foreign_keys = ON")
+    if db.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+        raise ValueError("Journal writes require SQLite foreign key enforcement")
     if version == VERSION and db.execute(SCHEMA_CHECK_SQL, SCHEMA_CHECK_ARGS).fetchone() == (len(EXPECTED_OBJECTS),):
         return
     with db:

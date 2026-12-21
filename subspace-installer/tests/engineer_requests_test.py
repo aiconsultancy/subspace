@@ -940,6 +940,15 @@ class LocalAnswerTest(Fixture):
         self.assertEqual(sent, [{"reply": "not-authorised"}])
         self.assertEqual(self.rows("SELECT answer FROM plan_decisions"), [(None,)])
 
+    def test_an_unanswered_final_plan_is_no_longer_answerable(self):
+        from engineer_plans import PlanState, PlanStore
+
+        with closing(sqlite3.connect(self.database)) as db:
+            plans = PlanStore(db)
+            self.assertTrue(plans.transition(plans.get(self.plan), PlanState.ABANDONED))
+        self.assertEqual(self.answer("certificate"), {"reply": "not-found"})
+        self.assertEqual(self.rows("SELECT answer FROM plan_decisions"), [(None,)])
+
     def test_the_client_says_which_answer_stands(self):
         self.start_server()
         exchange = intake.exchange

@@ -232,7 +232,7 @@ class Production:
                             (Option("prepare", "Prepare candidate", "Candidate pair checks passed."),
                              Option("keep", "Keep current", "Current pair checks passed.")),
                             "keep", "The current installation continues unchanged.",
-                            tuple(tuple(path.split(".")) for path in paths))
+                            tuple(tuple(path.split(".")) for path in paths), tested_pair=True)
         answer = answers.get(question.key)
         if answer == "keep":
             return Outcome(StepState.BLOCKED, {"action": "the administrator kept the current installation"})
@@ -312,7 +312,7 @@ class Production:
     def steps(self):
         return Steps(self.resolve, compared(self.cache, partial(save_detail, self.state)), self.effective, self.pair,
                      integrate=self.integrate_with_forge if self.publication and self.integrate else self.integrate,
-                     deploy_repo=self.deploy, owns_tested_pair_choice=True)
+                     deploy_repo=self.deploy)
 
     def run(self, db, deployment=None, *, clock=time.time):
         base = base_from_inventory(self.snapshot, self.inputs, deployment)

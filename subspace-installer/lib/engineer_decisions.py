@@ -70,6 +70,7 @@ class Question:
     recommended: str
     deferral: str
     paths: tuple  # the settings it affects, each a tuple of keys
+    tested_pair: bool = False  # The production adapter itself proved and recorded both options.
 
     def __post_init__(self):
         ids = [option.id for option in self.options]
@@ -77,6 +78,8 @@ class Question:
             raise ValueError("A decision needs two to ten distinct options")
         if self.recommended not in ids:
             raise ValueError("The recommendation must be one of the options")
+        if self.tested_pair and (self.reason is not Reason.BEHAVIOUR_CHOICE or set(ids) != {"prepare", "keep"}):
+            raise ValueError("A tested pair needs the production prepare/keep choices")
 
     @property
     def key(self):
