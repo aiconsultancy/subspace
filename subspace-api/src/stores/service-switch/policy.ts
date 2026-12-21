@@ -30,17 +30,15 @@ export interface ServiceSwitchStore {
    */
   readonly repairRow: (at: Date) => Query<boolean>;
   /**
-   * Whether the switch is on, locked FOR UPDATE: enrolment, reactivation and key registration read
-   * it FOR SHARE before their organisation lock (`serviceGuardedTransaction`), so they finish first
-   * or wait. Read after `repairRow`, absence after repair is an error.
+   * Whether the switch is on, locked FOR UPDATE to serialise disable commands. Read after
+   * `repairRow`; absence after repair is an error.
    */
   readonly lockSwitch: () => Query<boolean | undefined>;
   readonly turnOff: (at: Date) => Query<void>;
   /**
    * Locks every organisation (`lockOrganisations`), after the switch and before any agent or key:
-   * the order every gated write takes (switch, organisation, then its users and keys) and the lock
-   * proposals, comments and agent changes take first, so `disable` neither deadlocks with one in
-   * flight nor changes an agent between another change's version check and its write.
+   * these are the locks proposals, comments and agent changes take first, so `disable` neither
+   * deadlocks with one in flight nor changes an agent between a version check and its write.
    */
   readonly lockOrganisations: () => Query<void>;
   readonly identities: () => Query<readonly Identity[]>;

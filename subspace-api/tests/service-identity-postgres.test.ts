@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { connect } from "node:net";
 import { Effect, Exit } from "effect";
-import { serviceGuardedTransaction } from "../src/stores/service-switch/guard";
 import { serviceSwitchStorePostgres } from "../src/stores/service-switch/postgres";
 import { disableServiceIdentities } from "../src/stores/service-switch/policy";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
@@ -10,6 +9,10 @@ import { Database, databaseLayer } from "../src/db";
 import { serviceRouteRefusal } from "../src/service-access";
 import { agentKey, agentToken, type AgentKey } from "./certificates";
 import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
+import {
+  enableServiceIdentitiesForTest,
+  seedServiceIdentityForTest,
+} from "./service-identity-stack";
 
 const audience = "https://api.example.com";
 
@@ -45,7 +48,7 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     });
     member = await tenant.sign(crypto.randomUUID(), { given_name: "Morwen" });
     // On, as tests alone can turn it (service-identity-stack.ts, service-identity-rollout.test.ts).
-    await database.client.query("UPDATE service_identity_switch SET enabled = true");
+    await enableServiceIdentitiesForTest({ DATABASE_URL: database.url });
     const me = await api.call("/api/v1/me", admin);
     expect(me.status).toBe(200);
     adminId = ((await me.json()) as { userId: string }).userId;
@@ -109,13 +112,11 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
       socket.on("error", reject);
     });
 
-  test("only an administrator enrols a service identity, in a known fleet and project", async () => {
+  test("enrolment is unavailable even when the fixture switch is on", async () => {
     const key = agentKey();
     expect((await enrol(member, key)).status).toBe(403);
-    expect((await enrol(admin, key, { projectId: crypto.randomUUID() })).status).toBe(404);
-    expect((await enrol(admin, key, { fleet: "nowhere" })).status).toBe(404);
+    expect((await enrol(admin, key)).status).toBe(409);
     expect((await enrol(admin, key, { rank: "captain" })).status).toBe(400);
-    expect((await enrol(admin, key, { assigneeId: crypto.randomUUID() })).status).toBe(400);
   });
 
   const proposal = (extra: Record<string, unknown> = {}) => ({
@@ -125,28 +126,22 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     decision: "Choose how to update.",
     ...extra,
   });
-  const enrolled = async (name: string) => {
-    const key = agentKey();
-    const response = await enrol(admin, key, { name });
-    expect(response.status).toBe(201);
-    return { key, ...((await response.json()) as { agentId: string; credentialId: string }) };
-  };
+  const enrolled = (name: string, key = agentKey(), assigneeId = adminId, createdById = adminId) =>
+    seedServiceIdentityForTest(
+      { DATABASE_URL: database.url },
+      {
+        name,
+        key,
+        fleet: "alpha",
+        projectId: own,
+        assigneeId,
+        createdById,
+      },
+    );
 
   test("a service identity uses its project's decisions and nothing else", async () => {
-    const key = agentKey();
-    const enrolledResponse = await enrol(admin, key);
-    expect(enrolledResponse.status).toBe(201);
-    const identity = (await enrolledResponse.json()) as {
-      agentId: string;
-      credentialId: string;
-      fingerprint: string;
-      projectId: string;
-    };
-    expect(identity).toMatchObject({
-      fingerprint: key.fingerprint,
-      projectId: own,
-      assigneeId: adminId,
-    });
+    const identity = await enrolled("Engineer");
+    const { key } = identity;
 
     const agent = await (await api.call(`/api/v1/agents/${identity.agentId}`, admin)).json();
     expect(agent).toMatchObject({ rank: "crew", fleet: "alpha", ship: null, ircNick: null });
@@ -482,23 +477,13 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     expect((await add(agentId, ["api"])).status).toBe(409);
     expect((await add(agentId, ["irc"])).status).toBe(409);
     const rotated = await add(agentId, ["decisions"]);
-    expect(rotated.status).toBe(201);
+    expect(rotated.status).toBe(409);
     expect((await api.call("/api/v1/decisions", await as(key))).status).toBe(200);
-  });
-
-  test("enrolment refuses an assignee who cannot answer in the project", async () => {
-    const response = await enrol(admin, agentKey(), {
-      name: "Engineer-assignee",
-      assigneeId: crypto.randomUUID(),
-    });
-    expect(response.status).toBe(400);
   });
 
   test("revoking its credential or deactivating it ends its access", async () => {
     const revokedKey = agentKey();
-    const revoked = (await (
-      await enrol(admin, revokedKey, { name: "Engineer-revoked" })
-    ).json()) as { agentId: string; credentialId: string };
+    const revoked = await enrolled("Engineer-revoked", revokedKey);
     expect((await api.call("/api/v1/decisions", await as(revokedKey))).status).toBe(200);
     const revoke = await api.call(
       `/api/v1/agents/${revoked.agentId}/credentials/${revoked.credentialId}`,
@@ -509,9 +494,7 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     expect((await api.call("/api/v1/decisions", await as(revokedKey))).status).toBe(401);
 
     const deactivatedKey = agentKey("p256");
-    const deactivated = (await (
-      await enrol(admin, deactivatedKey, { name: "Engineer-deactivated" })
-    ).json()) as { agentId: string };
+    const deactivated = await enrolled("Engineer-deactivated", deactivatedKey);
     expect((await api.call("/api/v1/decisions", await as(deactivatedKey))).status).toBe(200);
     const deactivate = await api.call(
       `/api/v1/agents/${deactivated.agentId}/deactivate`,
@@ -530,36 +513,15 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
       "POST",
       {},
     );
-    expect(reactivate.status).toBe(200);
-    expect(await agentOf()).toMatchObject({ isActive: true });
-    expect((await api.call("/api/v1/decisions", await as(deactivatedKey))).status).toBe(200);
+    expect(reactivate.status).toBe(409);
+    expect(await agentOf()).toMatchObject({ isActive: false });
+    expect((await api.call("/api/v1/decisions", await as(deactivatedKey))).status).toBe(403);
   });
 
   const withDb = <A, E>(work: (db: EffectPgDatabase) => Effect.Effect<A, E>) =>
     Effect.runPromise(
       Effect.flatMap(Database, work).pipe(Effect.provide(databaseLayer(database.url, 2))),
     );
-
-  test("switch readings cannot escape their transaction or nest in an existing one", async () => {
-    const { rows } = await database.client.query("SELECT organisation_id FROM users WHERE id=$1", [
-      adminId,
-    ]);
-    const id = rows[0].organisation_id as string;
-    await withDb((db) =>
-      Effect.gen(function* () {
-        const reading = yield* serviceGuardedTransaction(db, id, (value, tx) =>
-          Effect.gen(function* () {
-            yield* value.require();
-            const nested = yield* Effect.exit(serviceGuardedTransaction(tx, id, () => Effect.void));
-            expect(Exit.isFailure(nested)).toBe(true);
-            expect(Exit.isFailure(yield* Effect.exit(value.mark(db, adminId)))).toBe(true);
-            return value;
-          }),
-        );
-        expect(Exit.isFailure(yield* Effect.exit(reading.require()))).toBe(true);
-      }),
-    );
-  });
 
   test("disable fails if the switch is still missing after repair", async () => {
     await withDb((db) =>
@@ -591,18 +553,6 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
       externalOrganisation: rows[0].external_id,
     } as AgentListener;
     expect(await withDb((db) => agentLookup(db, listener, "Engineer-listener"))).toEqual([]);
-  });
-
-  test("enrolment and its key are audited", async () => {
-    const { agentId, credentialId } = await enrolled("Engineer-audited");
-    const { rows } = await database.client.query(
-      "SELECT action, entity_id FROM audit_logs WHERE entity_id IN ($1, $2) ORDER BY occurred_at",
-      [agentId, credentialId],
-    );
-    expect(rows).toEqual([
-      { action: "serviceAgentEnrolled", entity_id: agentId },
-      { action: "agentCredentialAdded", entity_id: credentialId },
-    ]);
   });
 
   test("it mentions no one and reads no approval target, even of a moved issue", async () => {
@@ -677,11 +627,7 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     const leaving = await person("Tamsin");
     const { key } = await enrolled("Engineer-fallback-a");
     const rekeyed = agentKey();
-    const second = await enrol(admin, rekeyed, {
-      name: "Engineer-fallback-b",
-      assigneeId: leaving.id,
-    });
-    expect(second.status).toBe(201);
+    await enrolled("Engineer-fallback-b", rekeyed, leaving.id);
     await deactivate(leaving.id);
     const fallback = await api.call("/api/v1/decisions", await as(rekeyed), "POST", proposal());
     expect(fallback.status).toBe(201);
@@ -693,10 +639,7 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     const otherAdmin = await person("Jenifer", [adminRole]);
     const gone = await person("Locryn");
     const stranded = agentKey();
-    expect(
-      (await enrol(otherAdmin.token, stranded, { name: "Engineer-stranded", assigneeId: gone.id }))
-        .status,
-    ).toBe(201);
+    await enrolled("Engineer-stranded", stranded, gone.id, otherAdmin.id);
     await deactivate(gone.id);
     await deactivate(otherAdmin.id);
     const refused = await api.call("/api/v1/decisions", await as(stranded), "POST", proposal());

@@ -4,7 +4,6 @@ import type { SqliteDatabase } from "../../db/sqlite";
 import { agentCredentials, serviceAgents, users } from "../../db/sqlite-schema";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { activeCredentialFingerprint } from "../sign-in-queries";
-import { serviceGuardedTransactionSqlite } from "../service-switch/guard";
 import type { CredentialEdits, CredentialReads, CredentialStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -112,9 +111,5 @@ export function credentialStoreSqlite(db: SqliteDatabase): CredentialStore {
   return {
     reads: credentialReadsSqlite(db),
     transaction: (work) => db.transaction((tx) => work(credentialEditsSqlite(tx))),
-    keyTransaction: (work) =>
-      serviceGuardedTransactionSqlite(db, (serviceSwitch, tx) =>
-        work(credentialEditsSqlite(tx), serviceSwitch),
-      ),
   };
 }

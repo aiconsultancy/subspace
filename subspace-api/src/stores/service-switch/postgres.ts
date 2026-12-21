@@ -10,12 +10,16 @@ import {
   users,
 } from "../../schema";
 import { lockOrganisations } from "../../organisation-lock";
-import { switchRowPostgres } from "./guard";
 import type { ServiceSwitchStore } from "./policy";
 
 /** The PostgreSQL switch command (`policy.ts`), in the transaction the caller opened. */
 export function serviceSwitchStorePostgres(tx: EffectPgDatabase): ServiceSwitchStore {
   const serviceIds = tx.select({ id: serviceAgents.userId }).from(serviceAgents);
+  const switchRow = () =>
+    tx
+      .select({ enabled: serviceIdentitySwitch.enabled })
+      .from(serviceIdentitySwitch)
+      .where(eq(serviceIdentitySwitch.id, 1));
   return {
     available: () =>
       tx
@@ -23,9 +27,9 @@ export function serviceSwitchStorePostgres(tx: EffectPgDatabase): ServiceSwitchS
           sql`select to_regclass('service_identity_switch')::text as name`,
         )
         .pipe(Effect.map(({ rows }) => Boolean(rows[0]?.name))),
-    enabled: () => switchRowPostgres(tx).pipe(Effect.map(([row]) => row?.enabled)),
+    enabled: () => switchRow().pipe(Effect.map(([row]) => row?.enabled)),
     lockSwitch: () =>
-      switchRowPostgres(tx)
+      switchRow()
         .for("update")
         .pipe(Effect.map(([row]) => row?.enabled)),
     repairRow: (at) =>

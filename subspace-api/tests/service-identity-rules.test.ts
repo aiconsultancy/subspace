@@ -3,13 +3,8 @@ import { Effect } from "effect";
 import { signsApiRequests } from "../src/agent-keys";
 import { documentedApi } from "../src/api";
 import type { Member } from "../src/identity";
-import type { Caller } from "../src/people";
 import { serviceMayCall } from "../src/service-access";
 import { serviceProposalRules } from "../src/stores/decision-writes/creation-rules";
-import type { ServiceSwitch } from "../src/stores/service-switch/guard";
-import type { ServiceAgentEdits } from "../src/stores/service-agents/contract";
-import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
-import { agentKey } from "./certificates";
 
 describe("service identity rules", () => {
   test("only the decision search, read and create endpoints and their comments are marked", () => {
@@ -89,43 +84,5 @@ describe("service identity rules", () => {
     await Effect.runPromise(
       rulesFor({ active: true, role: "member", credential: true }).admit(input),
     );
-  });
-
-  test("enrolment re-reads the administrator under the lock", async () => {
-    const admin = {
-      id: crypto.randomUUID(),
-      organisationId,
-      role: "admin",
-      agentRank: null,
-      roleSource: "provisioned",
-      tokenGrant: null,
-      tokenExpiresAt: 0,
-    } as unknown as Caller;
-    const store = {
-      transaction: <A, E>(
-        _member: Member,
-        work: (tx: ServiceAgentEdits, serviceSwitch: ServiceSwitch) => Effect.Effect<A, E>,
-      ) =>
-        work(
-          {
-            recheck: recheck({ active: true, role: "member", credential: true }),
-          } as unknown as ServiceAgentEdits,
-          // Never read: the demoted administrator is refused first, and only a guarded transaction
-          // can make a switch reading.
-          undefined as unknown as ServiceSwitch,
-        ),
-    };
-    const refused = await Effect.runPromise(
-      Effect.flip(
-        enrolServiceAgentWith(store, admin, {
-          name: "Engineer",
-          model: "example-model",
-          fleet: "alpha",
-          projectId: crypto.randomUUID(),
-          certificate: agentKey().certificate,
-        }),
-      ),
-    );
-    expect(refused).toMatchObject({ status: 403 });
   });
 });

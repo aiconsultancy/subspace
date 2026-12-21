@@ -52,9 +52,8 @@ const inventory: Record<string, number> = {
   "src/stores/sign-in-queries.ts": 3,
   "src/stores/key-token/postgres.ts": 3,
   "src/stores/key-token/sqlite.ts": 2,
-  "src/stores/service-switch/guard.ts": 7,
-  "src/stores/service-switch/postgres.ts": 6,
-  "src/stores/service-switch/sqlite.ts": 6,
+  "src/stores/service-switch/postgres.ts": 9,
+  "src/stores/service-switch/sqlite.ts": 9,
   "drizzle/20261221160459_service_identity_switch/migration.sql": 3,
   "drizzle-sqlite/20261221160500_service_identity_switch/migration.sql": 4,
 };

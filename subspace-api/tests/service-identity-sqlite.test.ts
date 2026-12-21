@@ -6,25 +6,24 @@ import { openSqlite } from "../src/db/sqlite";
 import { serviceRouteRefusal } from "../src/service-access";
 import { findAgentsSqlite } from "../src/stores/agent-directory/sqlite";
 import { agentKey, agentToken } from "./certificates";
-import { sqliteServiceStack } from "./service-identity-stack";
+import {
+  enableServiceIdentitiesForTest,
+  seedServiceIdentityForTest,
+  sqliteServiceStack,
+} from "./service-identity-stack";
 
-test("a service identity is enrolled and confined on SQLite", async () => {
-  const { fixture, audience, request, asOwner, owner, own, other, key, close } =
+test("a service identity is confined on SQLite", async () => {
+  const { fixture, audience, request, asOwner, owner, own, other, key, env, close } =
     await sqliteServiceStack();
   try {
-    // Migrated off; tests alone turn it on (service-identity-stack.ts).
-    const switchFile = new SqliteFile(fixture.path);
-    switchFile.query("UPDATE service_identity_switch SET enabled = 1").run();
-    switchFile.close();
-    const enrolled = await asOwner("/service-identities", {
+    await enableServiceIdentitiesForTest(env);
+    await seedServiceIdentityForTest(env, {
       name: "Engineer",
-      model: "example-model",
       fleet: "example",
       projectId: own,
-      certificate: key.certificate,
+      createdById: owner.id,
+      key,
     });
-    expect(enrolled.status).toBe(201);
-    expect(await enrolled.json()).toMatchObject({ projectId: own, assigneeId: owner.id });
 
     const asService = async (path: string, body?: unknown) =>
       request(path, await agentToken(key, audience), body);

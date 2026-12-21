@@ -6,9 +6,11 @@ import { Effect, Exit, Layer, Scope } from "effect";
 import { server } from "../src/api";
 import { config } from "../src/config";
 import { sqliteRuntimeLayer } from "../src/db/sqlite-runtime";
+import { keyOnlySubject } from "../src/identity";
 import { bootstrapOwner, deviceChoice } from "../src/pairing-owner";
 import { storage } from "../src/storage";
-import { agentKey, deviceToken } from "./certificates";
+import { agentKey, deviceToken, type AgentKey } from "./certificates";
+import { canonicalName } from "../src/usernames";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
 const root = join(import.meta.dir, "..");
@@ -61,6 +63,102 @@ export async function enableServiceIdentitiesForTest(env: Record<string, string>
   } finally {
     await client.end();
   }
+}
+
+/** Direct SQL fixture for a previously active service identity. Never changes the switch. */
+export async function seedServiceIdentityForTest(
+  env: Record<string, string>,
+  values: {
+    name: string;
+    fleet: string;
+    projectId: string;
+    createdById: string;
+    assigneeId?: string;
+    key: AgentKey;
+  },
+) {
+  const { name, fleet, projectId, createdById, assigneeId = createdById, key } = values;
+  const agentId = crypto.randomUUID();
+  const credentialId = crypto.randomUUID();
+  const sqlite = env.DATABASE_BACKEND === "sqlite";
+  const user = `INSERT INTO users (id, organisation_id, subject, display_name, agent_rank,
+      agent_fleet, agent_fleet_id, agent_model, registered_by_id, agent_name_key)
+    SELECT $1, p.organisation_id, $2, $3, 'crew', f.slug, f.id, 'example-model', $4, $5
+    FROM projects p JOIN fleets f ON f.organisation_id = p.organisation_id
+    WHERE p.id = $6 AND f.slug = $7 RETURNING organisation_id`;
+  const userParams = [
+    agentId,
+    keyOnlySubject(agentId),
+    name,
+    createdById,
+    canonicalName(name),
+    projectId,
+    fleet,
+  ];
+  const confinement = `INSERT INTO service_agents (organisation_id, user_id, project_id, assignee_id, created_by_id)
+    VALUES ($1, $2, $3, $4, $5)`;
+  const credential = `INSERT INTO agent_credentials (organisation_id, user_id, id, fingerprint,
+      algorithm, certificate, public_key, scopes, created_by_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`;
+  const keyParams = [
+    credentialId,
+    key.fingerprint,
+    key.alg,
+    key.certificate,
+    key.publicKey.export({ type: "spki", format: "pem" }).toString(),
+    sqlite ? '["decisions"]' : "{decisions}",
+    createdById,
+  ];
+  let organisationId: string;
+  if (sqlite) {
+    const file = new SqliteFile(env.SQLITE_DATABASE_PATH!);
+    try {
+      file.run("PRAGMA foreign_keys = ON");
+      organisationId = file
+        .transaction(() => {
+          const row = file.query<{ organisation_id: string }, string[]>(user).get(...userParams);
+          if (!row) throw new Error("Missing service fixture project or fleet");
+          const org = row.organisation_id;
+          file.run(confinement, [org, agentId, projectId, assigneeId, createdById]);
+          file.run(credential, [org, agentId, ...keyParams]);
+          return org;
+        })
+        .immediate();
+    } finally {
+      file.close();
+    }
+  } else {
+    const client = new pg.Client({ connectionString: env.DATABASE_URL });
+    await client.connect();
+    try {
+      await client.query("BEGIN");
+      const {
+        rows: [row],
+      } = await client.query<{ organisation_id: string }>(user, userParams);
+      if (!row) throw new Error("Missing service fixture project or fleet");
+      organisationId = row.organisation_id;
+      await client.query(confinement, [
+        organisationId,
+        agentId,
+        projectId,
+        assigneeId,
+        createdById,
+      ]);
+      await client.query(credential, [organisationId, agentId, ...keyParams]);
+      await client.query("COMMIT");
+    } finally {
+      await client.end();
+    }
+  }
+  return {
+    agentId,
+    credentialId,
+    organisationId,
+    fingerprint: key.fingerprint,
+    projectId,
+    assigneeId,
+    key,
+  };
 }
 
 /**

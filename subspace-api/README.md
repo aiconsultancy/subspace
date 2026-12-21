@@ -1762,31 +1762,17 @@ These routes are on the main listener only.
 
 ### Service identities
 
-An organisation administrator can enrol a service identity for an installation
-service that asks people to decide questions, such as the Chief Engineer. It
-is an agent of the rank `crew` with no ship, no IRC nick and no officer role,
-confined to the decisions of one project:
+A service identity represents an installation service that asks people to
+decide questions, such as the Chief Engineer. It is an agent of the rank
+`crew` with no ship, no IRC nick and no officer role, confined to the decisions
+of one project. This release is off-only; activation and the proof it requires
+are deferred to PR B.
 
-- `POST /api/v1/service-identities` with
-  `{ "name", "model", "fleet", "projectId", "certificate", "assigneeId"?, "label"? }`
-  enrols one: 201 `{ "agentId", "credentialId", "fingerprint", "projectId", "assigneeId" }`.
-  - Only a person who administers the organisation may call it (403 otherwise).
-  - `fleet` is the installation's fleet, by slug or ID.
-  - `assigneeId` is the person its proposals are assigned to, by default the
-    administrator who enrols it.
-  - The administrator's role is read again under the organisation's lock.
-  - The assignee must be an active person who can answer in the project, by
-    the rule decision creation applies (400 otherwise).
-  - While service identities are disabled for the installation (see below),
-    enrolment is refused (409).
-  - Its credential has the scope `decisions` alone. Only a service identity's
-    key may have it, and its keys may have no other (409), whichever route
-    registers them: an administrator can add another `decisions` key to
-    rotate it. An API from before service identities refuses that scope, so
-    neither an older instance during a rolling deploy nor a rollback takes
-    its key for an ordinary agent's.
-  - 404 for an unknown fleet or project; 409 for an archived project, a name
-    another account holds, or a certificate registered elsewhere or revoked.
+- `POST /api/v1/service-identities` refuses enrolment (409 for an administrator,
+  403 otherwise), even with an on switch restored from another database.
+- A service credential has the scope `decisions` alone, and no other key may
+  have that scope. An API from before service identities refuses the scope
+  rather than taking the key for an ordinary agent's.
 - It signs short-lived agent tokens with its own key, exactly as an enrolled
   officer does (above). A compatible agent listener never resolves it.
 - With those tokens it may only call the endpoints marked for it, as the
@@ -1832,20 +1818,18 @@ confined to the decisions of one project:
   there.
 - Revoke its credential with the credential routes above, or deactivate it
   with `POST /api/v1/agents/{agentId}/deactivate`: its tokens are then refused
-  (401 and 403). `POST /api/v1/agents/{agentId}/reactivate` restores it.
+  (401 and 403). Reactivation and adding a credential both refuse with 409.
 
-Audited: `serviceAgentEnrolled` and `agentCredentialAdded`, and
-`agentDeactivated` and `agentReactivated` for its activity.
+Revocation and deactivation are audited.
 
 #### Enabling service identities, and rolling back
 
-An API from before service identities knows nothing of them. They are off
-until the deployment turns them on, and the database itself refuses the
-writes an older API could make to one.
+An API from before service identities knows nothing of them. The database
+refuses incompatible writes from an older API.
 
 - **The switch.** `service_identity_switch` holds one row, off when it is
-  migrated. While it is off, no service identity is enrolled or reactivated
-  (409), no key is added to one (409), and no service key signs in (401).
+  migrated. An off or missing row refuses service-key sign-in (401).
+  This release refuses enrolment, reactivation and re-keying regardless of the row.
   Only `bun run service-identities` changes it, run like `db:migrate` with
   the API's database settings, and it only turns it off; no route changes
   it.
@@ -1868,20 +1852,9 @@ writes an older API could make to one.
     missing, it puts it back, off, retires everything as usual, and then
     exits 1. Two at once repair it once: the second waits for the first,
     then finds nothing left to do.
-  - After `disable`, the old keys stay revoked: re-enabling needs, for each
-    identity, a reactivation by an administrator and a new `decisions` key
-    added with the credential route.
-  - Only enrolment, a service identity's reactivation and the registration
-    of a `decisions` key or of any key for a service identity can activate
-    one or give it a key. Each reads the switch row `FOR SHARE` and then takes
-    its organisation lock (`serviceGuardedTransaction`), and `disable` locks
-    the switch first, so one in progress either finishes before `disable`
-    sweeps or sees the switch off. No other path reads the switch: an
-    ordinary agent's reactivation or key takes its organisation alone, and if
-    its target turns out to be a service identity it is refused (409). Only
-    the guarded transaction can hand on the switch it read
-    (`ServiceSwitch`), which cannot be made outside the guard without a cast.
-    `disable` then locks every organisation `FOR NO KEY UPDATE`
+  - After `disable`, the old keys stay revoked. Only PR B can restore a
+    retired identity with a new key after validating activation proof.
+  - `disable` locks the switch first, then every organisation `FOR NO KEY UPDATE`
     before any agent or key, the lock proposals, comments and agent changes
     take first, so it neither deadlocks with one in flight nor slips between
     an agent change's version check and its write.
@@ -1892,8 +1865,8 @@ writes an older API could make to one.
     service identity;
   - any change of a service identity's rank, fleet, ship, IRC nick,
     username, role or subject;
-  - reactivating a service identity, unless this API marked the transaction
-    for that one identity (the mark is consumed by the update).
+  - reactivating a service identity without a mark. This release does not
+    write reactivation marks.
 
   These guards protect the identity and its keys. An older API's re-key,
   placement edit (rank, fleet, ship or IRC nick), fleet move, username

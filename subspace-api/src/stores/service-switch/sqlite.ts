@@ -9,7 +9,6 @@ import {
   serviceIdentitySwitch,
   users,
 } from "../../db/sqlite-schema";
-import { switchRowSqlite } from "./guard";
 import type { ServiceSwitchStore } from "./policy";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -17,6 +16,12 @@ type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]
 /** The SQLite switch command (`policy.ts`), in the caller's BEGIN IMMEDIATE transaction. */
 export function serviceSwitchStoreSqlite(tx: SqliteTransaction): ServiceSwitchStore {
   const serviceIds = tx.select({ id: serviceAgents.userId }).from(serviceAgents);
+  const enabled = () =>
+    tx
+      .select({ enabled: serviceIdentitySwitch.enabled })
+      .from(serviceIdentitySwitch)
+      .where(eq(serviceIdentitySwitch.id, 1))
+      .pipe(Effect.map(([row]) => row?.enabled));
   return {
     available: () =>
       tx
@@ -24,9 +29,9 @@ export function serviceSwitchStoreSqlite(tx: SqliteTransaction): ServiceSwitchSt
         .from(sql`sqlite_master`)
         .where(sql`type = 'table' and name = 'service_identity_switch'`)
         .pipe(Effect.map((rows) => rows.length > 0)),
-    enabled: () => switchRowSqlite(tx).pipe(Effect.map(([row]) => row?.enabled)),
+    enabled,
     // BEGIN IMMEDIATE already holds the database's one write lock.
-    lockSwitch: () => switchRowSqlite(tx).pipe(Effect.map(([row]) => row?.enabled)),
+    lockSwitch: enabled,
     repairRow: (at) =>
       tx
         .insert(serviceIdentitySwitch)

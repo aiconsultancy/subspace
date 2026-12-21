@@ -2,7 +2,6 @@ import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 import type { AuditActor, AuditFields } from "../audit/contract";
-import type { serviceIdentitiesDisabled } from "../service-switch/guard";
 import type { AgentCatalogueEdits, AgentRow } from "../agent-catalogue/contract";
 import type { AgentReadStore } from "../agent-catalogue/reads";
 
@@ -65,10 +64,6 @@ export interface AgentAdministrationEdits extends AgentCatalogueEdits {
   readonly agentById: (organisationId: string, id: string) => Query<AgentRow | undefined>;
   /** Whether the agent is a service identity (`service-identity.ts`). */
   readonly isServiceAgent: (organisationId: string, agentId: string) => Query<boolean>;
-  /** Lets this transaction reactivate the service identity, which the database otherwise refuses. */
-  readonly markServiceReactivation: (
-    agentId: string,
-  ) => Effect.Effect<void, EffectDrizzleQueryError | ReturnType<typeof serviceIdentitiesDisabled>>;
   /** Revokes the agent's active credentials and returns the ones it revoked. */
   readonly revokeCredentials: (
     organisationId: string,
@@ -79,21 +74,8 @@ export interface AgentAdministrationEdits extends AgentCatalogueEdits {
 }
 
 export interface AgentAdministrationStore {
-  /** Whether the agent is a service identity, read outside any transaction to choose one. */
-  readonly isServiceAgent: (organisationId: string, agentId: string) => Query<boolean>;
-  /**
-   * Runs a change in one transaction; PostgreSQL first takes the organisation's lock. Its edits
-   * refuse to mark a service identity's reactivation (409).
-   */
+  /** Runs a change in one transaction; PostgreSQL first takes the organisation's lock. */
   readonly transaction: <A, E>(
-    organisationId: string,
-    work: (edits: AgentAdministrationEdits) => Effect.Effect<A, E>,
-  ) => Effect.Effect<A, E | SqlError | EffectDrizzleQueryError>;
-  /**
-   * Runs a service identity's reactivation under `serviceGuardedTransaction`: the switch, then the
-   * organisation's lock. Its edits mark the reactivation only if the switch was read on.
-   */
-  readonly reactivation: <A, E>(
     organisationId: string,
     work: (edits: AgentAdministrationEdits) => Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | SqlError | EffectDrizzleQueryError>;

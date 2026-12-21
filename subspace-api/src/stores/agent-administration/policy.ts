@@ -6,6 +6,7 @@ import { Uuid } from "../../validation";
 import type { AgentRow } from "../agent-catalogue/contract";
 import * as catalogue from "../agent-catalogue/policy";
 import { getAgentWith } from "../agent-catalogue/reads";
+import { serviceIdentitiesDisabled } from "../service-switch/refusal";
 import type {
   AgentAdministrationEdits,
   AgentAdministrationStore,
@@ -148,12 +149,10 @@ function changeAgentIn(
       );
     const active =
       change.kind === "activate" ? true : change.kind === "deactivate" ? false : undefined;
+    const service = old ? yield* edits.isServiceAgent(member.organisationId, old.id) : false;
+    if (service && active) return yield* Effect.fail(serviceIdentitiesDisabled());
     if (old && active === old.active)
       return yield* getAgentWith(edits.reads(member.organisationId), old.id);
-    const service = old ? yield* edits.isServiceAgent(member.organisationId, old.id) : false;
-    // The database refuses it unless marked; only the guarded `reactivation` transaction's edits
-    // mark it, and only with the switch read on.
-    if (old && service && active) yield* edits.markServiceReactivation(old.id);
     const registration =
       "registration" in change
         ? yield* registrationFields(edits, member, change.registration, old)
@@ -234,16 +233,8 @@ export function changeAgentWith(
         problem(403, "Agent registration changes require an organisation administrator."),
       );
     const organisationId = member.organisationId;
-    // Only a service identity's reactivation reads the switch; any other change takes the
-    // organisation's lock alone. A target that turns out to be a service identity is refused there
-    // (409), so a wrong guess fails closed.
-    const guarded =
-      change.kind === "activate" &&
-      id !== undefined &&
-      (yield* store.isServiceAgent(organisationId, id));
-    const work = (edits: AgentAdministrationEdits) => changeAgentIn(edits, member, change, id);
-    return yield* guarded
-      ? store.reactivation(organisationId, work)
-      : store.transaction(organisationId, work);
+    return yield* store.transaction(organisationId, (edits) =>
+      changeAgentIn(edits, member, change, id),
+    );
   });
 }

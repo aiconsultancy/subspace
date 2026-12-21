@@ -2579,7 +2579,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description An organisation administrator enrols a service identity, such as the Chief Engineer, with its certificate: an agent of the rank crew in the fleet named by slug or ID, with no ship or IRC nick, whose key credential has the scope decisions alone. It may only propose, read and search the decisions of the project projectId and comment on them; every other route refuses it. Revoke its credential or deactivate it with the agent routes. 403 for anyone but a person who administers the organisation; 400 for an assignee who cannot answer in the project; 404 for an unknown fleet or project; 409 while service identities are disabled for the installation, for an archived project, a name another account holds, or a certificate registered elsewhere or revoked. */
+        /** @description Service identity enrolment is unavailable in this release. Returns 409 for an organisation administrator and 403 for anyone else. */
         post: operations["serviceIdentities.enrolServiceIdentity"];
         delete?: never;
         options?: never;

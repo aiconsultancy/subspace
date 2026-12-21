@@ -11,29 +11,18 @@ import {
 import { recordAuditPostgres } from "../audit/postgres";
 import { placeShipPostgres } from "../ship-placement/postgres";
 import { credentialReadsPostgres } from "../credential-management/postgres";
-import {
-  type ServiceSwitch,
-  serviceGuardedTransaction,
-  serviceIdentitiesDisabled,
-} from "../service-switch/guard";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type Db = (typeof Database)["Service"];
 
 /**
  * The PostgreSQL operations of an administrator agent change, on the transaction the caller holds.
- * A service identity's reactivation is marked only with the switch a guarded transaction read on.
  */
-export function agentAdministrationEditsPostgres(
-  tx: Db,
-  serviceSwitch?: ServiceSwitch,
-): AgentAdministrationEdits {
+export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdits {
   return {
     ...agentEditsPostgres(tx),
     reads: (organisationId) => agentReadsPostgres(tx, organisationId),
     isServiceAgent: credentialReadsPostgres(tx).isServiceAgent,
-    markServiceReactivation: (agentId) =>
-      serviceSwitch?.mark(tx, agentId) ?? Effect.fail(serviceIdentitiesDisabled()),
     signupProvider: (organisationId) =>
       tx
         .select({ provider: organisations.provider })
@@ -84,17 +73,12 @@ export function agentAdministrationEditsPostgres(
 
 export function agentAdministrationPostgres(db: Db): AgentAdministrationStore {
   return {
-    isServiceAgent: credentialReadsPostgres(db).isServiceAgent,
     transaction: (organisationId, work) =>
       db.transaction((tx) =>
         Effect.andThen(
           lockOrganisation(tx, organisationId),
           work(agentAdministrationEditsPostgres(tx)),
         ),
-      ),
-    reactivation: (organisationId, work) =>
-      serviceGuardedTransaction(db, organisationId, (serviceSwitch, tx) =>
-        work(agentAdministrationEditsPostgres(tx, serviceSwitch)),
       ),
   };
 }
