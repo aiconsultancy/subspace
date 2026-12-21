@@ -38,8 +38,10 @@ def body(q):
 class QuestionTests(unittest.TestCase):
     def test_the_same_question_has_the_same_key_and_a_slug_tag(self):
         q = question()
-        reordered = question(options=tuple(reversed(q.options)), current="Worded differently.")
+        reordered = question(options=tuple(reversed(q.options)))
         self.assertEqual(q.key, reordered.key)
+        self.assertNotEqual(q.key, question(installation="Other fleet").key)
+        self.assertNotEqual(q.key, question(proposed="Update to another release").key)
         self.assertNotEqual(q.key, question(paths=(("irc", "auth"), ("irc", "port"))).key)
         self.assertRegex(q.tag, r"\Aengineer-[0-9a-f]{24}\Z")
         self.assertLessEqual(len(q.tag), 40)
@@ -75,6 +77,24 @@ class ClientTests(unittest.TestCase):
     def setUp(self):
         self.api = self.enterContext(FakeDecisionsAPI())
         self.client = DecisionsClient(self.api.base_url, lambda: TOKEN)
+
+    def test_redirects_do_not_receive_the_token(self):
+        with FakeDecisionsAPI() as other:
+            def redirect(handler):
+                handler.send_response(302)
+                handler.send_header("Location", other.base_url + "/api/v1/decisions")
+                handler.end_headers()
+
+            with patch.object(self.api.server.RequestHandlerClass, "do_GET", redirect):
+                with self.assertRaisesRegex(DecisionsUnavailable, "302"):
+                    self.client.find(PROJECT, question().tag)
+            self.assertEqual(other.requests, [])
+
+    def test_invalid_pages_do_not_trigger_a_create(self):
+        for page in (None, [], {}, {"items": [None]}):
+            with patch.object(self.api, "route", return_value=(200, page)), self.assertRaises(DecisionsUnavailable):
+                ensure(self.client, question(), body(question()))
+        self.assertTrue(all(request["method"] == "GET" for request in self.api.requests))
 
     def test_without_an_identity_nothing_is_sent(self):
         with self.assertRaises(DecisionsUnavailable):

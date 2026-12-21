@@ -3,8 +3,8 @@
     question = Question(reason, installation, current, proposed, options, recommended, deferral, paths)
     body = decision_body(question, project_id=…, assignee_id=…, agent=(name, model), decided_on="YYYY-MM-DD")
     client = DecisionsClient(base_url, credential)
-    decision = ensure(client, question, body)     found by its tag first, so a rerun never asks twice
-    answer = poll(client, decision["id"])         None while the question is open
+    decision = ensure(client, question, body)     found by its tag first, under the planner claim
+    answer = poll(client, decision["id"], question_record(question)["options"])         None while the question is open
 
 The same question gets the same key, and its decision the tag engineer-<key>, which the client searches before it
 creates: a create whose response was lost is found again, never repeated. The planner keeps the plan's side in
@@ -15,12 +15,13 @@ makes every call unavailable. Standard library only."""
 
 from dataclasses import dataclass
 import hashlib
+from http.client import HTTPException
 import ipaddress
 import json
 import re
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from engineer_update_policy import Reason
 
@@ -79,8 +80,9 @@ class Question:
 
     @property
     def key(self):
-        """The same question class, affected settings and option set give the same key, on any plan."""
-        identity = [Reason(self.reason).value, sorted(map(list, self.paths)), sorted(o.id for o in self.options)]
+        """Reuse only the same installation, proposed change and choices, independent of display order."""
+        identity = [self.installation, Reason(self.reason).value, self.current, self.proposed,
+                    sorted(map(list, self.paths)), sorted((o.id, o.label) for o in self.options)]
         return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
 
     @property
@@ -141,15 +143,22 @@ def checked_base(url):
         loopback = ipaddress.ip_address(parts.hostname or "").is_loopback
     except ValueError:
         pass
-    if (parts.scheme != "https" and not (parts.scheme == "http" and loopback)) or parts.path not in ("", "/"):
+    if (not parts.hostname or parts.username is not None or parts.query or parts.fragment
+            or parts.path not in ("", "/") or not (parts.scheme == "https" or parts.scheme == "http" and loopback)):
         raise ValueError("The Decisions API needs an HTTPS origin")
     return url.rstrip("/")
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
 
 
 class DecisionsClient:
     """The few Decisions API calls the Engineer makes, each signed with the credential's bearer token."""
 
     def __init__(self, base_url, credential=NO_CREDENTIAL, timeout=TIMEOUT):
+        self.open = build_opener(NoRedirect()).open
         self.base, self.credential, self.timeout = checked_base(base_url), credential, timeout
 
     def call(self, method, path, body=None):
@@ -157,12 +166,19 @@ class DecisionsClient:
                           headers={"Accept": "application/json", "Content-Type": "application/json",
                                    "Authorization": f"Bearer {self.credential()}"})
         try:
-            with urlopen(request, timeout=self.timeout) as response:
-                return json.loads(response.read())
+            with self.open(request, timeout=self.timeout) as response:
+                raw = response.read(4 * 1024 * 1024 + 1)
+                if len(raw) > 4 * 1024 * 1024:
+                    raise DecisionsUnavailable("Decisions API response too large")
+                result = json.loads(raw)
+                if not isinstance(result, dict):
+                    raise DecisionsUnavailable("Expected a Decisions API object")
+                return result
         except HTTPError as error:
+            error.close()
             # Only the status: a problem body can quote what was sent.
             raise DecisionsUnavailable(f"Decisions API answered {error.code}") from None
-        except (URLError, OSError, ValueError) as error:
+        except (HTTPException, URLError, OSError, ValueError) as error:
             raise DecisionsUnavailable(f"Decisions API unreachable ({type(error).__name__})") from None
 
     def find(self, project_id, decision_tag):
@@ -171,8 +187,13 @@ class DecisionsClient:
         for _ in range(SEARCH_PAGES):
             query = {"project": project_id, "tag": decision_tag, **({"cursor": cursor} if cursor else {})}
             page = self.call("GET", "/api/v1/decisions?" + urlencode(query))
-            for item in page.get("items", []):
-                if decision_tag in (item.get("tags") or []):
+            items = page.get("items")
+            if not isinstance(items, list):
+                raise DecisionsUnavailable("Expected a decision list")
+            for item in items:
+                if not isinstance(item, dict) or not isinstance(item.get("tags"), list):
+                    raise DecisionsUnavailable("Expected a tagged decision")
+                if decision_tag in item["tags"]:
                     return item
             cursor = page.get("nextCursor")
             if not cursor:
@@ -183,7 +204,7 @@ class DecisionsClient:
         return self.call("POST", "/api/v1/decisions", body)
 
     def get(self, decision_id):
-        return self.call("GET", f"/api/v1/decisions/{decision_id}")
+        return self.call("GET", f"/api/v1/decisions/{quote(decision_id, safe='')}")
 
 
 def ensure(client, question, body):
