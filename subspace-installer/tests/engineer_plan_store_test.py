@@ -289,6 +289,19 @@ class StepTest(Store):
         self.plans.evaluate(self.plan, {"compare": digest("moved")})
         self.assertFalse(self.plans.transition(plan, PlanState.READY))
 
+    def test_a_running_step_saves_its_external_reference_only_under_its_own_claim(self):
+        key = digest("deploy")
+        self.plans.evaluate(self.plan, {"deploy-repo": key})
+        claim = self.plans.start_step(self.plan, "deploy-repo", key)
+        self.assertTrue(self.plans.checkpoint_step(self.plan, "deploy-repo", key, {"intended": "c" * 40},
+                                                   claim=claim.token))
+        self.assertEqual(self.plans.step(self.plan, "deploy-repo").external, {"intended": "c" * 40})
+        self.assertFalse(self.plans.checkpoint_step(self.plan, "deploy-repo", key, {"intended": "d" * 40},
+                                                    claim="stale"))
+        self.plans.recover_running(self.plan)  # A run that died keeps what it saved, and only that.
+        self.assertEqual(self.plans.step(self.plan, "deploy-repo").external, {"intended": "c" * 40})
+        self.assertFalse(self.plans.checkpoint_step(self.plan, "deploy-repo", key, {}, claim=claim.token))
+
     def test_resume_interrupted_poll_preserves_the_remote_reference(self):
         name = "pr"
         key = digest("branch")

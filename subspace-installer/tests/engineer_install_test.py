@@ -474,13 +474,143 @@ class SettingsTests(unittest.TestCase):
             mount = render(4096, "6.1.0-debian")[engineer_model.ENGINEER_PAIR_MOUNT]
             files = render(65536, "6.8.0-ubuntu")
         self.assertIn(f"Where={engineer_model.UPDATE_SCRATCH}\n", mount)
-        self.assertIn("Options=mode=0700,uid=990,gid=991,size=1024M,nosuid,nodev\n", mount)
+        self.assertIn("Options=mode=0750,uid=990,gid=991,size=1024M,nr_inodes=262144,nosuid,nodev\n", mount)
+        self.assertIn("StopWhenUnneeded=yes\n", mount)
         self.assertNotIn("[Install]", mount)
         mount, unit = (files[name] for name in (engineer_model.ENGINEER_PAIR_MOUNT, engineer_model.UPDATE))
-        self.assertIn("Options=mode=0700,uid=990,gid=991,size=8192M,nosuid,nodev,noswap\n", mount)
+        self.assertIn("Options=mode=0750,uid=990,gid=991,size=8192M,nr_inodes=2097152,nosuid,nodev,noswap\n", mount)
+        self.assertIn(f"SupplementaryGroups={engineer_model.ENGINEER_CHECK_GROUP}\n", unit)
         self.assertIn(f"RequiresMountsFor={engineer_model.UPDATE_SCRATCH}\n", unit)
         self.assertIn("MemoryMax=4096M\nMemorySwapMax=0\n", unit)
         self.assertNotIn("TemporaryFileSystem", unit)
+
+    def test_update_network_and_credentials_require_the_gate_and_explicit_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            etc = Path(directory)
+            (etc / "engineer").mkdir(mode=0o700)
+            decisions = {"baseUrl": "https://example.test/", "projectId": "00000000-0000-4000-8000-000000000001",
+                         "assigneeId": "00000000-0000-4000-8000-000000000002", "agentName": "Fixture", "agentModel": "Fixture"}
+            cfg = enabled(LOCAL_IRC, decisions=decisions, update={"networkNamespace": "fixture",
+                          "dnsResolvers": ["192.0.2.53", "2001:db8::53"], "loadForgeToken": True,
+                          "forgeRepositories": ["example-org/fork"], "loadDecisionsKey": True})
+            options = cfg["engineer"]["update"]
+            self.assertEqual(cfg["engineer"]["decisions"], {**decisions, "baseUrl": "https://example.test"})
+            settings = engineer_install.settings(cfg, home=etc, irc={}, units=[], etc=etc, app=Path("/opt/example"),
+                                                 bootstrap=etc, stargate_checkout=etc, session_model={})
+            self.assertEqual(settings["decisions"], cfg["engineer"]["decisions"])
+            self.assertEqual(settings["publication"], {"mode": "token", "repositories": ["example-org/fork"]})
+            render = lambda: engineer_install.unit_files(etc, etc, Path("/opt/example"), update=options, **UNIT_FIXTURE)
+            dormant = render()[engineer_model.UPDATE]
+            self.assertIn("PrivateNetwork=yes", dormant)
+            self.assertNotRegex(dormant, "NetworkNamespacePath|LoadCredential")
+            with patch.object(engineer_install, "UPDATE_ENABLED", True), \
+                    patch.object(engineer_install.installer_io, "ROOT_UID", os.getuid()):
+                with self.assertRaisesRegex(Invalid, "missing"):
+                    render()
+                files = {engineer_model.FORGE_CREDENTIAL: engineer_model.FORGE_CREDENTIAL,
+                         engineer_model.DECISIONS_CREDENTIAL: "api-key", engineer_model.DECISIONS_CERTIFICATE: "api-cert.pem"}
+                for file in files.values():
+                    path = etc / "engineer" / file
+                    path.write_text("fixture credential\n")
+                    path.chmod(0o400)
+                units = render()
+                for name, file in files.items():
+                    self.assertIn(f"LoadCredential={name}:{etc}/engineer/{file}\n", units[engineer_model.UPDATE])
+                    self.assertTrue(all(name not in text for unit, text in units.items() if unit != engineer_model.UPDATE))
+                self.assertIn("NetworkNamespacePath=/run/netns/fixture\n", units[engineer_model.UPDATE])
+                self.assertIn("IPAddressDeny=any\n", units[engineer_model.UPDATE])
+                self.assertIn("IPAddressAllow=192.0.2.53\nIPAddressAllow=2001:db8::53\n", units[engineer_model.UPDATE])
+                path.chmod(0o644)
+                with self.assertRaisesRegex(Invalid, "mode 0400 or 0600"):
+                    render()
+        for value in ({"dnsResolvers": ["192.0.2.53"]}, {"networkNamespace": "fixture"},
+                      {"networkNamespace": "../host", "dnsResolvers": ["192.0.2.53"]},
+                      {"networkNamespace": "fixture", "dnsResolvers": ["192.0.2.0/24"]},
+                      {"networkNamespace": "fixture", "dnsResolvers": ["fe80::53%fixture"]}):
+            with self.subTest(value=value), self.assertRaises(Invalid):
+                enabled(LOCAL_IRC, update=value)
+
+    def test_publication_supports_two_forks_and_a_deployment_repository(self):
+        repos = ["example-org/desktop", "example-org/gateway", "example-org/operations"]
+        update = {"loadForgeApp": True, "forgeRepositories": repos}
+        self.assertEqual(enabled(LOCAL_IRC, update=update)["engineer"]["update"]["forgeRepositories"], repos)
+        with self.assertRaises(Invalid):
+            enabled(LOCAL_IRC, update={**update, "forgeRepositories": [*repos, "example-org/extra"]})
+
+    def test_update_cleanup_never_elevates_the_staged_python(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            program = root / "fixture-systemctl"
+            program.touch(mode=0o777)
+            program.chmod(0o777)
+            render = lambda: engineer_install.update_unit(root, root / "config", enabled=True, user="fixture",
+                    home=root, scratch=root / "scratch", memory_mib=1024, credentials=())
+            with patch.object(engineer_install, "SYSTEMCTL", str(program)), \
+                    self.assertRaisesRegex(Invalid, "protected root-owned systemctl"):
+                render()
+            if os.geteuid() == 0:
+                os.chown(program, 65534, 65534)
+            program.chmod(0o755)
+            with patch.object(engineer_install, "SYSTEMCTL", str(program)), \
+                    self.assertRaisesRegex(Invalid, "protected root-owned systemctl"):
+                render()
+            lines = render().splitlines()
+            privileged = [line for line in lines if line.startswith("ExecStopPost=-+")]
+            self.assertEqual(privileged, ["ExecStopPost=-+/usr/bin/systemctl --system --no-ask-password stop --job-mode=replace -- "
+                                          "subspace_engineer_update_writers_${INVOCATION_ID}.slice"])
+            self.assertIn(f"ExecStopPost=/usr/bin/python3 -EsB {root}/lib/engineer_systemd.py verify-update-writers-stopped", lines)
+
+    def test_update_namespace_allows_only_declared_dns_and_https_addresses(self):
+        decisions = {"baseUrl": "https://decisions.example.test", "projectId": "00000000-0000-4000-8000-000000000001",
+                     "assigneeId": "00000000-0000-4000-8000-000000000002", "agentName": "Fixture", "agentModel": "Fixture"}
+        update = {"networkNamespace": "fixture", "dnsResolvers": ["192.0.2.53"],
+                  "httpsEndpoints": {"api.github.com": ["192.0.2.10"], "github.com": ["192.0.2.11"],
+                                     "decisions.example.test": ["2001:db8::12"]}}
+        options = enabled(LOCAL_IRC, decisions=decisions, update=update)["engineer"]["update"]
+        self.assertEqual(set(engineer_install.update_network(options)), {
+            "NetworkNamespacePath=/run/netns/fixture", "BindReadOnlyPaths=/etc/netns/fixture/resolv.conf:/etc/resolv.conf",
+            "IPAddressDeny=any", "IPAddressAllow=192.0.2.53", "IPAddressAllow=192.0.2.10",
+            "IPAddressAllow=192.0.2.11", "IPAddressAllow=2001:db8::12"})
+        with self.assertRaisesRegex(Invalid, "must name GitHub"):
+            enabled(LOCAL_IRC, decisions=decisions, update={**update, "httpsEndpoints": {"extra.example.test": ["192.0.2.15"]}})
+
+    def test_scoped_app_files_render_only_in_the_enabled_update_unit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            etc = Path(directory)
+            repos = ["example-org/fork", "example-other/deployment"]
+            options = enabled(LOCAL_IRC, deploymentRepository="https://github.com/example-other/deployment.git",
+                              update={"loadForgeApp": True, "forgeRepositories": repos})["engineer"]["update"]
+            render = lambda: engineer_install.unit_files(etc, etc, Path("/opt/example"), update=options, **UNIT_FIXTURE)
+            self.assertNotIn("LoadCredential=engineer-forge", render()[engineer_model.UPDATE])
+            for repo in repos:
+                owner = repo.split("/")[0]
+                root = etc / "engineer/forge-app" / owner
+                root.mkdir(parents=True, mode=0o700)
+                for name in ("github-app.json", "github-app.pem"):
+                    path = root / name
+                    path.write_text("synthetic fixture\n")
+                    path.chmod(0o400)
+            with patch.object(engineer_install, "UPDATE_ENABLED", True), \
+                    patch.object(engineer_install.installer_io, "ROOT_UID", os.getuid()):
+                units = render()
+                root.chmod(0o755)
+                with self.assertRaisesRegex(Invalid, "App directory with mode"):
+                    render()
+            for unit, text in units.items():
+                self.assertEqual(text.count("LoadCredential=engineer-forge-"), 4 if unit == engineer_model.UPDATE else 0)
+            self.assertNotIn("LoadCredential=engineer-forge-token", units[engineer_model.UPDATE])
+            with self.assertRaisesRegex(Invalid, "not both"):
+                enabled(LOCAL_IRC, update={"loadForgeApp": True, "loadForgeToken": True, "forgeRepositories": repos})
+
+    def test_check_group_refuses_permanent_members(self):
+        group = SimpleNamespace(gr_gid=1234, gr_name=engineer_model.ENGINEER_CHECK_GROUP, gr_mem=[])
+        with patch.object(engineer_install.grp, "getgrnam", return_value=group), \
+                patch.object(engineer_install.grp, "getgrall", return_value=[group]), \
+                patch.object(engineer_install.pwd, "getpwall", return_value=[]):
+            self.assertEqual(engineer_install.provision_check_group(), 1234)
+            group.gr_mem.append("fixture-unrelated")
+            with self.assertRaisesRegex(Invalid, "must be empty"):
+                engineer_install.provision_check_group()
 
     def test_scratch_unit_name_is_escaped_from_its_path(self):
         scratch = Path("/var/lib/subspace-fleet/engineer/example-pairs")

@@ -13,11 +13,16 @@ from uuid import uuid4
 
 from engineer_grant import LOCK_GROUP
 from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, IRC_CONTAINER, MODEL_AGENT, MODEL_STEPS
-from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PAIR_MOUNT, ENGINEER_SERVICE, INSTALLED_UNITS, MODEL_WORKER,
+from engineer_model import (DAILY_CHECK, DAILY_TIMER, DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL, ENGINEER_CHECK_GROUP,
+                            ENGINEER_PAIR_MOUNT, ENGINEER_SERVICE,
+                            FORGE_CREDENTIAL, INSTALLED_UNITS, MODEL_WORKER,
                             PAIR_MEMORY_CEILING_MIB, RUNUSER, SUDO, SURVEY, UNITS, UPDATE, UPDATE_SCRATCH)
-from engineer_trust import walk
+from engineer_trust import DIRECTORY, walk
 from engineer_update_entry import UPDATE_ENABLED, planner
-from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
+from engineer_update_credentials import app_credentials
+from engineer_systemd import SYSTEMCTL, UPDATE_SLICE
+from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, UUID, Invalid, boolean, checked_name, fields, host, ip, mapping, require, string, url
+from github_policy import is_pins_repository
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
 
@@ -153,6 +158,20 @@ def check_account(state):
     return current.pw_gid
 
 
+def provision_check_group():
+    """The supplemental group has no static members, primary members or aliases."""
+    try:
+        group = grp.getgrnam(ENGINEER_CHECK_GROUP)
+    except KeyError:
+        run("/usr/sbin/groupadd", "--system", "--", ENGINEER_CHECK_GROUP)
+        group = grp.getgrnam(ENGINEER_CHECK_GROUP)
+    require(group.gr_gid != 0 and not group.gr_mem
+            and all(entry.gr_gid != group.gr_gid or entry.gr_name == ENGINEER_CHECK_GROUP for entry in grp.getgrall())
+            and all(entry.pw_gid != group.gr_gid for entry in pwd.getpwall()),
+            f"Linux group {ENGINEER_CHECK_GROUP} must be empty and dedicated to Engineer checks.")
+    return group.gr_gid
+
+
 class Policy(Enum):
     """What preflight() could tell of sudo's policy before anything changes."""
     PROVED = "proved"  # It includes the drop-in directory.
@@ -285,28 +304,140 @@ def supports_noswap(kernel):
 
 def pair_mount(owner, memory_mib, kernel, *, scratch=UPDATE_SCRATCH):
     scratch_mib = scratch_size_mib(memory_mib)
-    options = f"mode=0700,uid={owner[0]},gid={owner[1]},size={scratch_mib}M,nosuid,nodev"
+    options = f"mode=0750,uid={owner[0]},gid={owner[1]},size={scratch_mib}M,nr_inodes={scratch_mib * 256},nosuid,nodev"
     if supports_noswap(kernel):
         options += ",noswap"
-    return "\n".join(["[Unit]", "Description=Subspace Chief Engineer shared pair scratch", "", "[Mount]",
+    return "\n".join(["[Unit]", "Description=Subspace Chief Engineer shared pair scratch", "StopWhenUnneeded=yes", "", "[Mount]",
                      "What=tmpfs", f"Where={scratch}", "Type=tmpfs", f"Options={options}", ""])
 
 
-def update_unit(app, config, *, enabled, user, home, scratch, memory_mib, credentials):
+def update_options(raw):
+    label = "engineer.update"
+    raw = fields(raw, label, "networkNamespace dnsResolvers httpsEndpoints loadForgeApp loadForgeToken forgeRepositories loadDecisionsKey")
+    namespace = raw.get("networkNamespace")
+    if namespace is not None:
+        namespace = checked_name(namespace, r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}", f"{label}.networkNamespace")
+    addresses = raw.get("dnsResolvers", [])
+    require(isinstance(addresses, list) and len(addresses) <= 8, f"{label}.dnsResolvers must list up to eight IPs.")
+    addresses = list(dict.fromkeys(ip(address, f"{label}.dnsResolvers") for address in addresses))
+    require(all("%" not in address for address in addresses), f"{label}.dnsResolvers cannot include IPv6 zone IDs.")
+    require(bool(namespace) == bool(addresses), f"{label} needs both a network namespace and explicit resolver IPs.")
+    raw_endpoints = mapping(raw.get("httpsEndpoints", {}), f"{label}.httpsEndpoints")
+    require(len(raw_endpoints) <= 3 and (not raw_endpoints or namespace),
+            f"{label}.httpsEndpoints needs a namespace and at most three named hosts.")
+    endpoints = {}
+    for name, ips in raw_endpoints.items():
+        canonical = host(name, f"{label}.httpsEndpoints host")
+        require(canonical not in endpoints and isinstance(ips, list) and 1 <= len(ips) <= 16,
+                f"{label}.httpsEndpoints needs distinct hosts with up to 16 IPs each.")
+        endpoints[canonical] = sorted({ip(address, f"{label}.httpsEndpoints IP") for address in ips})
+        require(all("%" not in address for address in endpoints[canonical]),
+                f"{label}.httpsEndpoints cannot include IPv6 zone IDs.")
+    app = boolean(raw.get("loadForgeApp", False))
+    token = boolean(raw.get("loadForgeToken", False))
+    repos = raw.get("forgeRepositories", [])
+    require(not (app and token), f"{label} can use a dedicated App or a static token, not both.")
+    require(isinstance(repos, list) and len(repos) <= 3 and all(is_pins_repository(repo) for repo in repos),
+            f"{label}.forgeRepositories must name at most three owner/repository targets.")
+    repos = sorted({repo.lower() for repo in repos})
+    require(not (app or token) or repos, f"{label} needs explicit publication repositories.")
+    require(not token or len({repo.split('/')[0] for repo in repos}) == 1,
+            f"{label} needs an App for publication under different owners.")
+    return {"networkNamespace": namespace, "dnsResolvers": addresses, "httpsEndpoints": endpoints, "loadForgeApp": app,
+            "loadForgeToken": token, "forgeRepositories": repos,
+            "loadDecisionsKey": boolean(raw.get("loadDecisionsKey", False))}
+
+
+def decisions_options(raw):
+    label = "engineer.decisions"
+    names = "baseUrl projectId assigneeId agentName agentModel"
+    raw = fields(raw, label, names, names.split())
+    return {"baseUrl": url(raw["baseUrl"], f"{label}.baseUrl", False, ("", "/")).rstrip("/"),
+            **{name: checked_name(raw[name], UUID, f"{label}.{name}").lower() for name in ("projectId", "assigneeId")},
+            **{name: string(raw[name], f"{label}.{name}", 120) for name in ("agentName", "agentModel")}}
+
+
+def update_network(options):
+    if namespace := options.get("networkNamespace"):
+        # IPAddressAllow limits addresses, not ports. The supplied namespace must enforce DNS and HTTPS ports.
+        addresses = dict.fromkeys((*options["dnsResolvers"],
+                                  *(ip for ips in options.get("httpsEndpoints", {}).values() for ip in ips)))
+        return (f"NetworkNamespacePath=/run/netns/{namespace}",
+                f"BindReadOnlyPaths=/etc/netns/{namespace}/resolv.conf:/etc/resolv.conf", "IPAddressDeny=any",
+                *(f"IPAddressAllow={address}" for address in addresses))
+    return ("PrivateNetwork=yes", "IPAddressDeny=any", "IPAddressAllow=localhost")
+
+
+def update_credentials(etc, options):
+    files = []
+    uid = installer_io.ROOT_UID
+    if options.get("loadForgeToken"):
+        files.append((FORGE_CREDENTIAL, FORGE_CREDENTIAL))
+    if options.get("loadForgeApp"):
+        for owner in sorted({repo.split("/")[0] for repo in options["forgeRepositories"]}):
+            directory = etc / "engineer/forge-app" / owner
+            fd, _ = walk(directory, {0, uid}, DIRECTORY)
+            require(fd is not None, "Cannot inspect the protected Engineer App directory.")
+            try:
+                info = os.fstat(fd)
+                require(info.st_uid == uid and stat.S_IMODE(info.st_mode) in {0o500, 0o700},
+                        "Expected a root-owned Engineer App directory with mode 0500 or 0700.")
+            finally:
+                os.close(fd)
+            meta, key = app_credentials(owner)
+            files.extend(((meta, f"forge-app/{owner}/github-app.json"), (key, f"forge-app/{owner}/github-app.pem")))
+    if options.get("loadDecisionsKey"):
+        files.extend(((DECISIONS_CREDENTIAL, "api-key"), (DECISIONS_CERTIFICATE, "api-cert.pem")))
+    for name, file in files:
+        path = etc / "engineer" / file
+        fd, why = walk(path, {0, uid})
+        require(fd is not None, f"Cannot inspect protected {name} file: {why or 'missing'}.")
+        try:
+            info = os.fstat(fd)
+            require(info.st_uid == uid and stat.S_IMODE(info.st_mode) in {0o400, 0o600},
+                    f"Expected a root-owned {name} file with mode 0400 or 0600.")
+        finally:
+            os.close(fd)
+        yield f"LoadCredential={name}:{path}"
+
+
+def checked_cleanup_program(path):
+    """The only privileged command is the OS-supplied systemctl, never a payload or checkout script."""
+    fd, _ = walk(path, {0})
+    require(fd is not None, "Update cleanup requires a protected root-owned systemctl executable.")
+    try:
+        mode = os.fstat(fd).st_mode
+        require(bool(mode & stat.S_IXUSR), "The protected systemctl is not executable.")
+    finally:
+        os.close(fd)
+    return path
+
+
+def update_unit(app, config, *, enabled, user, home, scratch, memory_mib, credentials, options=None):
     """The shipped update unit; the disposable fixture supplies its own paths to this same renderer."""
     # systemd starts mount dependencies before ExecCondition, so a disabled unit must not request the mount.
     mounts = [f"RequiresMountsFor={scratch}"] if enabled else []
     gate = " --enabled" if enabled else ""
+    update_environment = [f"SupplementaryGroups={ENGINEER_CHECK_GROUP}", "Environment=SUBSPACE_ENGINEER_UPDATE=1"] if enabled else []
+    cleanup = []
+    if enabled:
+        systemctl = checked_cleanup_program(Path(SYSTEMCTL))
+        # A run without writers has no slice. Ignore that stop error, then check for survivors as the unit user.
+        cleanup = [f"ExecStopPost=-+{systemctl} --system --no-ask-password stop --job-mode=replace -- "
+                   f"{UPDATE_SLICE}_${{INVOCATION_ID}}.slice",
+                   f"ExecStopPost=/usr/bin/python3 -EsB {app}/lib/engineer_systemd.py verify-update-writers-stopped"]
+    network = update_network((options or {}) if enabled else {})
     return "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", *mounts, "",
                       "[Service]", "Type=oneshot", f"TimeoutStartSec={UPDATE_START_TIMEOUT}",
+                      "TimeoutStopSec=45s", "KillMode=control-group",
                       f"MemoryMax={supervisor_memory_mib(memory_mib)}M",
-                      "MemorySwapMax=0", f"User={user}", f"WorkingDirectory={home}", "UMask=0077",
-                      f"Environment=PATH={ENGINEER_PATH}",
+                      "MemorySwapMax=0", f"User={user}", *update_environment, f"WorkingDirectory={home}", "UMask=0077",
+                      f"Environment=PATH={ENGINEER_PATH}", *network,
                       f"ExecCondition=/usr/bin/python3 -B {app}/lib/engineer_update_entry.py --app {app}{gate}",
-                      *credentials, f"ExecStart=/usr/bin/python3 -B {planner(app)} check --config {config}", ""])
+                      *credentials, f"ExecStart=/usr/bin/python3 -B {planner(app)} check --config {config}", *cleanup, ""])
 
 
-def unit_files(home, etc, app, *, owner, memory_mib, kernel):
+def unit_files(home, etc, app, *, owner, memory_mib, kernel, update=None, check_gid=None):
     """Render independent repair units and the separate, release-gated update service."""
     config = etc / f"{SETTINGS}.json"
     memory_mib = memory_mib or 1024
@@ -340,6 +471,7 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel):
                           exec_start(verb), "", "[Install]", "WantedBy=multi-user.target", ""])
 
     daily_update = [f"Wants={UPDATE}"] if UPDATE_ENABLED else []
+    write_credentials = tuple(update_credentials(etc, update or {})) if UPDATE_ENABLED else ()
 
     return {
         ENGINEER_SERVICE: service("", "run", f"Group={LOCK_GROUP}", f"RuntimeDirectory={ENGINEER_RUNTIME}",
@@ -358,10 +490,12 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel):
                            "", "[Service]", "Type=exec", *common, *survey,
                            f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
         UPDATE: update_unit(app, config, enabled=UPDATE_ENABLED, user=ENGINEER_USER, home=home,
-                            scratch=UPDATE_SCRATCH, memory_mib=memory_mib, credentials=survey),
+                            scratch=UPDATE_SCRATCH, memory_mib=memory_mib, credentials=(*survey, *write_credentials),
+                            options=update),
         # Older installers cannot retire mounts from their saved unit roster. Do not write or list this
         # mount in the dormant release; activation must first provide a tested rollback path for it.
-        **({ENGINEER_PAIR_MOUNT: pair_mount(owner, memory_mib, kernel)} if UPDATE_ENABLED else {}),
+        **({ENGINEER_PAIR_MOUNT: pair_mount((owner[0], check_gid if check_gid is not None else owner[1]), memory_mib, kernel)}
+           if UPDATE_ENABLED else {}),
     }
 
 
@@ -439,6 +573,10 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, s
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "sessionModel": session_model,
         "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
         "requestAccounts": engineer["requestAccounts"],
+        **({"decisions": engineer["decisions"]} if engineer.get("decisions") else {}),
+        **({"publication": {"mode": "app" if update["loadForgeApp"] else "token",
+                            "repositories": update["forgeRepositories"]}}
+           if (update := engineer.get("update")) and (update["loadForgeApp"] or update["loadForgeToken"]) else {}),
     }
 
 

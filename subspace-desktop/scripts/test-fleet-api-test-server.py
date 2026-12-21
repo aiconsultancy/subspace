@@ -26,6 +26,7 @@ FIXTURE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(FIXTURE)
 
 TOKEN = 'fixture-fleet'
+FIXTURE_AT = 1_795_000_000
 WREN_DIFF = '/api/v1/ships/aurora-lark/crew/wren/diff'
 FLEET_FIELDS = set('apiVersion generatedAt name host gateway admiral ships longestIdle'.split())
 SHIP_FIELDS = set('id name captain repository available crew features'.split())
@@ -61,6 +62,46 @@ class FleetFixtureTests(unittest.TestCase):
 
     def diff(self, route=WREN_DIFF, **params):
         return self.get(route + '?' + urlencode(params))[:2]
+
+    def test_the_engineer_status_is_left_out_by_default(self):
+        status, fleet, _ = self.get('/api/v1/fleet')
+        self.assertEqual(status, 200)
+        self.assertNotIn('engineer', fleet)
+        self.assertEqual(set(fleet), FLEET_FIELDS)
+
+    def test_each_engineer_state_is_a_deterministic_version_1_document(self):
+        expected = {
+            'healthy': (dict(state='ok', at=FIXTURE_AT - 60, ok=True, failing=[]), None),
+            'canary': (dict(state='unknown', at=None, ok=None, failing=[]), 'canary-deploy'),
+            'halted': (dict(state='failing', at=FIXTURE_AT - 30, ok=False, failing=['subspace-api']), 'halted'),
+            'deferred': (dict(state='ok', at=FIXTURE_AT - 60, ok=True, failing=[]), 'deferred'),
+        }
+        for state, (health, rollout) in expected.items():
+            with self.subTest(state=state):
+                document = FIXTURE.Fleet(now=FIXTURE_AT * 1000, engineer=state).overview()['engineer']
+                again = FIXTURE.Fleet(now=FIXTURE_AT * 1000, engineer=state).overview()['engineer']
+                self.assertEqual(document, again)
+                self.assertEqual((document['version'], document['error'], document['fleet']), (1, None, 'aurora'))
+                self.assertEqual(document['health'], health)
+                self.assertEqual(document['rollout'] and document['rollout']['state'], rollout)
+        halted = FIXTURE.engineer_status('halted', 'aurora', FIXTURE_AT * 1000)
+        self.assertEqual(halted['rollout']['targets'], [dict(target='aurora', state='failed'),
+                                                        dict(target='fleet-b', state='pending')])
+        deferred = FIXTURE.engineer_status('deferred', 'aurora', FIXTURE_AT * 1000)
+        self.assertEqual((deferred['paused'], deferred['pendingDecisions']),
+                         (dict(by='control', until=None), ['D-00042-FIX']))
+        self.assertIsNone(FIXTURE.engineer_status('omitted', 'aurora', FIXTURE_AT * 1000))
+        with self.assertRaises(ValueError):
+            FIXTURE.Fleet(engineer='live')
+
+    def test_the_engineer_status_is_served_on_the_fleet_route(self):
+        self.close()
+        self.server = FIXTURE.FleetServer(0, TOKEN, tick=0, engineer='canary')
+        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker.start()
+        status, fleet, _ = self.get('/api/v1/fleet')
+        self.assertEqual((status, fleet['engineer']['rollout']['state']), (200, 'canary-deploy'))
+        self.assertEqual(fleet['engineer']['activeRun']['state'], 'applying')
 
     def test_officer_activity_snapshot_and_tool_pages(self):
         path = '/api/v1/agents/aurora-lark/activity'

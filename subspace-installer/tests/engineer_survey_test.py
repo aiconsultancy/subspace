@@ -78,6 +78,22 @@ class SurveyTests(InventoryTestCase):
             self.assertNotIn("synthetic transport diagnostic", json.dumps(result))
         self.assertEqual(sum("deployment repository not fetched" in line for line in self.reports()), 1)
 
+    def test_same_second_survey_is_fresh_only_if_it_started_after_the_fence(self):
+        def capture(epoch_ns):
+            return survey.survey(self.config, Runner(), (), clock=lambda: 1700000000, schemes=("file",),
+                                 clock_ns=lambda: epoch_ns)
+
+        old = capture(1700000000000000000)
+        new = capture(1700000000000000002)
+        self.assertEqual(old["at"], new["at"])
+        self.assertNotEqual(old["surveyId"], new["surveyId"])
+        latest = survey.latest(self.state)
+        opts = {"previous_id": old["surveyId"], "started_after_ns": 1700000000000000001, "timeout": 0}
+        self.assertEqual(survey.wait_for_survey(self.state, **opts), latest)
+        self.assertIsNone(survey.wait_for_survey(self.state, **opts, read=lambda _: old))
+        self.assertIsNone(survey.wait_for_survey(self.state, **{**opts, "started_after_ns": new["startedAtNs"] + 1}))
+        self.assertIsNone(survey.wait_for_survey(self.state, **{**opts, "previous_id": new["surveyId"]}))
+
     def test_an_abandoned_head_lock_does_not_strand_deployment_refreshes(self):
         self.check()  # A warm store.
         # A killed detached-HEAD update left its lock; the next refresh reclaims it under the store's own lock.

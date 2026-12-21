@@ -66,6 +66,9 @@
 #                              as its fleetApiUrl, so the app uses it
 #   CAPTURE_FLEET_REFUSE_DIFF_PAGES=1  still fleet with busy file continuations (Retry-After: 30);
 #                              requires CAPTURE_FLEET_API=1
+#   CAPTURE_FLEET_ENGINEER=<omitted|healthy|canary|halted|deferred>  the aurora fleet's fictional Engineer
+#                              status in its fleet document; omitted (the default) sends no field, as an
+#                              older gateway does. Requires CAPTURE_FLEET_API=1
 #   CAPTURE_FLEET_TICK=<secs>  seconds between fictional crew changes (0 holds the fixture still)
 #   CAPTURE_FLEET_STALE=1      serve a retained fleet overview to exercise Starbase refresh
 #   CAPTURE_CREW_DETAIL_MODE=<full|old-200|not-found|over-cap|checkout-update>  the Fleet crew fixture mode
@@ -116,6 +119,14 @@ case "${CAPTURE_FLEET_TOKEN:-saved}" in
     saved | none | moved) ;;
     *) echo "CAPTURE_FLEET_TOKEN must be saved, none or moved" >&2; exit 2 ;;
 esac
+case "${CAPTURE_FLEET_ENGINEER:-omitted}" in
+    omitted | healthy | canary | halted | deferred) ;;
+    *) echo "CAPTURE_FLEET_ENGINEER must be omitted, healthy, canary, halted or deferred" >&2; exit 2 ;;
+esac
+if [[ -n "${CAPTURE_FLEET_ENGINEER:-}" && -z "${CAPTURE_FLEET_API:-}" ]]; then
+    echo "CAPTURE_FLEET_ENGINEER requires CAPTURE_FLEET_API=1." >&2
+    exit 2
+fi
 if [[ -n "${CAPTURE_FLEET_REFUSE_DIFF_PAGES:-}" && -z "${CAPTURE_FLEET_API:-}" ]]; then
     echo "CAPTURE_FLEET_REFUSE_DIFF_PAGES requires CAPTURE_FLEET_API=1." >&2
     exit 2
@@ -219,6 +230,7 @@ if [ -n "${CAPTURE_FLEET_API:-}" ]; then
     if [ -n "${CAPTURE_FLEET_TICK:-}" ]; then fleet_args+=(--tick "$CAPTURE_FLEET_TICK"); fi
     if [ -n "${CAPTURE_FLEET_STALE:-}" ]; then fleet_args+=(--stale-overview); fi
     if [ -n "${CAPTURE_CREW_DETAIL_MODE:-}" ]; then fleet_args+=(--crew-detail-mode "$CAPTURE_CREW_DETAIL_MODE"); fi
+    if [ -n "${CAPTURE_FLEET_ENGINEER:-}" ]; then fleet_args+=(--engineer "$CAPTURE_FLEET_ENGINEER"); fi
     if [ -n "${CAPTURE_FLEET_REFUSE_DIFF_PAGES:-}" ]; then
         fleet_args+=(--tick 0 --refuse-diff-pages)
     fi

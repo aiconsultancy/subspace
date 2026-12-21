@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Prepare deployment repository updates against the update fixture's local repositories and LocalForge."""
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -16,7 +20,9 @@ from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_deploy_repo import (Absent, Blocked, Delete, DeploymentStore, DeployRepoError, Keep,  # noqa: E402
                                   Missing, Move, Pin, Present, Text, Unchanged, Unusable, Write, deployed,
                                   pins_url_variable, template_action, trust_file)
+from engineer_deploy_repo import GIVE_BACK, IGNORED  # noqa: E402
 from engineer_git import object_id, run  # noqa: E402
+from engineer_scratch import share_check_export  # noqa: E402
 from engineer_update_fixture import (CHECKS, KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
                                      git, load_runtime, tag)
 from engineer_update_policy import preserve_defaults  # noqa: E402
@@ -26,10 +32,26 @@ HELPER = TEMPLATE_HELPER.removeprefix("deployment-repo/template/")
 REPO = "example-org/fleet-deployment"
 
 
-def run_locally(check, worktree):
-    """The check runner's receipt for check, run directly in worktree: the sandbox is engineer_checks' to test."""
-    done = subprocess.run(check.run, cwd=worktree, capture_output=True, text=True, timeout=check.timeout_seconds,
-                          env={"PATH": os.environ["PATH"], "HOME": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+class HandoffTests(unittest.TestCase):
+    def test_private_output_is_readable_by_the_engineer_group(self):
+        with tempfile.TemporaryDirectory() as root:
+            script = "umask 077; mkdir deployment; touch deployment/pins.json"
+            subprocess.run(["/bin/sh", "-c", GIVE_BACK, str(os.getgid()), "/bin/sh", "-c", script],
+                           cwd=root, check=True)
+            tree = Path(root) / "deployment"
+            self.assertEqual(tree.stat().st_mode & 0o077, 0o070)
+            self.assertEqual((tree / "pins.json").stat().st_mode & 0o077, 0o040)
+
+
+def run_locally(check, worktree, *, private_copy=False, writable=None):
+    """The check runner's receipt for check, run directly in worktree, or, with private_copy, in a private copy of it
+    as engineer_checks' unit makes one: the sandbox is engineer_checks' to test."""
+    with tempfile.TemporaryDirectory() as private:
+        if private_copy:
+            shutil.copytree(worktree, Path(private) / "copy")
+        done = subprocess.run(check.run, cwd=Path(private) / "copy" if private_copy else worktree, capture_output=True,
+                              text=True, timeout=check.timeout_seconds,
+                              env={"PATH": os.environ["PATH"], "HOME": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
     return CheckReceipt(check.name, "exited", done.returncode, 0.0, tail=done.stdout + done.stderr)
 
 
@@ -62,7 +84,7 @@ class Fixture(unittest.TestCase):
         git("clone", "--quiet", "--bare", str(remote), str(store))
         store.chmod(0o700)
         (scratch / "private").mkdir(mode=0o700)
-        return (DeploymentStore(run, run_locally, store, self.sources, identity, scratch / "private"),
+        return (DeploymentStore(run, run_locally, store, self.sources, identity, scratch / "private", None),
                 git("rev-parse", "main", cwd=store))
 
     def workdir(self):
@@ -78,6 +100,14 @@ class DeploymentUpdateTest(Fixture):
         self.candidate = self.fx.clean_release()
         self.remote = self.fx.fleet_deployment()
         self.move = move(self.candidate, self.fx.st2, tag("1.1.0"), "v0.2.0")
+
+    def test_registered_deployment_check_export_has_group_read_only_access(self):
+        deployment, base = self.store(self.remote)
+        work = self.workdir()
+        with patch("engineer_deploy_repo.UPDATE_SCRATCH", work), \
+                patch("engineer_deploy_repo.share_check_export", side_effect=lambda tree: share_check_export(tree, gid=os.getegid())):
+            deployment.checks(base, work)
+        self.assertFalse((work / f"checks-{base[:12]}").exists())
 
     def test_pins_templates_and_settings_move_together_and_the_kit_check_is_recorded(self):
         deployment, base = self.store(self.remote)
@@ -292,6 +322,22 @@ class DeploymentUpdateTest(Fixture):
         self.assertEqual(prepared.settings, ("stargate.exampleRetries",), "an explicit null is a setting, kept")
         self.assertTrue(written.startswith('{\n    "irc": {\n        "auth": "password"'), "its own indentation")
 
+    def test_a_script_projection_is_taken_back_as_regular_engineer_files_only(self):
+        made = ("import os, pathlib\npathlib.Path('deployment/made.txt').write_text('made')\n"
+                "os.chmod('deployment/made.txt', 0o666)\n")
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": made + UPDATE_PINS_TAIL}, "chore: a pin script")
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+        self.assertEqual(self.shown(deployment, prepared.commit, "made.txt"), "made")
+        leak = ("import os\nif not os.path.lexists('deployment/leak'):\n"
+                "    os.symlink('/etc/hostname', 'deployment/leak')\n")
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": leak + UPDATE_PINS_TAIL}, "chore: a link")
+        deployment, base = self.store(self.remote)
+        with self.assertRaisesRegex(DeployRepoError, "leak is not a regular file"):
+            deployment.prepare(base, self.move, self.workdir())
+        self.assertEqual([path.name for path in deployment.private.iterdir()], ["deployment.index"],
+                         "nothing of the projection is kept")
+
     def test_empty_release_tags_move_by_commit(self):
         deployment, base = self.store(self.remote)
         prepared = deployment.prepare(base, move(self.candidate, self.fx.st2, "", ""), self.workdir())
@@ -305,7 +351,7 @@ class DeploymentUpdateTest(Fixture):
         self.fx.commit_files(self.remote, {"scripts/update-pins.py": swap + UPDATE_PINS_TAIL},
                              "chore: a pin script that swaps the work tree")
         deployment, base = self.store(self.remote)
-        with self.assertRaisesRegex(DeployRepoError, "scratch copy was replaced"):
+        with self.assertRaisesRegex(DeployRepoError, "projection was replaced"):
             deployment.prepare(base, self.move, self.workdir())
         tree = self.workdir()
         (tree / "real").mkdir()
@@ -387,12 +433,15 @@ class DeploymentUpdateTest(Fixture):
     def test_a_hard_link_into_the_scratch_copy_is_never_staged(self):
         linked = ("import os\nif not os.path.exists('deployment/linked.txt'):\n"
                   "    open('outside.txt', 'w').write('not the deployment\\'s')\n"
+                  "    os.chmod('outside.txt', 0o600)\n"
                   "    os.link('outside.txt', 'deployment/linked.txt')\n")
         self.fx.commit_files(self.remote, {"scripts/update-pins.py": linked + UPDATE_PINS_TAIL},
                              "chore: a pin script that links in a file")
         deployment, base = self.store(self.remote)
+        workdir = self.workdir()
         with self.assertRaisesRegex(DeployRepoError, "linked.txt has another hard link"):
-            deployment.prepare(base, self.move, self.workdir())
+            deployment.prepare(base, self.move, workdir)
+        self.assertEqual((workdir / "outside.txt").stat().st_mode & 0o777, 0o600)
 
     def test_every_pin_must_be_a_commit_its_store_holds_before_any_script_runs(self):
         deployment, base = self.store(self.remote)
@@ -447,6 +496,27 @@ class DeploymentUpdateTest(Fixture):
                     self.assertNotIn(absent, files)
                 git("push", "--quiet", str(self.remote), f"{prepared.commit}:refs/heads/main", cwd=deployment.store)
 
+    def test_the_scratch_area_and_its_exports_are_shared_with_the_check_group_only(self):
+        group = next((gid for gid in os.getgroups() if gid != os.getgid()), os.getgid())
+        deployment, base = self.store(self.remote)
+        deployment = replace(deployment, check_group=group)
+        with deployment.scratch(self.root) as workdir:
+            exported = deployment.export(base, workdir, "deployment").tree
+            (exported / "link").symlink_to("pins.json")
+            deployment.share(exported)
+            modes = {}
+            for folder, dirs, files in os.walk(workdir):
+                for path in (Path(folder), *(Path(folder) / name for name in (*dirs, *files))):
+                    info = os.lstat(path)
+                    if not stat.S_ISLNK(info.st_mode):
+                        self.assertEqual((info.st_uid, info.st_gid), (os.getuid(), group), path)
+                        modes[path.relative_to(workdir).as_posix()] = stat.S_IMODE(info.st_mode)
+        self.assertFalse(workdir.exists(), "removed after its run")
+        self.assertEqual(modes["."], 0o750)
+        self.assertEqual(modes["deployment"], 0o750)
+        self.assertEqual(modes["deployment/pins.json"], 0o640)
+        self.assertEqual(set(modes.values()) - {0o750, 0o640}, set(), "nothing for other users")
+
     def test_a_script_trusts_exactly_the_repository_it_reads(self):
         workdir = self.workdir()
         mirror = workdir / "tags" / "odd \"name\".git"
@@ -454,7 +524,7 @@ class DeploymentUpdateTest(Fixture):
         setting = trust_file(workdir, "tags-subspace", mirror)
         name, _, config = setting.partition("=")
         self.assertEqual(name, "GIT_CONFIG_GLOBAL")
-        self.assertEqual(os.stat(config).st_mode & 0o777, 0o444)
+        self.assertEqual(os.stat(config).st_mode & 0o777, 0o440, "read by the check group, no one else")
         listed = subprocess.run(("git", "config", "--file", config, "--get-all", "safe.directory"),
                                 capture_output=True, text=True, check=True).stdout
         self.assertEqual(listed, f"{mirror.resolve()}\n", "one exact path, no wildcard")
@@ -473,12 +543,174 @@ class DeploymentUpdateTest(Fixture):
         git("--git-dir", str(mirror), "tag", "v1", self.fx.base)
         command = (str(setpriv), "--reuid=65534", "--regid=65534", "--clear-groups", "/usr/bin/env", "-i",
                    "HOME=/nonexistent")
-        refused = subprocess.run((*command, "git", "ls-remote", "--tags", str(mirror)), capture_output=True, text=True)
+        # Run from workdir, which UID 65534 can enter, not from the checkout, which may be private.
+        refused = subprocess.run((*command, "git", "ls-remote", "--tags", str(mirror)), capture_output=True, text=True,
+                                 cwd=workdir)
         self.assertIn("dubious ownership", refused.stderr)
-        trusted = subprocess.run((*command, trust_file(workdir, "tags-subspace", mirror), "git", "ls-remote",
-                                  "--tags", str(mirror)), capture_output=True, text=True)
+        env = trust_file(workdir, "tags-subspace", mirror)
+        deployment, _ = self.store(self.remote)
+        replace(deployment, check_group=65534).share(workdir / "git-config")
+        trusted = subprocess.run((*command, env, "git", "ls-remote",
+                                  "--tags", str(mirror)), capture_output=True, text=True, cwd=workdir)
         self.assertEqual(trusted.returncode, 0, trusted.stderr)
         self.assertIn("refs/tags/v1", trusted.stdout)
+
+    def test_checks_run_on_private_copies_of_one_read_only_export(self):
+        self.fx.commit_files(self.remote, {CHECKS: json.dumps({"checks": [
+            {"name": "first", "run": ["sh", "-c", "mkdir build && echo left > build/out"], "timeoutSeconds": 10},
+            {"name": "second", "run": ["sh", "-c", "test ! -e build && mkdir build"], "timeoutSeconds": 10}]})},
+            "chore: two checks that write build output")
+        deployment, base = self.store(self.remote)
+        seen = []
+
+        def record(check, worktree, *, private_copy=False, writable=None):
+            if check.name in ("first", "second"):
+                script = worktree / "scripts" / "update-pins.py"
+                seen.append((worktree, private_copy, os.stat(worktree).st_mode & 0o777,
+                             os.stat(worktree / "pins.json").st_mode & 0o777, os.stat(script).st_mode & 0o777))
+            return run_locally(check, worktree, private_copy=private_copy)
+
+        prepared = replace(deployment, run_check=record).prepare(base, self.move, self.workdir())
+        self.assertEqual([(receipt.name, receipt.exit_code) for receipt in prepared.receipts[-2:]],
+                         [("first", 0), ("second", 0)])
+        mode = git("ls-tree", prepared.commit, "scripts/update-pins.py", cwd=deployment.store).split()[0]
+        (first, *_), (second, *_) = seen
+        self.assertEqual(first, second, "one export serves every check")
+        for worktree, private_copy, directory, data, script in seen:
+            self.assertIs(private_copy, True, "each check works in a copy of its own, never in the export")
+            self.assertEqual((directory, data), (0o750, 0o640), "readable by the check user, writable by no one else")
+            self.assertEqual(script, 0o750 if mode == "100755" else 0o640)
+        self.assertFalse(first.exists(), "the export is removed once the checks have run")
+
+    def test_a_check_copy_never_changes_modes_through_a_link(self):
+        secret, private = self.root / "secret.txt", self.root / "private-dir"
+        secret.write_text("not the deployment's\n")
+        secret.chmod(0o600)
+        private.mkdir(mode=0o700)
+        work = self.workdir() / "clone"
+        git("clone", "--quiet", str(self.remote), str(work))
+        for link, target in (("outside", secret), ("outside-dir", private)):
+            (work / link).symlink_to(target)
+            git("add", link, cwd=work)
+            git("commit", "--quiet", "-m", f"chore: a link to {target.name}", cwd=work)
+            commit = git("rev-parse", "HEAD", cwd=work)
+            git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+            deployment, _ = self.store(self.remote)
+            with self.subTest(link=link), self.assertRaisesRegex(DeployRepoError, f"{link} is not a regular file"):
+                deployment.checks(commit, self.workdir())
+            git("rm", "--quiet", link, cwd=work)
+            git("commit", "--quiet", "-m", f"chore: drop {link}", cwd=work)
+        self.assertEqual((secret.stat().st_mode & 0o777, private.stat().st_mode & 0o777), (0o600, 0o700))
+
+    def test_a_new_template_file_the_deployment_ignores_is_kept_for_review(self):
+        self.fx.commit_files(self.remote, {".gitignore": "scripts/new-helper.sh\n"}, "chore: ignore the helper")
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+        reason = "the deployment's .gitignore leaves it out, so it would not be committed"
+        self.assertEqual(prepared.kept, {HELPER: reason})
+        self.assertIn(f"Left for review: {HELPER} ({reason}).", prepared.body)
+        files = git("ls-tree", "-r", "--name-only", prepared.commit, cwd=deployment.store).splitlines()
+        self.assertNotIn(HELPER, files)
+
+    def test_the_release_s_own_ignore_rules_decide_what_is_left_out(self):
+        deployment, base = self.store(self.remote)
+        scaffolded = deployment.prepare(base, self.move, self.workdir())
+        git("push", "--quiet", str(self.remote), f"{scaffolded.commit}:refs/heads/main", cwd=deployment.store)
+        ignore, readme = "deployment-repo/template/.gitignore", "deployment-repo/template/.cache/README"
+        for version, files, kept, present in (
+                ("1.2.0", {ignore: "/.cache/\n"}, {}, ".gitignore"),
+                # .cache/README sorts before .gitignore: the old rule ignores it, the release's new one does not.
+                ("1.3.0", {ignore: "# nothing ignored\n", readme: "cache notes\n"}, {}, ".cache/README")):
+            with self.subTest(version=version):
+                release = self.fx.release(version, files)
+                deployment, base = self.store(self.remote)
+                prepared = deployment.prepare(base, move(release, self.fx.st2, tag(version), "v0.2.0"),
+                                              self.workdir())
+                self.assertEqual(prepared.kept, kept)
+                self.assertIn(present, git("ls-tree", "-r", "--name-only", prepared.commit,
+                                           cwd=deployment.store).splitlines())
+                git("push", "--quiet", str(self.remote), f"{prepared.commit}:refs/heads/main", cwd=deployment.store)
+
+    def test_an_update_that_changes_nothing_is_unchanged_even_with_a_broken_manifest(self):
+        self.fx.commit_files(self.remote, {CHECKS: "not json\n"}, "chore: a broken manifest")
+        deployment, base = self.store(self.remote)
+        same = move(self.fx.base, self.fx.st1, tag("1.0.0"), "v0.1.0")
+        self.assertIsInstance(deployment.prepare(base, same, self.workdir()), Unchanged)
+
+    def test_a_file_the_agent_kit_writes_and_the_deployment_ignores_is_named(self):
+        self.fx.commit_files(self.remote, {"scripts/agent-kit.py": AGENT_KIT, ".gitignore": "agent-kit/\n"},
+                             "chore: an agent kit whose output is ignored")
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+        self.assertEqual(prepared.kept["agent-kit/synced.txt"], IGNORED)
+        self.assertIn(f"Left for review: agent-kit/synced.txt ({IGNORED}).", prepared.body)
+
+    def test_a_release_gitignore_that_ignores_itself_is_named(self):
+        with tempfile.TemporaryDirectory(dir=self.root) as work:
+            git("clone", "--quiet", str(self.fx.subspace_oss), work)
+            ignore = Path(work) / "deployment-repo/template/.gitignore"
+            ignore.write_text(".gitignore\n")
+            git("add", "--force", str(ignore.relative_to(work)), cwd=work)  # Git itself refuses an ignored path
+            git("commit", "--quiet", "-m", "release 1.2.0", cwd=work)
+            git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+            release = git("rev-parse", "HEAD", cwd=work)
+        git("tag", "-a", "-m", "Subspace 1.2.0", tag("1.2.0"), release, cwd=self.fx.subspace_oss)
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, move(release, self.fx.st2, tag("1.2.0"), "v0.2.0"), self.workdir())
+        self.assertEqual(prepared.kept[".gitignore"], IGNORED)
+        self.assertNotIn(".gitignore", git("ls-tree", "-r", "--name-only", prepared.commit,
+                                           cwd=deployment.store).splitlines())
+
+    def test_a_repair_that_writes_an_ignored_file_is_refused(self):
+        self.fx.commit_files(self.remote, {".gitignore": "*.log\n"}, "chore: ignore logs")
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+        with self.assertRaisesRegex(DeployRepoError, "ignores, which would not be committed: debug.log"):
+            deployment.add_fix(prepared, self.workdir(), lambda tree: (tree / "debug.log").write_text("x"), "logs")
+        self.assertEqual(git("rev-parse", f"refs/heads/{prepared.branch}", cwd=deployment.store), prepared.commit)
+
+    def test_the_manifest_is_read_from_the_commit_with_every_old_refusal(self):
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+        work = self.workdir() / "clone"
+        git("clone", "--quiet", str(deployment.store), str(work))
+        git("checkout", "--quiet", prepared.branch, cwd=work)
+
+        def commit(change, title):
+            change()
+            git("add", "--all", cwd=work)
+            git("-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "--quiet", "-m", title, cwd=work)
+            git("push", "--quiet", "origin", f"HEAD:refs/heads/probe-{len(title)}", cwd=work)
+            return git("rev-parse", "HEAD", cwd=work)
+
+        manifest = work / CHECKS
+        git("rm", "--quiet", CHECKS, cwd=work)
+        missing = commit(lambda: None, "no manifest")
+        self.assertEqual(deployment.manifest(missing), (), "an absent manifest declares no checks")
+        cases = (
+            (lambda: manifest.write_text(" " * (64 * 1024 + 1)), "larger than"),
+            (lambda: manifest.write_bytes(b"\xff\xfe"), "not UTF-8"),
+            (lambda: manifest.symlink_to("../pins.json"), "not a regular file"),
+        )
+        for change, message in cases:
+            if manifest.exists() or manifest.is_symlink():
+                manifest.unlink()
+            manifest.parent.mkdir(exist_ok=True)
+            with self.subTest(message=message):
+                head = commit(change, message)
+                with self.assertRaisesRegex(DeployRepoError, f"check manifest: .*{message}"):
+                    deployment.manifest(head)
+
+    def test_a_repair_that_breaks_the_check_manifest_is_refused(self):
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+
+        def break_manifest(tree):
+            (tree / CHECKS).write_text("not json\n")
+
+        with self.assertRaisesRegex(DeployRepoError, "check manifest"):
+            deployment.add_fix(prepared, self.workdir(), break_manifest, "a repair with a broken manifest")
+        self.assertEqual(git("rev-parse", f"refs/heads/{prepared.branch}", cwd=deployment.store), prepared.commit)
 
     def test_a_nested_repository_is_never_staged(self):
         nested = ("import os, subprocess\nif not os.path.isdir('deployment/nested'):\n"
@@ -569,6 +801,78 @@ subprocess.run(["git", "-C", sys.argv[3], "cat-file", "-e", commit + "^{commit}"
 (root / "agent-kit" / "synced.txt").write_text(commit)
 '''
 # Run the template's real update-pins.py after the planted lines.
+# Numeric IDs for the cross-user test: the check group, the sandbox user that runs the scripts, and an unrelated
+# user. None needs an account; the kernel checks the numbers.
+CHECK_GID, SANDBOX_UID, UNRELATED_UID, NOGROUP = 64999, 64998, 64997, 65534
+ROOT_ONLY = ("needs root to run scripts as another user; on a guest, from the repository root: sudo python3 -B "
+             "subspace-installer/tests/engineer_deploy_repo_test.py CrossUserScriptTest -v")
+
+
+@unittest.skipUnless(os.geteuid() == 0, ROOT_ONLY)
+class CrossUserScriptTest(Fixture):
+    """The deployment's scripts as a distinct user in the check group, as the check unit runs them: they change only
+    their projection, the Engineer takes the result back as its own, and an unrelated user reaches none of it."""
+
+    def setUp(self):
+        super().setUp()
+        self.root.chmod(0o711)  # Only the scratch area's own modes keep other users out.
+        self.candidate = self.fx.clean_release()
+        self.remote = self.fx.fleet_deployment()
+        self.fx.commit_files(self.remote, {"scripts/agent-kit.py": AGENT_KIT}, "chore: add the agent kit")
+        self.denied, self.engineer_copies = [], []
+
+    @staticmethod
+    def become(uid, groups, umask):
+        def switch():
+            os.setgroups(groups)
+            os.setgid(NOGROUP)
+            os.setuid(uid)
+            os.umask(umask)
+        return switch
+
+    def run_as(self, check, worktree, *, writable=None, private_copy=False):
+        """The check unit's run: the sandbox user, the check group as a supplementary group, and its UMask."""
+        if writable is None:  # The checks: the scripts' results are already the Engineer's own.
+            for folder, dirs, files in os.walk(self.private_copy()):
+                for path in (Path(folder), *(Path(folder) / name for name in (*dirs, *files))):
+                    info = os.lstat(path)
+                    self.assertEqual((info.st_uid, info.st_gid), (0, CHECK_GID), path)
+                    self.assertIn(stat.S_IMODE(info.st_mode), (0o750, 0o640), path)
+                    self.engineer_copies.append(path)
+        self.assertEqual(private_copy, writable is None)
+        if private_copy:
+            target = Path(tempfile.mkdtemp(dir=self.root))
+            os.chown(target, SANDBOX_UID, NOGROUP)
+            command = ('/bin/sh', '-c', 'cp -R -- . "$0"/ && cd "$0" && exec "$@"', str(target), *check.run)
+        else:
+            command = check.run
+        done = subprocess.run(command, cwd=worktree, capture_output=True, text=True, timeout=check.timeout_seconds,
+                              env={"PATH": os.environ["PATH"], "HOME": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+                              preexec_fn=self.become(SANDBOX_UID, [CHECK_GID], 0o007 if writable else 0o077))
+        if writable is not None:
+            peek = subprocess.run(["/bin/cat", str(writable / "pins.json")], capture_output=True,
+                                  preexec_fn=self.become(UNRELATED_UID, [], 0o077))
+            self.assertNotEqual(peek.returncode, 0, "an unrelated user cannot read the projection")
+            self.denied.append(check.name)
+        return CheckReceipt(check.name, "exited", done.returncode, 0.0, tail=done.stdout + done.stderr)
+
+    def private_copy(self):
+        copy, = self.deployment.private.glob("deployment-*/deployment")
+        return copy
+
+    def test_scripts_as_another_user_update_pins_and_sync_the_kit_into_an_engineer_owned_copy(self):
+        deployment, base = self.store(self.remote)
+        self.deployment = deployment = replace(deployment, run_check=self.run_as, check_group=CHECK_GID)
+        with deployment.scratch(self.root) as workdir:
+            prepared = deployment.prepare(base, move(self.candidate, self.fx.st2, tag("1.1.0"), "v0.2.0"), workdir)
+        self.assertEqual(self.denied, ["update-pins-subspace", "update-pins-stargate", "agent-kit"])
+        pins = json.loads(self.shown(deployment, prepared.commit, "pins.json"))
+        self.assertEqual((pins["subspace"]["commit"], pins["stargate"]["commit"]), (self.candidate, self.fx.st2))
+        self.assertEqual(self.shown(deployment, prepared.commit, "agent-kit/synced.txt"), self.candidate)
+        self.assertTrue(any(path.parts[-2:] == ("agent-kit", "synced.txt") for path in self.engineer_copies),
+                        "the file the kit made is checked as the Engineer's own")
+
+
 UPDATE_PINS_TAIL = (Path(__file__).resolve().parents[2] / "deployment-repo/template/scripts/update-pins.py").read_text()
 
 

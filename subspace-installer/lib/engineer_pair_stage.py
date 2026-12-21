@@ -48,6 +48,7 @@ def stage_subspace(commit):
 def install_deps():
     checkout = APP / STARGATE_TREE
     stargate_source.frozen_install(BUN_INPUT, checkout, APP / BUN_CACHE)
+    stargate_source.check_bundle(BUN_INPUT, checkout, APP)
     stargate_source.inspect_generation(checkout)
 
 

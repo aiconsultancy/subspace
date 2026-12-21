@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 
 from engineer_checks import CheckReceipt, read_checks, run_check
@@ -14,7 +15,7 @@ from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LI
                                  PAYLOAD_MANIFEST, STARGATE_INPUT, STARGATE_MIRROR, STARGATE_TREE,
                                  SUBSPACE_MIRROR, SUBSPACE_TREE)
 from engineer_scratch import Probe, bounded_scratch, installer_checks, named_checks, offline_path, run_check_group
-from engineer_systemd import command as systemd_command, run_transient
+from engineer_systemd import command as systemd_command, pair_lifetime, run_transient
 from fleet_validate import HTTPS_GIT_URL, linux_users
 import stargate_source
 
@@ -106,7 +107,8 @@ def _sandbox(app, mounts, command):
 def _phase(name, app, mounts, command, timeout, spawn, run, *, capture=None, memory="2G") -> CheckReceipt:
     # Keep the supervisor identity so bubblewrap can access its private inputs.
     # Give each process tree explicit cgroup limits before it enters the namespace.
-    properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", f"MemoryMax={memory}", "PrivateNetwork=yes")
+    properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", f"MemoryMax={memory}", "PrivateNetwork=yes",
+                  *pair_lifetime(app))
     # Discard validation diagnostics and transport logs: these can quote inputs.
     outcome = run_transient("subspace-engineer-pair", properties, _sandbox(app, mounts, command), timeout,
                             spawn=spawn, run=run, capture=capture)
@@ -158,6 +160,18 @@ def _plan_command():
             APP / "inputs/fleet.json", APP / "inputs/secrets.json", "false")
 
 
+def copy_writable_cache(source, target):
+    """The seed may be read-only; only private copies should receive dependency cache writes."""
+    shutil.copytree(source, target, symlinks=True)
+    for root, _, files in os.walk(target):
+        Path(root).chmod(0o700)
+        for name in files:
+            path = Path(root) / name
+            mode = path.lstat().st_mode
+            if stat.S_ISREG(mode):
+                path.chmod(0o600 | (mode & stat.S_IXUSR))
+
+
 def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, state_dir: Path, check_workspace,
              spawn=subprocess.Popen, check_runner=run_check, run=systemd_command,
              probe: Probe = Probe()) -> list[CheckReceipt]:
@@ -207,7 +221,7 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         plan = _phase("installer-plan", plan_app, plan_mounts, _plan_command(), PLAN_TIMEOUT, spawn, run)
         # The dry plan imports the clean staged checkout and therefore runs
         # before dependencies make it dirty. A failed plan does not hide test results.
-        shutil.copytree(sources.bun_cache, app / BUN_CACHE, symlinks=True)
+        copy_writable_cache(sources.bun_cache, app / BUN_CACHE)
         deps = _phase("stargate-dependencies", app, (helper, (sources.bun, BUN_INPUT)),
                       _isolated_helper("install-deps"), STAGING_TIMEOUT, spawn, run)
         receipts = [staged, plan, deps]

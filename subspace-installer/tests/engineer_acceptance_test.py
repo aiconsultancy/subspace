@@ -5,7 +5,9 @@ from dataclasses import replace
 import fcntl
 import io
 import json
+import os
 from pathlib import Path
+import pwd
 import shutil
 import signal
 import sqlite3
@@ -1101,6 +1103,105 @@ class SourceEvidenceTest(unittest.TestCase):
 
 
 class InstalledLibraryTests(unittest.TestCase):
+    def test_checkout_reads_committed_bytes_despite_index_flags_and_ignores_local_fsmonitor(self):
+        from engineer_acceptance_update import checkout_inputs
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            prefix = ()
+            owner = None
+            if os.geteuid() == 0:
+                owner = pwd.getpwnam("nobody")
+                os.chown(repo, owner.pw_uid, owner.pw_gid)
+                prefix = ("/usr/bin/setpriv", f"--reuid={owner.pw_uid}", f"--regid={owner.pw_gid}", "--clear-groups", "--")
+
+            def setup_git(*args):
+                subprocess.run((*prefix, "/usr/bin/git", *args), cwd=repo, check=True, capture_output=True,
+                               env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1",
+                                    "GIT_CONFIG_GLOBAL": "/dev/null"})
+
+            setup_git("init", "--quiet")
+            table = repo / "subspace-installer/lib/payload.list"
+            library = table.with_name("fixture.py")
+            table.parent.mkdir(parents=True, mode=0o755)
+            for path in (table, library):
+                path.write_text("# fixture\n")
+                path.chmod(0o644)
+            setup_git("add", "--", table.relative_to(repo), library.relative_to(repo))
+            setup_git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture")
+            setup_git("update-index", "--assume-unchanged", table.relative_to(repo))
+            setup_git("update-index", "--skip-worktree", library.relative_to(repo))
+            monitor = repo / "fixture-monitor"
+            monitor.write_text("#!/bin/sh\nprintf 'monitor ran\\n' > fixture-monitor-called\n")
+            monitor.chmod(0o755)
+            setup_git("config", "--local", "core.fsmonitor", str(monitor))
+            for path in (table, library):
+                path.write_text("# changed fixture\n")
+            read = checkout_inputs(repo)
+            self.assertEqual(read(table.relative_to(repo)), b"# fixture\n")
+            self.assertEqual(read(library.relative_to(repo)), b"# fixture\n")
+            self.assertFalse((repo / "fixture-monitor-called").exists())
+
+    def test_root_checkout_verification_drops_privileges_for_every_git_read(self):
+        from engineer_acceptance_update import Failure, checkout_inputs
+
+        repo = Path("/fixture-checkout")
+        with (patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=2201)) as metadata,
+              patch("engineer_acceptance_update.os.geteuid", return_value=0),
+              patch("engineer_acceptance_update.pwd.getpwuid", return_value=SimpleNamespace(pw_gid=2301)),
+              patch("engineer_acceptance_update.subprocess.run", return_value=SimpleNamespace(returncode=0)) as run):
+            run.side_effect = [SimpleNamespace(returncode=0, stdout=b"a" * 40 + b"\n"),
+                               SimpleNamespace(returncode=0, stdout=b"100644 blob " + b"b" * 40 + b"\tsubspace-installer/lib/fixture.py\0"),
+                               SimpleNamespace(returncode=0, stdout=b"fixture")]
+            self.assertEqual(checkout_inputs(repo)(Path("subspace-installer/lib/fixture.py")), b"fixture")
+            for call, operation in zip(run.call_args_list, ("rev-parse", "ls-tree", "cat-file"), strict=True):
+                argv, = call.args
+                self.assertEqual(argv[:5], ("/usr/bin/setpriv", "--reuid=2201", "--regid=2301", "--clear-groups",
+                                             "--no-new-privs"))
+                self.assertLess(argv.index("--"), argv.index("/usr/bin/git"))
+                self.assertIn(operation, argv)
+                self.assertEqual(call.kwargs["cwd"], repo)
+                self.assertEqual(call.kwargs["env"]["GIT_CONFIG_NOSYSTEM"], "1")
+                self.assertEqual(call.kwargs["env"]["GIT_CONFIG_GLOBAL"], "/dev/null")
+                self.assertTrue({"core.fsmonitor=false", "core.hooksPath=/dev/null"} <= set(argv))
+                self.assertFalse(any(str(arg).startswith("safe.directory") for arg in argv))
+            metadata.return_value = SimpleNamespace(st_uid=0)
+            run.reset_mock()
+            with self.assertRaisesRegex(Failure, "unprivileged-owned checkout"):
+                checkout_inputs(repo)
+            run.assert_not_called()
+
+    def test_fixture_unit_replacement_keeps_the_registered_path_on_error(self):
+        from engineer_acceptance_update import emit_unit
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "fixture.service"
+            units = []
+            emit_unit(target, "first\n", units)
+            with patch.object(Path, "replace", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                emit_unit(target, "next\n", units)
+            self.assertEqual(list(target.parent.iterdir()), [target])
+            self.assertEqual(target.read_text(), "first\n")
+            emit_unit(target, "next\n", units)
+            self.assertEqual(target.read_text(), "next\n")
+            self.assertEqual(units, [target])
+
+    def test_fixture_copy_inputs_exclude_unknown_and_optional_files(self):
+        from engineer_acceptance_update import fixture_sources
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = root / "subspace-installer/lib"
+            library.mkdir(parents=True)
+            (library / "required.py").touch()
+            (library / "not-listed.py").touch()
+            (library / "payload.list").write_text("lib/required.py lib/required.py 0644\n"
+                                                   "lib/optional.py lib/optional.py 0644 optional\n"
+                                                   "lib/not-code lib/not-code 0644\n")
+            sources = fixture_sources(root)
+        self.assertIn(Path("subspace-installer/lib/required.py"), sources)
+        self.assertEqual([path.name for path in sources if path.parent.name == "lib"], ["required.py"])
+
     def test_timeout_fixture_recovers_the_claim_without_waiting(self):
         from engineer_acceptance_update_child import timeout_plan
 

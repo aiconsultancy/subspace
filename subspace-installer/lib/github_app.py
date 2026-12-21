@@ -15,7 +15,6 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from agent_files import agent_directory
 from github_policy import PolicyError, check_push, cli_permissions, merge_repository, repository_name, workflow_permission
 
 
@@ -84,9 +83,11 @@ def app_jwt(metadata, key):
     return (signing_input + b"." + encode(result.stdout)).decode()
 
 
-def installation_token(directory, permissions, repositories=None, opener=None):
-    metadata = json.loads(private_read(directory / "github-app.json"))
-    key = directory / "github-app.pem"
+def installation_token(directory, permissions, repositories=None, opener=None, *,
+                       filenames=("github-app.json", "github-app.pem"), repository_owner=None):
+    metadata_file, key_file = filenames
+    metadata = json.loads(private_read(directory / metadata_file))
+    key = directory / key_file
     private_read(key)
     installation = metadata["installationId"]
     if type(installation) is not int or installation < 1:
@@ -94,23 +95,27 @@ def installation_token(directory, permissions, repositories=None, opener=None):
     body = {"permissions": permissions}
     if repositories:
         body["repositories"] = repositories
-    request = Request(
-        f"https://api.github.com/app/installations/{installation}/access_tokens",
-        data=json.dumps(body).encode(), method="POST", headers={
-            "Authorization": "Bearer " + app_jwt(metadata, key),
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "subspace-fleet",
-        },
-    )
+    endpoint = f"https://api.github.com/app/installations/{installation}"
+    headers = {"Authorization": "Bearer " + app_jwt(metadata, key), "Accept": "application/vnd.github+json",
+               "Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "subspace-fleet"}
+    client = opener or build_opener(NoRedirect())
     try:
-        with (opener or build_opener(NoRedirect())).open(request, timeout=20) as response:
+        if repository_owner is not None:
+            if not repositories:
+                raise GitHubAppError("A repository owner proof needs explicit repository scope.")
+            with client.open(Request(endpoint, headers=headers), timeout=20) as response:
+                account = json.load(response).get("account")
+            if not isinstance(account, dict) or str(account.get("login")).lower() != repository_owner.lower():
+                raise GitHubAppError("GitHub App installation owner does not match the publication scope.")
+        request = Request(f"{endpoint}/access_tokens", data=json.dumps(body).encode(), method="POST", headers=headers)
+        with client.open(request, timeout=20) as response:
             token = json.load(response).get("token")
     except HTTPError as error:
         error.close()
         raise GitHubAppError(f"GitHub App authentication returned HTTP {error.code}.") from None
-    except (URLError, OSError, ValueError):
+    except GitHubAppError:
+        raise
+    except (URLError, OSError, ValueError, AttributeError):
         raise GitHubAppError("GitHub App authentication failed.") from None
     if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{10,4096}", token):
         raise GitHubAppError("GitHub returned an invalid installation token.")
@@ -154,6 +159,8 @@ def main(args):
     directory = Path.home() / ".config/subspace"
     command, *rest = args
     if command == "provision" and not rest:
+        from agent_files import agent_directory
+
         provision(agent_directory(".config", "subspace"), json.load(sys.stdin))
     elif command in {"credential", "credential-read"} and len(rest) == 1:
         credential(directory, rest[0], read_only=command == "credential-read")

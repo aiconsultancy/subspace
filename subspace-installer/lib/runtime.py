@@ -1262,7 +1262,7 @@ def integrations_config(cfg):
 
 def engineer_config(value, irc, agents, medical):
     """The Chief Engineer's settings, or None while it is off (the default)."""
-    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository requestAccounts requestUsers"
+    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository requestAccounts requestUsers update decisions"
     value = fields(value, "engineer", allowed)
     if (users := engineer_admission.policy(value)) is None:
         return None
@@ -1281,6 +1281,22 @@ def engineer_config(value, irc, agents, medical):
     interval = value.get("checkIntervalSeconds", 300)
     require(type(interval) is int and 60 <= interval <= 86400, "Engineer checkIntervalSeconds must be between 60 and 86400.")
     repository = value.get("deploymentRepository")
+    update = engineer_install.update_options(value["update"]) if "update" in value else None
+    decisions = engineer_install.decisions_options(value["decisions"]) if "decisions" in value else None
+    if update:
+        require(not update["loadDecisionsKey"] or decisions is not None, "engineer.update.loadDecisionsKey needs engineer.decisions.")
+        if endpoints := update["httpsEndpoints"]:
+            expected = {"api.github.com", "github.com"}
+            if decisions:
+                origin = urlsplit(decisions["baseUrl"])
+                require(origin.port in (None, 443), "The Engineer Decisions HTTPS endpoint must use port 443.")
+                expected.add(origin.hostname)
+            require(set(endpoints) == expected, "Engineer HTTPS endpoints must name GitHub's API and Git hosts and the configured Decisions host.")
+        if repository and update["forgeRepositories"]:
+            from git_source import remote_key
+
+            require(remote_key(repository) in {f"https://github.com/{repo}" for repo in update["forgeRepositories"]},
+                    "engineer.update.forgeRepositories must include the configured deployment repository.")
     room = channel(value.get("channel", irc["starbaseChannel"]), "engineer.channel")
     require(irc["mode"] != "local" or room != irc.get("auditChannel"),
             "engineer.channel cannot be the private Fleet Audit channel.")
@@ -1291,6 +1307,8 @@ def engineer_config(value, irc, agents, medical):
             else dict(ENGINEER_DEFAULT_MODEL),
             "requestAccounts": accounts,
             "requestUsers": users,
+            **({"update": update} if update is not None else {}),
+            **({"decisions": decisions} if decisions is not None else {}),
             "deploymentRepository": None if repository is None else pattern(
                 repository, HTTPS_GIT_URL, "engineer deploymentRepository Git URL")}
 
@@ -5081,8 +5099,9 @@ def engineer_units(cfg, service_passwords, others, checkout=None):
     gid = engineer_install.check_account(STATE)
     require(gid is not None, "The Chief Engineer's account is missing; its settings were not written.")
     uid = pwd.getpwnam(user).pw_uid
+    check_gid = engineer_install.provision_check_group() if engineer_install.UPDATE_ENABLED else None
     files = engineer_install.unit_files(home, ETC, APP, owner=(uid, gid), memory_mib=memory.total_memory(),
-                                        kernel=os.uname().release)
+                                        kernel=os.uname().release, update=engineer.get("update"), check_gid=check_gid)
     write(ETC / "engineer-opencode.json", json_text(engineer_install.model_profile(profile, APP)), 0o640, gid, no_acl=True)
     write(path, json_text(settings), 0o640, gid, no_acl=True)  # Its group alone reads it: no ACL may add a reader.
     for name, text in files.items():

@@ -50,7 +50,7 @@ def timeout_plan(scratch, *, pause=None):
         return settled.state is StepState.DONE and settled.attempts == 2
 
 
-def check(scratch, admin, requester, outsider, *, exercise_timeout=False):
+def check(scratch, admin, requester, outsider, *, state=None):
     if len({admin, requester, outsider}) != 3:
         return 1
     fixture = scratch / "inputs"
@@ -71,8 +71,8 @@ def check(scratch, admin, requester, outsider, *, exercise_timeout=False):
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              env={**os.environ, "TMPDIR": str(scratch)}, timeout=70, check=False).returncode == 0
     result = {"plannerTestsPassed": checked, "sharedDevice": shared, "freshSurvey": fresh}
-    if exercise_timeout:
-        result["timeoutRecovered"] = timeout_plan(scratch)
+    if state is not None:
+        result["timeoutRecovered"] = timeout_plan(state)
     (scratch / "result.json").write_text(json.dumps(result))
     return int(not all(result.values()))
 
@@ -83,15 +83,25 @@ def main(argv):
     if mode == "phase":
         phase(path)
         return 0
+    if mode == "read-export":
+        return int(os.geteuid() in (0, int(names[0])) or (path / "fixture.txt").read_text() != "synthetic deployment export\n")
+    if mode == "deny-export":
+        try:
+            list(path.iterdir())
+        except PermissionError:
+            return 0
+        return 1
     if mode == "check":
         if raw != "--config" or len(names) != 1:
             return 2
         config = json.loads(Path(names[0]).read_text())
         scratch = Path(config["scratch"])
+        state = Path(config["state"])
         if config.get("hangOnce"):
-            timeout_plan(scratch, pause=lambda: time.sleep(UPDATE_START_TIMEOUT + 60))
+            (scratch / "discard-on-timeout").touch()
+            timeout_plan(state, pause=lambda: time.sleep(UPDATE_START_TIMEOUT + 60))
             return 2
-        return check(scratch, *config["requestUsers"], exercise_timeout=True)
+        return check(scratch, *config["requestUsers"], state=state)
     if mode == "request":
         import engineer_requests
 

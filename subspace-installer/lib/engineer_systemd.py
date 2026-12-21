@@ -1,13 +1,15 @@
 """The Engineer's command execution and systemd boundary."""
 
 import os
+import re
 import selectors
 import subprocess
+import sys
 import time
 from typing import Callable, Literal, NamedTuple
 from uuid import uuid4
 
-from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH
+from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH, UPDATE, UPDATE_SCRATCH
 
 SYSTEMCTL = "/usr/bin/systemctl"
 ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
@@ -19,13 +21,56 @@ UNIT_PROPERTIES = frozenset({
     "PrivateTmp", "PrivateDevices", "ProtectProc", "ProtectKernelTunables", "ProtectKernelModules",
     "ProtectControlGroups", "RestrictNamespaces", "RestrictSUIDSGID", "UMask", "ReadOnlyPaths",
     "TemporaryFileSystem", "RestrictAddressFamilies", "InaccessiblePaths", "ReadWritePaths", "WorkingDirectory",
-    "PrivateNetwork", "IPAddressDeny",
+    "PrivateNetwork", "IPAddressDeny", "RequiresMountsFor", "PartOf", "BindPaths", "BindReadOnlyPaths", "SupplementaryGroups",
 })
 # The baseline every transient unit gets (BOUNDED_UNIT and its RuntimeMaxSec), which no caller may set.
 MANAGED_LIMITS = frozenset(prop.partition("=")[0] for prop in BOUNDED_UNIT) | {"RuntimeMaxSec"}
 if UNIT_PROPERTIES & MANAGED_LIMITS:
     raise RuntimeError("An allowlisted unit property would override the transient unit baseline.")
 ATTEMPT_PREFIX = "subspace-fleet-engineer"
+UPDATE_WRITER = "subspace-engineer-update-writer"
+UPDATE_SLICE = "subspace_engineer_update_writers"
+INVOCATION = re.compile(r"[0-9a-f]{32}")
+
+
+def writer_prefix(invocation):
+    if not INVOCATION.fullmatch(invocation or ""):
+        raise ValueError("An update writer needs a valid systemd invocation ID")
+    return f"{UPDATE_WRITER}-{invocation}"
+
+
+def writer_slice(invocation):
+    writer_prefix(invocation)  # Apply the same strict invocation identifier validation.
+    return f"{UPDATE_SLICE}_{invocation}.slice"
+
+
+def update_writers(invocation, run=None):
+    """Names of active and queued transient writers belonging to an exact invocation."""
+    run = run or command
+    prefix = writer_prefix(invocation)
+    pattern = f"{prefix}-*.service"
+    slice_unit = writer_slice(invocation)
+    exact = re.compile(re.escape(prefix) + r"-[0-9a-f]{32}\.service")
+
+    units = set()
+    for verb, column, options in (("list-units", 0, ("--state=active,activating,deactivating,reloading,refreshing,maintenance",)),
+                                  ("list-jobs", 1, ())):
+        result = run(SYSTEMCTL, verb, *options, "--no-legend", "--plain", "--no-pager", "--", pattern, slice_unit,
+                     capture=True, timeout=3)
+        if result.returncode:
+            raise OSError("Could not list the update invocation's writers")
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) > column and (fields[column] == slice_unit or exact.fullmatch(fields[column])):
+                units.add(fields[column])
+    return sorted(units)
+
+
+def pair_lifetime(path):
+    """Keep the registered scratch mount while its writer lives; stop writers with the supervisor."""
+    if path.is_relative_to(UPDATE_SCRATCH):
+        return (f"RequiresMountsFor={UPDATE_SCRATCH}", f"PartOf={UPDATE}")
+    return ()
 
 
 def command(*args, timeout=8, capture=False, input=None):
@@ -87,6 +132,10 @@ def literal_argv(argv):
 
 
 def transient(root, unit, argv, *properties, stderr, timeout=None):
+    # Integration repair attempts retain their journalled names. The dedicated slice lets ExecStopPost find them
+    # without sweeping by stable name or stopping a different update invocation's repair.
+    if os.environ.get("SUBSPACE_ENGINEER_UPDATE") == "1":
+        properties = (*properties, f"Slice={writer_slice(os.environ.get('INVOCATION_ID'))}")
     return root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + unit,
                 "--property=LogNamespace=subspace-fleet", f"--property=StandardError={stderr}",
                 *(f"--property={prop}" for prop in properties), "--", *literal_argv(argv), timeout=timeout)
@@ -125,6 +174,9 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
         raise ValueError("The transient unit property overrides the baseline limits.")
     if any(name not in UNIT_PROPERTIES for name in names):
         raise ValueError("The transient unit property is not allowlisted.")
+    if f"PartOf={UPDATE}" in properties and (invocation := os.environ.get("INVOCATION_ID")):
+        prefix = writer_prefix(invocation)
+        properties = (*properties, f"Slice={writer_slice(invocation)}")
     unit = f"{prefix}-{uuid4().hex}.service"
     settings = (*BOUNDED_UNIT, *properties, f"RuntimeMaxSec={timeout}s")
     # ExecStart's $$ escape keeps argv literal, including on Debian 12's systemd 252.
@@ -145,6 +197,9 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
     except subprocess.TimeoutExpired:
         run(SYSTEMCTL, "stop", "--", unit, timeout=10)
         return Outcome("timedOut", None, time.monotonic() - start)
+    except BaseException:
+        run(SYSTEMCTL, "stop", "--", unit, timeout=10)
+        raise
     return Outcome("exited", code, time.monotonic() - start)
 
 
@@ -158,3 +213,13 @@ def _wait(child, launch, deadline, timeout, capture):
         except BaseException:
             child.kill()
             raise
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["verify-update-writers-stopped"]:
+        sys.exit(2)
+    try:
+        if update_writers(os.environ.get("INVOCATION_ID")):
+            raise OSError("Could not confirm all update writers stopped")
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

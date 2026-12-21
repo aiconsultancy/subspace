@@ -34,7 +34,8 @@ BWRAP = Path("/usr/bin/bwrap")
 
 def engineer_fixture():
     config = example_config()
-    config.update(engineer={"enabled": True, "account": "fixture-engineer"}, captainTools="standard",
+    config.update(engineer={"enabled": True, "account": "fixture-engineer", "requestUsers": ["fixture-requester"]},
+                  captainTools="standard",
                   crew={"claude": {"count": 0}, "codex": {"count": 0}}, usageGuard={"enabled": False},
                   irc={"mode": "local", "allowedAccounts": ["example-operator"], "auth": "password",
                        "compose": {"operator": "ircop", "ref": "1" * 40}})
@@ -118,7 +119,7 @@ class PairTests(unittest.TestCase):
         self.state_dir = self.root / "state"
         self.state_dir.mkdir()
         self.devices = {Path("/"): 1, self.state_dir: 2, self.root: 3}
-        self.filesystem = SimpleNamespace(f_blocks=scratch_module.MAX_SCRATCH_BYTES // 4096, f_frsize=4096)
+        self.filesystem = SimpleNamespace(f_blocks=scratch_module.MAX_SCRATCH_BYTES // 4096, f_frsize=4096, f_files=1024)
         self.fstype = "tmpfs"
         self.mount_id = 22
         self.mount_root = "/"
@@ -160,7 +161,7 @@ class PairTests(unittest.TestCase):
                              state_dir=self.state_dir,
                              check_workspace=overrides.pop("check_workspace", self.vm.projection),
                              spawn=self.vm.launch, check_runner=self.vm.check, run=self.vm.stop,
-                             probe=self.probe, **overrides)
+                             probe=overrides.pop("probe", self.probe), **overrides)
 
     def test_refuses_shared_or_oversized_scratch_before_launching(self):
         for device, extra_blocks in ((1, 0), (2, 0), (3, 1)):
@@ -179,6 +180,26 @@ class PairTests(unittest.TestCase):
         [result] = self.run_pair()
         self.assertEqual((result.name, result.exit_code), ("stage-pins", 1))
         self.assertEqual(len(self.vm.launches), 1)
+
+    def test_refuses_unbounded_inodes(self):
+        for count in (0, scratch_module.MAX_SCRATCH_INODES + 1):
+            self.filesystem.f_files = count
+            with self.assertRaisesRegex(ValueError, "bounded inode quota"):
+                self.run_pair()
+
+    def test_export_modes_keep_the_other_class_out_and_ignore_symlinks(self):
+        export = self.root / "export"
+        export.mkdir(mode=0o700)
+        child = export / "content"
+        child.write_text("fixture export\n")
+        child.chmod(0o600)
+        outside = self.root / "private"
+        outside.touch(mode=0o600)
+        (export / "link").symlink_to(outside)
+        scratch_module.share_check_export(export, gid=os.getegid())
+        self.assertEqual(export.stat().st_mode & 0o777, 0o750)
+        self.assertEqual(child.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o600)
 
     def test_refuses_every_filesystem_but_tmpfs_even_on_a_distinct_device(self):
         # A small ext4 or xfs can be a loop image stored on /, and xfs quotas can be soft.
@@ -296,7 +317,8 @@ class PairTests(unittest.TestCase):
         effective = runtime.validate(self.vm.config, self.inputs.fixture_secrets, check_files=False, checkout_rows=[])
         self.assertEqual(effective["engineer"]["account"], "fixture-engineer")
         self.assertEqual(self.vm.passwd.split(":")[:4], ["root", "x", "0", "0"])
-        self.assertEqual(self.vm.group, "root:x:0:\n")
+        self.assertEqual(effective["engineer"]["requestUsers"], frozenset({"fixture-requester"}))
+        self.assertEqual(self.vm.group, "root:x:0:\nfixture-requester:x:40000:\n")
         self.assertEqual(self.vm.sudoers_mode, 0o440)
         self.assertEqual([line for line in self.vm.sudoers.splitlines() if not line.startswith("#")],
                          ["@includedir /etc/sudoers.d"])
@@ -388,6 +410,59 @@ class PairTests(unittest.TestCase):
               patch.object(stargate_source, "install_dependencies", side_effect=lambda *_: lock.write_text("changed")),
               self.assertRaisesRegex(stargate_source.Invalid, "lockfile changed")):
             stage.install_deps()
+
+    def test_dependency_stage_uses_writable_private_cache_and_bundle_output(self):
+        app = self.root / "app"
+        checkout = app / "stargate"
+        checkout.mkdir(parents=True)
+        seed = self.sources.bun_cache
+        (seed / "fixture").chmod(0o400)
+        seed.chmod(0o500)
+        try:
+            pair.copy_writable_cache(seed, app / stage.BUN_CACHE)
+            (app / stage.BUN_CACHE / "fixture").write_text("private cache\n")
+            self.assertEqual((seed / "fixture").read_bytes(), b"")
+            self.assertEqual(seed.stat().st_mode & 0o777, 0o500)
+            self.assertEqual((app / stage.BUN_CACHE).stat().st_mode & 0o777, 0o700)
+            with (patch.object(stage, "APP", app), patch.object(stargate_source, "frozen_install") as install,
+                  patch.object(stargate_source, "check_bundle") as build,
+                  patch.object(stargate_source, "inspect_generation")):
+                stage.install_deps()
+            install.assert_called_once_with(stage.BUN_INPUT, checkout, app / stage.BUN_CACHE)
+            build.assert_called_once_with(stage.BUN_INPUT, checkout, app)
+        finally:
+            seed.chmod(0o700)
+
+    @unittest.skipUnless(BWRAP.is_file() and os.environ.get("ENGINEER_PAIR_TEST_BUN"),
+                         "needs bubblewrap and explicitly staged Bun on a disposable VM")
+    def test_guest_pair_build_writes_only_in_private_projection(self):
+        bun = Path(os.environ["ENGINEER_PAIR_TEST_BUN"]).resolve(strict=True)
+        stargate_source.verify_bun(bun, os.environ["ENGINEER_PAIR_TEST_BUN_SHA256"])
+        export = self.root / "private-export"
+        export.mkdir(mode=0o750)
+        (export / "main.ts").write_text("export const fixture = 42;\n")
+        pair.copy_writable_cache(self.sources.bun_cache, export / stage.BUN_CACHE)
+        scratch_module.share_check_export(export, gid=os.getegid())
+        probe = ("from pathlib import Path; import subprocess; "
+                 "Path('bun-cache/fixture').write_text('private write'); "
+                 "subprocess.run(['/inputs/bun','--config=/dev/null','--no-env-file','--no-macros','--no-install',"
+                 "'build','main.ts','--target=bun','--outdir','dist'],check=True)")
+        argv = pair._sandbox(export, ((bun, stage.BUN_INPUT),), ("/usr/bin/python3", "-I", "-B", "-c", probe))
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((export / "dist/main.js").is_file())
+        self.assertEqual((export / stage.BUN_CACHE / "fixture").read_text(), "private write")
+        self.assertEqual((self.sources.bun_cache / "fixture").read_bytes(), b"")
+
+    def test_plan_passwd_contains_only_root_and_synthetic_requesters(self):
+        etc = self.root / "plan-etc"
+        config = {"engineer": {"requestUsers": ["fixture-reader", "root", "fixture-admin", "fixture-reader"]}}
+        pair._plan_etc(etc, config)
+        accounts = [line.split(":") for line in (etc / "passwd").read_text().splitlines()]
+        self.assertEqual([(fields[0], fields[2], fields[3]) for fields in accounts],
+                         [("root", "0", "0"), ("fixture-admin", "40000", "40000"), ("fixture-reader", "40001", "40001")])
+        self.assertTrue(all(fields[-2:] == ["/nonexistent", "/usr/sbin/nologin"] for fields in accounts[1:]))
+        self.assertEqual(list((etc / "sudoers.d").iterdir()), [])
 
     @unittest.skipUnless(BWRAP.is_file(), "needs bubblewrap and user namespaces on a disposable VM")
     def test_real_engineer_enabled_plan_in_namespace(self):

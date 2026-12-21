@@ -368,6 +368,9 @@ record. [Change records](changes/README.md) explains the convention.
 - [Fleet Console officer activity](changes/fleet-console-officer-activity/README.md):
   the rear admiral's and captains' turns, tool calls and replies in full,
   live on the fleet's one event stream.
+- [Fleet Console Engineer status](changes/fleet-console-engineer/README.md):
+  the Chief Engineer's health, work, rollout and revisions for a fleet,
+  read-only, from the fleet document's optional `engineer` field.
 - [Fleet Console crew diffs](changes/fleet-console-crew-diff/README.md):
   View diff on each crew project opens the worktree's changes in full, with
   paged patches and a hex view of binary files.

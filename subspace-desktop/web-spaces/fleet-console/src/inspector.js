@@ -8,6 +8,7 @@ import { canViewDiff, diffsEnabled } from "./diff.js";
 import { taskText, taskTooltip } from "./task-text.js";
 import { countText, doneSince, startOfDay } from "./outcomes.js";
 import { isSpace, statusWord, universeOf } from "./universe.js";
+import { engineerSection } from "./engineer.js";
 
 /** A panel section: its heading (none when `title` is null) and count, with `cls` added to its class. Empty without a body. */
 const section = (title, body, count, cls = "") =>
@@ -183,6 +184,7 @@ export function fleetPanel(model, { title = null, after = "" } = {}) {
     look: () => lookSection(model),
     host: () => hostSection(model),
     system: () => systemSection(model),
+    engineer: () => engineerSection(fleet, section),
     issues: () => {
       const ids = issuesFor(model, allCrew(fleet, model.ships).filter((entry) => entry.view.state !== "idle" && entry.view.state !== "unprovisioned"));
       return ids.length ? section("Issues in flight", issueTiles(ids, model.issues.get, model.issues.canOpen), ids.length) : "";
