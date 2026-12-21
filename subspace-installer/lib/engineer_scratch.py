@@ -114,11 +114,13 @@ def bounded_scratch(path, state_dir, probe=Probe()):
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
             mount = _mount(probe.mountinfo(), probe.mount_id(fd))
+            device = probe.stat(fd).st_dev
+            filesystem = probe.statvfs(fd)
         finally:
             os.close(fd)
-        device = probe.stat(path).st_dev
+        if probe.stat(path).st_dev != device:
+            raise ValueError("The scratch device changed during validation.")
         shared = {probe.stat("/").st_dev, probe.stat(state_dir).st_dev}
-        filesystem = probe.statvfs(path)
     except OSError:
         raise ValueError("Cannot verify the Engineer scratch filesystem limit.") from None
     if mount.device != f"{os.major(device)}:{os.minor(device)}":
