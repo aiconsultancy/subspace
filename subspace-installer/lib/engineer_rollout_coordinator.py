@@ -354,6 +354,12 @@ class Rollouts:
             # Publish the holder's terminal result even after a crash or a lost write.
             if not mine or lease.get("holder") != self.settings.fleet:
                 return
+            if rollout.state is RolloutState.DONE:
+                # A standby may have found drift after our final write lost the lease.
+                # Never replace its halt with an old success. The terminal local row is immutable.
+                if self.deferred() or any(self.fleet_verdict(rollout, fleet) is not Verdict.PASSED
+                                          for wave in rollout.waves for fleet in wave):
+                    return
         else:
             self.advance(rollout, document["targets"] if mine else {})
         rollout = self.store.get(rollout.id)

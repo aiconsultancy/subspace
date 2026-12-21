@@ -596,6 +596,28 @@ class FinalTest(Rollout):
         self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
         self.assertEqual(self.submits("fleet-a"), [("submit", False)])
 
+    def test_local_completion_cannot_overwrite_a_standby_halt_on_drift(self):
+        fleet = self.fleets(waves=(("fleet-b",), ("fleet-a",)), shared=())
+        write = self.exchange.write_rollout
+
+        def lose_done(scope, document, version):
+            if document["state"] == S.DONE.value:
+                self.exchange.write_rollout = write
+                fleet["fleet-a"].deploy.running = dict(PREVIOUS)
+                self.time += LEASE
+                fleet["fleet-b"].rollouts.coordinate()
+                return False
+            return write(scope, document, version)
+
+        self.exchange.write_rollout = lose_done
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.time += LEASE
+        fleet["fleet-a"].rollouts.tick()
+        fleet["fleet-a"].rollouts.tick()
+        self.assertEqual(self.state(), S.HALTED.value)
+        fleet["fleet-a"].deploy.running = dict(TARGET)
+        self.run_until(lambda: self.state() == S.DONE.value)
+
     def test_only_recent_observations_can_skip_work(self):
         coordinator = self.fleets()["fleet-a"].rollouts
         self.assertTrue(coordinator.recent(self.time))
