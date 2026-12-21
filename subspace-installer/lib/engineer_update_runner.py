@@ -28,7 +28,8 @@ from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER
 from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
-from engineer_releases import Stream, release_candidates, release_stream
+from engineer_releases import (CatalogueError, GitHubReleases, RecommendedStargate, ReleaseCatalogue, Stream,
+                               release_candidates, release_stream)
 from engineer_source_cache import credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
@@ -177,38 +178,34 @@ class Production:
     deployment_repair is the repair seam for failed checks (the model's repair job); without one, a failed check
     fails the step."""
 
-    def __init__(self, cache, snapshot, inputs, scratch, state, scope, *, integrate=None, decisions=None,
-                 publication=None, pair_runner=run_pair, effective_runner=effective_settings, today=date.today,
+    def __init__(self, cache, snapshot, inputs, scratch, state, scope, *, catalogue: ReleaseCatalogue,
+                 integrate=None, decisions=None, publication=None, pair_runner=run_pair, effective_runner=effective_settings,
                  deploy_step=DeployRepoStep, deployment_forge=None, check_runner=None, check_group=None,
                  deployment_repair=None):
         self.cache, self.snapshot, self.inputs = cache, snapshot, inputs
         self.scratch, self.state, self.scope = scratch, state, scope
         self.integrate, self.decisions = integrate, decisions
         self.publication, self.forges = publication, {}
-        self.pair_runner, self.effective_runner, self.today = pair_runner, effective_runner, today
+        self.pair_runner, self.effective_runner, self.catalogue = pair_runner, effective_runner, catalogue
         self.deploy_step, self.resolve_forge = deploy_step, deployment_forge or self.forge_for
         self.check_group, self.deployment_repair = check_group, deployment_repair
         self.check_runner = check_runner or partial(run_check, spawn=supervisor, run=privileged)
 
-    def stream(self, name):
+    def release_source(self, name):
         local = self.snapshot.components[name]
-        pattern = self.inputs.tag_patterns.get(name)
-        if local.provenance.model == "private-deployment" and pattern is None:
-            raise ValueError("A deployment pin needs its declared release pattern")
-        stream = release_stream(COMPONENTS[name], local, pattern)
-        if not isinstance(stream, Stream):
-            raise ValueError("This component does not have an independent release stream")
-        return stream
+        return release_stream(COMPONENTS[name], local, self.inputs.tag_patterns.get(name))
 
     def resolve(self, base):
-        gateway = self.snapshot.components["stargate"]
-        targets = release_target(self.cache, self.stream("subspace"), gateway.upstream[1], today=self.today())
-        if targets is not None and gateway.provenance.model == "private-deployment":
-            release = next(release_candidates(self.cache, self.stream("stargate")), None)
-            if release is None:
-                return None
-            targets["stargate"] = {"repository": release.repo, "commit": release.commit, "tag": release.tag}
-        return targets
+        stream = self.release_source("subspace")
+        if not isinstance(stream, Stream):
+            raise ValueError("Subspace does not have an independent release stream")
+        newest = next(release_candidates(self.cache, stream, catalogue=self.catalogue), None)
+        if newest is None:
+            return None
+        source = self.release_source("stargate")
+        if not isinstance(source, (RecommendedStargate, Stream)):
+            raise ValueError("Invalid Stargate release source")
+        return release_target(self.cache, newest, source, catalogue=self.catalogue)
 
     def effective(self, base, target, answers):
         def evaluate(entry, config):
@@ -427,7 +424,7 @@ def check_installation(config_path, *, integrate=None):
             raise ValueError("A verified source cache is required")
         settings = config.get("publication")
         publication = PublicationCredentials(settings["mode"], settings["repositories"]) if settings else None
-        production = Production(cache, snapshot, inputs, scratch, state, config["fleet"], integrate=integrate,
+        production = Production(cache, snapshot, inputs, scratch, state, config["fleet"], catalogue=GitHubReleases(), integrate=integrate,
                                 decisions=configured_decisions(config), publication=publication,
                                 check_group=check_group_id())
         with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
@@ -461,6 +458,8 @@ def main(argv=None):
             config = check_inventory(read_object(ENGINEER_CONFIG, ROOT))
             path = Path(config["stateDir"]) / "engineer.sqlite3"
             print(json.dumps(read_plan(path, args.plan)))
+    except CatalogueError as error:
+        parser.exit(1, f"Engineer update operation unavailable: {error}\n")
     except (OSError, RuntimeError, sqlite3.Error, TypeError, KeyError, ValueError) as error:
         parser.exit(1, f"Engineer update operation unavailable ({type(error).__name__}).\n")
 

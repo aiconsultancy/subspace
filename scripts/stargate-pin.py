@@ -53,11 +53,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "subspace-installer/lib"))
-from stargate_pin import (LAPSED, NOT_THE_PIN, SUPERSEDED, Hold, Pin, PinError, hold_lapse,  # noqa: E402
-                          parse_hold, parse_pin, valid_commit, version, write_pin)
+from stargate_pin import (HOLD as HOLD_PATH, RUNTIME as RUNTIME_PATH, LAPSED, NOT_THE_PIN, SUPERSEDED, Hold, Pin,  # noqa: E402
+                          PinError, hold_lapse, parse_hold, parse_pin, published_tag, valid_commit, version, write_pin)
 
-RUNTIME = ROOT / "subspace-installer/lib/runtime.py"
-HOLD = ROOT / "subspace-installer/stargate-hold.json"
+RUNTIME = ROOT / RUNTIME_PATH
+HOLD = ROOT / HOLD_PATH
 API = "https://api.github.com"
 STARGATE = "aiconsultancy/stargate"
 TIMEOUT = 20
@@ -125,7 +125,7 @@ class GitHub:
 
     def latest(self) -> dict:
         release = self.get(f"/repos/{STARGATE}/releases/latest")
-        tag = release.get("tag_name", "")
+        tag = published_tag(release)
         if version(tag) is None:
             raise PinError(f"Stargate's latest release has the tag {tag!r}, not vX.Y.Z")
         return {"tag": tag, "url": release.get("html_url") or release_url(tag)}
@@ -133,8 +133,8 @@ class GitHub:
     def releases(self) -> list[dict]:
         found = []
         for release in self.get(f"/repos/{STARGATE}/releases?per_page=100"):
-            tag = release.get("tag_name", "")
-            if version(tag) and not release.get("draft") and not release.get("prerelease"):
+            tag = published_tag(release)
+            if version(tag):
                 found.append({"tag": tag, "url": release.get("html_url") or release_url(tag)})
         return found
 
