@@ -75,7 +75,8 @@ def fixture_sources(repo):
     entries = parse((repo / table).read_text())
     managed_paths(entries)
     libs = (installer / source for source, target, _, optional in entries if source == target and not optional
-            and Path(source).parent == Path("lib") and source.endswith(".py"))
+            and Path(source).parent == Path("lib")
+            and (source.endswith(".py") or source == "lib/engineer-admission.guard"))
     tests = (installer / "tests" / name for name in ("engineer_acceptance_update_child.py",
              "engineer_update_acceptance_test.py", "engineer_update_fixture.py", "engineer_inventory_fixture.py"))
     return (*libs, *tests, Path("deployment-repo/template/scripts/update-pins.py"))
