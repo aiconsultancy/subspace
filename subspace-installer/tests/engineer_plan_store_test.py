@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Exercise the journal's additive schema and the update plan store, without a planner."""
+
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import threading
+from types import ModuleType
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import engineer_journal  # noqa: E402
+from engineer_journal import JOB_SCHEMA, SCHEMA, Journal  # noqa: E402
+from engineer_plan_model import IN_FLIGHT  # noqa: E402
+from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
+
+SCOPE = "subspace+stargate"
+BASE = {"subspace": {"repo": "https://git.example.com/example-oss/subspace.git", "commit": "1" * 40}}
+# Last main journal before the plan store. Pin the source, not a moving local branch.
+PRE_PLAN_MAIN = "64c3be5b732622f1045e727c37e3f4e1a3982885"
+
+
+def target(commit):
+    return {"subspace": {"repo": "https://git.example.com/example-oss/subspace.git", "tag": "v1", "commit": commit}}
+
+
+def version_2(path):
+    """A journal as a version 2 Engineer leaves it: a run, a report and a model job."""
+    with closing(sqlite3.connect(path)) as db:
+        for statement in (*SCHEMA.split(";"), *JOB_SCHEMA):
+            db.execute(statement)
+        db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome, units) "
+                   "VALUES ('fleet', 1, 'failed', 'fixture', 'restart', 'restored', '[]')")
+        db.execute("INSERT INTO reports (run, message) VALUES (1, 'fixture report')")
+        db.execute("INSERT INTO model_jobs (kind, key, target) VALUES ('fault', 'fixture', 'fixture')")
+        db.execute("PRAGMA user_version=2")
+        db.commit()
+
+
+def tables(db):
+    return {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+class Store(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "engineer.sqlite3"
+        self.db = sqlite3.connect(self.path)
+        self.addCleanup(self.db.close)
+        self.time = 1000
+        self.plans = PlanStore(self.db, lambda: self.time)
+
+    def connect(self):
+        db = sqlite3.connect(self.path, check_same_thread=False)
+        self.addCleanup(db.close)
+        return db
+
+
+class MigrationTest(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "engineer.sqlite3"
+
+    def test_a_version_2_journal_gains_plan_tables_without_changing_version_or_records(self):
+        version_2(self.path)
+        with closing(sqlite3.connect(self.path)) as db:
+            PlanStore(db)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertLessEqual({"update_plans", "plan_steps", "plan_decisions", "runs", "model_jobs"}, tables(db))
+            self.assertEqual(db.execute("SELECT message FROM reports").fetchall(), [("fixture report",)])
+            self.assertEqual(Journal(db).job_counts(), {"queued": 1})
+
+    def test_the_previous_main_journal_can_read_and_write_after_plans_are_added(self):
+        version_2(self.path)
+        with closing(sqlite3.connect(self.path)) as db:
+            plan = PlanStore(db).create(SCOPE, target("a" * 40), BASE)
+
+        path = "subspace-installer/lib/engineer_journal.py"
+        try:
+            source = subprocess.run(["git", "show", f"{PRE_PLAN_MAIN}:{path}"], capture_output=True,
+                                    cwd=Path(__file__).resolve().parents[2], check=False)
+        except FileNotFoundError:
+            self.skipTest("Git is unavailable; cannot load the pinned previous journal")
+        if source.returncode:
+            self.skipTest("The pinned previous journal is not available in this checkout")
+
+        previous = ModuleType("previous_engineer_journal")
+        with patch.dict(sys.modules, {previous.__name__: previous}):
+            exec(compile(source.stdout, f"{PRE_PLAN_MAIN}:{path}", "exec"), vars(previous))
+            self.assertEqual(previous.VERSION, 2)
+            self.assertEqual(previous.Journal.summary_at(self.path)["reports"], {"queued": 1})
+            with closing(sqlite3.connect(self.path)) as db:
+                journal = previous.Journal(db)
+                self.assertEqual(journal.job_counts(), {"queued": 1})
+                journal.set_status("fixture", "updated by the previous payload")
+
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(Journal(db).status("fixture"), "updated by the previous payload")
+            self.assertEqual(PlanStore(db).get(plan.id), plan)
+
+    def test_a_reader_accepts_version_2_and_changes_nothing(self):
+        version_2(self.path)
+        before = self.path.read_bytes()
+        self.assertEqual(Journal.summary_at(self.path)["reports"], {"queued": 1})
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_a_new_journal_is_version_2_and_preparing_again_is_a_no_op(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            Journal(db)
+            statements = []
+            db.set_trace_callback(statements.append)
+            PlanStore(db)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (engineer_journal.VERSION,))
+            self.assertIn("update_plans", tables(db))
+            self.assertNotIn("BEGIN IMMEDIATE", statements)
+
+    def test_a_missing_marker_reopens_the_additive_schema_once(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            journal = Journal(db)
+            journal.set_status("fixture", "keep")
+            db.execute("DROP TABLE plan_decisions")
+            Journal(db)
+            self.assertIn("plan_decisions", tables(db))
+            self.assertEqual(journal.status("fixture"), "keep")
+
+    def test_unknown_versions_are_refused_by_writers_and_readers(self):
+        for version in (1, 3, 4):
+            with self.subTest(version=version), closing(sqlite3.connect(self.path)) as db:
+                db.execute(f"PRAGMA user_version={version}")
+                with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
+                    PlanStore(db)
+                with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
+                    Journal.summary_at(self.path)
+
+
+class PlanTest(Store):
+    def test_a_target_has_one_plan_and_a_newer_one_queues_behind_it(self):
+        first = self.plans.create(SCOPE, target("a" * 40), BASE)
+        self.assertEqual(self.plans.create(SCOPE, target("a" * 40), BASE), first)
+        self.assertIs(first.state, PlanState.PREPARING)
+        second = self.plans.create(SCOPE, target("b" * 40), BASE)
+        third = self.plans.create(SCOPE, target("c" * 40), BASE)
+        self.assertEqual((second.state, third.state), (PlanState.QUEUED, PlanState.QUEUED))
+        self.assertEqual(self.plans.active(SCOPE), first)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM update_plans").fetchone(), (3,))
+        self.assertIs(self.plans.create("stargate", target("b" * 40), BASE).state, PlanState.PREPARING, "own scope")
+
+    def test_only_one_plan_per_scope_can_be_in_flight(self):
+        self.plans.create(SCOPE, target("a" * 40), BASE)
+        queued = self.plans.create(SCOPE, target("b" * 40), BASE)
+        self.assertFalse(self.plans.transition(queued, PlanState.PREPARING), "only promote starts a queued plan")
+        self.assertIsNone(self.plans.promote(SCOPE))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE update_plans SET state='waiting' WHERE id=?", (queued.id,))
+        self.db.rollback()
+
+    def test_partial_index_uses_the_same_in_flight_states_as_the_store(self):
+        sql, = self.db.execute("SELECT sql FROM sqlite_master WHERE name='active_plan'").fetchone()
+        predicate = "WHERE state IN (" + ", ".join(f"'{state.value}'" for state in PlanState if state in IN_FLIGHT) + ")"
+        self.assertTrue(sql.endswith(predicate), sql)
+
+    def test_a_finished_plan_lets_the_next_start_and_never_moves_again(self):
+        first = self.plans.create(SCOPE, target("a" * 40), BASE)
+        queued = self.plans.create(SCOPE, target("b" * 40), BASE)
+        self.assertTrue(self.plans.transition(first, PlanState.READY, selected={"subspace": "a" * 40}))
+        ready = self.plans.get(first.id)
+        self.assertEqual((ready.state, ready.selected), (PlanState.READY, {"subspace": "a" * 40}))
+        self.assertFalse(self.plans.transition(ready, PlanState.PREPARING))
+        self.assertEqual(self.plans.promote(SCOPE).id, queued.id)
+        self.assertIs(self.plans.get(queued.id).state, PlanState.PREPARING)
+        self.assertIsNone(self.plans.promote(SCOPE))
+        later = self.plans.create(SCOPE, target("c" * 40), BASE)
+        self.assertIs(later.state, PlanState.QUEUED)
+
+    def test_promotion_uses_plan_ids_and_skips_superseded_plans_without_a_second_order(self):
+        first = self.plans.create(SCOPE, target("a" * 40), BASE)
+        superseded = self.plans.create(SCOPE, target("b" * 40), BASE)
+        oldest = self.plans.create(SCOPE, target("c" * 40), BASE)
+        self.plans.create(SCOPE, target("d" * 40), BASE)
+        self.assertTrue(self.plans.transition(superseded, PlanState.SUPERSEDED))
+        self.assertTrue(self.plans.transition(first, PlanState.READY))
+        self.assertEqual(self.plans.promote(SCOPE).id, oldest.id)
+        self.assertNotIn("follows", {row[1] for row in self.db.execute("PRAGMA table_info(update_plans)")})
+
+    def test_a_plan_read_before_another_change_cannot_overwrite_it(self):
+        plan = self.plans.create(SCOPE, target("a" * 40), BASE)
+        self.assertTrue(self.plans.transition(plan, PlanState.WAITING))
+        self.assertFalse(self.plans.transition(plan, PlanState.BLOCKED), "stale version")
+        self.assertIs(self.plans.get(plan.id).state, PlanState.WAITING)
+
+    def test_names_and_values_are_bounded(self):
+        with self.assertRaisesRegex(ValueError, "Invalid plan name"):
+            self.plans.create("x" * 201, target("a" * 40), BASE)
+        with self.assertRaisesRegex(ValueError, "stored limit"):
+            self.plans.create(SCOPE, target("a" * 40), {"notes": "x" * 17000})
+        plan = self.plans.create(SCOPE, target("a" * 40), BASE)
+        with self.assertRaisesRegex(ValueError, "stage"):
+            self.plans.evaluate(plan.id, {"deploy": digest(1)})
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.plans.evaluate(plan.id, {"resolve": "short"})
+
+
+class StepTest(Store):
+    STEPS = ("resolve", "compare", "integrate:example-org/stargate", "integrate:example-org/subspace", "checks",
+             "deploy-repo")
+
+    def setUp(self):
+        super().setUp()
+        self.plan = self.plans.create(SCOPE, target("a" * 40), BASE).id
+        self.inputs = {name: digest([name, 1]) for name in self.STEPS}
+        self.assertEqual(self.plans.evaluate(self.plan, self.inputs), list(self.STEPS))
+        for name in self.STEPS:
+            self.assertTrue(self.plans.start_step(self.plan, name, self.inputs[name]))
+            self.assertTrue(self.plans.finish_step(self.plan, name, self.inputs[name], StepState.DONE,
+                                                   result={"step": name}, external={"pr": 7}))
+
+    def states(self):
+        return {step.name: step.state for step in self.plans.steps(self.plan)}
+
+    def test_unchanged_inputs_reset_nothing(self):
+        self.assertEqual(self.plans.evaluate(self.plan, self.inputs), [])
+        self.assertEqual(set(self.states().values()), {StepState.DONE})
+        self.assertEqual({step.name: step.input_digest for step in self.plans.steps(self.plan)}, self.inputs)
+
+    def test_a_changed_input_resets_its_step_and_every_later_stage(self):
+        reset = self.plans.evaluate(self.plan, {"compare": digest("moved upstream")})
+        self.assertEqual(reset, ["compare", "integrate:example-org/stargate", "integrate:example-org/subspace", "checks",
+                                 "deploy-repo"])
+        self.assertIs(self.states()["resolve"], StepState.DONE)
+        compare = next(step for step in self.plans.steps(self.plan) if step.name == "compare")
+        self.assertEqual((compare.result, compare.external, compare.attempts), (None, {"pr": 7}, 0))
+
+    def test_a_peer_in_the_same_stage_is_left_alone(self):
+        reset = self.plans.evaluate(self.plan, {"integrate:example-org/subspace": digest("local push")})
+        self.assertEqual(reset, ["integrate:example-org/subspace", "checks", "deploy-repo"])
+        self.assertIs(self.states()["integrate:example-org/stargate"], StepState.DONE)
+
+    def test_a_new_step_resets_the_later_stages(self):
+        self.assertEqual(self.plans.evaluate(self.plan, {"decide:irc-auth": digest("question")}),
+                         ["decide:irc-auth", "deploy-repo"])
+
+    def test_a_result_from_moved_inputs_is_discarded(self):
+        moved = digest("newer")
+        self.plans.evaluate(self.plan, {"checks": moved})
+        self.assertTrue(self.plans.start_step(self.plan, "checks", moved))
+        self.assertFalse(self.plans.start_step(self.plan, "checks", moved), "already running")
+        self.plans.evaluate(self.plan, {"checks": digest("newest")})
+        self.assertFalse(self.plans.finish_step(self.plan, "checks", moved, StepState.DONE, result={"old": True}))
+        self.assertIs(self.states()["checks"], StepState.PENDING)
+
+    def test_reset_invalidates_an_earlier_ready_transition(self):
+        plan = self.plans.get(self.plan)
+        self.plans.evaluate(self.plan, self.inputs)
+        self.assertEqual(self.plans.get(self.plan).version, plan.version)
+        self.plans.evaluate(self.plan, {"compare": digest("moved")})
+        self.assertFalse(self.plans.transition(plan, PlanState.READY))
+
+    def test_resume_interrupted_poll_preserves_the_remote_reference(self):
+        name = "pr"
+        key = digest("branch")
+        self.plans.evaluate(self.plan, {name: key})
+        self.assertTrue(self.plans.start_step(self.plan, name, key))
+        self.assertTrue(self.plans.finish_step(self.plan, name, key, StepState.WAITING, external={"pr": 8}, due=2000))
+        self.assertEqual(self.plans.recover_running(self.plan), 0)
+        self.assertFalse(self.plans.start_step(self.plan, name, key))
+        self.time = 2000
+        self.assertTrue(self.plans.start_step(self.plan, name, key))
+        resumed = PlanStore(self.db, lambda: self.time)
+        self.assertEqual(resumed.recover_running(self.plan), 1)
+        self.assertEqual(resumed.recover_running(self.plan), 0)
+        self.assertFalse(self.plans.finish_step(self.plan, name, key, StepState.DONE))
+        self.assertTrue(resumed.start_step(self.plan, name, key))
+        step = next(s for s in resumed.steps(self.plan) if s.name == name)
+        self.assertEqual((step.external, step.attempts), ({"pr": 8}, 3))
+        self.assertTrue(resumed.finish_step(self.plan, name, key, StepState.DONE))
+
+    def test_a_step_waits_until_it_is_due(self):
+        self.plans.evaluate(self.plan, {"checks": digest("retry")})
+        self.assertTrue(self.plans.start_step(self.plan, "checks", digest("retry")))
+        self.assertTrue(self.plans.finish_step(self.plan, "checks", digest("retry"), StepState.FAILED, due=2000))
+        self.assertFalse(self.plans.start_step(self.plan, "checks", digest("retry")))
+        self.time = 2000
+        self.assertTrue(self.plans.start_step(self.plan, "checks", digest("retry")))
+        with self.assertRaisesRegex(ValueError, "settles"):
+            self.plans.finish_step(self.plan, "checks", digest("retry"), StepState.RUNNING)
+
+
+class DecisionTest(Store):
+    def test_a_question_is_asked_attached_and_answered_once(self):
+        plan = self.plans.create(SCOPE, target("a" * 40), BASE).id
+        first = self.plans.ask(plan, "irc-auth")
+        self.assertEqual(self.plans.ask(plan, "irc-auth", standing=True), first, "created once")
+        self.assertEqual((first.answered, first.standing), (None, False))
+        self.assertTrue(self.plans.attach(plan, "irc-auth", "uuid-1", "D-00001-EXAMPLE"))
+        self.assertFalse(self.plans.attach(plan, "irc-auth", "uuid-2", "D-00002-EXAMPLE"))
+        self.assertTrue(self.plans.answer(plan, "irc-auth", "certificate"))
+        self.assertFalse(self.plans.answer(plan, "irc-auth", "keep"))
+        answered = self.plans.decision(plan, "irc-auth")
+        self.assertEqual((answered.identifier, answered.answered, answered.answer),
+                         ("D-00001-EXAMPLE", self.time, "certificate"))
+        self.assertNotIn("state", {row[1] for row in self.db.execute("PRAGMA table_info(plan_decisions)")})
+        self.assertIsNone(self.plans.decision(plan, "absent"))
+
+    def test_only_a_standing_answer_reaches_a_later_plan(self):
+        first = self.plans.create(SCOPE, target("a" * 40), BASE).id
+        self.plans.ask(first, "irc-auth")
+        self.plans.answer(first, "irc-auth", "keep")
+        self.assertIsNone(self.plans.standing_answer("irc-auth"))
+        later = self.plans.create(SCOPE, target("b" * 40), BASE).id
+        self.assertIsNone(self.plans.ask(later, "irc-auth").answered, "the later plan asks for itself")
+        self.plans.ask(first, "retention", standing=True)
+        self.assertIsNone(self.plans.standing_answer("retention"), "not answered yet")
+        self.time = 0
+        self.plans.answer(first, "retention", "ninety days")
+        answer = self.plans.standing_answer("retention")
+        self.assertEqual((answer.answer, answer.answered), ("ninety days", 0))
+
+
+class ConcurrencyTest(Store):
+    def race(self, work, writers=8):
+        """Run work(store) from writers connections at once and return their results."""
+        stores = [PlanStore(self.connect(), lambda: self.time) for _ in range(writers)]
+        barrier, results = threading.Barrier(writers), [None] * writers
+
+        def run(index):
+            barrier.wait()
+            results[index] = work(stores[index])
+
+        threads = [threading.Thread(target=run, args=(index,)) for index in range(writers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        return results
+
+    def test_concurrent_creates_make_one_plan_in_flight(self):
+        plans = self.race(lambda store: store.create(SCOPE, target("a" * 40), BASE).id)
+        self.assertEqual(len(set(plans)), 1)
+        commits = self.race(lambda store: store.create(SCOPE, target(f"{threading.get_ident():040x}"[-40:]), BASE))
+        self.assertEqual({plan.state for plan in commits}, {PlanState.QUEUED})
+        self.assertEqual(self.db.execute("SELECT count(*) FROM update_plans WHERE state='preparing'").fetchone(), (1,))
+
+    def test_one_writer_starts_a_step_and_one_moves_a_plan(self):
+        plan = self.plans.create(SCOPE, target("a" * 40), BASE)
+        self.plans.evaluate(plan.id, {"resolve": digest(1)})
+        started = self.race(lambda store: store.start_step(plan.id, "resolve", digest(1)))
+        self.assertEqual(started.count(True), 1)
+        plan = self.plans.get(plan.id)
+        moved = self.race(lambda store: store.transition(plan, PlanState.WAITING))
+        self.assertEqual(moved.count(True), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
