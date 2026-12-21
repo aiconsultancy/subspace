@@ -154,9 +154,9 @@ def share(fd, directory):
         os.fchown(fd, -1, group)
 
 
-def write_record(directory, record, durable=True):
+def write_record(directory, record):
     """Rewrite <job>.json atomically, shared with the fleet's officers: the whole record into a temporary file,
-    synced to disk unless not durable (a step, which only informs), then renamed over the record."""
+    synced to disk, then renamed over the record."""
     target = directory / f"{record['job']}.json"
     temporary = directory / f".{record['job']}.{os.getpid()}.tmp"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
@@ -168,8 +168,7 @@ def write_record(directory, record, durable=True):
             if written <= 0:
                 raise OSError(f"writing {temporary} made no progress")
             data = data[written:]
-        if durable:
-            os.fsync(fd)
+        os.fsync(fd)
     finally:
         os.close(fd)
     os.replace(temporary, target)
@@ -282,14 +281,17 @@ class Supervisor:
         self.directory = self.root / spec["record"]["officer"]
         self.record = dict(spec["record"])
         self.child = None
-        self.attempted_step = None
+        self.attempted_event = None  # The events file's line of the last step tried, saved or not.
         self.destination = None  # The checked push URL, as git push takes it and the reads name it.
         self.redirect_rules = None  # A private config file with the checked URL's own redirect rule.
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
 
     def save(self, **changes):
-        self.record.update(changes)
-        write_record(self.directory, self.record)
+        """Write the record with changes, and take them into the record once it is written: a save that fails
+        leaves the record as the ledger has it."""
+        record = {**self.record, **changes}
+        write_record(self.directory, record)
+        self.record = record
 
     def say(self, message):
         print(f"{COMMAND}: {message}", file=sys.stderr, flush=True)
@@ -607,27 +609,30 @@ class Supervisor:
         return self.end("failed", "signal" if status < 0 else "exit-status", status if status > 0 else 128 - status)
 
     def follow_step(self, events):
+        """Record the last step the job reported: the last whole line of the events file that is a step name.
+        A step only informs: one the ledger cannot take (a full disk) is noted in the job's own log and tried once,
+        the record keeps its last step and the job runs on; the next step reported, the same name again
+        included, is tried. Every other save still ends the job if it fails."""
         try:
-            lines = events.read_text(errors="replace").split()
+            data = events.read_bytes()
         except OSError:
             return
-        step = next((line for line in reversed(lines) if STEP.fullmatch(line)), None)
-        if not step or step == self.attempted_step:
+        lines = data[:data.rfind(b"\n") + 1].decode(errors="replace").splitlines()  # Whole lines only.
+        event = next((number for number in range(len(lines) - 1, -1, -1) if STEP.fullmatch(lines[number].strip())),
+                     None)
+        if event is None or event == self.attempted_event:
             return
-        # A step only informs, so its save is not synced to disk, and one the ledger cannot take (a full disk) is
-        # noted in the job's own log, tried once, and leaves the record's last step; the job runs on. Every other
-        # save still ends the job if it fails.
-        self.attempted_step = step
+        self.attempted_event, step = event, lines[event].strip()
+        if step == self.record.get("step"):
+            return
         try:
-            write_record(self.directory, {**self.record, "step": step}, durable=False)
+            self.save(step=step)
         except OSError as error:
             try:
                 with open(self.record["log"], "a") as log:
                     log.write(f"{COMMAND}: the step {step} was not recorded: {error}\n")
             except Exception:
                 pass
-        else:
-            self.record["step"] = step
 
 
 def transport(url):
@@ -739,7 +744,10 @@ def private_directory(path):
     except OSError:
         pass
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def launch(args, config, env):

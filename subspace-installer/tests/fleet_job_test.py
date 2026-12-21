@@ -60,7 +60,7 @@ class FleetJobTests(unittest.TestCase):
             [record] = self.fleet.records(officer)
             self.assertEqual((record["officer"], record["crew"], record["label"], record["state"], record["step"]),
                              (officer, "claude-1", f"check:{officer}", "finished", "step-one"))
-            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o750)
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), self.fleet.officer_mode)
             for path in directory.iterdir():
                 info = path.stat()
                 self.assertEqual((stat.S_IMODE(info.st_mode), info.st_gid), (0o640, directory.stat().st_gid), path)
@@ -318,32 +318,44 @@ class FleetJobTests(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0, "root writes to a read-only directory")
     def test_a_step_the_ledger_cannot_take_leaves_the_job_running(self):
         """Only the step is advisory: the ledger refuses a step's save (here a read-only directory, as a full disk
-        would), the job runs on to its end, and the record keeps its last step. A later step is tried again, the
-        failed one too when the job comes back to it."""
+        would), the job runs on to its end, and the record keeps its last step. The same event is not tried again,
+        but the next one is, though it names the same step."""
         def at(gate):
             return f'while [ ! -e "{self.base}/{gate}" ]; do sleep 0.05; done'
-        script = (f'{at("a")}; echo build-a >> "$FLEET_JOB_EVENTS"; {at("b")}; echo build-b >> "$FLEET_JOB_EVENTS"; '
-                  f'{at("a-again")}; echo build-a >> "$FLEET_JOB_EVENTS"; {at("go")}')
+        script = (f'{at("a")}; echo check:a >> "$FLEET_JOB_EVENTS"; {at("a-again")}; '
+                  f'echo check:a >> "$FLEET_JOB_EVENTS"; {at("go")}')
         self.fleet.run("alpha", "run", "--label", "build:desktop", "--detach", "--", "sh", "-c", script)
         record = wait_for(lambda: self.fleet.record("alpha", "started"), message="the job to start")
         ledger = self.fleet.root / "alpha"
         ledger.chmod(0o550)
-        self.addCleanup(ledger.chmod, 0o750)
+        self.addCleanup(ledger.chmod, self.fleet.officer_mode)
         (self.base / "a").touch()
         log, job_lock = Path(record["log"]), ledger / f"{record['job']}.lock"
-        wait_for(lambda: "the step build-a was not recorded" in log.read_text() or fleet_job.lock_free(job_lock),
+        wait_for(lambda: "the step check:a was not recorded" in log.read_text() or fleet_job.lock_free(job_lock),
                  message="the note in the log, or the supervisor's end")
-        ledger.chmod(0o750)
+        ledger.chmod(self.fleet.officer_mode)
         self.assertFalse(fleet_job.lock_free(job_lock), f"the supervisor ended:\n{log.read_text()}")
+        time.sleep(fleet_job.POLL * 3)  # Polls that see the same event leave it alone.
         self.assertIsNone(self.fleet.record("alpha")["step"])
-        (self.base / "b").touch()
-        wait_for(lambda: self.fleet.record("alpha")["step"] == "build-b", message="the next step")
         (self.base / "a-again").touch()
-        wait_for(lambda: self.fleet.record("alpha")["step"] == "build-a", message="the failed step, again")
+        wait_for(lambda: self.fleet.record("alpha")["step"] == "check:a", message="the same step, reported again")
         (self.base / "go").touch()
         ended = wait_for(lambda: self.fleet.record("alpha", "finished"), message="the job to finish")
-        self.assertEqual((ended["exitStatus"], ended["step"], ended["reason"]), (0, "build-a", None))
+        self.assertEqual((ended["exitStatus"], ended["step"], ended["reason"]), (0, "check:a", None))
         self.assertEqual(log.read_text().count("was not recorded"), 1)
+
+    def test_the_fixture_makes_the_installers_ledger_whatever_the_umask(self):
+        (self.base / "under-umask-077").mkdir()
+        previous = os.umask(0o077)
+        try:
+            fleet = Fleet(self.base / "under-umask-077")
+        finally:
+            os.umask(previous)
+        self.assertEqual(os.umask(previous), previous)  # Restored.
+        self.assertIn(fleet.officer_mode, (0o2750, 0o750))
+        self.assertEqual(stat.S_IMODE(fleet.root.stat().st_mode), 0o750)
+        for officer in OFFICERS:
+            self.assertEqual(stat.S_IMODE((fleet.root / officer).stat().st_mode), fleet.officer_mode)
 
     def test_the_log_directory_is_made_exactly_0700(self):
         logs = self.base / "home-alpha" / ".local" / "state" / "subspace" / "fleet-jobs"
@@ -381,12 +393,36 @@ class FleetJobTests(unittest.TestCase):
             return real_write(fd, bytes(data[:len(data) // 2]) if len(calls) == 1 else data)
 
         written = directory / f"{record['job']}.json"
-        with mock.patch.object(fleet_job.os, "write", short), mock.patch.object(fleet_job.os, "fsync") as fsync:
+        with mock.patch.object(fleet_job.os, "write", short):
             fleet_job.write_record(directory, record)
-            self.assertEqual(json.loads(written.read_text()), record)  # The first write wrote half of it.
-            fleet_job.write_record(directory, {**record, "step": "y"}, durable=False)
-        self.assertEqual(json.loads(written.read_text()), {**record, "step": "y"})
-        self.assertEqual(fsync.call_count, 1)  # Only the durable write synced.
+        self.assertEqual(json.loads(written.read_text()), record)  # The first write wrote half of it.
+
+    def test_every_save_is_synced_to_disk_a_steps_too(self):
+        supervisor = fleet_job.Supervisor({
+            "root": str(self.fleet.root), "timeout": None,
+            "record": {"job": "20261221T000000Z-0123abcd", "officer": "alpha", "log": str(self.base / "job.log")}})
+        events = self.base / "job.events"
+        events.write_text("check:a\n")
+        with mock.patch.object(fleet_job.os, "fsync", wraps=os.fsync) as fsync:
+            supervisor.save(state="started")
+            supervisor.follow_step(events)
+            supervisor.end("finished")
+        self.assertEqual(fsync.call_count, 3)
+        self.assertEqual(self.fleet.record("alpha")["step"], "check:a")
+
+    def test_a_log_directory_whose_descriptor_will_not_close_is_still_made_0700(self):
+        logs = self.base / "logs"
+        logs.mkdir()
+        logs.chmod(0o750)
+        real_close = os.close
+
+        def failing_close(fd):
+            real_close(fd)
+            raise OSError(5, "Input/output error")
+
+        with mock.patch.object(fleet_job.os, "close", failing_close):
+            fleet_job.private_directory(logs)
+        self.assertEqual(stat.S_IMODE(logs.stat().st_mode), 0o700)
 
     def test_a_label_outside_the_pattern_is_refused(self):
         for label in ("check:Desktop", "deploy:api", "check:api --token=x", "check:", "check:a/b", "push:a b"):

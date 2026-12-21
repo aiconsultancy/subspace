@@ -83,12 +83,23 @@ def no_leftover_processes():
 
 
 class Fleet:
+    """The ledger as the installer makes it (runtime.job_ledger()), whatever the umask: jobs/ 0750 and each
+    officer's directory 02750, or 0750 where setting the setgid bit is refused (a sandbox that restricts it)."""
+
     def __init__(self, base):
         self.base = Path(base)
         self.root = self.base / "jobs"
-        self.root.mkdir(mode=0o750)
+        self.root.mkdir()
+        self.root.chmod(0o750)
+        self.officer_mode = 0o2750
         for officer in OFFICERS:
-            (self.root / officer).mkdir(mode=0o750)
+            directory = self.root / officer
+            directory.mkdir()
+            try:
+                directory.chmod(self.officer_mode)
+            except PermissionError:
+                self.officer_mode = 0o750
+                directory.chmod(self.officer_mode)
             (self.base / f"home-{officer}").mkdir()
         self.fleet_lock = self.base / "fleet"
         self.fleet_lock.mkdir()
