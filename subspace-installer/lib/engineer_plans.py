@@ -277,6 +277,7 @@ class PlanStore:
                                        "AND json_extract(result, '$.repository')=? ORDER BY plan DESC LIMIT 64",
                                        (f"merged:{component}", repo)):
             yield loaded(result)
+
     def owns_step_claim(self, plan_id, step, input_digest, claim):
         """Whether trusted hand-off may begin for this exact running step, under the planner lock."""
         return self.db.execute("SELECT 1 FROM plan_steps s JOIN plan_step_claims c USING (plan, step) "

@@ -3,20 +3,23 @@
 from contextlib import contextmanager
 import difflib
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_declare import declaration  # noqa: E402
 from engineer_forge import Pull  # noqa: E402
 from engineer_git import run  # noqa: E402
-from engineer_integrate import Fork, IntegrationError, Integrator, RepairResult  # noqa: E402
+from engineer_integrate import Fork, IntegrationError, Integrator, StepRepair  # noqa: E402
+from engineer_integration import IntegrationResult  # noqa: E402
 from engineer_inventory import Host, incorporated  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
-from engineer_plans import PlanState, PlanStore, StepState  # noqa: E402
+from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_update_fixture import (LocalForge, PORT, RESOLUTION, ScriptedModel, UpdateFixture, run_checks)  # noqa: E402
 
@@ -45,6 +48,30 @@ def checks(checkout):
             for row in run_checks(checkout)]
 
 
+class LocalWorker:
+    """The integration-step contract with real journal claims, no service manager or model."""
+
+    def __init__(self, plans, scratch):
+        self.plans, self.scratch = plans, scratch
+        self.claims, self.workspaces = [], []
+
+    def step(self, plan_id, name, prepare, handoff):
+        step = next(row for row in self.plans.steps(plan_id) if row.name == name)
+        claim = self.plans.start_step(plan_id, name, step.input_digest)
+        if claim is None:
+            return None
+        self.claims.append((plan_id, name))
+        with TemporaryDirectory(dir=self.scratch) as root:
+            attempt = SimpleNamespace(workspace=Path(root) / "source")
+            self.workspaces.append(attempt.workspace)
+            subprocess.run(prepare(attempt), cwd=attempt.workspace, capture_output=True, check=True, timeout=5)
+            metadata = handoff(attempt)
+        status = IntegrationResult.COMPLETED
+        if self.plans.finish_step(plan_id, name, step.input_digest, StepState.DONE,
+                                  {"status": status.value, "handoff": metadata}, claim=claim):
+            return status
+
+
 class IntegrationTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -59,23 +86,31 @@ class IntegrationTests(unittest.TestCase):
         self.addCleanup(db.close)
         self.plans = PlanStore(db)
         self.model = ScriptedModel(self.root / "model")
+        self.worker = LocalWorker(self.plans, self.scratch)
         self.repaired = []
         self.forge = LocalForge(self.root / "forge", {self.fixture.fork.as_uri(): self.fixture.fork})
 
     def repair(self, files):
         self.model.script((files, "Preserved the fork rule."))
 
-        def apply(plan, step, prompt):
+        def prepare(attempt, prompt):
             self.repaired.append(prompt)
-            self.assertTrue(step.startswith("integrate:"))
             self.assertFalse((prompt.worktree / ".git").exists())
-            before = {name: (prompt.worktree / name).read_text().splitlines(keepends=True) for name in files}
-            subprocess.run([self.model.path, "run"], cwd=prompt.worktree, check=True, capture_output=True, timeout=5)
-            patch = "".join(line for name in files for line in difflib.unified_diff(
-                before[name], (prompt.worktree / name).read_text().splitlines(keepends=True), f"a/{name}", f"b/{name}"))
-            return RepairResult("patch", patch.encode())
+            shutil.copytree(prompt.worktree, attempt.workspace)
+            return self.model.path, "run"
 
-        return apply
+        def handoff(attempt, prompt):
+            before = {name: (prompt.worktree / name).read_text().splitlines(keepends=True) for name in files}
+            patch = "".join(line for name in files for line in difflib.unified_diff(
+                before[name], (attempt.workspace / name).read_text().splitlines(keepends=True), f"a/{name}", f"b/{name}"))
+            artifact = self.scratch / f"fixture-patch-{prompt.round}"
+            artifact.write_text(patch)
+            return {"artifact": artifact.name}
+
+        def read_patch(prompt, metadata):
+            return (self.scratch / metadata["artifact"]).read_bytes()
+
+        return StepRepair(self.worker, prepare=prepare, handoff=handoff, read_patch=read_patch)
 
     def fork(self, candidate):
         return Fork("subspace", self.fixture.fork.as_uri(), "main", self.fixture.private, self.fixture.base, candidate)
@@ -105,6 +140,8 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(self.repaired[0].paths, ("policy/rules.py",))
         self.assertEqual(len(self.model.calls()), 1)
         self.assertFalse(self.repaired[0].worktree.parent.exists())
+        self.assertEqual(self.worker.claims, [(plan.id, "integrate:subspace:repair-1")])
+        self.assertFalse(self.worker.workspaces[0].parent.exists())
 
     def test_clean_merge_repairs_behaviour_and_follows_the_squash_without_retargeting(self):
         fork = self.fork(self.fixture.breaking_release())
@@ -150,6 +187,8 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(incorporated("subspace", before_merge, self.fixture.subspace_oss.as_uri(), host, [],
                                       plans=self.plans), fork.upstream_base)
         self.assertFalse(self.repaired[0].worktree.parent.exists())
+        self.assertEqual(self.worker.claims, [(plan.id, "integrate:subspace:repair-1")])
+        self.assertFalse(self.worker.workspaces[0].parent.exists())
 
     def test_refuses_unverified_storage_before_creating_an_integration_checkout(self):
         fork = self.fork(self.fixture.conflicting_release())
@@ -161,6 +200,37 @@ class IntegrationTests(unittest.TestCase):
             self.fail("integration entered without a storage proof")
         self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertEqual(self.forge.pulls(), [])
+
+    def test_failed_retest_does_not_repeat_the_same_repair(self):
+        fork = self.fork(self.fixture.breaking_release())
+        plan = fork.plan(self.plans, "example-fork")
+        current = git("show", f"{fork.upstream}:api/route.py", cwd=self.fixture.subspace_oss)
+        repair = self.repair({"api/route.py": current + "\n# fixture edit that does not port the rule\n"})
+        with self.integration(fork, repair) as integration:
+            result = integration.prepare(plan, fork)
+            self.assertEqual((result["reason"], result["repairs"]), ("repair budget exhausted", 1))
+            self.assertEqual([batch["failed"] for batch in result["checks"]], [1, 1])
+        self.assertEqual(len(self.worker.claims), 1)
+        self.assertFalse(self.worker.workspaces[0].parent.exists())
+        self.assertEqual(self.forge.pulls(), [])
+
+    def test_repair_cannot_import_after_the_parent_claim_is_retired(self):
+        fork = self.fork(self.fixture.breaking_release())
+        plan = fork.plan(self.plans, "example-fork")
+        repair = self.repair(PORT)
+
+        def stale(plan, name, prompt):
+            result = repair(plan, name, prompt)
+            self.plans.evaluate(plan.id, {name: digest("replacement inputs")})
+            return result
+
+        with self.integration(fork, stale) as integration:
+            with self.assertRaisesRegex(IntegrationError, "step claim was retired"):
+                integration.prepare(plan, fork)
+        checkout = self.scratch / f"plan-{plan.id}-subspace"
+        original = git("show", f"{fork.upstream}:api/route.py", cwd=self.fixture.subspace_oss)
+        self.assertEqual((checkout / "api/route.py").read_text().rstrip("\n"), original)
+        self.assertFalse(self.repaired[0].worktree.parent.exists())
 
 
 if __name__ == "__main__":

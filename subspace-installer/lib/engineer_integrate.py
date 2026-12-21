@@ -15,8 +15,10 @@ from typing import Literal, Protocol
 
 from engineer_forge import ForgeError, Pull, branch_ref, commit_sha, merge_record
 from engineer_git import git, run
-from engineer_plan_model import PlanState, StepState
+from engineer_integration import IntegrationResult, IntegrationWorker
+from engineer_plan_model import IN_FLIGHT, StepState
 from engineer_plans import digest
+from git_source import remote_key
 
 
 MAX_REPAIRS = 2
@@ -80,6 +82,46 @@ class RepairResult:
     patch: bytes = b""
 
 
+class StepRepair:
+    """Adapt the isolated worker without choosing a model, executable or transport.
+
+    Trusted prepare/handoff callbacks operate on the worker's bounded workspace.
+    Handoff stores bounded metadata for a sealed patch outside that workspace;
+    read_patch checks and reads it after the worker has reclaimed its storage.
+    The supervisor holds updates.lock and recovers worker receipts before
+    requeuing bare running claims.
+    """
+
+    def __init__(self, worker: IntegrationWorker, *, prepare, handoff, read_patch):
+        self.worker, self.prepare, self.handoff, self.read_patch = worker, prepare, handoff, read_patch
+
+    def __call__(self, plan, step, prompt):
+        name = f"{step}:repair-{prompt.round}"
+        key = digest([plan.target, plan.base, step, prompt.kind, prompt.round])
+        plans = self.worker.plans
+
+        def find():
+            return next((row for row in plans.steps(plan.id) if row.name == name), None)
+
+        attempt = find()
+        if attempt is None:
+            plans.evaluate(plan.id, {name: key})
+        elif attempt.input_digest != key:
+            raise IntegrationError("The recorded repair has different inputs")
+        elif attempt.state in {StepState.FAILED, StepState.BLOCKED}:
+            return RepairResult("failed")
+        if attempt is None or attempt.state != StepState.DONE:
+            self.worker.step(plan.id, name, lambda item: self.prepare(item, prompt),
+                             lambda item: self.handoff(item, prompt))
+            attempt = find()
+        if attempt is None or attempt.state != StepState.DONE or not attempt.result:
+            return RepairResult("failed" if attempt is not None and attempt.state == StepState.FAILED else "blocked")
+        metadata = attempt.result.get("handoff")
+        if attempt.result.get("status") != IntegrationResult.COMPLETED.value or not isinstance(metadata, dict):
+            return RepairResult("blocked")
+        return RepairResult("patch", self.read_patch(prompt, metadata))
+
+
 class Publication(Protocol):
     def publish(self, worktree: Path, branch: str, commit: str, title: str, body: str) -> Pull: ...
     def status(self, number: int) -> Pull: ...
@@ -90,6 +132,8 @@ class ForgePublication:
     """Use the already authorised forge adapter; this adapter never approves or merges a PR."""
 
     def __init__(self, forge, mirror, fork, runner=run):
+        if remote_key(fork.repository) != remote_key(f"https://github.com/{forge.repository}.git"):
+            raise IntegrationError("The forge does not belong to the recorded fork repository")
         self.forge, self.mirror, self.runner = forge, mirror, runner
         self.pull = forge.publication(fork.integration_branch, fork.branch)
 
@@ -190,7 +234,7 @@ class Integrator:
                             _safe_prompt_text(_checked(objects("log", "-16", "--format=%s", upstream_range), "upstream history"), 2048),
                             _safe_prompt_text(_checked(objects("diff", "--stat", fork.upstream_base, fork.head), "fork diff"), 4096))
 
-    def _apply(self, plan, step, prompt):
+    def _apply(self, plan, step, prompt, key, claim):
         self._same_device(self.scratch)
         with TemporaryDirectory(prefix="engineer-repair-", dir=self.scratch) as temporary:
             scope = Path(temporary)
@@ -199,6 +243,8 @@ class Integrator:
             shutil.copytree(prompt.worktree, projection, symlinks=True, ignore=shutil.ignore_patterns(".git"))
             self._same_device(projection)
             result = self.repair(plan, step, replace(prompt, worktree=projection))
+            if not self.store.owns_step_claim(plan.id, step, key, claim):
+                raise IntegrationError("The repair's parent claim was retired before patch import")
             if not isinstance(result, RepairResult) or result.status not in {"patch", "blocked", "failed"}:
                 raise IntegrationError("The repair adapter returned an invalid result")
             if result.status != "patch":
@@ -213,7 +259,7 @@ class Integrator:
         _checked(self._git(prompt.worktree, "diff", "--cached", "--check"), "checking the repaired stage")
         return None
 
-    def _prepare(self, plan, fork, step):
+    def _prepare(self, plan, fork, step, key, claim):
         # A recovered in-progress checkout is not silently reset or sent to the model again.
         worktree = self._worktree(plan, fork, create=True)
         message = (f"Integrate upstream {fork.component}\n\nUpstream-Base: {fork.upstream_base}\n"
@@ -227,7 +273,7 @@ class Integrator:
                 raise IntegrationError("Git could not start the pinned merge")
             paths = tuple(path for path in conflicts.stdout.split("\0") if path)
             rounds += 1
-            status = self._apply(plan, step, self._prompt(fork, worktree, "conflict", rounds, paths))
+            status = self._apply(plan, step, self._prompt(fork, worktree, "conflict", rounds, paths), key, claim)
             if status is not None:
                 return status, {"reason": "conflict repair not confirmed", "repairs": rounds, "checks": checks}
 
@@ -236,6 +282,7 @@ class Integrator:
         if parents != [fork.head, fork.upstream]:
             raise IntegrationError("The integration commit does not have the two pinned parents")
 
+        repaired_check = False
         while True:
             summary, environment, tails = _check_batch(worktree, self.checks)
             checks.append(summary)
@@ -246,10 +293,11 @@ class Integrator:
                 return StepState.DONE, {"testedHead": commit_sha(head), "repairs": rounds, "checks": checks}
             if environment:
                 return StepState.BLOCKED, {"reason": "check environment", "repairs": rounds, "checks": checks}
-            if rounds >= MAX_REPAIRS:
+            if rounds >= MAX_REPAIRS or repaired_check:
                 return StepState.FAILED, {"reason": "repair budget exhausted", "repairs": rounds, "checks": checks}
             rounds += 1
-            status = self._apply(plan, step, self._prompt(fork, worktree, "check", rounds, diagnostics=tails))
+            repaired_check = True
+            status = self._apply(plan, step, self._prompt(fork, worktree, "check", rounds, diagnostics=tails), key, claim)
             if status is not None:
                 return status, {"reason": "check repair not confirmed", "repairs": rounds, "checks": checks}
             _checked(self._git(worktree, "commit", "-m", "fix: preserve fork behaviour after integrating upstream"),
@@ -269,11 +317,14 @@ class Integrator:
             raise IntegrationError("The recorded integration step has different inputs")
         elif step.state == StepState.DONE:
             return step.result
+        current = self.store.get(plan.id)
+        if current is None or current.state not in IN_FLIGHT:
+            return None
         claim = self.store.start_step(plan.id, name, key)
         if claim is None:
             return None
         try:
-            state, result = fn(name)
+            state, result = fn(name, key, claim)
         except (IntegrationError, ForgeError, OSError, ValueError) as error:
             state = StepState.BLOCKED
             # Only supervisor-authored error messages may enter the durable plan.
@@ -288,7 +339,7 @@ class Integrator:
         return result
 
     def prepare(self, plan, fork):
-        return self._step(plan, fork, "integrate", lambda step: self._prepare(plan, fork, step))
+        return self._step(plan, fork, "integrate", lambda step, key, claim: self._prepare(plan, fork, step, key, claim))
 
     def _done(self, plan, stage, fork):
         for step in self.store.steps(plan.id):
@@ -299,7 +350,7 @@ class Integrator:
     def publish(self, plan, fork, publication: Publication):
         prepared = self._done(plan, "integrate", fork)
 
-        def publish(_step):
+        def publish(_step, _key, _claim):
             commit = prepared["testedHead"]
             worktree = self._worktree(plan, fork)
             title = f"Integrate upstream {fork.component}"
@@ -318,7 +369,7 @@ class Integrator:
         """Record the reviewed merge; retest a changed tree in an isolated checkout of that exact commit."""
         published = self._done(plan, "pr", fork)
 
-        def follow(_step):
+        def follow(_step, _key, _claim):
             pull = publication.status(published["number"])
             if pull.commit != published["testedHead"]:
                 raise IntegrationError("The pull request head changed after testing")
