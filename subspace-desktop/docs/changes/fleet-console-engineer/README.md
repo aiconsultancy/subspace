@@ -58,21 +58,23 @@ The section was rendered from the fixtures with the Space's stylesheet in a
 static page and captured with Playwright at 400 px wide, dark scheme, for
 review.
 
-App captures run on a capture runner with the desktop toolchain (macOS for
-the native web Space mirror, or Linux with Xvfb, D-Bus, xauth and a Vulkan
-driver), Twilight Two and the fictional Fleet API, one state at a time, as
+App captures run on macOS with the desktop toolchain: Fleet Console is a web
+Space, and Linux builds show no web Spaces. Each uses Twilight Two, the
+fictional Fleet API and a 1440 × 900 window, as
 [Isolated desktop capture](../../capture.md) shows under the Fleet Console
-Engineer section. Each gives `dist/capture/engineer-<state>/fleet-console.png`:
-the fleet tier with the inspector's Engineer section, which follows System.
-If the section is below the inspector's fold at 1440 × 900, add a scroll step
-before the shot.
+Engineer section: first the base branch with no Engineer option
+(`dist/capture/engineer-base/fleet-console.png`), then the branch one state at
+a time (`dist/capture/engineer-<state>/fleet-console.png`). Each shows the
+aurora fleet's tier with the inspector's Engineer section after System, or no
+section for the base and `omitted`. If the section is cut off, capture every
+image again at one taller size, as the guide says.
 
 The review cards then come from Capn, run from the repository root, with a
 spec per card beside the captures in `evidence/`:
 
 | Card | Panels | Shows |
 | --- | --- | --- |
-| `engineer-gateway.png` | `omitted` (before), `healthy` (after) | An older gateway shows no section; a gateway with the field shows a verified healthy fleet |
+| `engineer-gateway.png` | `base` (before), `healthy` (after) | The base shows no section; a gateway with the field shows a verified healthy fleet. `omitted` on the branch should match the base |
 | `engineer-canary.png` | `canary` | The running canary: applying, proposed revision, fleet-b pending, health unknown |
 | `engineer-halted.png` | `halted` | The halted canary: failing health, the health failure, drift, fleet-b untouched |
 | `engineer-deferred.png` | `deferred` | The operator's defer and the pending decision, with no control |

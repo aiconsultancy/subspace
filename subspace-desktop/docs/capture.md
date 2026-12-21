@@ -288,7 +288,19 @@ The Fleet Console Engineer section reads the fleet document's optional
 `engineer` field. `CAPTURE_FLEET_ENGINEER` sets the fictional Fleet API's
 status: `omitted` (the default: no field, as an older gateway sends),
 `healthy`, `canary`, `halted` or `deferred`. It needs `CAPTURE_FLEET_API=1`,
-and `CAPTURE_FLEET_TICK=0` keeps the fleet still between captures:
+and `CAPTURE_FLEET_TICK=0` keeps the fleet still between captures. Capture it
+on macOS: Fleet Console is a web Space, and Linux builds show no web Spaces.
+
+For the before image, capture the base branch first with the same theme and
+window, without `CAPTURE_FLEET_ENGINEER`, which the base does not know:
+
+```bash
+CAPTURE_THEME="Twilight Two" CAPTURE_FLEET_API=1 CAPTURE_FLEET=1 CAPTURE_FLEET_TICK=0 \
+  CAPTURE_STATE='{"app.dashboard":"fleet-console","app.window":"[40,40,1440,900]"}' \
+  make capture OUT=dist/capture/engineer-base STEPS='wait:9000;shot:fleet-console'
+```
+
+Then capture each state on the branch:
 
 ```bash
 for state in omitted healthy canary halted deferred; do
@@ -298,6 +310,13 @@ for state in omitted healthy canary halted deferred; do
     make capture OUT="dist/capture/engineer-$state" STEPS='wait:9000;shot:fleet-console'
 done
 ```
+
+Check each shot before making cards: Fleet Console is open on the aurora
+fleet's tier, with its name in the inspector's header, and the inspector shows
+the Engineer section after System (none for `engineer-base` and
+`engineer-omitted`). If the section is cut off at 1440 × 900, capture every
+image again, the base included, with `resize:1440,1400;wait:1000;` before
+`shot:`, so before and after keep one size.
 
 For the Channels image, start `scripts/irc-test-server.sh`, then
 `scripts/irc-history-fixture.py`, which posts a fictional `#aurora-lark`
