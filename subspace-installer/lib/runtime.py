@@ -753,10 +753,6 @@ def agent_dispatch_config(value, api, agents):
     return settings
 
 
-# The incident monitoring source types validate() accepts (Stargate's guide defines each one's fields).
-MONITORING_SOURCES = ("sentry", "application-insights", "supabase", "datadog", "module")
-
-
 def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
     require(isinstance(value, list) and len(value) <= 20, "incidentMonitoring must be an array of up to 20 watches.")
     require(not value or rear_harness == "opencode",
@@ -772,7 +768,7 @@ def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
         mode = watch.get("mode", "file-only")
         require(mode in ("observe", "file-only", "dispatch"), "Incident monitoring mode must be observe, file-only or dispatch.")
         require(isinstance(watch["source"], dict)
-                and watch["source"].get("type") in MONITORING_SOURCES,
+                and watch["source"].get("type") in ("sentry", "application-insights", "supabase", "datadog", "module"),
                 "Choose Sentry, Application Insights, Supabase, Datadog or a trusted monitoring module.")
         if mode == "observe":
             require("subspace" not in watch, "Observe mode does not need a Subspace destination.")
@@ -6958,7 +6954,9 @@ def print_effective_config(options):
     import engineer_effective
 
     try:
-        with engineer_effective.quiet():
+        # Silence what reading and validating print: it may quote an input.
+        with open(os.devnull, "w", encoding="utf-8") as quiet, contextlib.redirect_stdout(quiet), \
+                contextlib.redirect_stderr(quiet):
             credentials = read_json(options.secrets, private=True)
             # Only the supplied files: not the host's checkout registry.
             cfg = validate(read_json(options.config, private=True), credentials, check_files=False, checkout_rows=[])

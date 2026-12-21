@@ -144,17 +144,18 @@ class EffectiveConfigTests(unittest.TestCase):
 
     def test_effective_config_shows_only_the_monitoring_mode_and_source_type(self):
         # Credentials written into fleet.json itself, which the secrets file cannot name as values to redact: under
-        # any key whose value validate() does not check, in any JSON type.
+        # any key whose value validate() does not check, in any JSON type, and as a source key itself.
         module_secret = "Server=db.example.com;Password=fixture-fleet-json-only"
         sentry_secret = "https://fixture-key@sentry.example.com/1"
         nested_secret = "postgres://app:fixture-nested-password@db.example.com/app"
         label_secret = "0123456789abcdeffixture0123456789"  # shaped like any other label
         numeric_secret = 802731946518  # a digits-only password written as a JSON number
+        key_secret = "fixture-key-as-a-name-7d1c"
         config, private = example_config(), officer_secrets()
         config["incidentMonitoring"] = [
             {"id": "custom", "mode": "observe", "service": "web", "environment": {"DATABASE_URL": nested_secret},
              "source": {"type": "module", "path": "/opt/example/monitor.ts",
-                        "options": {"connectionString": module_secret}}},
+                        "options": {"connectionString": module_secret}, key_secret: True}},
             {"id": "errors", "mode": "observe", "service": "web", "environment": label_secret,
              "pollIntervalSeconds": numeric_secret,
              "source": {"type": "sentry", "organization": nested_secret, "project": "example-web",
@@ -163,16 +164,10 @@ class EffectiveConfigTests(unittest.TestCase):
         completed = self.effective_config(config, private)
 
         for secret in (module_secret, sentry_secret, "fixture-sentry-token", "fixture-nested-password", label_secret,
-                       str(numeric_secret)):
+                       str(numeric_secret), key_secret):
             self.assertNotIn(secret, completed.stdout)
-        present = "[present]"
-        self.assertEqual(json.loads(completed.stdout)["settings"]["incidentMonitoring"], [
-            {"id": present, "mode": "observe", "service": present, "environment": present,
-             "source": {"type": "module", "path": present, "options": present}},
-            {"id": present, "mode": "observe", "service": present, "environment": present,
-             "pollIntervalSeconds": present,
-             "source": {"type": "sentry", "organization": present, "project": present, "tokenEnv": present,
-                        "dsn": present}}])
+        self.assertEqual(json.loads(completed.stdout)["settings"]["incidentMonitoring"],
+                         [{"mode": "observe", "sourceType": "module"}, {"mode": "observe", "sourceType": "sentry"}])
 
 
 class CrewMappingPolicyTests(unittest.TestCase):
