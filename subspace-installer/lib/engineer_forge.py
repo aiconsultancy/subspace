@@ -14,7 +14,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from engineer_git import git
 from engineer_source_cache import private
 from engineer_trust import read_trusted, trusted_uids
-from engineer_update_entry import FORGE_CREDENTIAL as CREDENTIAL
+from engineer_model import FORGE_CREDENTIAL as CREDENTIAL
 from fleet_validate import COMMIT_SHA
 from github_policy import is_pins_repository
 

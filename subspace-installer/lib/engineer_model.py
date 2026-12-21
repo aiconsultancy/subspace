@@ -7,12 +7,13 @@ none of them depends on another for them. Standard library, fleet_validate and s
 from collections import namedtuple
 from dataclasses import dataclass, field, replace
 from enum import Enum
+import os
 from pathlib import Path
 import re
 from types import MappingProxyType
 
 import fleet_validate
-from fleet_validate import ENGINEER_PAIR_MOUNT, UNIT, absolute, argument, mapping, require
+from fleet_validate import UNIT, absolute, argument, mapping, require
 from systemd_show import queued_job
 
 
@@ -46,8 +47,25 @@ MODEL_WORKER = "subspace-fleet-engineer-model.service"
 SURVEY = "subspace-fleet-engineer-survey.service"
 UPDATE = "subspace-fleet-engineer-update.service"
 UPDATE_SCRATCH = STATE / "engineer/pairs"
+FORGE_CREDENTIAL = "engineer-forge-token"
+DECISIONS_CREDENTIAL = "engineer-decisions-key"
+
+
+def mount_unit_name(path):
+    """Use systemd's byte-level path escaping for an absolute mount point."""
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("An absolute mount path is required")
+    raw = os.fsencode(path).strip(b"/")
+    safe = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:_."
+    escaped = ["-" if char == ord("/") else chr(char) if char in safe and (index or char != ord("."))
+               else f"\\x{char:02x}" for index, char in enumerate(raw)]
+    return ("".join(escaped) or "-") + ".mount"
+
+
+ENGINEER_PAIR_MOUNT = mount_unit_name(UPDATE_SCRATCH)
 BAD_INPUT = (KeyError, TypeError, ValueError)
-UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER, SURVEY, UPDATE, ENGINEER_PAIR_MOUNT)
+UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER, SURVEY, UPDATE)
+MOUNTS = (ENGINEER_PAIR_MOUNT,)
 RUNUSER = "/usr/sbin/runuser"
 SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY, SURVEY, UPDATE}
 INSTALLER_CHECK = "installer lock check"

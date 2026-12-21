@@ -52,7 +52,7 @@ from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_T
 from engineer_deploy_model import EXPECTED_OBJECTS as DEPLOY_EXPECTED_OBJECTS
 from engineer_deploy_model import DEPLOY_SCHEMA
 from engineer_plan_model import EXPECTED_OBJECTS as PLAN_EXPECTED_OBJECTS
-from engineer_plan_model import PLAN_SCHEMA, PlanState
+from engineer_plan_model import PLAN_SCHEMA
 from engineer_rollout_model import EXPECTED_OBJECTS as ROLLOUT_EXPECTED_OBJECTS
 from engineer_rollout_model import ROLLOUT_SCHEMA
 from fleet_validate import UNIT_NAME_LIMIT
@@ -234,8 +234,7 @@ class Journal:
     @classmethod
     def summary_at(cls, path):
         if not path.exists():
-            return {"modelJobs": {}, "plans": {}, "updates": [], "lastPass": None, "lastRun": None, "reports": {},
-                    "ircRejected": None}
+            return {"modelJobs": {}, "lastPass": None, "lastRun": None, "reports": {}, "ircRejected": None}
         with cls.read_only(path) as journal:
             return journal.summary()
 
@@ -283,8 +282,6 @@ class Journal:
         self.set_status("lastPass", last_pass.to_status())
 
     def summary(self):
-        from engineer_updates import status as planner_status
-
         cursor = self.db.cursor()
         cursor.row_factory = sqlite3.Row
         row = cursor.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
@@ -294,10 +291,7 @@ class Journal:
             if run["verification"] is not None:
                 run["verification"] = json.loads(run["verification"])
         jobs = self.job_counts() if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='model_jobs'").fetchone() else {}
-        plans = ({PlanState(state).value: count for state, count in
-                  self.db.execute("SELECT state, COUNT(*) FROM update_plans GROUP BY state")}
-                 if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='update_plans'").fetchone() else {})
-        return {"modelJobs": jobs, "plans": plans, **planner_status(self.db), "lastPass": self.status(LAST_PASS), "lastRun": run,
+        return {"modelJobs": jobs, "lastPass": self.status(LAST_PASS), "lastRun": run,
                 "ircRejected": self.status(REJECTED),
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 

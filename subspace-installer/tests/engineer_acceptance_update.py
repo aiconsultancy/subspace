@@ -21,9 +21,9 @@ from engineer_evidence import Failure, defer_interrupts
 import engineer_grant
 from engineer_install import pair_mount
 from engineer_journal import Journal
-from engineer_model import UPDATE_SCRATCH
+from engineer_model import DECISIONS_CREDENTIAL, FORGE_CREDENTIAL, mount_unit_name
 import engineer_requests as requests
-from engineer_update_entry import DECISIONS_CREDENTIAL, FORGE_CREDENTIAL, Submission
+from engineer_update_entry import Submission, planner
 
 SYSTEMCTL = "/usr/bin/systemctl"
 UNITS = Path("/run/systemd/system")
@@ -69,8 +69,9 @@ def fixture_tree(root):
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() else 0o644)
     lib = installer / "lib"
-    name = "lib/engineer_updates.py"
-    digest = hashlib.sha256((installer / name).read_bytes()).hexdigest()
+    script = planner(installer)
+    name = script.relative_to(installer).as_posix()
+    digest = hashlib.sha256(script.read_bytes()).hexdigest()
     manifest = lib / "installer-payload.sha256"
     manifest.write_text(f"# installer-payload v1\n{digest}  {name}\n")
     manifest.chmod(0o644)
@@ -151,11 +152,8 @@ def exercise(marker, run):
         exercise_request_grant(root, accounts, helper, run)
         scratch = root / "pairs"
         scratch.mkdir()
-        mount_name = checked(run, "scratch unit name", "/usr/bin/systemd-escape", "--path", "--suffix=mount",
-                             scratch, capture=True).stdout.strip()
-        mount = UNITS / mount_name
-        emit_unit(mount, pair_mount((who.pw_uid, who.pw_gid), 1024, os.uname().release)
-                  .replace(f"Where={UPDATE_SCRATCH}", f"Where={scratch}"))
+        mount = UNITS / mount_unit_name(scratch)
+        emit_unit(mount, pair_mount((who.pw_uid, who.pw_gid), 1024, os.uname().release, scratch=scratch))
         units.append(mount)
         update = UNITS / f"subspace-engineer-fixture-{suffix}.service"
         credentials = root / "credentials"
@@ -209,12 +207,12 @@ def exercise(marker, run):
             raise Failure("the fixture accepted an empty credential")
         secret.write_text(saved)
         secret.chmod(0o600)
-        planner = entry.parent / "engineer_updates.py"
-        code = planner.read_bytes()
-        planner.write_bytes(code + b"\n# fixture simulates a leftover planner\n")
+        fixture_planner = planner(entry.parent.parent)
+        code = fixture_planner.read_bytes()
+        fixture_planner.write_bytes(code + b"\n# fixture simulates a leftover planner\n")
         if start() or (scratch / "result.json").exists():
             raise Failure("an unverified planner reached the fixture runner")
-        planner.write_bytes(code)
+        fixture_planner.write_bytes(code)
         render(True, mode="hang", deadline=2)
         if start() == 0:
             raise Failure("the fixture update ignored its startup deadline")

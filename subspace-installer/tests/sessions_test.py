@@ -1035,14 +1035,9 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.assertLess(writes.index("subspace-fleet-engineer-daily.timer"), writes.index("units"))
         self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
         self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
-        # The survey alone loads the read credential and uses an empty fallback. The dormant update service has
-        # separate required credentials; repair units load neither.
-        from engineer_update_entry import DECISIONS_CREDENTIAL, FORGE_CREDENTIAL
-
-        expected = {runtime.engineer_model.SURVEY: [f"LoadCredential=git-credentials:{credential}",
-                                                  "SetCredential=git-credentials:"],
-                    runtime.engineer_model.UPDATE: [f"LoadCredential={item}:{self.etc}/engineer/{item}"
-                                                   for item in (FORGE_CREDENTIAL, DECISIONS_CREDENTIAL)]}
+        # Source readers use only the optional read credential; repair units do not load it.
+        expected = {name: [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
+                    for name in (runtime.engineer_model.SURVEY, runtime.engineer_model.UPDATE)}
         for name in runtime.engineer_install.UNITS:
             unit = (self.systemd / name).read_text()
             self.assertNotIn("synthetic-token", unit)

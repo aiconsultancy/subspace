@@ -12,7 +12,8 @@ TESTS = Path(__file__).resolve().parent
 LIB = TESTS.parent / "lib"
 sys.path.insert(0, str(LIB))
 
-from engineer_update_entry import ready, wait_for_survey  # noqa: E402
+from engineer_survey import wait_for_survey  # noqa: E402
+from engineer_update_entry import ready  # noqa: E402
 
 
 def phase(scratch):
@@ -34,7 +35,7 @@ def check(scratch, admin, requester, outsider):
     device = str(scratch.stat().st_dev)
     shared = all((scratch / name).read_text() == device for name in ("phase-device", "host-device"))
     survey_path = scratch / "survey.json"
-    fresh = wait_for_survey(scratch, int(time.time()) - 30, latest=lambda _: json.loads(survey_path.read_text()))
+    fresh = wait_for_survey(scratch, int(time.time()) - 30, read=lambda _: json.loads(survey_path.read_text()))
     # The fixture acceptance tests create local Git remotes, exercise the fake Decisions server and prove
     # restart/retry behaviour. No live fleet config, Bun installation or external provider is used by this run.
     checked = subprocess.run((sys.executable, "-B", str(TESTS / "engineer_update_acceptance_test.py")),

@@ -12,8 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from engineer_update_entry import UPDATE_ENABLED  # noqa: E402
 from engineer_pair import _plan_etc  # noqa: E402
-from engineer_update_runner import base_from_inventory, check_installation, with_settings  # noqa: E402
-from engineer_updates import main  # noqa: E402
+from engineer_update_runner import base_from_inventory, check_installation, main, with_settings  # noqa: E402
 
 
 class RunnerTest(unittest.TestCase):

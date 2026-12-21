@@ -5081,8 +5081,7 @@ def engineer_units(cfg, service_passwords, others, checkout=None):
     profile = opencode_models(cfg, choice, {choice["family"]: [choice["model"]]})
     # Every install rewrites the proxy key here, so a rotated key reaches the Engineer.
     settings = engineer_install.settings(
-        cfg, home=home, irc=irc, units=[*others, *(name for name in engineer_install.UNITS
-                                                  if name != engineer_model.ENGINEER_PAIR_MOUNT)], etc=ETC, app=APP,
+        cfg, home=home, irc=irc, units=[*others, *engineer_install.UNITS], etc=ETC, app=APP,
         stargate_checkout=checkout or source_checkout(APP, "stargate", cfg["stargate"]["ref"]),
         session_model=session_model(choice), bootstrap=installer_io.BOOTSTRAP_CHECKOUT)
     # The profile first, so engineer.json never names a profile that is not there yet.

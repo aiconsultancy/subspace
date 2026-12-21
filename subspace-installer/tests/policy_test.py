@@ -4565,7 +4565,7 @@ class PayloadInstallTests(unittest.TestCase):
         # The daily check, survey and update preparation units have no [Install].
         files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                                     Path("/etc/subspace-fleet/engineer.json"),
-                                                    Path("/opt/subspace-fleet"))
+                                                    Path("/opt/subspace-fleet"), owner=(990, 990), memory_mib=4096, kernel="6.1")
         service, worker, daily, timer, survey, update, mount = units = list(files)
         self.maxDiff = None
         program = r"""
@@ -5267,7 +5267,8 @@ install_payload_manifest
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             units = [line.split()[1] for line in result.stdout.splitlines() if line.startswith("unit ")]
-            self.assertEqual(units, list(runtime.engineer_install.UNITS), "activation uses the staged inventory")
+            self.assertEqual(units, list((*runtime.engineer_install.UNITS, *runtime.engineer_install.MOUNTS)),
+                             "activation uses the staged inventory")
             staged = scratch / "payload/subspace-installer/lib"
             calls = [line.split() for line in (root / "calls").read_text().splitlines()]
             self.assertEqual(calls, [[f"{here}/lib/payload.py", "--snapshot"],

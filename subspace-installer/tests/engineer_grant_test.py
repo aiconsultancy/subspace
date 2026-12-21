@@ -637,7 +637,8 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o640)
 
     def test_listener_unit_uses_the_group_that_can_read_the_lock(self):
-        unit = runtime.engineer_install.unit_files(self.root, self.root, self.root)[runtime.engineer_model.ENGINEER_SERVICE]
+        unit = runtime.engineer_install.unit_files(self.root, self.root, self.root, owner=(990, 990),
+                                                  memory_mib=4096, kernel="6.1")[runtime.engineer_model.ENGINEER_SERVICE]
         self.assertIn(f"Group={grant.LOCK_GROUP}", unit.splitlines())
         # A privileged test can also prove group-only access with a separate UID. In a user-run suite, check
         # the same group/mode contract and use the listener's actual read-only opener.

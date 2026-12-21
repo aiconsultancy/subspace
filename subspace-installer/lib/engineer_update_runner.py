@@ -1,5 +1,6 @@
 """Production adapters for the explicitly gated update planner."""
 
+import argparse
 from collections.abc import Mapping
 from contextlib import ExitStack, closing, contextmanager
 from copy import deepcopy
@@ -15,22 +16,23 @@ from tempfile import NamedTemporaryFile
 import time
 
 from durable_file import sync_directory
+from engineer_declare import Declaration, State
 from engineer_decisions import Option, Question
 from engineer_git import run as git_run
+from engineer_inventory import COMPONENTS, LocalReport, provenance
 from engineer_model import ENGINEER_CONFIG, SUDO, SURVEY, UPDATE_SCRATCH
 from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
 from engineer_plan_model import StepState
 from engineer_plans import digest
-from engineer_releases import STABLE, Stream, release_candidates
+from engineer_releases import Stream, release_candidates, release_stream
 from engineer_source_cache import credential_config, source_cache
-from engineer_survey import STORE, latest
+from engineer_survey import STORE, latest, wait_for_survey
 from engineer_systemd import SYSTEMCTL, command
 from engineer_trust import read_trusted, trusted_uids
-from engineer_update_entry import ready, wait_for_survey
+from engineer_update_entry import ready
 from engineer_update_policy import Reason
 from engineer_updates import Outcome, Steps, check, compared, done, kept_defaults, release_target
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
-from stargate_pin import release_pattern
 from stargate_source import StargateSelection
 
 NAMES = ("subspace", "stargate")
@@ -103,11 +105,16 @@ class Production:
         return targets
 
     def stream(self, name, component):
-        model = component["sourceModel"]
-        if model == "private-deployment" and name not in self.patterns:
+        raw = component["desiredPin"]
+        desired = Declaration(raw["source"], raw["kind"], State.PIN, raw["repo"], raw["commit"], raw.get("release"))
+        oss = component["ossOrigin"]
+        source = provenance(desired, oss)
+        if source.model == "private-deployment" and name not in self.patterns:
             raise ValueError("A deployment pin needs its declared release pattern")
-        repo = component["ossOrigin"] if model == "private-fork" else component["desiredPin"]["repo"]
-        return Stream(repo, release_pattern(self.patterns.get(name, STABLE[name])))
+        stream = release_stream(COMPONENTS[name], LocalReport(component, (desired, oss), False, source), self.patterns.get(name))
+        if not isinstance(stream, Stream):
+            raise ValueError("This component does not have an independent release stream")
+        return stream
 
     def effective(self, base, target, answers):
         def evaluate(entry, inputs):
@@ -198,21 +205,22 @@ def check_installation(config_path):
         raise ValueError("Update preparation is disabled for this payload")
     config = read_object(config_path, frozenset({0}))
     state = Path(config["stateDir"])
+    if config.get("deploymentRepositoryUrl"):
+        raise ValueError("Deployment repository preparation is not wired")
+    projection = read_object(config_path.parent / "engineer/update-check-inputs.json", frozenset({0}))
+    if (not isinstance(projection.get("fleet"), Mapping) or not isinstance(projection.get("fixtureSecrets"), Mapping)
+            or any(not isinstance(projection.get(key), str) for key in ("bun", "bunDigest", "bunCache"))):
+        raise ValueError("A trusted credential-free compatibility projection is required")
+    scratch = bounded_scratch(UPDATE_SCRATCH, state)
     previous = (latest(state) or {}).get("at")
     requested = max(int(time.time()), previous + 1 if type(previous) is int else 0)
     if privileged(SYSTEMCTL, "start", "--no-block", "--", SURVEY).returncode or not wait_for_survey(
-            state, requested, latest=latest):
+            state, requested):
         raise ValueError("No fresh source survey was published")
     inventory = read_object(state / STORE, trusted_uids())
     if type(inventory.get("at")) is not int or inventory["at"] < requested:
         raise ValueError("The source survey changed before its inputs were acquired")
-    projection = read_object(config_path.parent / "engineer/update-check-inputs.json", frozenset({0}))
-    if not isinstance(projection.get("fleet"), Mapping) or not isinstance(projection.get("fixtureSecrets"), Mapping):
-        raise ValueError("A trusted credential-free compatibility projection is required")
-    scratch = bounded_scratch(UPDATE_SCRATCH, state)
     base = base_from_inventory(inventory, digest(projection))
-    if config.get("deploymentRepositoryUrl"):
-        raise ValueError("Deployment repository preparation is not wired")
     with scratch.tempdir("engineer-update-") as work:
         cache, _ = source_cache(work / "sources", git_run, credentials=credential_config())
         if cache is None:
@@ -221,3 +229,19 @@ def check_installation(config_path):
         with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
             # Q1/Q2 and the fork/deployment steps are separate activation conditions; never substitute identities.
             return check(db, production.steps(), scope=production.scope, base=base, state_dir=state)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    actions = parser.add_subparsers(dest="action", required=True)
+    command = actions.add_parser("check", allow_abbrev=False)
+    command.add_argument("--config", required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        print(json.dumps(check_installation(args.config)))
+    except (OSError, RuntimeError, sqlite3.Error, TypeError, KeyError, ValueError) as error:
+        parser.exit(1, f"Engineer update check unavailable ({type(error).__name__}).\n")
+
+
+if __name__ == "__main__":
+    main()

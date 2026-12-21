@@ -179,9 +179,8 @@ def answer_decision(journal, query):
     return Reply.ANSWERED, {"answer": plans.decision(plan, key).answer}
 
 
-# The handshake's replies; each operation's decoder of its frame (caller, frame) -> query, its handler (journal,
-# query) -> (kind, body), and the replies with their body parsers. Some handlers only request a unit start. Besides COMMON, which every
-# operation may. Any other reply leaves the result unconfirmed; the server sends nothing else (reply).
+# Each operation decodes (caller, frame) into a query and handles (journal, query) to produce a reply. An operation
+# can also return any COMMON reply. Anything else leaves the result unconfirmed.
 HELLO = {Reply.READY: bare, Reply.NOT_AUTHORISED: bare}
 COMMON = {Reply.RETRY: bare, Reply.INVALID: bare, Reply.UNAVAILABLE: bare}
 Operation = namedtuple("Operation", "name writes decode handle replies")

@@ -23,6 +23,7 @@ import stargate_source
 
 # Reject live installation paths independently of the configured state device.
 LIVE_ROOTS = (APP, Path("/opt/subspace"), Path("/etc"), Path("/run"), STATE)
+SCRATCH_ROOTS = (UPDATE_SCRATCH,)
 LIB = Path(__file__).resolve().parent
 SHA256 = re.compile(r"[0-9a-f]{64}")
 DEFAULT_TESTS = (
@@ -32,6 +33,7 @@ DEFAULT_TESTS = (
 STAGING_TIMEOUT = 300
 PLAN_TIMEOUT = 180
 MAX_SCRATCH_BYTES = 8 * 1024**3
+EFFECTIVE_SETTINGS_BYTES = 1024 * 1024
 # A size-capped tmpfs only: it uses no disk blocks, and its pages are charged to the memory cgroup of the unit that
 # writes them. A disk filesystem, even a small dedicated one, can be a loop image stored on / and pass every check.
 SCRATCH_FILESYSTEM = "tmpfs"
@@ -71,20 +73,23 @@ def default_checks(*, shellcheck):
                        for name in DEFAULT_TESTS))
 
 
-def _write_inputs(app, inputs, selection=None):
-    config = inputs.config if selection is None else {
-        **inputs.config, "stargate": {**inputs.config.get("stargate", {}), "repo": selection.repo, "ref": selection.ref}}
+def pair_inputs(inputs, selection):
+    return replace(inputs, config={**inputs.config, "stargate": {**inputs.config.get("stargate", {}),
+                                                                "repo": selection.repo, "ref": selection.ref}})
+
+
+def _write_inputs(app, inputs):
     directory = app / "inputs"
     directory.mkdir(mode=0o700)
-    for name, value in (("fleet.json", config), ("secrets.json", inputs.fixture_secrets)):
+    for name, value in (("fleet.json", inputs.config), ("secrets.json", inputs.fixture_secrets)):
         fd = os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(value, stream, allow_nan=False)
 
 
-def _plan_etc(directory, config=None):
+def _plan_etc(directory, config):
     """Resolve fixture requesters with unique synthetic UIDs and no sudo grants."""
-    users = linux_users((config or {}).get("engineer", {}).get("requestUsers", []), "engineer.requestUsers")
+    users = linux_users(config.get("engineer", {}).get("requestUsers", []), "engineer.requestUsers")
     accounts = sorted(set(users) - {"root"})
     if len(accounts) > 1024:
         raise ValueError("Too many synthetic Engineer requester accounts")
@@ -122,13 +127,13 @@ def _sandbox(app, mounts, command):
     return (*argv, "--remount-ro", "/dev", "--remount-ro", "/", "--", *map(str, command))
 
 
-def _phase(name, app, mounts, command, timeout, spawn, run, *, memory="2G") -> CheckReceipt:
+def _phase(name, app, mounts, command, timeout, spawn, run, *, memory="2G", capture=None) -> CheckReceipt:
     # Keep the supervisor identity so bubblewrap can access its private inputs.
     # Give each process tree explicit cgroup limits before it enters the namespace.
     properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", f"MemoryMax={memory}", "PrivateNetwork=yes")
     # Discard validation diagnostics and transport logs: these can quote inputs.
     outcome = run_transient("subspace-engineer-pair", properties, _sandbox(app, mounts, command), timeout,
-                            spawn=spawn, run=run)
+                            spawn=spawn, run=run, capture=capture)
     return CheckReceipt.of(name, outcome)
 
 
@@ -146,15 +151,13 @@ def effective_settings(mirror, commit, inputs, scratch_parent, *, state_dir, spa
         output = bytearray()
 
         def capture(chunk):
-            output.extend(chunk[:max(0, 1024 * 1024 + 1 - len(output))])
+            output.extend(chunk[:max(0, EFFECTIVE_SETTINGS_BYTES + 1 - len(output))])
 
         argv = ("/usr/bin/python3", "-B", APP / SUBSPACE_TREE / "subspace-installer/lib/runtime.py", "effective-config",
                 "--config", APP / "inputs/fleet.json", "--secrets", APP / "inputs/secrets.json")
-        properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", "MemoryMax=2G", "PrivateNetwork=yes")
         try:
-            result = run_transient("subspace-engineer-effective", properties, _sandbox(app, (), argv), PLAN_TIMEOUT,
-                                   spawn=spawn, run=run, capture=capture)
-            value = json.loads(output) if result.exit_code == 0 and len(output) <= 1024 * 1024 else None
+            result = _phase("effective-config", app, (), argv, PLAN_TIMEOUT, spawn, run, capture=capture)
+            value = json.loads(output) if result.exit_code == 0 and len(output) <= EFFECTIVE_SETTINGS_BYTES else None
         except ValueError:
             return None
         return value["settings"] if isinstance(value, dict) and isinstance(value.get("settings"), dict) else None
@@ -179,8 +182,11 @@ def _plan_command():
 
 def _scratch(path):
     resolved = path.resolve(strict=True)
-    if (resolved == Path("/") or any(resolved.is_relative_to(root) for root in LIVE_ROOTS)
-            and not resolved.is_relative_to(UPDATE_SCRATCH)):
+    if resolved == Path("/"):
+        raise ValueError("Pair checks cannot use a live installer path.")
+    if any(resolved.is_relative_to(root) for root in SCRATCH_ROOTS):
+        return resolved  # bounded_scratch still proves the mount and device before any write.
+    if any(resolved.is_relative_to(root) for root in LIVE_ROOTS):
         raise ValueError("Pair checks cannot use a live installer path.")
     return resolved
 
@@ -353,7 +359,7 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         gateway = read_checks(stargate)
         plan_app = root / "plan-app"
         (plan_app / "plan").mkdir(mode=0o700, parents=True)
-        _write_inputs(plan_app, inputs, selected)
+        _write_inputs(plan_app, pair_inputs(inputs, selected))
         shutil.copyfile(app / PAYLOAD_MANIFEST, plan_app / PAYLOAD_MANIFEST)
         accounts = root / "plan-etc"
         _plan_etc(accounts, inputs.config)

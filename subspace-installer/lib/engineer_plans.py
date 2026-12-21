@@ -233,6 +233,10 @@ class PlanStore:
         return self._plans("WHERE id IN (SELECT max(id) FROM update_plans WHERE state=? GROUP BY scope) ORDER BY id",
                            PlanState.READY.value)
 
+    def counts(self):
+        return {PlanState(state).value: count for state, count in
+                self.db.execute("SELECT state, COUNT(*) FROM update_plans GROUP BY state")}
+
     def report(self, plan_id, scope, state, report):
         """In the caller's transaction: the observation of a plan's change of state, if report is given."""
         if report is not None:

@@ -359,10 +359,10 @@ def show(db, plan_id):
 
 def status(db):
     """The plans not yet final, and the latest ready plan of each scope: the `updates` part of status."""
-    store = PlanStore.reader(db)
+    store = None if db is None else PlanStore.reader(db)
     if store is None:
-        return {"updates": []}
-    return {"updates": [{"plan": plan.id, "scope": plan.scope, "state": plan.state.value}
+        return {"plans": {}, "updates": []}
+    return {"plans": store.counts(), "updates": [{"plan": plan.id, "scope": plan.scope, "state": plan.state.value}
                         for plan in (*store.unfinished(), *store.latest_ready())]}
 
 
@@ -406,22 +406,10 @@ def kept_defaults(before, candidate, inputs, validate_candidate):
 
 
 def main(argv=None):
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["check"]:
-        from engineer_update_runner import check_installation
-
-        command = argparse.ArgumentParser(prog="engineer_updates.py check", allow_abbrev=False)
-        command.add_argument("--config", required=True, type=Path)
-        args = command.parse_args(argv[1:])
-        try:
-            print(json.dumps(check_installation(args.config)))
-        except (OSError, RuntimeError, sqlite3.Error, TypeError, KeyError, ValueError) as error:
-            command.exit(1, f"Engineer update check unavailable ({type(error).__name__}).\n")
-        return
     parser = argparse.ArgumentParser(description="Show the Chief Engineer's update plans.")
     parser.add_argument("journal", type=Path)
     parser.add_argument("plan", type=int, nargs="?", help="a plan to show; all plans' states without one")
-    args = parser.parse_args(argv[1:] if argv[:1] == ["show"] else argv)
+    args = parser.parse_args(argv)
     with closing(sqlite3.connect(args.journal.absolute().as_uri() + "?mode=ro", uri=True)) as db:
         shown = show(db, args.plan) if args.plan is not None else status(db)
     if shown is None:

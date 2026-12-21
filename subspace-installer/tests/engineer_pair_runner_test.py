@@ -365,7 +365,7 @@ class PairTests(unittest.TestCase):
         app = self.root / "app"
         (app / "plan").mkdir(parents=True, mode=0o700)
         etc = self.root / "etc"
-        pair._plan_etc(etc)
+        pair._plan_etc(etc, engineer_fixture().config)
         stargate = self.root / "stargate"
         mirror = self.sources.stargate_mirror
         stargate_source.git(mirror, "init", "--quiet")
@@ -376,7 +376,7 @@ class PairTests(unittest.TestCase):
                             "commit", "-qm", "fixture")
         pin = stargate_source.StargateSelection(REPO, stargate_source.git(mirror, "rev-parse", "HEAD"), "")
         stargate_source.fetch_selection(pin, stargate, origin=mirror.as_uri(), tag_origin=mirror.as_uri(), hint="fixture")
-        pair._write_inputs(app, engineer_fixture(), pin)
+        pair._write_inputs(app, pair.pair_inputs(engineer_fixture(), pin))
         (app / "payload.sha256").write_text(manifest_text(read_payload(bootstrap / "subspace-installer", optional=True)))
         mounts = ((bootstrap, stage.BOOTSTRAP), (stargate, stage.STARGATE_INPUT), (etc, "/etc"))
         argv = pair._sandbox(app, mounts, pair._plan_command())

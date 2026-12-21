@@ -627,6 +627,23 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
         self.assertIn("TypeError", result["summaryError"])
         self.assertEqual(result["localIntake"]["grant"], {"0": "root"})
 
+    def test_status_keeps_repair_data_when_a_plan_state_is_malformed(self):
+        from engineer_plans import PlanStore
+
+        self.handle(submission())
+        with closing(sqlite3.connect(self.database)) as db:
+            plans = PlanStore(db)
+            plans.create("example", {"commit": "1" * 40}, {})
+            with db:
+                db.execute("UPDATE update_plans SET state='fixture malformed'")
+        with patch.object(engineer, "load_config", return_value=self.status_config), \
+                redirect_stdout(StringIO()) as output:
+            engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["modelJobs"], {"queued": 1})
+        self.assertTrue(result["updateError"])
+        self.assertNotIn("summaryError", result)
+
     def test_the_grant_file_is_read_for_every_connection_and_fails_closed(self):
         self.assertEqual(self.handle(submission())[1][0], {"reply": "ready"})
         self.grant_file.write_text(encode_grant({0: "root"}))  # An install revokes the operator: no restart.

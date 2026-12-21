@@ -44,6 +44,20 @@ def latest(directory):
         return None
 
 
+def wait_for_survey(state_dir, since, *, read=latest, clock=time.monotonic, sleep=time.sleep):
+    """Bound the wait for an inventory published after the requested wall-clock threshold."""
+    deadline = clock() + 120
+    while True:
+        result = read(state_dir) or {}
+        at = result.get("at")
+        if type(at) is int and at >= since:
+            return result
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return None
+        sleep(min(1, remaining))
+
+
 def findings(result):
     """{key: (target, observed, cause)}, one per component and kind of finding, so drift already reported never hides
     a new unknown (the inventory's status still puts drift first)."""

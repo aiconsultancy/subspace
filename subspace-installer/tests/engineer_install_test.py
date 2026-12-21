@@ -31,6 +31,8 @@ from policy_test import example_config, extra_snapshot, officer_secrets  # noqa:
 import runtime  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
 
+UNIT_FIXTURE = {"owner": (990, 990), "memory_mib": 4096, "kernel": "6.1"}
+
 
 def enabled(irc=None, **settings):
     config = example_config()
@@ -407,7 +409,7 @@ class CredentialTests(unittest.TestCase):
 class SettingsTests(unittest.TestCase):
     def test_units_run_unsandboxed_and_independent_with_a_daily_check(self):
         home = Path("/var/lib/subspace-fleet/engineer")
-        files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"))
+        files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"), **UNIT_FIXTURE)
         self.assertEqual(set(files), {"subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
                                       "subspace-fleet-engineer-daily.timer", "subspace-fleet-engineer-model.service",
                                       "subspace-fleet-engineer-survey.service", "subspace-fleet-engineer-update.service",
@@ -449,17 +451,16 @@ class SettingsTests(unittest.TestCase):
         self.assertNotRegex(survey, r"NoNewPrivileges|ProtectSystem|LoadCredential")
         self.assertTrue({"OnCalendar=daily", "Persistent=true", "WantedBy=timers.target"} <= set(timer.splitlines()))
 
-    def test_update_unit_is_gated_and_requires_both_credentials(self):
-        files = engineer_install.unit_files(Path("/var/lib/example"), Path("/etc/example"), Path("/opt/example"))
+    def test_update_unit_is_gated_and_does_not_load_unused_credentials(self):
+        files = engineer_install.unit_files(Path("/var/lib/example"), Path("/etc/example"), Path("/opt/example"), **UNIT_FIXTURE)
         lines = files["subspace-fleet-engineer-update.service"].splitlines()
         self.assertNotIn("After=subspace-fleet-engineer-survey.service", lines)
         self.assertIn("ExecCondition=/usr/bin/python3 -B /opt/example/lib/engineer_update_entry.py", lines)
         self.assertIn("TimeoutStartSec=1200", lines)
-        self.assertIn("ExecStart=/usr/bin/python3 -B /opt/example/lib/engineer_updates.py check --config "
+        self.assertIn("ExecStart=/usr/bin/python3 -B /opt/example/lib/engineer_update_runner.py check --config "
                       "/etc/example/engineer.json", lines)
         for name in ("engineer-forge-token", "engineer-decisions-key"):
-            self.assertIn(f"LoadCredential={name}:/etc/example/engineer/{name}", lines)
-            self.assertIn(f"ExecStartPre=/usr/bin/test -s %d/{name}", lines)
+            self.assertNotIn(name, files["subspace-fleet-engineer-update.service"])
         self.assertFalse(any("LoadCredential=" in unit for name, unit in files.items() if not name.endswith("update.service")))
         self.assertNotIn("[Install]", lines)
 
@@ -480,6 +481,10 @@ class SettingsTests(unittest.TestCase):
         self.assertIn(f"RequiresMountsFor={engineer_model.UPDATE_SCRATCH}\n", unit)
         self.assertIn("MemoryMax=4096M\nMemorySwapMax=0\n", unit)
         self.assertNotIn("TemporaryFileSystem", unit)
+
+    def test_scratch_unit_name_is_escaped_from_its_path(self):
+        scratch = Path("/var/lib/subspace-fleet/engineer/example-pairs")
+        self.assertEqual(engineer_model.mount_unit_name(scratch), r"var-lib-subspace\x2dfleet-engineer-example\x2dpairs.mount")
 
     def test_decisions_settings_require_a_project_and_admin_pair(self):
         project, admin = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
@@ -540,7 +545,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((loaded.interval, loaded.irc.account, engineer.reapply_paths(settings).checkout),
                          (300, "example-engineer", Path(settings["components"]["subspace"]["checkout"])))
         # The Engineer watches its daily timer, but never repairs its own service or the check the timer starts.
-        own = engineer_install.unit_files(home, runtime.ETC, runtime.APP)
+        own = engineer_install.unit_files(home, runtime.ETC, runtime.APP, **UNIT_FIXTURE)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "engineer.json"
             path.write_text(json.dumps({**settings, "units": ["subspace-fleet-gateway.service", *own]}))
@@ -738,12 +743,12 @@ class SettingsTests(unittest.TestCase):
 
     def test_the_engineers_unit_inventory_is_one_tuple(self):
         files = engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
-                                            Path("/etc/subspace-fleet/engineer.json"), Path("/opt/subspace-fleet"))
-        self.assertEqual(tuple(files), engineer_install.UNITS)
+                                            Path("/etc/subspace-fleet/engineer.json"), Path("/opt/subspace-fleet"), **UNIT_FIXTURE)
+        self.assertEqual(tuple(files), (*engineer_install.UNITS, *engineer_install.MOUNTS))
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             engineer_install.main(["units"])
-        self.assertEqual(tuple(output.getvalue().split()), engineer_install.UNITS)
+        self.assertEqual(tuple(output.getvalue().split()), (*engineer_install.UNITS, *engineer_install.MOUNTS))
 
     def test_engineer_settings_never_keep_an_access_acl(self):
         import struct

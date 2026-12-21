@@ -24,17 +24,25 @@ OPERATIONAL = (OSError, sqlite3.OperationalError)
 STATUS = "modelWorker"  # The latest deferral reason of each open job, which status shows.
 
 
-def summary_at(database):
-    """Journal.summary_at with the deferral reasons of the jobs still open, from one snapshot."""
+def summary_at(database, *, update_status=None):
+    """Read job deferrals and optional update status from one read-only snapshot."""
+    def add_updates(result, db):
+        if update_status is not None:
+            try:
+                result["update"] = update_status(db)
+            except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+                result["updateError"] = True
+        return result
+
     if not database.exists():
-        return Journal.summary_at(database)
+        return add_updates(Journal.summary_at(database), None)
     with Journal.read_only(database) as journal:
         journal.db.execute("BEGIN")
         if not journal.db.execute("SELECT 1 FROM sqlite_master WHERE name='model_jobs'").fetchone():
-            return journal.summary()
+            return add_updates(journal.summary(), journal.db)
         open_ids = {str(job.id) for job in journal.open_jobs()}
         notes = {key: note for key, note in (journal.status(STATUS) or {}).items() if key in open_ids}
-        return {**journal.summary(), STATUS: notes}
+        return add_updates({**journal.summary(), STATUS: notes}, journal.db)
 
 
 def retire(journal, scan):

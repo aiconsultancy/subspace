@@ -327,9 +327,9 @@ verify a private remote. Treat an inaccessible revision as unknown.
 ## Preparing updates
 
 This build installs update preparation groundwork, but does not schedule or
-start the update unit. A leftover planner file does not enable it. The unit
-specifies non-empty forge and Decisions credentials from systemd, with no
-fallback to a repair credential.
+start the update unit. A leftover runner file does not enable it. The update
+unit can read the same optional read-only Git credential as the source survey.
+Forge write access and a Decisions identity are not active.
 
 Optional `engineer.decisions` settings contain `projectId` and `adminId`, the
 Subspace UUIDs of the intended Decisions project and administrator. These

@@ -900,12 +900,16 @@ def opened(path):
         yield config, db
 
 
+def update_status(db):
+    from engineer_updates import status as planner_status
+
+    return {"enabled": updates.UPDATE_ENABLED, "plannerInstalled": updates.installed_planner(), **planner_status(db)}
+
+
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it. The
     intake is shown whatever else fails; a summary that cannot be read or serialised is reported as unavailable."""
-    result = {"localIntake": intake.describe(),
-              "update": {"enabled": updates.UPDATE_ENABLED, "plannerInstalled": updates.installed_planner(),
-                         "plans": {}, "updates": []}}
+    result = {"localIntake": intake.describe()}
     try:
         config = load_config(args.config.resolve())
     except (OSError, ValueError, RecursionError, RuntimeError) as error:  # RuntimeError: a symlink loop.
@@ -915,14 +919,14 @@ def status(args):
         result["skippedUnits"] = list(config.skipped_units)
         result["inventory"] = survey.latest(config.state_dir)  # The survey unit's latest stored summary.
         try:
-            summary = jobs.summary_at(config.database)
+            summary = jobs.summary_at(config.database, update_status=update_status)
             json.dumps(summary)  # What the summary holds must serialise, or it is unavailable.
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError) as error:
             result["summaryError"] = f"Engineer journal summary unavailable ({type(error).__name__})"
         else:
-            result["update"]["plans"] = summary.pop("plans", {})
-            result["update"]["updates"] = summary.pop("updates", [])
             result.update(summary)
+    if "update" not in result:
+        result["update"] = update_status(None)
     print(json.dumps(result))
 
 
