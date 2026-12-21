@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_deploy_check import expected_checks  # noqa: E402
 from engineer_deploy_executor import WriteSet  # noqa: E402
-from engineer_deploy_scope_verify import Gathered, Plan, Proof, Reason, Request, prove  # noqa: E402
+from engineer_deploy_scope_verify import Gathered, Plan, Proof, Reason, Request, Row, prove  # noqa: E402
 from engineer_model import API_CHECK, GATEWAY_CHECK  # noqa: E402
 from engineer_plans import digest  # noqa: E402
 import engineer_verify  # noqa: E402
@@ -20,6 +20,7 @@ A, B = "a" * 40, "b" * 40
 SCAN = SimpleNamespace(endpoints={API_CHECK: True, GATEWAY_CHECK: True})
 DRIFT, REQUESTED, GATHERED, AT, NOW = 1050, 1100, 1120, 1150, 1200
 EXPECTED = expected_checks(sites=())
+ADMITTED = Request(1, 9, REQUESTED)  # check_now's pair and its requested time
 
 
 def selection(*names, shared=()):
@@ -52,13 +53,16 @@ class Prove(unittest.TestCase):
 
     def prove(self, verification=None, *, found=None, gathered=None, drift=DRIFT, max_age=300, now=NOW, **changes):
         verification = self.verification() if verification is None else verification
-        found = {"id": 1, "requested": REQUESTED, "at": AT, "verification": verification} if found is None else found
-        gathered = gathered or Gathered(dict.fromkeys(EXPECTED, GATHERED), dict.fromkeys(self.writes.components,
-                                                                                         GATHERED))
+        found = Row(*ADMITTED, AT, verification) if found is None else found
+        gathered = gathered or self.gathered()
         arguments = {"receipt": self.receipt, "plan": self.plan, "writes": self.writes,
-                     "request": Request(1, 9, REQUESTED), "found": found, "expected": EXPECTED,
+                     "request": ADMITTED, "found": found, "expected": EXPECTED,
                      "gathered": gathered, "drift": drift, "max_age": max_age, "now": now, **changes}
         return prove(**arguments)
+
+    def gathered(self, request=ADMITTED, time=GATHERED):
+        """A trusted collector's times, gathered for request."""
+        return Gathered(request, dict.fromkeys(EXPECTED, time), dict.fromkeys(self.writes.components, time))
 
     def test_a_new_good_proof_names_its_identity_and_leaves_the_receipt_as_it_was(self):
         before = deepcopy(self.receipt)
@@ -98,18 +102,18 @@ class Prove(unittest.TestCase):
                 self.assertIs(self.prove(drift=drift), Reason.REUSED, "a check asked before the drift")
         pins = dict.fromkeys(self.writes.components, GATHERED)
         checks = dict.fromkeys(EXPECTED, GATHERED)
-        stale = (Gathered(checks, {**pins, "subspace": REQUESTED - 30}),  # gathered before the request
-                 Gathered(checks, {**pins, "subspace": REQUESTED}),  # not shown to be after it
-                 Gathered({**checks, "migrations": REQUESTED}, pins),
-                 Gathered({**checks, "api": DRIFT - 1}, pins),  # before the drift
-                 Gathered(checks, {**pins, "subspace": AT + 1}))  # after the result that used it
+        stale = (Gathered(ADMITTED, checks, {**pins, "subspace": REQUESTED - 30}),  # gathered before the request
+                 Gathered(ADMITTED, checks, {**pins, "subspace": REQUESTED}),  # not shown to be after it
+                 Gathered(ADMITTED, {**checks, "migrations": REQUESTED}, pins),
+                 Gathered(ADMITTED, {**checks, "api": DRIFT - 1}, pins),  # before the drift
+                 Gathered(ADMITTED, checks, {**pins, "subspace": AT + 1}))  # after the result that used it
         for gathered in stale:
             with self.subTest(gathered=gathered):
                 self.assertIs(self.prove(gathered=gathered), Reason.EVIDENCE_STALE, "the verifier's at is fresh")
         self.assertIs(self.prove(now=GATHERED + 301), Reason.EVIDENCE_STALE, "older than the caller's bound")
         self.assertIsInstance(self.prove(now=GATHERED + 300), Proof)
         missing = {name: time for name, time in checks.items() if name != "officer-round-trip"}
-        for gathered in (Gathered(missing, pins), Gathered(checks, {}), (checks, pins)):
+        for gathered in (Gathered(ADMITTED, missing, pins), Gathered(ADMITTED, checks, {}), (ADMITTED, checks, pins)):
             with self.subTest(gathered=gathered):
                 self.assertIs(self.prove(gathered=gathered), Reason.EVIDENCE_MISSING)
 
@@ -137,14 +141,41 @@ class Prove(unittest.TestCase):
                  ({"writes": WriteSet(("subspace",), False, ("subspace.mode",))}, Reason.UNCOVERED),
                  ({"request": Request(2, 9, REQUESTED)}, Reason.REQUEST),
                  ({"request": Request(1, 9, REQUESTED + 1)}, Reason.REQUEST),
-                 ({"found": {"id": 1, "requested": REQUESTED, "at": None, "verification": None}}, Reason.PENDING),
-                 ({"found": {"id": 1, "requested": REQUESTED, "at": AT + 1, "verification": verification}},
+                 ({"found": Row(*ADMITTED, None, None)}, Reason.PENDING),
+                 ({"found": Row(*ADMITTED, AT + 1, verification)},
                   Reason.STALE),
-                 ({"found": {"id": 1, "requested": REQUESTED, "at": AT, "verification": {"at": AT}}}, Reason.INVALID),
+                 ({"found": Row(*ADMITTED, AT, {"at": AT})}, Reason.INVALID),
                  ({"now": AT - 1}, Reason.STALE)]
         for changes, reason in cases:
             with self.subTest(changes=changes):
                 self.assertIs(self.prove(verification, **changes), reason)
+
+    def test_the_stored_row_must_be_the_admitted_check_run_and_request(self):
+        verification = self.verification()
+        for found in (Row(1, None, REQUESTED, AT, verification), Row(1, 10, REQUESTED, AT, verification),
+                      Row(True, 9, REQUESTED, AT, verification), Row(2, 9, REQUESTED, AT, verification),
+                      {"id": 1, "requested": REQUESTED, "at": AT, "verification": verification}):
+            with self.subTest(found=found):
+                self.assertIs(self.prove(found=found), Reason.REQUEST, "a missing or other run is never proof")
+        self.assertIs(self.prove(request=Request(1, 10, REQUESTED)), Reason.REQUEST)
+
+    def test_gather_times_count_only_for_the_request_they_were_gathered_for(self):
+        later = Request(2, 10, AT)  # a second check-now, admitted after the first settled
+        cases = [(self.gathered(later, AT + 20), Reason.EVIDENCE_MISSING),  # fresh, but another request's
+                 (self.gathered(ADMITTED._replace(run=10)), Reason.EVIDENCE_MISSING),
+                 (self.gathered(ADMITTED._replace(requested=REQUESTED - 1)), Reason.EVIDENCE_MISSING),
+                 (self.gathered(tuple(ADMITTED)), Reason.EVIDENCE_MISSING)]
+        for gathered, reason in cases:
+            with self.subTest(gathered=gathered.request):
+                self.assertIs(self.prove(gathered=gathered), reason)
+        # The later request is proved with its own row and its own collection, not the first one's.
+        settled = engineer_verify.verify({"subspace": A}, scan=SCAN, inventory=inventory({"subspace": A}),
+                                         clock=lambda: AT + 30, sites=lambda: [], migrations=lambda: (True, "ok"),
+                                         signin=lambda: True, round_trip=lambda: True)
+        arguments = {"request": later, "found": Row(*later, AT + 30, settled), "now": AT + 40}
+        self.assertIs(self.prove(gathered=self.gathered(), **arguments), Reason.EVIDENCE_MISSING)
+        proof = self.prove(gathered=self.gathered(later, AT + 20), **arguments)
+        self.assertEqual((proof.check, proof.run, proof.requested, proof.at), (2, 10, AT, AT + 30))
 
     def test_the_callers_own_bounds_are_required(self):
         for changes in ({"max_age": None}, {"now": 1.5}, {"drift": -1}, {"expected": {"api"}}):

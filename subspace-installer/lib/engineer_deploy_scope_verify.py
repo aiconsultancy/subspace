@@ -12,14 +12,17 @@ Every input but found is the trusted caller's own, never read back from what the
 - writes: the deploy's WriteSet (engineer_deploy_executor), the authoritative fleet-local write scope. The pins are
   the plan's selected commits of those components. A shared component is outside it, so a fleet that does not host
   it needs no pin for it.
-- request: Request(check, run, requested), the pair check_now gave and the requested time recorded for it. found
-  binds the check and requested time; check_result does not return the run, so the run is bound only by the caller's
-  check_now pair (binding it to the stored row is a wiring prerequisite, not shown here).
-- found: check_result(db, check) as read now.
+- request: Request(check, run, requested), the admission: the pair check_now gave and the requested time recorded
+  for it.
+- found: Row(id, run, requested, at, verification), a private view of the one deploy_checks row as stored, read
+  coherently by the caller, verification decoded (null while pending). It must be exactly the admitted check, run and
+  requested time; a missing or other run is never proof. It is not check_result's public shape, which has no run.
 - expected: the check names a complete result holds (engineer_deploy_check.expected_checks).
-- gathered: Gathered(checks, pins), {check name: time} and {component: time}: when a trusted collector actually
-  gathered the evidence behind each expected check and each pinned revision. The verifier's own at, or any time it
-  reports, never stands in for it.
+- gathered: Gathered(request, checks, pins): the Request a trusted collector gathered for, and {check name: time}
+  and {component: time}, when it actually gathered the evidence behind each expected check and each pinned revision.
+  Times gathered for another request (a different check, run or requested time) are no evidence for this one. The
+  verifier's own at, or any time it reports, never stands in for them. It is trusted as given: the collector, and
+  that the verifier used the same samples, are the caller's to ensure; nothing here attests either.
 - drift: when the drift this proof answers was seen, or None when there is none; max_age: the caller's own bound in
   seconds (there is no default); now: one clock reading.
 
@@ -29,12 +32,13 @@ It proves (Proof) only when all of these hold, else it names the first failure a
 - SCOPE: the write set is the exact type, sorted, non-empty, and within the selection's components.
 - UNCOVERED: it writes the deployment repository or settings, which a §3 result has no evidence for (a gap, not a
   pass).
-- REQUEST: found is this check, with this requested time; PENDING: it has no result yet.
+- REQUEST: found is this check, run and requested time; PENDING: it has no result yet.
 - REUSED: requested is not strictly after drift: a check asked before the drift cannot answer it.
 - INVALID or STALE: the result fails engineer_deploy_check's rules for this request, or its at is not found's.
 - UNKNOWN: it is not complete (cut down, or a check unknown); UNHEALTHY: a check failed.
 - PIN_MISSING or PIN_MISMATCH: a pinned component's observed commit is absent or differs.
-- EVIDENCE_MISSING or EVIDENCE_STALE: an expected check or pin has no gather time, or one that is not strictly after
+- EVIDENCE_MISSING or EVIDENCE_STALE: gathered is not for this request, an expected check or pin has no gather
+  time, or one is not strictly after
   requested (so after drift too), at or before the result's at, and within max_age of now. A time equal to the
   request cannot show the evidence was gathered after it, so it is stale.
 
@@ -86,7 +90,17 @@ class Request(NamedTuple):
     requested: int
 
 
+class Row(NamedTuple):
+    """A private view of one stored deploy_checks row (not check_result's shape)."""
+    id: int
+    run: int
+    requested: int
+    at: "int | None"
+    verification: "dict | None"
+
+
 class Gathered(NamedTuple):
+    request: Request  # the request the collector gathered for
     checks: Mapping  # {check name: when its evidence was gathered}
     pins: Mapping  # {component: when its running revision was gathered}
 
@@ -138,17 +152,17 @@ def proved(receipt, plan, writes, request, found, expected, gathered, drift, max
     if writes.deployment or writes.settings:
         return Reason.UNCOVERED
     if (type(request) is not Request or not all(stamp(value) is not None for value in request)
-            or not isinstance(found, Mapping) or found.get("id") != request.check
-            or found.get("requested") != request.requested):
+            or type(found) is not Row or not all(stamp(value) is not None for value in found[:3])
+            or tuple(found[:3]) != tuple(request)):
         return Reason.REQUEST
-    if found.get("verification") is None:
+    if found.verification is None:
         return Reason.PENDING
     if drift is not None and not request.requested > drift:
         return Reason.REUSED
-    record = checked(found["verification"], request.requested, now, expected)
+    record = checked(found.verification, request.requested, now, expected)
     if isinstance(record, Outcome):
         return Reason.STALE if record is Outcome.STALE else Reason.INVALID
-    if found.get("at") != record["at"]:
+    if found.at != record["at"]:
         return Reason.STALE
     if record["healthy"] is False:
         return Reason.UNHEALTHY
@@ -159,7 +173,7 @@ def proved(receipt, plan, writes, request, found, expected, gathered, drift, max
             return Reason.PIN_MISSING
         if record["revisions"][name] != commit:
             return Reason.PIN_MISMATCH
-    if type(gathered) is not Gathered:
+    if type(gathered) is not Gathered or type(gathered.request) is not Request or gathered.request != request:
         return Reason.EVIDENCE_MISSING
     for times, needed in ((gathered.checks, expected), (gathered.pins, pins)):
         if not keys(times, tuple(times) if isinstance(times, dict) else ()) or not set(needed) <= set(times):
