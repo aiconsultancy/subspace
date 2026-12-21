@@ -55,7 +55,7 @@ from engineer_plan_model import EXPECTED_OBJECTS as PLAN_OBJECTS
 from engineer_plan_model import IN_FLIGHT, IN_FLIGHT_SQL, UNFINISHED_SQL, PlanState, StepState
 
 # Stage order, including the read-only legacy checks stage at its historical position.
-STAGES = ("resolve", "compare", "effective", "integrate", "checks", "decide", "pr", "merged", "deploy-repo", "pair-test")
+STAGES = ("resolve", "compare", "integrate", "effective", "checks", "decide", "pr", "merged", "deploy-repo", "pair-test")
 RETIRED_STAGES = frozenset({"checks"})
 # A selection's sections a later step adds to, key by key; a later step replaces any other section whole.
 MERGED_SECTIONS = frozenset({"components"})

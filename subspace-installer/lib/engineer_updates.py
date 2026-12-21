@@ -8,8 +8,8 @@ state that says what it waits on. It never deploys: SUB-175 deploys a READY plan
     status(db)                                                       the plans in flight and the latest ready ones
     target_digest(selected)                                          what a rollout pins a READY plan by
 
-Steps, in the plan store's stage order: resolve (the target), compare, effective (settings kept or a question),
-integrate:<component> for a fork, decide:<key> for a question, deploy-repo for a deployment repository, and
+Steps, in the plan store's stage order: resolve (the target), compare, integrate:<component> for a fork,
+effective (settings kept or a question), decide:<key> for a question, deploy-repo for a deployment repository, and
 pair-test. Each is a callable seam (Steps) returning an Outcome; integrate and deploy-repo are those of PRs 8 and 9,
 and stay None until they land. A step is re-run only when what it reads changes (PlanStore.evaluate), started and
 settled under a claim, so a step interrupted by a restart is requeued once (recover_running) and never settled twice.
@@ -68,7 +68,7 @@ class Steps:
     """The planner's seams, each with typed inputs: base and target are the plan's, answers {key: option}."""
     resolve: Callable[[dict], dict | None]  # base -> target {component: {repository, tag, commit}}, or None
     compare: Callable[[dict, dict], dict]  # (base, target) -> the bounded comparison
-    effective: Callable[[dict, dict, dict], Outcome]  # (base, target, answers) -> settings kept, or a question
+    effective: Callable[[dict, dict, dict], Outcome]  # (base, candidate revisions, answers) -> settings or question
     pair_test: Callable[[dict], Outcome]  # selected -> the pair test's receipts
     integrate: Callable[[object, str], Outcome] | None = None  # (plan, component): PR 8's fork integration
     deploy_repo: Callable[[object, dict], Outcome] | None = None  # (plan, selected): PR 9's deployment update
@@ -198,7 +198,8 @@ class Planner:
     def wanted(self, plan, steps):
         """{step: digest of what it reads}, in order, for each step whose earlier steps are done."""
         def ok(name):
-            return name in steps and steps[name].state is StepState.DONE
+            return (name in steps and steps[name].state is StepState.DONE
+                    and steps[name].input_digest == wanted[name])
 
         wanted = {"resolve": digest(plan.target)}
         if not ok("resolve"):
@@ -206,16 +207,20 @@ class Planner:
         wanted["compare"] = digest([plan.base, plan.target])
         if not ok("compare"):
             return wanted
-        wanted["effective"] = digest([plan.base, plan.target, self.answers(plan)])
+        for component in sorted(plan.base.get("forks", {})):
+            if component in plan.target:
+                name = f"integrate:{component}"
+                wanted[name] = digest([plan.base, plan.target, name])
+                if not ok(name):
+                    return wanted
+        wanted["effective"] = digest([plan.base, self.effective_candidate(plan, steps), self.answers(plan)])
         if not ok("effective"):
             return wanted
-        later = [f"integrate:{name}" for name in sorted(plan.base.get("forks", {})) if name in plan.target]
         question = (steps["effective"].result or {}).get("question")
         if question is not None:
-            later.append(decide_step(question_from(question).key))
-        for name in later:
-            wanted[name] = digest([plan.base, plan.target, question if name.startswith("decide:") else name])
-            if not ok(name):
+            decision = decide_step(question_from(question).key)
+            wanted[decision] = digest([plan.base, plan.target, question])
+            if not ok(decision):
                 return wanted
         partial = self.deployment_inputs(plan, steps)
         if plan.base.get("deployment"):
@@ -225,6 +230,16 @@ class Planner:
             partial = self.selected(plan, steps)
         wanted["pair-test"] = digest(partial)
         return wanted
+
+    def effective_candidate(self, plan, steps):
+        """The tested candidate's revisions, not the upstream pins superseded by completed fork integrations."""
+        components = self.selected(plan, steps)["components"]
+        candidate = dict(plan.target)
+        for name, revision in components.items():
+            target = plan.target[name]
+            if any(target[key] != revision[key] for key in ("repository", "commit")):
+                candidate[name] = revision  # The upstream release tag does not identify this fork commit.
+        return candidate
 
     def deployment_inputs(self, plan, steps):
         """The deployment step reads upstream and integrated commits, never its own output."""
@@ -274,7 +289,7 @@ class Planner:
         if stage == "compare":
             return done({"comparison": self.steps.compare(plan.base, plan.target)})
         if stage == "effective":
-            outcome = self.steps.effective(plan.base, plan.target, self.answers(plan))
+            outcome = self.steps.effective(plan.base, self.effective_candidate(plan, steps), self.answers(plan))
             question = (outcome.result or {}).get("question")
             if isinstance(question, Question):
                 outcome = Outcome(outcome.state, {**outcome.result, "question": question_json(question)},

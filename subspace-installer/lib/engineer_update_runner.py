@@ -206,10 +206,13 @@ class Production:
         paths = outcome.result["remaining"]
         if not paths:
             return outcome
-        if base["forks"]:
-            return Outcome(StepState.BLOCKED, {"action": "test a verified integrated fork before asking"})
+        # The planner supplies the integrated fork revisions here, not the upstream source candidates.
+        selection = getattr(outcome, "selected", None) or outcome.result.get("selected", {})
+        candidate_inputs = {"components": target, "settings": selection.get("settings", {})}
+        # An answer is about these two options, not a later installation or a rebuilt integration.
+        pair_key = digest([base["components"], candidate_inputs])
         question = Question(Reason.BEHAVIOUR_CHOICE, self.scope, "Keep the current tested pair",
-                            "Prepare the candidate with the listed settings changes",
+                            f"Prepare the candidate with the listed settings changes (tested choices {pair_key})",
                             (Option("prepare", "Prepare candidate", "Candidate pair checks passed."),
                              Option("keep", "Keep current", "Current pair checks passed.")),
                             "keep", "The current installation continues unchanged.",
@@ -219,9 +222,6 @@ class Production:
             return Outcome(StepState.BLOCKED, {"action": "the administrator kept the current installation"})
         if answer == "prepare":
             return outcome  # The planner's pair-test checks the selected candidate, not the question again.
-        # A question needs evidence for the candidate with the preserved settings, not the unadjusted defaults.
-        selection = getattr(outcome, "selected", None) or outcome.result.get("selected", {})
-        candidate_inputs = {"components": target, "settings": selection.get("settings", {})}
         if not all(self.pair(selection).state is StepState.DONE for selection in (base, candidate_inputs)):
             return Outcome(StepState.BLOCKED, {"action": "both options must pass pair checks before asking"})
         return replace(outcome, result={**outcome.result, "question": question})

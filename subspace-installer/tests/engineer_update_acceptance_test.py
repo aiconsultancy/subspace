@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -71,8 +72,12 @@ class PlannerTestCase(unittest.TestCase):
         """The fixture installers' effective settings for the installed inputs, with changed defaults kept."""
         self.calls.append(("effective", dict(answers)))
         inputs = {"irc": {"auth": "password"}}
-        before = load_runtime(self.fx.subspace_oss, base["components"]["subspace"]["commit"])["validate"]
-        after = load_runtime(self.fx.subspace_oss, target["subspace"]["commit"])["validate"]
+        def validate(entry):
+            repository = Path(unquote(urlsplit(entry["repository"]).path))
+            return load_runtime(repository, entry["commit"])["validate"]
+
+        before = validate(base["components"]["subspace"])
+        after = validate(target["subspace"])
 
         def candidate(trial):
             try:
