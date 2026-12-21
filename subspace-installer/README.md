@@ -2829,6 +2829,18 @@ Existing OpenCode sessions can also use the original `subspace-github gh pr merg
 wrapper for `captainMergeRepositories`. It enforces the checkout, squash method
 and full reviewed head SHA.
 
+**Cross-fleet peer merge authors.** In `fleet.json`, set
+`githubPolicy.peerMergeAuthors` to a map such as
+`{"example/project": [{"app": "remote-captain", "botUserId": 12345}]}`.
+Name only repositories already enabled for captain merges; wildcards are not
+allowed. Use the remote GitHub App's lowercase slug without `[bot]`, and the
+numeric ID of its bot user (the pull request's `user.id`, not the App or
+installation ID). List at most 20 distinct Apps and bot user IDs per
+repository, none of them local officer Apps. Setup requires a Stargate adapter
+that supports `trustedRemoteAuthors` when any authors are listed. No remote
+credentials are installed. Self-merge stays refused and the existing review
+and check requirements still apply.
+
 Use the full SHA the captain reviewed and check the repository's approval
 and CI requirements first. The helper scopes the installation token to that
 repository and sends an immediate merge request. GitHub enforces branch

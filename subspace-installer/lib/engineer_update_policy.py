@@ -17,7 +17,8 @@ GENERATED_ROOTS = frozenset({"members", "repositories", "repositoryNotes", "repo
 # clients), how they sign in, what people see, or what is kept. Two tested options that differ here need a person.
 DECISION_ROOTS = frozenset({
     "members", "operators", "agentEgress", "fleetCheckout", "captainTools", "protectedBranches",
-    "captainMergeRepositories", "captainMergeTargets", "workflowRepositories", "captainReviewPeers", "sites",
+    "captainMergeRepositories", "captainMergeTargets", "peerMergeAuthors", "workflowRepositories",
+    "captainReviewPeers", "sites",
     "api", "irc", "agentDispatch", "integrations", "officerCode", "loopbackGateway",
     "dashboard", "screenshots", "mockupPreviews", "impeccable", "usageGuard", "captainPeerMessages",
     "agentsview", "memory", "maintenance",

@@ -3767,6 +3767,88 @@ def fixture_legacy():
     return config, officer_secrets()
 
 
+class PeerMergeAuthorsTests(unittest.TestCase):
+    def setUp(self):
+        self.config = example_config()
+        self.config["repositories"] = [
+            {"id": repo, "url": f"https://github.com/example/{repo}.git"}
+            for repo in ("project", "library", "other")
+        ]
+        self.config["captains"] += [{"id": name, "name": name.title(), "account": f"example-{name}"}
+                                    for name in ("lark", "vireo")]
+        for i, officer in enumerate([self.config["rearAdmiral"], *self.config["captains"]], start=1):
+            officer["githubApp"] = {"appId": i, "installationId": i + 10, "botId": i + 20,
+                                    "clientId": f"fixture-{i}", "botLogin": f"{officer['id'].title()}-app[bot]"}
+        self.config["captains"][-1]["githubApp"]["contents"] = "read"
+        self.policy = self.config["githubPolicy"] = {
+            "captainMergeRepositories": ["example/project"],
+            "captainMergeTargets": {"example/library": "integration"},
+        }
+        self.author = {"app": "remote-captain", "botUserId": 12345}
+
+    def validate(self):
+        return validate(self.config, officer_secrets("example-lark", "example-vireo"), check_files=False)
+
+    def registry(self):
+        cfg = self.validate()
+        homes = {person["id"]: Path("/fixture") / person["id"] for person in cfg["members"]}
+        with patch.object(runtime, "write") as write:
+            runtime.configure_github_officer_tools(cfg, stargate_features(cfg), homes)
+        return json.loads(write.call_args_list[0].args[1])
+
+    def test_only_merge_enabled_captains_and_repos_get_remote_authors(self):
+        before = self.registry()
+        self.policy["peerMergeAuthors"] = {"EXAMPLE/PROJECT": [self.author], "example/library": [self.author]}
+        after = self.registry()
+        for captain in ("ss-ouzel", "ss-lark"):
+            for repo in ("project", "library"):
+                before[captain]["repos"][repo]["trustedRemoteAuthors"] = [self.author]
+        self.assertEqual(after, before)
+
+    def test_missing_and_empty_settings_render_identically(self):
+        before = self.registry()
+        for empty in ({}, {"example/project": []}):
+            with self.subTest(empty=empty):
+                self.policy["peerMergeAuthors"] = empty
+                self.assertEqual(self.registry(), before)
+                self.assertNotIn("peerMergeAuthors", self.validate())
+
+    def test_adapter_feature_needs_both_registry_field_and_policy_wiring(self):
+        path = Path("plugins/opencode/github/local-app.ts")
+        field = "trustedRemoteAuthors: Schema.optionalKey(Schema.Unknown)"
+        wiring = "policy.trustedRemoteAuthors = {"
+        for contents, supported in (("", False), (field, False), (wiring, False), (field + wiring, True)):
+            with self.subTest(contents=contents):
+                features = setup_stubs.real_features(Path("/fixture"), files=lambda _: [path],
+                                                     read=lambda *_: {path: contents})
+                self.assertEqual(features.has("peer_merge_authors"), supported)
+
+    def test_invalid_remote_author_policies_are_refused(self):
+        cases = [
+            ({"example/*": [self.author]}, "must name configured GitHub repositories"),
+            ({"example/other": [self.author]}, "enabled for captain merges"),
+            ({"example/project": [], "EXAMPLE/PROJECT": []}, "each repository once"),
+        ]
+        lists = [
+            ([self.author, {**self.author, "botUserId": 12346}], "unique"),
+            ([self.author, {**self.author, "app": "other-captain"}], "unique"),
+            ([{**self.author, "app": "remote-captain[bot]"}], "lowercase GitHub App slug"),
+            ([{**self.author, "app": "Remote-Captain"}], "lowercase GitHub App slug"),
+            ([{**self.author, "app": "ouzel-app"}], "local officer"),
+            ([{**self.author, "app": "atlas-app"}], "local officer"),
+            ([{**self.author, "extra": True}], "unknown field"),
+            ([{"app": "remote-captain"}], "missing a required field"),
+            ([{"app": f"remote-{i}", "botUserId": i + 1} for i in range(21)], "at most 20"),
+        ]
+        lists += [([{**self.author, "botUserId": value}], "positive safe integer")
+                  for value in ("12345", 1.5, True, 0, -1, 2**53)]
+        cases += [({"example/project": entries}, error) for entries, error in lists]
+        for policy, error in cases:
+            with self.subTest(policy=policy), self.assertRaisesRegex(Invalid, error):
+                self.policy["peerMergeAuthors"] = policy
+                self.validate()
+
+
 class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
     """A repository the installer would clone as public must be readable without credentials."""
 
@@ -3817,6 +3899,22 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
         (self.work / "etc/repository-sources.json").chmod(0o600)
         _, checked = self.main("plan", private)
         self.assertEqual(checked, ["https://github.com/example/project.git"])
+
+    def test_peer_merge_plan_requires_a_capable_adapter_and_names_the_apps(self):
+        path = self.work / "fleet.json"
+        config = json.loads(path.read_text())
+        config["usageGuard"] = {"enabled": False}
+        config["githubPolicy"] = {
+            "captainMergeRepositories": ["example/project"],
+            "peerMergeAuthors": {"example/project": [{"app": "remote-captain", "botUserId": 12345}]},
+        }
+        path.write_text(json.dumps(config))
+        with patch.object(runtime, "require_stargate_capabilities", runtime.require_stargate_features):
+            with feature("peer_merge_authors", False), self.assertRaisesRegex(Invalid, "trustedRemoteAuthors support"):
+                self.main("plan", lambda url: True)
+            with feature("peer_merge_authors", True):
+                text, _ = self.main("plan", lambda url: True)
+        self.assertIn("Trusted remote captain Apps for example/project: remote-captain.", text)
 
     def test_github_app_officer_wrapper_selects_shared_cli_and_keeps_checkout_policy(self):
         cfg = {
