@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import stat
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -16,7 +15,8 @@ import time
 
 from engineer_model import (ANSWER_BYTES, ATTEMPT_RECEIPT_BYTES, ENGINEER_PATH, ENGINEER_USER, MODEL_STEPS, ModelStatus,
                             clip)
-from engineer_systemd import ACTIVE_UNIT_STATES, STOPPED_UNIT_STATES, command, transient, unit_state
+from engineer_systemd import (ATTEMPT_PREFIX, STOPPED_UNIT_STATES, command, receipt_file, stop_unit, sync_directory,
+                              transient, unit_activity, wait_for_unit)
 from engineer_model import LockState
 from engineer_reapplier import Lease
 from fleet_proxy import PROXY_KEY_ENV
@@ -161,11 +161,21 @@ def attempt_path(state_dir, job_id):
 
 
 def unit_name(job_id):
-    return f"subspace-fleet-engineer-attempt-{job_id}.service"
+    if type(job_id) is not int or job_id <= 0:
+        raise ValueError("Invalid model job identifier")
+    return f"{ATTEMPT_PREFIX}-attempt-{job_id}.service"
 
 
 def active_attempt(run, job_id):
-    return unit_state(unit_name(job_id), run) not in STOPPED_UNIT_STATES
+    return attempt_status(run, job_id) not in STOPPED_UNIT_STATES
+
+
+def attempt_status(run, job_id):
+    return unit_activity(unit_name(job_id), run)
+
+
+def retire_attempt(root, run, job_id):
+    stop_unit(unit_name(job_id), root, run)
 
 
 def discard_attempt(state_dir, job_id):
@@ -174,32 +184,6 @@ def discard_attempt(state_dir, job_id):
         return False
     shutil.rmtree(path, ignore_errors=True)
     return not os.path.lexists(path)
-
-
-def wait_for_unit(unit, run, sleep):
-    while (state := unit_state(unit, run)) in ACTIVE_UNIT_STATES:
-        sleep(1)
-    if state not in STOPPED_UNIT_STATES:
-        raise OSError("Could not confirm model unit stopped")
-
-
-def receipt_file(path, mode):
-    def open_regular(name, flags):
-        fd = os.open(name, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            os.close(fd)
-            raise ValueError("Invalid receipt file")
-        return fd
-
-    return open(path, mode, opener=open_regular)
-
-
-def sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def read_receipt(private) -> ModelResult | None:

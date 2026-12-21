@@ -7,23 +7,29 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_systemd import BOUNDED_UNIT, Outcome, SYSTEMCTL, attempt_diagnostic, retire_attempt, run_transient  # noqa: E402
+from engineer_integration import Attempt  # noqa: E402
+from engineer_launcher import unit_name  # noqa: E402
+from engineer_systemd import BOUNDED_UNIT, Outcome, SYSTEMCTL, run_transient, stop_unit, unit_activity, wait_for_unit  # noqa: E402
 
 
 class TransientTests(unittest.TestCase):
     def test_retirement_and_redacted_diagnostics_cover_both_attempt_types(self):
-        units = {"subspace-fleet-engineer-attempt-4.service": "repair",
-                 f"subspace-engineer-integration-4-{'a' * 24}.service": "integration"}
-        for unit, lane in units.items():
-            with self.subTest(lane=lane):
-                noisy = subprocess.CompletedProcess([], 0, "ActiveState=fixture secret\nUser=ignored\n")
-                stopped = subprocess.CompletedProcess([], 0, "ActiveState=inactive\n")
-                self.assertEqual(attempt_diagnostic(unit, Mock(return_value=noisy)), {"lane": lane, "state": "unknown"})
+        for unit in (unit_name(4), Attempt(4, "integrate:example/project").unit):
+            with self.subTest(unit=unit):
+                noisy = subprocess.CompletedProcess([], 0, "ActiveState=fixture secret\nUser=ignored\nJob=0\n")
+                queued = subprocess.CompletedProcess([], 0, "ActiveState=inactive\nJob=42\n")
+                missing = subprocess.CompletedProcess([], 0, "ActiveState=inactive\n")
+                stopped = subprocess.CompletedProcess([], 0, "ActiveState=inactive\nJob=0\n")
+                self.assertEqual(unit_activity(unit, Mock(return_value=noisy)), "unknown")
+                self.assertEqual(unit_activity(unit, Mock(return_value=missing)), "unknown")
+                sleeper = Mock()
+                wait_for_unit(unit, Mock(side_effect=[queued, stopped]), sleeper)
+                sleeper.assert_called_once_with(1)
                 root = Mock()
-                retire_attempt(unit, root, Mock(side_effect=[noisy, stopped]))
-                root.assert_called_once_with(SYSTEMCTL, "stop", "--", unit)
-        with self.assertRaisesRegex(ValueError, "Invalid Engineer attempt"):
-            retire_attempt("unrelated.service", self.fail, self.fail)
+                stop_unit(unit, root, Mock(side_effect=[queued, stopped]))
+                root.assert_called_once_with(SYSTEMCTL, "stop", "--job-mode=replace", "--", unit)
+                with self.assertRaisesRegex(OSError, "Could not confirm unit stopped"):
+                    stop_unit(unit, root, Mock(return_value=queued))
 
     def test_discarded_output_is_never_piped_and_actual_exit_codes_are_kept(self):
         child = MagicMock(spec=subprocess.Popen)

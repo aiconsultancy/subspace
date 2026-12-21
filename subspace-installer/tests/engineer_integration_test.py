@@ -9,7 +9,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_integration import Attempt, IntegrationResult, IntegrationWorker  # noqa: E402
+from engineer_integration import (Attempt, AttemptRecord, IntegrationResult, IntegrationWorker, MOUNT_GUARD,
+                                  WORKSPACE_BYTES, WORKSPACE_INODES)  # noqa: E402
 from engineer_journal import Journal  # noqa: E402
 from engineer_model import Action, Fault, GATEWAY, Request  # noqa: E402
 from engineer_plans import PlanStore, StepState, digest  # noqa: E402
@@ -37,7 +38,7 @@ class IntegrationTests(unittest.TestCase):
 
     def systemd(self, *args, **kwargs):
         self.assertEqual(args[-1], self.attempt.unit)
-        return subprocess.CompletedProcess(args, 0, "ActiveState=inactive\n")
+        return subprocess.CompletedProcess(args, 0, "ActiveState=inactive\nJob=0\n")
 
     def root(self, *args, **kwargs):
         if args[0] == "/usr/bin/test":
@@ -48,7 +49,7 @@ class IntegrationTests(unittest.TestCase):
             self.storage_exists = True
             return subprocess.CompletedProcess(args, 0)
         if args[0] == "/usr/bin/mount":
-            self.assertIn("size=256M,nr_inodes=32768,mode=0700,nosuid,nodev,noexec", args)
+            self.assertIn("size=268435456,nr_inodes=32768,mode=0700,nosuid,nodev,noexec", args)
             self.assertEqual(args[-1], str(self.attempt.storage))
             self.assertFalse(self.mounted)
             self.mounted = True
@@ -98,9 +99,11 @@ class IntegrationTests(unittest.TestCase):
                         f"ReadWritePaths={self.attempt.workspace}", "RuntimeMaxSec=1200", "StandardError=null"):
             self.assertIn(f"--property={setting}", flags)
         self.assertFalse(any("LoadCredential" in flag or "User=ss-fleet-engineer" in flag for flag in flags))
-        self.assertIn(f"--property=InaccessiblePaths=-/etc/subspace-fleet -/etc/opencode -/run {self.state}", flags)
-        self.assertIn("--property=TemporaryFileSystem=/tmp:ro /var/tmp:ro /dev/shm:ro", flags)
-        self.assertEqual(flags[-10:-7], ("--", "/usr/bin/env", "-i"))
+        self.assertIn(f"--property=InaccessiblePaths=-/etc/subspace-fleet -/etc/opencode -/run /tmp /var/tmp {self.state}",
+                      flags)
+        self.assertIn("--property=TemporaryFileSystem=/dev/shm:ro", flags)
+        self.assertEqual(flags[flags.index("--") + 1:][:2], ("/usr/bin/env", "-i"))
+        self.assertIn("--mountpoint", flags[flags.index("-c") + 1])
         self.assertIn(f"TMPDIR={self.attempt.workspace}", flags)
         self.assertEqual(flags[-4:], ("/bin/true", "two words; stays one arg", "$$HOME", "$$(true)"))
         self.assertEqual(self.calls[-1][0], "/usr/bin/rm")
@@ -163,6 +166,35 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(self.storage_exists)
         self.assertEqual(self.handoffs, [])
         self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.FAILED)
+
+    def test_completed_receipt_after_reboot_does_not_import_from_a_missing_mount(self):
+        path = self.attempt.record_path(self.state)
+        path.parent.mkdir(parents=True)
+        step = self.plans.step(self.plan.id, STEP)
+        claim = self.plans.start_step(self.plan.id, STEP, step.input_digest)
+        AttemptRecord(claim, step.input_digest, IntegrationResult.COMPLETED).save(path)
+        self.assertIs(self.step(), IntegrationResult.STOPPED)
+        self.assertEqual(self.handoffs, [])
+        self.assertIs(self.plans.step(self.plan.id, STEP).state, StepState.FAILED)
+
+    def test_in_unit_guard_refuses_to_launch_from_an_ordinary_directory(self):
+        marker = self.state / "launched"
+        refused = subprocess.run((sys.executable, "-I", "-c", MOUNT_GUARD, str(self.state), str(WORKSPACE_BYTES),
+                                  str(WORKSPACE_INODES), "/usr/bin/touch", str(marker)), check=False)
+        self.assertEqual(refused.returncode, 125)
+        self.assertFalse(marker.exists())
+
+    def test_retire_keeps_the_handoff_if_import_succeeded_before_cleanup_failed(self):
+        self.cleanup_fails = True
+        with self.assertRaises(OSError):
+            self.step()
+        self.cleanup_fails = False
+        worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd)
+        worker.retire(self.plan.id, STEP)
+        self.assertEqual(self.handoffs, [self.attempt])
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertIs(step.state, StepState.DONE)
+        self.assertEqual(step.result, {"status": "completed", "handoff": {"patchDigest": "b" * 64}})
 
 
 if __name__ == "__main__":

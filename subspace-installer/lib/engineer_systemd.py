@@ -1,8 +1,8 @@
 """The Engineer's command execution and systemd boundary."""
 
 import os
-import re
 import selectors
+import stat
 import subprocess
 import time
 from typing import Callable, Literal, NamedTuple
@@ -22,6 +22,7 @@ UNIT_PROPERTIES = frozenset({
     "TemporaryFileSystem", "RestrictAddressFamilies", "InaccessiblePaths", "ReadWritePaths", "WorkingDirectory",
     "PrivateNetwork", "IPAddressDeny",
 })
+ATTEMPT_PREFIX = "subspace-fleet-engineer"
 
 
 def command(*args, timeout=8, capture=False, input=None):
@@ -49,25 +50,51 @@ def unit_state(unit, run):
     return "inactive" if fields.get("LoadState") == "not-found" else fields.get("ActiveState")
 
 
-ATTEMPT_UNIT = re.compile(r"(?:subspace-fleet-engineer-(?P<repair>attempt)-[1-9][0-9]{0,18}|"
-                          r"subspace-engineer-(?P<integration>integration)-[1-9][0-9]{0,18}-[a-f0-9]{24})\.service")
+def unit_activity(unit, run):
+    """Redacted state for a trusted unit name: a queued job is live even when the unit is inactive."""
+    shown = show(unit, "ActiveState,LoadState,Job", run)
+    fields = flags(shown.stdout) if shown.returncode == 0 else {}
+    job = fields.get("Job")
+    if job is None:
+        return "unknown"
+    if job not in {"", "0"}:
+        return "queued"
+    state = "inactive" if fields.get("LoadState") == "not-found" else fields.get("ActiveState")
+    return state if state in ACTIVE_UNIT_STATES | STOPPED_UNIT_STATES else "unknown"
 
 
-def attempt_diagnostic(unit, run):
-    """Report the lane and known unit state only; no command line, settings, journal or unit output."""
-    if not (match := ATTEMPT_UNIT.fullmatch(unit)):
-        raise ValueError("Invalid Engineer attempt unit")
-    state = unit_state(unit, run)
-    return {"lane": "repair" if match["repair"] else "integration",
-            "state": state if state in ACTIVE_UNIT_STATES | STOPPED_UNIT_STATES else "unknown"}
+def wait_for_unit(unit, run, sleep):
+    while (state := unit_activity(unit, run)) in ACTIVE_UNIT_STATES | {"queued"}:
+        sleep(1)
+    if state not in STOPPED_UNIT_STATES:
+        raise OSError("Could not confirm unit stopped")
 
 
-def retire_attempt(unit, root, run):
-    """Stop a known Engineer attempt from either lane and confirm it is stopped."""
-    if attempt_diagnostic(unit, run)["state"] not in STOPPED_UNIT_STATES:
-        root(SYSTEMCTL, "stop", "--", unit)
-        if attempt_diagnostic(unit, run)["state"] not in STOPPED_UNIT_STATES:
-            raise OSError("Could not confirm Engineer attempt retired")
+def stop_unit(unit, root, run):
+    """Replace queued starts with a stop, then confirm the unit has no job and is stopped."""
+    if unit_activity(unit, run) not in STOPPED_UNIT_STATES:
+        root(SYSTEMCTL, "stop", "--job-mode=replace", "--", unit)
+        if unit_activity(unit, run) not in STOPPED_UNIT_STATES:
+            raise OSError("Could not confirm unit stopped")
+
+
+def receipt_file(path, mode):
+    def open_regular(name, flags):
+        fd = os.open(name, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise ValueError("Invalid receipt file")
+        return fd
+
+    return open(path, mode, opener=open_regular)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def literal_argv(argv):
