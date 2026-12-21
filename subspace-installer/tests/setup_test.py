@@ -3541,16 +3541,27 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
             fleet_setup.check_answers(answers)
         return answers, args
 
-    def up(self, answers, migrate=False, statuses=(0,)):
-        """api_up with Compose stubbed: the migration check answers with statuses, other commands succeed."""
+    def up(self, answers, migrate=False, statuses=(0,), *, containers="[]", listeners=""):
+        """api_up with stubbed Compose and listener checks, never touching services on the test host."""
         calls, results = [], list(statuses)
 
         def compose(*args, **_kwargs):
             calls.append(args)
-            return results.pop(0) if "--check" in args and results else 0
+            if args[0] == "ps":
+                return containers
+            return results.pop(0) if args[0] == "run" and results else 0
+
+        actual_run = fleet_setup.run
+
+        def run(*args, **kwargs):
+            if args[0] == "ss":
+                calls.append(args)
+                return listeners
+            return actual_run(*args, **kwargs)
         store = fleet_setup.Secrets(answers["slug"], None)
         with patch.object(fleet_setup, "PAYLOAD", self.payload), \
                 patch.object(fleet_setup, "API_DIR", self.root / "opt" / "api"), \
+                patch.object(fleet_setup, "run", side_effect=run), \
                 patch.object(fleet_setup, "compose", side_effect=compose):
             fleet_setup.api_up(answers, store, hook_of(answers), fleet_setup.api_mode(answers),
                                migrate)
@@ -3637,6 +3648,38 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         self.assertNotIn(migrate, self.up(answers, migrate=True, statuses=[0]))
         with self.assertRaisesRegex(fleet_setup.SetupError, "Could not read the existing PostgreSQL"):
             self.up(answers, statuses=[1])
+
+    def test_external_migration_stops_then_checks_container_and_both_ports_before_migrating(self):
+        answers, _ = self.answers("--database-url-file", self.url_file)
+        calls = self.up(answers, migrate=True, statuses=[fleet_setup.MIGRATIONS_PENDING, 0],
+                        containers='{"Service":"api","State":"exited"}')
+        self.assertEqual(calls, [
+            ("build", "api"), ("run", "--rm", "--no-deps", "-T", "api", "bun", "scripts/migrate.ts", "--check"),
+            ("stop", "api"), ("ps", "--all", "--format", "json", "api"),
+            ("ss", "-H", "-ltn", f"sport = :{fleet_setup.API_PORT}"),
+            ("ss", "-H", "-ltn", f"sport = :{fleet_setup.AGENT_API_PORT}"),
+            ("run", "--rm", "--no-deps", "-T", "api", "bun", "scripts/migrate.ts"),
+            ("up", "--detach", "--wait", "--wait-timeout", "300", "--build"),
+        ])
+
+    def test_external_migration_refuses_an_unverified_stop_before_any_schema_write(self):
+        answers, _ = self.answers("--database-url-file", self.url_file)
+        for containers, listeners in (('[{"Service":"api","State":"running"}]', ""),
+                                      ("[]", "LISTEN 0 128 127.0.0.1:3000 0.0.0.0:*"),
+                                      ("unreadable", "")):
+            with self.subTest(containers=containers, listeners=listeners), \
+                    patch.object(fleet_setup, "compose", side_effect=[0, fleet_setup.MIGRATIONS_PENDING, 0, containers]) as commands, \
+                    patch.object(fleet_setup, "run", return_value=listeners), \
+                    self.assertRaisesRegex(fleet_setup.SetupError, "no database migration was run"):
+                fleet_setup.external_schema(answers, True)
+            self.assertEqual(commands.call_count, 4)
+
+    def test_external_migration_on_a_fresh_install_and_busy_exit(self):
+        answers, _ = self.answers("--database-url-file", self.url_file)
+        calls = self.up(answers, migrate=True, statuses=[fleet_setup.MIGRATIONS_PENDING, 0], containers="")
+        self.assertEqual(calls[-1][0], "up")
+        with self.assertRaisesRegex(fleet_setup.SetupError, "Do not change role privileges for a lock timeout"):
+            self.up(answers, migrate=True, statuses=[fleet_setup.MIGRATIONS_PENDING, fleet_setup.MIGRATIONS_LOCK_BUSY])
 
     def test_a_ca_certificate_is_trusted_through_a_read_only_mount(self):
         ca = self.private("ca.pem", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", 0o644)

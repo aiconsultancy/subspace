@@ -498,7 +498,12 @@ describe("service identity rollout on SQLite", () => {
 
       // Older deactivation sticks; neither older nor current code reactivates the identity.
       file.query("UPDATE users SET active = 0, version = version + 1 WHERE id = ?").run(agentId);
-      expect(await decisions(key)).toBe(403);
+      const inactive = await stack.request("/decisions", await agentToken(key, stack.audience));
+      expect(inactive.status).toBe(403);
+      expect(await inactive.json()).toMatchObject({
+        detail:
+          "This service identity is deactivated. Reactivation is unavailable in this release.",
+      });
       refused("UPDATE users SET active = 1 WHERE id = ?", agentId);
       const reactivated = await stack.asOwner(`/agents/${agentId}/reactivate`, {});
       expect(reactivated.status).toBe(409);

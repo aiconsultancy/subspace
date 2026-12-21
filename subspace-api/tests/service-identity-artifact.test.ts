@@ -31,10 +31,12 @@ function filesUnder(path: string): string[] {
   return readdirSync(full).flatMap((entry) => filesUnder(join(path, entry)));
 }
 
+const shippedSource = (path: string) =>
+  /\.(?:[cm]?[jt]s|[jt]sx|sql|json)$/u.test(path) && !path.endsWith("snapshot.json");
 const shipped = () =>
   shippedPaths()
     .flatMap(filesUnder)
-    .filter((path) => /\.(ts|js|mjs|sql|json)$/u.test(path) && !path.endsWith("snapshot.json"))
+    .filter(shippedSource)
     .map((path) => ({
       path: relative(root, join(root, path)),
       text: readFileSync(join(root, path), "utf8"),
@@ -48,7 +50,6 @@ const reference = /serviceIdentitySwitch|service_identity_switch/gu;
  */
 const inventory: Record<string, number> = {
   "src/schema.ts": 3,
-  "src/db/postgres-migrations.ts": 1,
   "src/db/sqlite-schema.ts": 4,
   "src/stores/sign-in-queries.ts": 3,
   "src/stores/key-token/postgres.ts": 3,
@@ -60,15 +61,18 @@ const inventory: Record<string, number> = {
 };
 
 /** Each recognised write in text, as far as its statement or chain runs. */
-function tableWrites(text: string, symbol: string, table: string, insertsOnly = false) {
+const insertSql = String.raw`(?:replace|merge)\s+into|insert\s+(?:or\s+\w+\s+)?into`;
+const allSql = String.raw`update(?:\s+only)?|${insertSql}|delete\s+from|truncate(?:\s+table)?`;
+function tableWrites(
+  text: string,
+  symbol: string,
+  table: string,
+  methods: string,
+  sqlWrites: string,
+) {
   const qualifier = '(?:(?:["`]?\\w+["`]?)\\s*\\.\\s*)?';
   const name = '["`]?' + table + '["`]?(?!\\w)';
   const target = String.raw`(?:\$\{\s*(?:\w+\.)*${symbol}\s*\}|${qualifier}${name})`;
-  const methods = insertsOnly ? "insert" : "update|insert|delete";
-  const insertSql = String.raw`(?:replace|merge)\s+into|insert\s+(?:or\s+\w+\s+)?into`;
-  const sqlWrites = insertsOnly
-    ? insertSql
-    : String.raw`update(?:\s+only)?|${insertSql}|delete\s+from|truncate(?:\s+table)?`;
   const writes = [
     // Drizzle, the table named directly or through a namespace: the chain up to the next property.
     ...text.matchAll(
@@ -79,20 +83,39 @@ function tableWrites(text: string, symbol: string, table: string, insertsOnly = 
     ),
     // An sql template or migration SQL, up to the end of the statement.
     ...text.matchAll(new RegExp(String.raw`\b(?:${sqlWrites})\s+${target}[^;]*`, "giu")),
+    // COPY TO only reads. COPY FROM (including an optional column list) is a bulk insert.
+    ...text.matchAll(
+      new RegExp(String.raw`\bcopy\s+${target}(?:\s*\([^)]*\))?\s+from\b[^;]*`, "giu"),
+    ),
   ];
   return writes.map((match) => match[0].replace(/\s+/gu, " ").trim());
 }
 
 const switchWrites = (text: string) =>
-  tableWrites(text, "serviceIdentitySwitch", "service_identity_switch");
-const serviceWrites = (text: string) => tableWrites(text, "serviceAgents", "service_agents");
+  tableWrites(
+    text,
+    "serviceIdentitySwitch",
+    "service_identity_switch",
+    "update|insert|delete",
+    allSql,
+  );
+const serviceWrites = (text: string) =>
+  tableWrites(text, "serviceAgents", "service_agents", "update|insert|delete", allSql);
 const reactivationMark = /\b(?:subspace\.service_reactivation|service_lifecycle_marks)\b/u;
 const credentialInserts = (files: ReturnType<typeof shipped>) =>
   Object.fromEntries(
-    files.flatMap(({ path, text }) => {
-      const inserts = tableWrites(text, "agentCredentials", "agent_credentials", true);
-      return inserts.length ? [[path, inserts.length]] : [];
-    }),
+    files
+      .filter(({ path }) => shippedSource(path))
+      .flatMap(({ path, text }) => {
+        const inserts = tableWrites(
+          text,
+          "agentCredentials",
+          "agent_credentials",
+          "insert",
+          insertSql,
+        );
+        return inserts.length ? [[path, inserts.length]] : [];
+      }),
   );
 const credentialStores = {
   "src/stores/credential-management/postgres.ts": 1,
@@ -166,6 +189,8 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
     const files = shipped();
     for (const extra of [
       { path: "src/fixture.ts", text: "tx.insert(schema.agentCredentials).values(row)" },
+      { path: "scripts/fixture.mts", text: "tx.insert(schema.agentCredentials).values(row)" },
+      { path: "scripts/fixture.cjs", text: 'COPY "public"."agent_credentials" (id) FROM STDIN;' },
       {
         path: "drizzle/fixture/migration.sql",
         text: 'INSERT INTO "agent_credentials" VALUES (NULL);',
@@ -175,6 +200,12 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
         ...credentialStores,
         [extra.path]: 1,
       });
+    expect(
+      credentialInserts([
+        ...files,
+        { path: "scripts/export.cjs", text: "COPY agent_credentials TO STDOUT;" },
+      ]),
+    ).toEqual(credentialStores);
   });
 
   test("the off-only check recognises service identity writes and mark references", () => {

@@ -2,11 +2,10 @@ import { expect, test } from "bun:test";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Cause } from "effect";
 import { DeadlockError, LockTimeoutError, SqlError } from "effect/sql/SqlError";
-import { migrationLineage } from "../src/db/migration-lineage";
 import {
   isMigrationLockTimeout,
-  postgresMigrationLocks,
-  postgresMigrationsFolder,
+  migrationLockRetrySeconds,
+  migrationRelation,
 } from "../src/db/postgres-migrations";
 
 const driverError = (code: string) =>
@@ -37,8 +36,22 @@ test("migration retries the driver's 55P03 through Drizzle's Effect Cause wrappe
   ).toBe(false);
 });
 
-test("PostgreSQL lock preambles name real migrations", () => {
-  const lineage = migrationLineage(postgresMigrationsFolder);
-  const names = new Set([...lineage.active, ...lineage.legacy].map(({ name }) => name));
-  expect(Object.keys(postgresMigrationLocks).filter((name) => !names.has(name))).toEqual([]);
+test("the PostgreSQL lock retry override is a bounded count of seconds", () => {
+  expect(migrationLockRetrySeconds(undefined)).toBe(300);
+  expect(migrationLockRetrySeconds("1")).toBe(1);
+  expect(migrationLockRetrySeconds("1800")).toBe(1800);
+  for (const invalid of ["", "0", "NaN", "1801", "3.0", " 4", "1e2"])
+    expect(() => migrationLockRetrySeconds(invalid)).toThrow(
+      "SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS",
+    );
+});
+
+test("lock diagnostics name a relation without printing the failed statement", () => {
+  expect(
+    migrationRelation('ALTER TABLE "agent_credentials" ADD CONSTRAINT fixture CHECK (true)'),
+  ).toBe('"agent_credentials"');
+  expect(migrationRelation('CREATE INDEX "test" ON "issue_activity" (id)')).toBe(
+    '"issue_activity"',
+  );
+  expect(migrationRelation("SELECT 'fixture data'")).toBeNull();
 });

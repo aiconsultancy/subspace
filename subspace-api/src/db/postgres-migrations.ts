@@ -9,22 +9,6 @@ import { migrationLineage, migrationPlan } from "./migration-lineage";
 
 export const postgresMigrationsFolder = fileURLToPath(new URL("../../drizzle", import.meta.url));
 type Db = (typeof Database)["Service"];
-type LockMode = "SHARE ROW EXCLUSIVE" | "ACCESS EXCLUSIVE";
-
-/** Optional NOWAIT preflight for hot tables: the transaction timeout also protects unlisted DDL. */
-export const postgresMigrationLocks: Readonly<Record<string, Readonly<Record<string, LockMode>>>> =
-  {
-    "20261221131043_service_agents": {
-      organisations: "SHARE ROW EXCLUSIVE",
-      users: "SHARE ROW EXCLUSIVE",
-      projects: "SHARE ROW EXCLUSIVE",
-    },
-    "20261221141231_service_credential_scope": { agent_credentials: "ACCESS EXCLUSIVE" },
-    "20261221160459_service_identity_switch": {
-      users: "SHARE ROW EXCLUSIVE",
-      agent_credentials: "SHARE ROW EXCLUSIVE",
-    },
-  };
 
 function appliedNames(db: Db) {
   return Effect.gen(function* () {
@@ -48,19 +32,25 @@ export function postgresMigrationStatus(db: Db) {
   );
 }
 
-const LOCK_ATTEMPTS = 60;
+/** Time budget starts at the first lock refusal, not when uncontended DDL starts. */
+export function migrationLockRetrySeconds(setting: string | undefined) {
+  if (setting === undefined) return 300;
+  if (!/^[1-9][0-9]{0,3}$/u.test(setting) || Number(setting) > 1800)
+    throw new Error("SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS must be an integer from 1 to 1800.");
+  return Number(setting);
+}
 
 export class MigrationLocksBusy extends Error {
-  constructor() {
+  constructor(readonly relation: string | null) {
     super(
-      "Could not acquire PostgreSQL migration locks after bounded retries. Let active writes finish and retry the upgrade.",
+      "Could not acquire PostgreSQL migration locks before the retry budget expired. Let active writers, readers, backups or vacuum finish, then retry the upgrade.",
     );
     this.name = "MigrationLocksBusy";
   }
 }
 
 /** Retry only a PostgreSQL lock timeout, never a defect or a different failure in a combined cause. */
-export function isMigrationLockTimeout(error: unknown): boolean {
+export function isMigrationLockTimeout(error: unknown): error is EffectDrizzleQueryError {
   return (
     error instanceof EffectDrizzleQueryError &&
     Cause.isCause(error.cause) &&
@@ -75,28 +65,43 @@ export function isMigrationLockTimeout(error: unknown): boolean {
   );
 }
 
-function acquireMigrationLocks(db: Db, pending: readonly string[]) {
-  return Effect.gen(function* () {
-    const locks = new Map<string, LockMode>();
-    for (const name of pending) {
-      for (const [table, mode] of Object.entries(postgresMigrationLocks[name] ?? {})) {
-        if (locks.get(table) !== "ACCESS EXCLUSIVE") locks.set(table, mode);
-      }
-    }
-    // A fresh install can create these tables without contending with existing writers. Probe
-    // through the current search_path, just like the unqualified DDL below.
-    for (const [table, mode] of locks) {
-      const [row] = yield* db.execute<{ present: boolean }>(
-        sql`SELECT to_regclass(${table}) IS NOT NULL AS present`,
-        "objects",
-      );
-      if (row?.present)
-        yield* db.execute(sql`LOCK TABLE ${sql.identifier(table)} IN ${sql.raw(mode)} MODE NOWAIT`);
-    }
-  });
+export function migrationRelation(query: string) {
+  // Recognise common DDL targets without logging the statement or interpolating it into SQL.
+  const identifier = String.raw`(?:"[\w]+"|[a-z_][\w$]*)(?:\.(?:"[\w]+"|[a-z_][\w$]*))?`;
+  const ddl = String.raw`(?:ALTER\s+TABLE\s+(?:ONLY\s+)?|CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:${identifier}\s+)?ON\s+|LOCK\s+TABLE\s+)`;
+  return (
+    new RegExp(String.raw`^\s*${ddl}(${identifier})(?=\s|\(|$)`, "iu").exec(query)?.[1] ?? null
+  );
 }
 
-export function migratePostgres(db: Db, folder = postgresMigrationsFolder) {
+/** Sample current candidates after rollback, on an independent connection. It is not a wait graph. */
+export function migrationBlockers(db: Db, relation: string | null) {
+  return db.execute<{
+    backend_type: string | null;
+    pid: number;
+    state: string | null;
+    relation: string;
+  }>(
+    sql`
+    SELECT DISTINCT a.backend_type, l.pid, a.state, n.nspname || '.' || c.relname AS relation
+    FROM pg_locks l
+    JOIN pg_stat_activity a ON a.pid = l.pid AND a.datname = current_database()
+    JOIN pg_class c ON c.oid = l.relation
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE l.granted AND l.locktype = 'relation' AND l.pid <> pg_backend_pid()
+      AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND (${relation}::text IS NULL OR l.relation = to_regclass(${relation}::text))
+    ORDER BY relation, l.pid LIMIT 30
+  `,
+    "objects",
+  );
+}
+
+export function migratePostgres(
+  db: Db,
+  folder = postgresMigrationsFolder,
+  retrySeconds = migrationLockRetrySeconds(undefined),
+) {
   return Effect.gen(function* () {
     const lineage = migrationLineage(folder);
     const migrateOnce = db.transaction((tx) =>
@@ -109,10 +114,8 @@ export function migratePostgres(db: Db, folder = postgresMigrationsFolder) {
         yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
         const applied = (yield* appliedNames(tx)) ?? [];
         const plan = migrationPlan(lineage, applied);
-        if (lineage.baseline && plan.pending > 0 && plan.unknown > 0)
+        if (lineage.baseline && plan.pending.length > 0 && plan.unknown > 0)
           return yield* Effect.fail(new Error("The database has unknown migrations."));
-
-        yield* acquireMigrationLocks(tx, plan.pendingNames);
 
         if (plan.bridging) {
           yield* migrate(tx, { migrationsFolder: lineage.legacyFolder });
@@ -123,13 +126,21 @@ export function migratePostgres(db: Db, folder = postgresMigrationsFolder) {
         yield* migrate(tx, { migrationsFolder: folder });
       }),
     );
-    for (let attempt = 1; attempt <= LOCK_ATTEMPTS; attempt++) {
+    let deadline: number | undefined;
+    let lastRelation: string | null = null;
+    let backoff = 100;
+    while (deadline === undefined || performance.now() < deadline) {
       const result = yield* Effect.result(migrateOnce);
       if (Result.isSuccess(result)) return;
       // The outer transaction has rolled back all DDL, journal writes and partial locks.
       if (!isMigrationLockTimeout(result.failure)) return yield* Effect.fail(result.failure);
-      if (attempt === LOCK_ATTEMPTS) return yield* Effect.fail(new MigrationLocksBusy());
-      yield* Effect.sleep("100 millis");
+      lastRelation = migrationRelation(result.failure.query);
+      const now = performance.now();
+      deadline ??= now + retrySeconds * 1000;
+      const delay = Math.min(deadline - now, backoff * (0.5 + Math.random() * 0.5));
+      if (delay > 0) yield* Effect.sleep(delay);
+      backoff = Math.min(backoff * 2, 4000);
     }
+    return yield* Effect.fail(new MigrationLocksBusy(lastRelation));
   });
 }

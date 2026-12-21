@@ -56,7 +56,8 @@ export const requireSqliteMigrations = Effect.fnUntraced(function* (client: Base
   const expected = yield* lineage(sqliteMigrationsFolder);
   const applied = yield* appliedMigrations(client);
   const { pending, unknown } = migrationPlan(expected, applied);
-  if (pending > 0) return yield* Effect.fail(new SqliteError({ reason: "MigrationsPending" }));
+  if (pending.length > 0)
+    return yield* Effect.fail(new SqliteError({ reason: "MigrationsPending" }));
   if (unknown > 0) return yield* Effect.fail(new SqliteError({ reason: "MigrationsUnknown" }));
 });
 
@@ -112,7 +113,7 @@ export function sqliteMigrationStatus(
       const client = yield* openReadonlySqlite(absolute);
       const applied = yield* appliedMigrations(client);
       const { pending, unknown } = migrationPlan(local, applied);
-      return { pending, unknown };
+      return { pending: pending.length, unknown };
     }),
   );
 }

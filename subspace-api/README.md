@@ -593,6 +593,27 @@ Upgrading from a version without first sign-in changes nobody's access by itself
 - [Agent tokens](#agent-key-credentials) stay off until `AGENT_TOKEN_AUDIENCE` is
   set, and no agent is enrolled until an administrator issues an enrolment token.
 
+**PostgreSQL schema migration.** Supported deploys stop the old API before
+the new API migrates. A single Kubernetes Deployment using `Recreate` stops
+the old pods before starting the new ones; allow time for startup and rollout
+(for example, 600 and 900 seconds respectively). The installer's managed
+Compose stack replaces its one API container before the new image runs
+`db:migrate` (`vm/fleet_setup.py` and `Dockerfile`). The installer’s external
+PostgreSQL `--migrate` path stops the API service and verifies the container
+and both API ports, including loopback, before its one-off migration. Stop
+any other API instances that can access an external database as well.
+
+The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for
+DDL. This does not limit how long an acquired statement runs, nor guarantee
+that a concurrently running writer cannot become a deadlock victim. On a
+lock timeout it rolls back the transaction and retries with capped, jittered
+backoff. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets the retry window from
+the first timeout (integer 1–1800, default 300). On exhaustion it reports
+possible relation lock holders from a separate connection. Let readers,
+backups or vacuum finish and retry; do not broaden database permissions for
+a lock timeout. If raising the window, size platform startup and rollout
+deadlines for the longer budget and the migration's execution time.
+
 ### The membership command
 
 To grant access before a person's first request, to provision a member when
@@ -1887,9 +1908,9 @@ refuses incompatible writes from an older API.
 - **The activation boundary.** An API from before service identities still
   has one way in: its agent listener resolves an active service identity by
   name, with no key, as an ordinary crew agent without the project
-  confinement. Its bearer sign-in still refuses the identity's key, and the
-  database still refuses its writes, but the database cannot stop that
-  listener. So:
+  confinement. Its bearer sign-in still refuses the identity's key. The
+  database guards identity and credential rows, not actions taken through
+  that older listener. So:
   - **Unsupported:** once enrolment is enabled, do not hand-start an older
     API or hand-run an older installer outside the deploy workflow. Before
     activation is supported, the workflow must automatically disable and
@@ -1916,9 +1937,6 @@ refuses incompatible writes from an older API.
 - **The installer and the Engineer** don't run `disable` yet; their
   workflow comes with the Engineer's activation, as does `enable`. Until then
   a deployment runs `status` and `disable` itself.
-- **PostgreSQL upgrade contention:** migrations briefly wait for DDL locks
-  and restart the entire transaction on a lock timeout. If the bounded
-  retries are exhausted, let active writes finish and rerun `db:migrate`.
 
 ### Audit and logs
 

@@ -155,6 +155,7 @@ SECRET_OWNER = 0  # root
 DATABASE_CA = "/etc/subspace/database-ca.pem"
 # The exit code of the API's `scripts/migrate.ts --check` when the database lacks migrations the API needs.
 MIGRATIONS_PENDING = 3
+MIGRATIONS_LOCK_BUSY = 4
 # The fleet's toolchains as the person confirmed them, each with where it came from, beside answers.json: what
 # fleet.json's toolchains and systemPackages are written from, the repositories detection has proposed from, what
 # was declined, and a proposal waiting for an answer.
@@ -3452,7 +3453,8 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
         "",
     ]))
     say("building and starting the Subspace API and PostgreSQL (loopback only)")
-    compose("up", "--detach", "--wait", "--wait-timeout", "300", "--build")
+    # Allow the new container to wait out the default migration retry budget before its health check.
+    compose("up", "--detach", "--wait", "--wait-timeout", "600", "--build")
 
 
 def web_source():
@@ -3553,8 +3555,14 @@ def external_schema(answers, migrate):
                 "never migrates a database it did not create unless asked: back it up, give the role in "
                 f"{path} the privileges the installer README lists ('An existing PostgreSQL'), and run setup "
                 "again with --migrate.")
+        stop_api_for_migration()
         say("applying the API's database migrations to the existing PostgreSQL (--migrate)")
-        if compose(*one_off, check=False):
+        migrated = compose(*one_off, check=False)
+        if migrated == MIGRATIONS_LOCK_BUSY:
+            raise SetupError("The PostgreSQL migration lock retry budget expired (see above). Let readers, "
+                             "backups or vacuum finish, ensure older API writers are stopped, and rerun setup "
+                             "with --migrate. Do not change role privileges for a lock timeout.")
+        if migrated:
             raise SetupError("The migrations failed (see above); a failed schema migration is rolled back. The "
                              f"role in {path} needs CREATE on the database and the right to create and alter "
                              "the API's tables (installer README, 'An existing PostgreSQL').")
@@ -3564,6 +3572,24 @@ def external_schema(answers, migrate):
                          "private CA) and its role's privileges.")
     elif migrate:
         say("the existing PostgreSQL already has every migration this API needs; nothing to apply")
+
+
+def stop_api_for_migration():
+    """Stop the API container and check both host listeners before an external schema write."""
+    say("stopping the Subspace API before migrating the existing PostgreSQL")
+    try:
+        compose("stop", "api")
+        output = compose("ps", "--all", "--format", "json", "api", capture=True)
+        # Compose versions emit either an array or one JSON object per line.
+        containers = json.loads(output) if output.startswith("[") else [json.loads(line) for line in output.splitlines()]
+        require(isinstance(containers, list) and all(isinstance(row, dict) and row.get("Service") == "api"
+                and row.get("State") in {"created", "exited", "dead"} for row in containers),
+                "the API service still has a non-stopped or unrecognised container")
+        for port in (API_PORT, AGENT_API_PORT):
+            require(not run("ss", "-H", "-ltn", f"sport = :{port}", capture=True, keep_stdin=False),
+                    f"a TCP listener remains on API port {port}")
+    except (SetupError, OSError, ValueError, TypeError) as error:
+        raise SetupError(f"Cannot verify that the old API stopped; no database migration was run: {error}.") from None
 
 
 def api_healthy():

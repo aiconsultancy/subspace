@@ -29,13 +29,11 @@ export function migrationPlan(
     lineage.legacy.some(({ name }) => done.has(name))
       ? lineage.baseline
       : undefined;
-  const pending = [...(bridging ? lineage.legacy : []), ...lineage.active].filter(
-    ({ name }) => !done.has(name),
-  );
   return {
     bridging,
-    pending: pending.length,
-    pendingNames: pending.map(({ name }) => name),
+    pending: [...(bridging ? lineage.legacy : []), ...lineage.active]
+      .filter(({ name }) => !done.has(name))
+      .map(({ name }) => name),
     unknown: [...done].filter((name) => !known.has(name)).length,
   };
 }

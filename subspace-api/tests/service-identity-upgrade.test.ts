@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
-import { sql, type SQLWrapper } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
-import { PgDialect } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
-import { mkdtemp, readdir, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import pg from "pg";
 import { Database, databaseLayer } from "../src/db";
 import { migrationLineage } from "../src/db/migration-lineage";
 import {
@@ -52,51 +51,20 @@ async function upgradedFrom(start: Before, work: (fixture: Fixture) => Promise<v
 }
 
 /** Record outer transaction failures after rollback, not a transient lock waiter that can last 1 ms. */
-function beginUpgrade(
-  database: Fixture,
-  afterUsersLock?: (db: Db) => Effect.Effect<void, unknown>,
-) {
+function beginUpgrade(database: Fixture, folder?: string, retrySeconds?: number) {
   const failures: unknown[] = [];
   const done = Effect.runPromise(
     Effect.flatMap(Database, (db) => {
       const observed: Db = Object.create(db);
       observed.transaction = (work, config) =>
-        db
-          .transaction((tx) => {
-            if (!afterUsersLock) return work(tx);
-            const instrumented: typeof tx = Object.create(tx);
-            const dialect = new PgDialect();
-            // Rendezvous after a real lock, before the next request. The migration and writer are
-            // still in their original transactions on two real connections; no lock is mocked.
-            instrumented.execute = ((
-              query: SQLWrapper | string,
-              mode?: "objects" | "arrays" | "raw",
-            ) => {
-              const command =
-                typeof query === "string" ? query : dialect.sqlToQuery(query.getSQL()).sql;
-              const result: Effect.Effect<unknown, unknown> =
-                mode === "objects"
-                  ? tx.execute(query, mode)
-                  : mode === "arrays"
-                    ? tx.execute(query, mode)
-                    : tx.execute(query);
-              return command === 'LOCK TABLE "users" IN SHARE ROW EXCLUSIVE MODE NOWAIT'
-                ? result.pipe(Effect.tap(() => afterUsersLock(tx)))
-                : result;
-            }) as typeof tx.execute;
-            return Effect.andThen(
-              tx.execute(sql`SET LOCAL deadlock_timeout = '1s'`).pipe(Effect.orDie),
-              work(instrumented),
-            );
-          }, config)
-          .pipe(
-            Effect.tapError((error) =>
-              Effect.sync(() => {
-                failures.push(error);
-              }),
-            ),
-          );
-      return migratePostgres(observed);
+        db.transaction(work, config).pipe(
+          Effect.tapError((error) =>
+            Effect.sync(() => {
+              failures.push(error);
+            }),
+          ),
+        );
+      return migratePostgres(observed, folder, retrySeconds);
     }).pipe(Effect.provide(databaseLayer(database.url, 1))),
   ).then(
     () => ({ ok: true as const }),
@@ -106,14 +74,21 @@ function beginUpgrade(
 }
 
 async function firstLockFailure(upgrade: ReturnType<typeof beginUpgrade>, statement?: RegExp) {
-  // An attempt is observable after it has yielded, regardless of scheduling. The production
-  // retry budget is six seconds; normally this returns after its first failed attempt.
-  const deadline = performance.now() + 4000;
-  while (!upgrade.failures.length && performance.now() < deadline) await Bun.sleep(10);
+  // Observe rollback, rather than trying to sample a lock wait that can last only 1 ms.
+  await until(() => Promise.resolve(upgrade.failures.length > 0));
   const failure = upgrade.failures[0];
   expect(failure).toBeInstanceOf(EffectDrizzleQueryError);
   expect(isMigrationLockTimeout(failure)).toBe(true);
   if (statement) expect((failure as EffectDrizzleQueryError).query).toMatch(statement);
+}
+
+async function until(observe: () => Promise<boolean>, budget = 5000) {
+  const deadline = performance.now() + budget;
+  while (performance.now() < deadline) {
+    if (await observe()) return;
+    await Bun.sleep(5);
+  }
+  throw new Error("Did not observe the expected PostgreSQL migration boundary.");
 }
 
 async function seedOrganisation({ client }: Fixture) {
@@ -172,7 +147,7 @@ async function assertUpgraded(database: Fixture, upgrade: ReturnType<typeof begi
 }
 
 test.skipIf(!testDatabase)(
-  "service identity upgrade lets a fleet move ahead of NOWAIT preflight",
+  "service identity upgrade lets a fleet move ahead of foreign-key DDL",
   async () => {
     await upgradedFrom({ before: serviceAgents }, async (database) => {
       const { client } = database;
@@ -192,7 +167,7 @@ test.skipIf(!testDatabase)(
       );
       const upgrade = beginUpgrade(database);
       try {
-        await firstLockFailure(upgrade, /LOCK TABLE "users".*NOWAIT/u);
+        await firstLockFailure(upgrade, /ALTER TABLE "service_agents".*REFERENCES "users"/u);
         await client.query("UPDATE agent_credentials SET revoked_at = now() WHERE user_id = $1", [
           id,
         ]);
@@ -221,68 +196,98 @@ test.skipIf(!testDatabase)(
     await upgradedFrom({ before: serviceAgents }, async (database) => {
       const { client } = database;
       const { id, insertUser, insertKey } = await seedOfficer(database);
+      const directory = await mkdtemp(join(tmpdir(), "subspace-ddl-boundary-"));
+      const observer = new pg.Client({ connectionString: database.url });
       const {
         rows: [writer],
       } = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
-      await client.query("BEGIN");
-      await client.query("SET LOCAL deadlock_timeout = '10ms'");
-      await client.query("SET LOCAL statement_timeout = '3s'");
-      await client.query("SELECT id FROM agent_credentials WHERE user_id = $1", [id]);
-      const next = Promise.withResolvers<void>();
-      const requested = next.promise.then(insertUser).then(
-        () => ({ ok: true as const }),
-        (error: unknown) => ({ ok: false as const, error }),
-      );
-      let midAttempt = false;
-      const upgrade = beginUpgrade(database, (tx) =>
-        Effect.gen(function* () {
-          if (midAttempt) return;
-          const [settings] = yield* tx.execute<{ timer_ms: number }>(
-            sql`
-        SELECT (EXTRACT(EPOCH FROM current_setting('deadlock_timeout')::interval) * 1000)::int AS timer_ms
-      `,
-            "objects",
-          );
-          expect(settings!.timer_ms).toBeGreaterThan(10);
-          next.resolve();
-          for (let poll = 0; poll < 200; poll++) {
-            const [row] = yield* tx.execute<{ waiting: boolean }>(
-              sql`
-          SELECT pg_backend_pid() = ANY(pg_blocking_pids(${writer!.pid}::int)) AS waiting
-        `,
-              "objects",
-            );
-            if (row?.waiting) {
-              midAttempt = true;
-              return;
-            }
-            yield* Effect.sleep("5 millis");
-          }
-          throw new Error(
-            "The writer did not request its second lock during the migration attempt.",
-          );
-        }),
-      );
+      let upgrade: ReturnType<typeof beginUpgrade> | undefined;
       try {
-        await firstLockFailure(upgrade, /LOCK TABLE "agent_credentials".*NOWAIT/u);
-        expect(midAttempt).toBe(true);
+        const fixture = join(directory, "20261221131043_fixture_boundary");
+        await mkdir(fixture);
+        await writeFile(
+          join(fixture, "migration.sql"),
+          `
+SET LOCAL deadlock_timeout = '1s';--> statement-breakpoint
+LOCK TABLE "users" IN SHARE ROW EXCLUSIVE MODE;--> statement-breakpoint
+SELECT pg_sleep(1);--> statement-breakpoint
+ALTER TABLE "agent_credentials" ADD COLUMN "fixture_marker" boolean;
+`,
+        );
+        await observer.connect();
+        await client.query("BEGIN");
+        await client.query("SET LOCAL deadlock_timeout = '10ms'");
+        await client.query("SET LOCAL statement_timeout = '4s'");
+        await client.query("SELECT id FROM agent_credentials WHERE user_id = $1", [id]);
+        upgrade = beginUpgrade(database, directory);
+        // The real fixture DDL has locked users; wait for its scheduling gap, then request the
+        // second lock on the writer and prove it queued before the migration reaches credentials.
+        let migrator: number | undefined;
+        await until(async () => {
+          const { rows } = await observer.query<{ pid: number }>(
+            "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'PgSleep'",
+          );
+          migrator = rows[0]?.pid;
+          return migrator !== undefined;
+        });
+        const requested = insertUser().then(
+          () => ({ ok: true }),
+          (error: unknown) => ({ ok: false, error }),
+        );
+        await until(
+          async () =>
+            (
+              await observer.query<{ queued: boolean }>(
+                "SELECT $1::int = ANY(pg_blocking_pids($2::int)) AS queued",
+                [migrator, writer!.pid],
+              )
+            ).rows[0]!.queued,
+        );
+        await firstLockFailure(upgrade, /ALTER TABLE "agent_credentials"/u);
         expect(await requested).toEqual({ ok: true });
         await insertKey();
         await client.query("COMMIT");
-        await assertUpgraded(database, upgrade);
+        expect(await upgrade.done).toEqual({ ok: true });
+        expect(upgrade.failures.every(isMigrationLockTimeout)).toBe(true);
         expect(
-          (await client.query("SELECT scopes FROM agent_credentials WHERE user_id = $1", [id]))
-            .rows,
-        ).toEqual([{ scopes: ["api", "irc"] }]);
+          (
+            await client.query(
+              "SELECT scopes, fixture_marker FROM agent_credentials WHERE user_id = $1",
+              [id],
+            )
+          ).rows,
+        ).toEqual([{ scopes: ["api", "irc"], fixture_marker: null }]);
       } finally {
-        next.reject(new Error("Upgrade test ended"));
         await client.query("ROLLBACK");
-        await requested;
-        await upgrade.done;
+        await upgrade?.done;
+        await observer.end();
+        await rm(directory, { recursive: true });
       }
     });
   },
   20_000,
+);
+
+test.skipIf(!testDatabase)(
+  "migration waits out a vacuum-style lock held for longer than six seconds",
+  async () => {
+    await upgradedFrom({ before: "20261218104857_custom_answer" }, async (database) => {
+      const { client } = database;
+      await client.query("BEGIN");
+      await client.query('LOCK TABLE "project_decisions" IN SHARE UPDATE EXCLUSIVE MODE');
+      const upgrade = beginUpgrade(database, undefined, 20);
+      try {
+        await firstLockFailure(upgrade, /ALTER TABLE "project_decisions"/u);
+        await Bun.sleep(7500);
+        await client.query("COMMIT");
+        await assertUpgraded(database, upgrade);
+      } finally {
+        await client.query("ROLLBACK");
+        await upgrade.done;
+      }
+    });
+  },
+  35_000,
 );
 
 async function seedProject(database: Fixture) {
@@ -377,7 +382,11 @@ test.skipIf(!testDatabase)(
       await client.query("SELECT id FROM agent_credentials WHERE user_id = $1", [id]);
       const process = Bun.spawn(["bun", "scripts/migrate.ts"], {
         cwd: apiRoot,
-        env: { PATH: globalThis.process.env.PATH, DATABASE_URL: database.url },
+        env: {
+          PATH: globalThis.process.env.PATH,
+          DATABASE_URL: database.url,
+          SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS: "1",
+        },
         stderr: "pipe",
         signal: AbortSignal.timeout(15_000),
       });
@@ -386,10 +395,17 @@ test.skipIf(!testDatabase)(
           process.exited,
           new Response(process.stderr).text(),
         ]);
-        expect(code).toBe(1);
-        expect(stderr.trim()).toBe(
-          "Could not acquire PostgreSQL migration locks after bounded retries. Let active writes finish and retry the upgrade.",
-        );
+        expect(code).toBe(4);
+        expect(stderr).toContain("Let active writers, readers, backups or vacuum finish");
+        const blocker = stderr
+          .split("\n")
+          .find((line) => line.startsWith("Possible migration lock blocker: "));
+        expect(JSON.parse(blocker?.split(": ").slice(1).join(": ") ?? "null")).toMatchObject({
+          backend_type: "client backend",
+          pid: expect.any(Number),
+          state: "idle in transaction",
+          relation: "public.agent_credentials",
+        });
         expect(
           (await client.query("SELECT to_regclass('service_identity_switch') AS name")).rows,
         ).toEqual([{ name: null }]);

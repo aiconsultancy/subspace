@@ -10,6 +10,7 @@ import { deviceRevoked, isProblem, problem } from "./problems";
 import { keyTokenStorePostgres } from "./stores/key-token/postgres";
 import { keyTokenStoreSqlite } from "./stores/key-token/sqlite";
 import type { KeyTokenStore, KeyTokenStoreError } from "./stores/key-token/store";
+import { serviceIdentityDeactivated } from "./stores/service-switch/refusal";
 
 /**
  * Key credentials. An agent, or a person's paired device, holds an X.509 certificate, normally
@@ -343,17 +344,17 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
       return yield* refuse(kind.agent ? "not an agent" : "not a person", fingerprint);
     // An organisation whose identity provider this deployment does not accept is not served.
     if (!policy.providers.has(provider)) return yield* refuse("organisation", fingerprint);
-    if (!member.active)
+    if (!member.active) {
+      if (service) return yield* Effect.fail(serviceIdentityDeactivated());
       return yield* Effect.fail(
         problem(
           403,
-          service
-            ? "This service identity is deactivated. Reactivation is unavailable in this release."
-            : member.agentRank
-              ? `Agent '${member.displayName}' is deactivated. Ask a human to reactivate it.`
-              : "An active organisation membership is required.",
+          member.agentRank
+            ? `Agent '${member.displayName}' is deactivated. Ask a human to reactivate it.`
+            : "An active organisation membership is required.",
         ),
       );
+    }
 
     // Recorded until it can no longer be accepted, so a replay to any instance is refused.
     const claimed = yield* store.claim({
