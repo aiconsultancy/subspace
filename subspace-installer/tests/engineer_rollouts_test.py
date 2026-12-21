@@ -323,6 +323,30 @@ class CreateTest(Store):
         self.assertEqual(self.db.execute("SELECT count(*) FROM rollout_targets").fetchone(), (4,))
 
 
+class FollowTest(Store):
+    def test_role_and_shared_order_stay_as_created_for_a_key(self):
+        two = [{"component": "api", "kind": "pipeline"}, {"component": "irc", "kind": "vm", "host": "fleet-b"}]
+        first = self.create(shared=two, role=Role.COORDINATOR)
+        self.assertEqual(self.create(shared=two, role=Role.MEMBER), first)
+        self.assertNotEqual(self.create(shared=list(reversed(two))).key, first.key, "another order is another key")
+
+    def test_following_the_shared_copy_moves_targets_only_forward_and_keeps_the_role(self):
+        rollout = self.create()
+        self.store.set_target(rollout.id, "fleet-b", TargetState.STARTED, TargetState.PENDING, deploy_key="k")
+        self.assertTrue(self.store.follow(rollout, S.COMPAT, 0, None, None, 1500,
+                                          {"fleet-a": "healthy", "shared:api": "healthy"}))
+        followed = self.store.get(rollout.id)
+        self.assertEqual((followed.state, followed.shared_at, followed.role), (S.COMPAT, 1500, Role.MEMBER))
+        self.assertEqual([(t.name, t.state) for t in self.store.targets(rollout.id)],
+                         [("fleet-a", TargetState.HEALTHY), ("fleet-b", TargetState.STARTED),
+                          ("fleet-c", TargetState.PENDING), ("shared:api", TargetState.HEALTHY)])
+        self.assertFalse(self.store.follow(rollout, S.ROLLING, 1, None, None, 1500, {}), "read before the change")
+        self.assertFalse(self.store.follow(followed, S.ROLLING, 1, None, None, 1500, {"fleet-b": "failed"}))
+        self.assertTrue(self.store.transition(followed, S.ABANDONED))
+        self.assertFalse(self.store.follow(self.store.get(rollout.id), S.CANARY, 0, None, None, None, {}),
+                         "a final rollout is not reopened")
+
+
 class TransitionTest(Store):
     ALWAYS = {S.SUPERSEDED, S.ABANDONED}
     # (state, wave, halted_in, deferred_from) -> the states it may move to, for waves of three and one shared component.

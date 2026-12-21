@@ -10,6 +10,8 @@ query on it. It records; the coordinator decides what to record.
     rollouts.transition(rollout, state, report=None)
                                                   a guarded change of state; False if the rollout changed or may
                                                   not move
+    rollouts.follow(rollout, state, wave, halted_in, deferred_from, shared_at, settled)
+                                                  take on the shared copy's state when taking over its lease
     rollouts.confirm_shared(rollout, at)          record once when the shared components were confirmed deployed
     rollouts.targets(rollout_id) / rollouts.target(rollout_id, target)
     rollouts.set_target(rollout_id, target, state, expected, deploy_key=None, verification=None, report=None)
@@ -286,6 +288,26 @@ class RolloutStore:
                 return False
             run = self.write_report(rollout.scope, state.value, f"{rollout.state.value} to {state.value}", report)
             self.record(db, "rollouts", "id=?", (rollout.id,), run)
+        return True
+
+    def follow(self, rollout, state, wave, halted_in, deferred_from, shared_at, settled):
+        """Set rollout, as read and not final, to the shared copy's state, as a lease holder does when it takes over
+        from another. settled names the targets the copy shows healthy or skipped; a target only ever moves forward to
+        them, so a fleet's own submitted target is never set back. The rollout keeps the role it was created with.
+        Version-checked, and reports nothing."""
+        settled = {name: TargetState(value) for name, value in settled.items()}
+        if rollout.state in FINAL or not set(settled.values()) <= TARGET_FINAL:
+            return False
+        states, values = in_clause(TARGET_FINAL)
+        with self.write() as db:
+            if not db.execute("UPDATE rollouts SET state=?, wave=?, halted_in=?, deferred_from=?, shared_at=?, "
+                              "updated=?, version=version+1 WHERE id=? AND version=?",
+                              (RolloutState(state).value, wave, value(halted_in),
+                               value(deferred_from), shared_at, self.now(), rollout.id, rollout.version)).rowcount:
+                return False
+            db.executemany(f"UPDATE rollout_targets SET state=?, updated=? WHERE rollout=? AND target=? "
+                           f"AND state NOT IN {states}",
+                           [(target.value, self.now(), rollout.id, name, *values) for name, target in settled.items()])
         return True
 
     def confirm_shared(self, rollout, at):
