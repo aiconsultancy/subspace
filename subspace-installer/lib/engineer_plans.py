@@ -65,6 +65,12 @@ ALLOWED = {**{state: frozenset(PlanState) - {PlanState.QUEUED, state} for state 
 
 
 STARTABLE = (StepState.PENDING, StepState.WAITING, StepState.FAILED, StepState.BLOCKED)
+RUNNING_CLAIM = ("plan=:plan AND step=:step AND input_digest=:digest AND state='running' AND EXISTS "
+                 "(SELECT 1 FROM plan_step_claims WHERE plan=:plan AND step=:step AND token=:claim)")
+
+
+def claim_params(plan_id, step, input_digest, claim):
+    return {"plan": plan_id, "step": step, "digest": input_digest, "claim": claim}
 SETTLED = frozenset(StepState) - {StepState.PENDING, StepState.RUNNING}
 
 
@@ -272,6 +278,20 @@ class PlanStore:
             self.report(row[0], scope, PlanState.PREPARING, report)
         return self.get(row[0])
 
+    def invalidate_ready(self, scope, base):
+        """Retain history and selected receipts, but withdraw readiness after installation drift."""
+        with self.write() as db:
+            db.execute("UPDATE update_plans SET state=?, version=version+1, updated=? "
+                       "WHERE scope=? AND state=? AND base<>?",
+                       (PlanState.SUPERSEDED.value, self.now(), scope, PlanState.READY.value, encoded(base)))
+
+    def refresh_base(self, plan, base):
+        """Under updates.lock, keep the target and external references. The compare digest invalidates later work."""
+        with self.write() as db:
+            if not db.execute("UPDATE update_plans SET base=?, version=version+1, updated=? "
+                              "WHERE id=? AND version=?", (encoded(base), self.now(), plan.id, plan.version)).rowcount:
+                raise RuntimeError("The plan changed during baseline refresh")
+
     def evaluate(self, plan_id, input_digests):
         """Record each step's input digest. A step whose digest is new or changed becomes pending, and so does every
         recorded step of a later stage. A reset drops the step's result and attempts but keeps its external
@@ -350,11 +370,11 @@ class PlanStore:
         if state not in SETTLED or (selected is not None and state is not StepState.DONE):
             raise ValueError("A step settles as waiting, done, failed or blocked, and only a done step selects")
         with self.write() as db:
-            changed = db.execute("UPDATE plan_steps SET state=?, result=?, external=coalesce(?, external), due=? "
-                                 "WHERE plan=? AND step=? AND input_digest=? AND state='running' AND EXISTS "
-                                 "(SELECT 1 FROM plan_step_claims WHERE plan=? AND step=? AND token=?)",
-                                 (state.value, encoded(result), encoded(external), due, plan_id, step,
-                                  input_digest, plan_id, step, token(claim))).rowcount > 0
+            changed = db.execute("UPDATE plan_steps SET state=:state, result=:result, "
+                                 "external=coalesce(:external, external), due=:due "
+                                 f"WHERE {RUNNING_CLAIM}",
+                                 {**claim_params(plan_id, step, input_digest, token(claim)), "state": state.value,
+                                  "result": encoded(result), "external": encoded(external), "due": due}).rowcount > 0
             if changed:
                 failed = int(state in (StepState.FAILED, StepState.BLOCKED))
                 db.execute("INSERT INTO plan_step_outcomes (plan, step, failures, selected) VALUES (?, ?, ?, ?) "
@@ -364,9 +384,8 @@ class PlanStore:
 
     def owns_step_claim(self, plan_id, step, input_digest, claim):
         """Whether trusted hand-off may begin for this exact running step, under the planner lock."""
-        return self.db.execute("SELECT 1 FROM plan_steps s JOIN plan_step_claims c USING (plan, step) "
-                               "WHERE s.plan=? AND s.step=? AND s.input_digest=? AND s.state='running' AND c.token=?",
-                               (plan_id, step, input_digest, token(claim))).fetchone() is not None
+        return self.db.execute(f"SELECT 1 FROM plan_steps WHERE {RUNNING_CLAIM}",
+                               claim_params(plan_id, step, input_digest, token(claim))).fetchone() is not None
 
     def _steps(self, clause, *args):
         cursor = self.db.cursor()

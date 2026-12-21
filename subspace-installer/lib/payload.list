@@ -29,6 +29,7 @@ lib/engineer.py lib/engineer.py 0755
 lib/engineer_model.py lib/engineer_model.py 0644
 lib/engineer_effective.py lib/engineer_effective.py 0644
 lib/engineer_plan_model.py lib/engineer_plan_model.py 0644
+lib/engineer_deploy_model.py lib/engineer_deploy_model.py 0644
 lib/engineer_rollout_model.py lib/engineer_rollout_model.py 0644
 lib/engineer_probes.py lib/engineer_probes.py 0644
 lib/engineer_journal.py lib/engineer_journal.py 0644
@@ -90,6 +91,7 @@ lib/engineer_reapplier.py lib/engineer_reapplier.py 0644
 lib/engineer_reapply_unit.py lib/engineer_reapply_unit.py 0644
 
 lib/engineer_launcher.py lib/engineer_launcher.py 0755
+lib/engineer_workspace_guard.py lib/engineer_workspace_guard.py 0644
 lib/engineer_systemd.py lib/engineer_systemd.py 0755
 lib/engineer-shell lib/engineer-shell 0755
 lib/engineer_settlement.py lib/engineer_settlement.py 0755

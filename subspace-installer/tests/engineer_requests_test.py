@@ -680,7 +680,7 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
         fleet = SimpleNamespace(lease=lambda: nullcontext(SimpleNamespace(lock=engineer.LockState.FREE)), installer_lock=lambda: engineer.LockState.FREE, reapply_busy=lambda: False,
                                 recent_error_ids=lambda _target: [],
                                 scan=lambda: engineer.ScanResult({}, {PROXY_CHECK: True}, True, {}, sampled_at=None), root=Mock(),
-                                run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "ActiveState=inactive\n"))
+                                run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "ActiveState=inactive\nJob=\n"))
         config = SimpleNamespace(state_dir=self.path, pins={}, irc=SimpleNamespace(channel="#example-engineering"))
 
         def answer(_settings, _state_dir, context, job_id, _root):
