@@ -3,15 +3,16 @@
 read-only evidence: no journal, probe, deploy or other side effect."""
 
 from copy import deepcopy
+import json
 from pathlib import Path
 import sys
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_deploy_check import expected_checks  # noqa: E402
-from engineer_deploy_executor import WriteSet  # noqa: E402
 from engineer_deploy_scope_verify import Gathered, Plan, Proof, Reason, Request, Row, prove  # noqa: E402
+from engineer_deploys import deploy_key  # noqa: E402
 from engineer_model import API_CHECK, GATEWAY_CHECK  # noqa: E402
 from engineer_plans import digest  # noqa: E402
 import engineer_verify  # noqa: E402
@@ -20,11 +21,17 @@ A, B = "a" * 40, "b" * 40
 SCAN = SimpleNamespace(endpoints={API_CHECK: True, GATEWAY_CHECK: True})
 DRIFT, REQUESTED, GATHERED, AT, NOW = 1050, 1100, 1120, 1150, 1200
 EXPECTED = expected_checks(sites=())
-ADMITTED = Request(1, 9, REQUESTED)  # check_now's pair and its requested time
+ADMITTED = Request(check=1, run=9, requested=REQUESTED)  # check_now's pair and its requested time
+UNSET = object()  # a fixture default, so an explicit None reaches prove()
 
 
-def selection(*names, shared=()):
-    return {"components": {name: {"repository": f"example/{name}", "commit": A} for name in (*names, *shared)}}
+def selection(*names, shared=(), deployment=False, settings=None):
+    selected = {"components": {name: {"repository": f"example/{name}", "commit": A} for name in (*names, *shared)}}
+    if deployment:
+        selected["deployment"] = {"repository": "example/deployment", "commit": A}
+    if settings is not None:
+        selected["settings"] = settings
+    return selected
 
 
 def inventory(running):
@@ -32,42 +39,53 @@ def inventory(running):
                            for name, commit in running.items()}}
 
 
+def inputs(components, deployment=False, settings=()):
+    """phase_inputs as the executor stores them when quiescing starts."""
+    return {"entry": "0123456789abcdef",
+            "writes": {"components": list(components), "deployment": deployment, "settings": list(settings)}}
+
+
+def stored(result):
+    """A result as the settlement stores it and a read decodes it."""
+    return json.loads(json.dumps(result, sort_keys=True, separators=(",", ":")))
+
+
 class Prove(unittest.TestCase):
     def setUp(self):
         self.use(selection("subspace"))
 
-    def use(self, selected, writes=None):
-        self.selected = selected
-        self.plan = Plan(7, "ready", selected, digest(selected))
-        self.receipt = {"id": 3, "key": "k" * 64, "plan": 7, "scope": "fleet", "state": "done",
-                        "target": deepcopy(selected), "verification": {"at": 900, "healthy": True}}
-        self.writes = writes or WriteSet(tuple(sorted(selected["components"])), False, ())
+    def use(self, selected, local=None, **frozen):
+        self.local = tuple(sorted(selected["components"])) if local is None else local
+        self.plan = Plan(id=7, state="ready", selected=selected, digest=digest(selected))
+        self.receipt = {"id": 3, "key": deploy_key("fleet-a", "fleet", digest(selected)), "plan": 7, "scope": "fleet",
+                        "state": "done", "target": deepcopy(selected), "phase_inputs": inputs(self.local, **frozen),
+                        "verification": {"at": 900, "healthy": True}}
 
     def verification(self, running=None, target="pins", **probes):
-        """engineer_verify.verify's result at AT on synthetic evidence; target "pins" asks for the write set's pins."""
-        running = {name: A for name in self.writes.components} if running is None else running
-        wanted = {name: A for name in self.writes.components} if target == "pins" else target
-        return engineer_verify.verify(wanted, scan=SCAN, inventory=inventory(running), clock=lambda: AT,
-                                      **{"sites": lambda: [], "migrations": lambda: (True, "applied"),
-                                         "signin": lambda: True, "round_trip": lambda: True, **probes})
-
-    def prove(self, verification=None, *, found=None, gathered=None, drift=DRIFT, max_age=300, now=NOW, **changes):
-        verification = self.verification() if verification is None else verification
-        found = Row(*ADMITTED, AT, verification) if found is None else found
-        gathered = gathered or self.gathered()
-        arguments = {"receipt": self.receipt, "plan": self.plan, "writes": self.writes,
-                     "request": ADMITTED, "found": found, "expected": EXPECTED,
-                     "gathered": gathered, "drift": drift, "max_age": max_age, "now": now, **changes}
-        return prove(**arguments)
+        """The stored §3 result at AT on synthetic evidence; target "pins" asks for the local pins."""
+        running = dict.fromkeys(self.local, A) if running is None else running
+        wanted = dict.fromkeys(self.local, A) if target == "pins" else target
+        return stored(engineer_verify.verify(wanted, scan=SCAN, inventory=inventory(running), clock=lambda: AT,
+                                             **{"sites": lambda: [], "migrations": lambda: (True, "applied"),
+                                                "signin": lambda: True, "round_trip": lambda: True, **probes}))
 
     def gathered(self, request=ADMITTED, time=GATHERED):
         """A trusted collector's times, gathered for request."""
-        return Gathered(request, dict.fromkeys(EXPECTED, time), dict.fromkeys(self.writes.components, time))
+        return Gathered(request=request, checks=dict.fromkeys(EXPECTED, time), pins=dict.fromkeys(self.local, time))
+
+    def prove(self, verification=UNSET, *, found=UNSET, gathered=UNSET, drift=DRIFT, max_age=300, now=NOW, **changes):
+        verification = self.verification() if verification is UNSET else verification
+        arguments = {"receipt": self.receipt, "plan": self.plan, "request": ADMITTED, "expected": EXPECTED,
+                     "found": Row(*ADMITTED, at=AT, verification=verification) if found is UNSET else found,
+                     "gathered": self.gathered() if gathered is UNSET else gathered,
+                     "drift": drift, "max_age": max_age, "now": now, **changes}
+        return prove(**arguments)
 
     def test_a_new_good_proof_names_its_identity_and_leaves_the_receipt_as_it_was(self):
         before = deepcopy(self.receipt)
         proof = self.prove()
-        self.assertEqual(proof, Proof(3, "k" * 64, 7, self.plan.digest, 1, 9, REQUESTED, AT, (("subspace", A),)))
+        self.assertEqual(proof, Proof(deploy=3, key=self.receipt["key"], plan=7, digest=self.plan.digest, check=1,
+                                      run=9, requested=REQUESTED, at=AT, pins=(("subspace", A),)))
         self.assertEqual(self.receipt, before)
         self.assertIsInstance(self.prove(drift=None), Proof, "no drift to answer")
 
@@ -75,47 +93,75 @@ class Prove(unittest.TestCase):
         self.use(selection(*(f"c{index:02d}" for index in range(65))))
         verification = self.verification()
         self.assertNotIn("truncated", verification)
-        proof = self.prove(verification)
-        self.assertIsInstance(proof, Proof)
-        self.assertEqual(len(proof.pins), 65)
+        self.assertEqual(len(self.prove(verification).pins), 65)
 
-    def test_a_shared_component_this_fleet_does_not_host_needs_no_pin(self):
-        self.use(selection("subspace", shared=("irc",)), WriteSet(("subspace",), False, ()))
+    def test_a_non_host_shared_component_needs_no_pin_but_each_local_pin_does(self):
+        self.use(selection("api", "subspace", "web", shared=("irc",)), local=("api", "subspace", "web"))
         verification = self.verification()
         self.assertNotIn("irc", verification["revisions"])
-        self.assertEqual(self.prove(verification).pins, (("subspace", A),))
-
-    def test_each_wrong_or_missing_local_pin_fails(self):
-        self.use(selection("api", "subspace", "web"))
+        self.assertEqual([name for name, _ in self.prove(verification).pins], ["api", "subspace", "web"])
         for running, reason in (({"api": A, "subspace": B, "web": A}, Reason.PIN_MISMATCH),
                                 ({"api": A, "web": A}, Reason.PIN_MISSING)):
             with self.subTest(running=running):
-                # Asked without a target, the verifier finds nothing wrong: the pins come from the write set alone.
+                # Asked without a target, the verifier finds nothing wrong: the pins come from the frozen scope alone.
                 verification = self.verification(running, target=None)
                 self.assertIs(verification["healthy"], True)
                 self.assertIs(self.prove(verification), reason)
-        self.assertIs(self.prove(self.verification({"api": A, "subspace": B, "web": A})), Reason.UNHEALTHY)
 
-    def test_a_reused_request_or_a_late_verifier_on_stale_evidence_fails(self):
+    def test_the_scope_is_the_frozen_one_and_must_agree_with_the_selection(self):
+        verification = self.verification()
+        broken = [None, {}, {"writes": inputs(["subspace"])["writes"]}, {**inputs(["subspace"]), "writes": None},
+                  inputs("subspace"), inputs([]), inputs(["other"]), inputs(["subspace", "subspace"]),
+                  {**inputs(["subspace"]), "writes": {**inputs(["subspace"])["writes"], "extra": True}}]
+        for phase_inputs in broken:
+            with self.subTest(phase_inputs=phase_inputs):
+                self.receipt["phase_inputs"] = phase_inputs
+                self.assertIs(self.prove(verification), Reason.SCOPE)
+        both = selection("subspace", deployment=True, settings={"subspace.mode": "x"})
+        cases = [({}, Reason.SCOPE), ({"deployment": True}, Reason.SCOPE),  # a flag left out hides a write
+                 ({"settings": ["subspace.mode"]}, Reason.SCOPE),
+                 ({"deployment": True, "settings": ["subspace.mode"]}, Reason.UNCOVERED)]
+        for frozen, reason in cases:
+            with self.subTest(frozen=frozen):
+                self.use(both, **frozen)
+                self.assertIs(self.prove(verification), reason)
+        self.use(selection("subspace", deployment=True), local=(), deployment=True)
+        self.assertIs(self.prove(verification), Reason.UNCOVERED, "repository only: unsupported, not success")
+
+    def test_a_reused_request_or_stale_evidence_fails_whatever_the_verifiers_at(self):
         for drift in (REQUESTED, AT):
             with self.subTest(drift=drift):
                 self.assertIs(self.prove(drift=drift), Reason.REUSED, "a check asked before the drift")
-        pins = dict.fromkeys(self.writes.components, GATHERED)
-        checks = dict.fromkeys(EXPECTED, GATHERED)
-        stale = (Gathered(ADMITTED, checks, {**pins, "subspace": REQUESTED - 30}),  # gathered before the request
-                 Gathered(ADMITTED, checks, {**pins, "subspace": REQUESTED}),  # not shown to be after it
-                 Gathered(ADMITTED, {**checks, "migrations": REQUESTED}, pins),
-                 Gathered(ADMITTED, {**checks, "api": DRIFT - 1}, pins),  # before the drift
-                 Gathered(ADMITTED, checks, {**pins, "subspace": AT + 1}))  # after the result that used it
-        for gathered in stale:
-            with self.subTest(gathered=gathered):
-                self.assertIs(self.prove(gathered=gathered), Reason.EVIDENCE_STALE, "the verifier's at is fresh")
+        pins, checks = dict.fromkeys(self.local, GATHERED), dict.fromkeys(EXPECTED, GATHERED)
+        stale = [(checks, {"subspace": REQUESTED - 30}),  # gathered before the request
+                 (checks, {"subspace": REQUESTED}), ({**checks, "migrations": REQUESTED}, pins),  # not after it
+                 ({**checks, "api": DRIFT - 1}, pins), (checks, {"subspace": AT + 1})]  # after the result
+        for times, pin_times in stale:
+            with self.subTest(times=times, pins=pin_times):
+                self.assertIs(self.prove(gathered=Gathered(request=ADMITTED, checks=times, pins=pin_times)),
+                              Reason.EVIDENCE_STALE)
         self.assertIs(self.prove(now=GATHERED + 301), Reason.EVIDENCE_STALE, "older than the caller's bound")
         self.assertIsInstance(self.prove(now=GATHERED + 300), Proof)
         missing = {name: time for name, time in checks.items() if name != "officer-round-trip"}
-        for gathered in (Gathered(ADMITTED, missing, pins), Gathered(ADMITTED, checks, {}), (ADMITTED, checks, pins)):
+        for gathered in (Gathered(request=ADMITTED, checks=missing, pins=pins), None, (ADMITTED, checks, pins),
+                         Gathered(request=ADMITTED, checks=checks, pins={}),
+                         Gathered(request=ADMITTED, checks=MappingProxyType(checks), pins=pins)):
             with self.subTest(gathered=gathered):
                 self.assertIs(self.prove(gathered=gathered), Reason.EVIDENCE_MISSING)
+
+    def test_each_gather_time_is_capped_by_the_check_entry_that_used_it(self):
+        verification = self.verification()
+        for entry in verification["checks"]:
+            if entry["name"] in ("api", "revisions"):
+                entry["at"] = AT - 20  # sampled before the result's at
+        self.assertIsInstance(self.prove(verification), Proof, "gathered before both entries")
+        late = AT - 10
+        for gathered in (Gathered(request=ADMITTED, checks={**dict.fromkeys(EXPECTED, GATHERED), "api": late},
+                                  pins=dict.fromkeys(self.local, GATHERED)),
+                         Gathered(request=ADMITTED, checks=dict.fromkeys(EXPECTED, GATHERED),
+                                  pins=dict.fromkeys(self.local, late))):  # the revisions check used the pins
+            with self.subTest(gathered=gathered):
+                self.assertIs(self.prove(verification, gathered=gathered), Reason.EVIDENCE_STALE)
 
     def test_unknown_or_cut_down_health_is_never_proof(self):
         self.assertIs(self.prove(self.verification(signin=lambda: None)), Reason.UNKNOWN)
@@ -127,24 +173,20 @@ class Prove(unittest.TestCase):
         expected = expected_checks(sites=[receipt.name for receipt in receipts])
         self.assertIs(self.prove(cut, expected=expected), Reason.UNKNOWN)
 
-    def test_identity_plan_scope_and_request_mismatches_fail_closed(self):
+    def test_identity_and_plan_mismatches_fail_closed(self):
         verification = self.verification()
         cases = [({"receipt": {**self.receipt, "state": "restored"}}, Reason.RECEIPT),
                  ({"receipt": {**self.receipt, "target": selection("other")}}, Reason.RECEIPT),
                  ({"receipt": {**self.receipt, "scope": "shared:irc"}}, Reason.RECEIPT),
+                 ({"receipt": {**self.receipt, "key": "K" * 64}}, Reason.RECEIPT),
+                 ({"receipt": {**self.receipt, "id": "3"}}, Reason.RECEIPT),
+                 ({"receipt": {**self.receipt, "plan": True}, "plan": self.plan._replace(id=1)}, Reason.RECEIPT),
                  ({"plan": self.plan._replace(state="superseded")}, Reason.PLAN),
                  ({"plan": self.plan._replace(selected=selection("other"))}, Reason.PLAN),
-                 ({"writes": WriteSet(("other",), False, ())}, Reason.SCOPE),
-                 ({"writes": WriteSet((), False, ())}, Reason.SCOPE),
-                 ({"writes": ("subspace",)}, Reason.SCOPE),
-                 ({"writes": WriteSet(("subspace",), True, ())}, Reason.UNCOVERED),
-                 ({"writes": WriteSet(("subspace",), False, ("subspace.mode",))}, Reason.UNCOVERED),
-                 ({"request": Request(2, 9, REQUESTED)}, Reason.REQUEST),
-                 ({"request": Request(1, 9, REQUESTED + 1)}, Reason.REQUEST),
-                 ({"found": Row(*ADMITTED, None, None)}, Reason.PENDING),
-                 ({"found": Row(*ADMITTED, AT + 1, verification)},
-                  Reason.STALE),
-                 ({"found": Row(*ADMITTED, AT, {"at": AT})}, Reason.INVALID),
+                 ({"found": Row(*ADMITTED, at=None, verification=None)}, Reason.PENDING),
+                 ({"found": Row(*ADMITTED, at=AT + 1, verification=verification)}, Reason.STALE),
+                 ({"found": Row(*ADMITTED, at=None, verification=verification)}, Reason.STALE),
+                 ({"found": Row(*ADMITTED, at=AT, verification={"at": AT})}, Reason.INVALID),
                  ({"now": AT - 1}, Reason.STALE)]
         for changes, reason in cases:
             with self.subTest(changes=changes):
@@ -153,26 +195,24 @@ class Prove(unittest.TestCase):
     def test_the_stored_row_must_be_the_admitted_check_run_and_request(self):
         verification = self.verification()
         for found in (Row(1, None, REQUESTED, AT, verification), Row(1, 10, REQUESTED, AT, verification),
-                      Row(True, 9, REQUESTED, AT, verification), Row(2, 9, REQUESTED, AT, verification),
+                      Row(True, 9, REQUESTED, AT, verification), Row(2, 9, REQUESTED, AT, verification), None,
                       {"id": 1, "requested": REQUESTED, "at": AT, "verification": verification}):
             with self.subTest(found=found):
                 self.assertIs(self.prove(found=found), Reason.REQUEST, "a missing or other run is never proof")
-        self.assertIs(self.prove(request=Request(1, 10, REQUESTED)), Reason.REQUEST)
+        self.assertIs(self.prove(request=ADMITTED._replace(run=10)), Reason.REQUEST)
 
     def test_gather_times_count_only_for_the_request_they_were_gathered_for(self):
-        later = Request(2, 10, AT)  # a second check-now, admitted after the first settled
-        cases = [(self.gathered(later, AT + 20), Reason.EVIDENCE_MISSING),  # fresh, but another request's
-                 (self.gathered(ADMITTED._replace(run=10)), Reason.EVIDENCE_MISSING),
-                 (self.gathered(ADMITTED._replace(requested=REQUESTED - 1)), Reason.EVIDENCE_MISSING),
-                 (self.gathered(tuple(ADMITTED)), Reason.EVIDENCE_MISSING)]
-        for gathered, reason in cases:
-            with self.subTest(gathered=gathered.request):
-                self.assertIs(self.prove(gathered=gathered), reason)
+        later = Request(check=2, run=10, requested=AT)  # a second check-now, admitted after the first settled
+        for request in (later, ADMITTED._replace(run=10), ADMITTED._replace(requested=REQUESTED - 1),
+                        ADMITTED._replace(check=True), tuple(ADMITTED)):
+            with self.subTest(request=request):
+                self.assertIs(self.prove(gathered=self.gathered(request, AT - 10)), Reason.EVIDENCE_MISSING)
         # The later request is proved with its own row and its own collection, not the first one's.
-        settled = engineer_verify.verify({"subspace": A}, scan=SCAN, inventory=inventory({"subspace": A}),
-                                         clock=lambda: AT + 30, sites=lambda: [], migrations=lambda: (True, "ok"),
-                                         signin=lambda: True, round_trip=lambda: True)
-        arguments = {"request": later, "found": Row(*later, AT + 30, settled), "now": AT + 40}
+        settled = stored(engineer_verify.verify({"subspace": A}, scan=SCAN, inventory=inventory({"subspace": A}),
+                                                clock=lambda: AT + 30, sites=lambda: [],
+                                                migrations=lambda: (True, "ok"), signin=lambda: True,
+                                                round_trip=lambda: True))
+        arguments = {"request": later, "found": Row(*later, at=AT + 30, verification=settled), "now": AT + 40}
         self.assertIs(self.prove(gathered=self.gathered(), **arguments), Reason.EVIDENCE_MISSING)
         proof = self.prove(gathered=self.gathered(later, AT + 20), **arguments)
         self.assertEqual((proof.check, proof.run, proof.requested, proof.at), (2, 10, AT, AT + 30))
