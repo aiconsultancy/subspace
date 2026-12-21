@@ -40,6 +40,52 @@ def flock_holder(path):
     return None
 
 
+def fleet_processes(root=None):
+    """The PIDs of this suite's fleet-job processes, launchers, supervisors and their jobs: every process whose
+    environment names a test ledger (FLEET_JOB_STATE, under root if given) and that runs this checkout's script,
+    or whose parent chain does."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            environ = (entry / "environ").read_bytes().split(b"\0")
+            cmdline = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        state = next((item[len(b"FLEET_JOB_STATE="):] for item in environ if item.startswith(b"FLEET_JOB_STATE=")),
+                     None)
+        if state is None or (root is not None and state != os.fsencode(str(root))):
+            continue
+        if root is not None or os.fsencode(str(SCRIPT)) in cmdline:
+            found.append(int(entry.name))
+    return found
+
+
+def stop_fleet_processes(root):
+    """tearDown: SIGTERM the supervisors left under root (each stops its job's group), then SIGKILL the rest."""
+    for signum, grace in ((signal.SIGTERM, 15), (signal.SIGKILL, 5)):
+        for pid in fleet_processes(root):
+            try:
+                os.kill(pid, signum)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + grace
+        while fleet_processes(root) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if not fleet_processes(root):
+            return
+
+
+def tearDownModule():
+    """No fleet_job.py process of this suite outlives it."""
+    deadline = time.monotonic() + 15
+    while (left := fleet_processes()) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if left:
+        raise AssertionError(f"fleet_job.py processes outlived the tests: {left}")
+
+
 class Fleet:
     def __init__(self, base):
         self.base = Path(base)
@@ -98,6 +144,7 @@ class FleetJobTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.base = Path(self.directory.name)
         self.fleet = Fleet(self.base)
+        self.addCleanup(stop_fleet_processes, self.fleet.root)
         self.addCleanup(self.open_gates)
 
     def open_gates(self):
@@ -325,6 +372,29 @@ class FleetJobTests(unittest.TestCase):
         [record] = self.fleet.records("alpha")
         self.assertEqual((record["label"], record["state"]), ("check:outer", "finished"))
 
+    def test_a_job_that_ends_leaves_nothing_of_its_group_running(self):
+        pid = self.base / "background.pid"
+        completed = self.fleet.run("alpha", "run", "--label", "check:demo", "--", "sh", "-c",
+                                   f'sleep 300 & echo $! > "{pid}"')
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        # The supervisor has exited, so its locks are free: by then the job's background process is gone.
+        self.assertFalse(Path(f"/proc/{pid.read_text().strip()}").exists())
+        self.assertIsNone(flock_holder(self.fleet.fleet_lock))
+
+    def test_a_stopped_job_leaves_nothing_of_its_group_running(self):
+        pid = self.base / "background.pid"
+        runner = self.fleet.start("alpha", "run", "--label", "check:demo", "--", "sh", "-c",
+                                  f'sleep 300 & echo $! > "{pid}"; wait')
+        self.addCleanup(runner.stdout.close)
+        wait_for(lambda: pid.exists() and pid.read_text().strip(), message="the background process")
+        [record] = self.fleet.records("alpha")
+        supervisor = flock_holder(self.fleet.root / "alpha" / f"{record['job']}.lock")
+        os.kill(supervisor, signal.SIGTERM)
+        self.assertEqual(runner.wait(timeout=60), 1)
+        self.assertEqual(self.fleet.record("alpha")["state"], "interrupted")
+        self.assertFalse(Path(f"/proc/{pid.read_text().strip()}").exists())
+        self.assertIsNone(flock_holder(self.fleet.fleet_lock))
+
     def test_a_label_outside_the_pattern_is_refused(self):
         for label in ("check:Desktop", "deploy:api", "check:api --token=x", "check:", "check:a/b", "push:a b"):
             completed = self.fleet.run("alpha", "run", "--label", label, "--", "true")
@@ -349,6 +419,7 @@ class FleetJobPushTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.base = Path(self.directory.name)
         self.fleet = Fleet(self.base)
+        self.addCleanup(stop_fleet_processes, self.fleet.root)
         self.remote = self.base / "remote.git"
         self.git(self.base, "init", "--quiet", "--bare", "--initial-branch=main", str(self.remote))
         self.work = self.base / "work"
@@ -451,8 +522,9 @@ class FleetJobPushTests(unittest.TestCase):
         supervisor = fleet_job.Supervisor({
             "root": str(self.fleet.root), "timeout": None, "remote": "origin", "cwd": str(self.work),
             "record": {"officer": "alpha", "branch": "feature", "head": head, "repository": "demo"}})
-        self.assertEqual(supervisor.push_command(),
-                         ["git", "push", "--end-of-options", "origin", f"{head}^{{commit}}:refs/heads/feature"])
+        self.assertEqual(supervisor.push_command(Path("/hooks")),
+                         ["git", "-c", "core.hooksPath=/hooks", "push", "--end-of-options", "origin",
+                          f"{head}^{{commit}}:refs/heads/feature"])
 
     def slow_hook(self):
         """A pre-push hook that says it started, then waits for the test to release it; returns the head of a
@@ -466,6 +538,9 @@ echo ended >> "{self.base}/hook-runs"
 """)
         (hooks / "pre-push").chmod(0o755)
         self.git(self.work, "config", "core.hooksPath", str(hooks))
+        return self.tracked()
+
+    def tracked(self):
         (self.work / "tracked.txt").write_text("checked\n")
         self.git(self.work, "add", "tracked.txt")
         return self.commit("tracked")
@@ -529,6 +604,132 @@ echo ended >> "{self.base}/hook-runs"
         self.assertEqual(self.hook_runs(), ["started", "ended"])
         states = sorted((record["state"], record.get("reason")) for record in self.fleet.records("alpha"))
         self.assertEqual(states, [("finished", None), ("refused", "lock-busy"), ("skipped", "already-landed")])
+
+    def stub_git(self, trigger, action, *, after=False):
+        """A git on PATH that runs Python action once, before (or after) the real git, on the first call whose
+        arguments include trigger; returns the environment that puts it first."""
+        stubs = self.base / "stubs"
+        stubs.mkdir()
+        (stubs / "git").write_text(f"""#!{sys.executable}
+import os, subprocess, sys
+from pathlib import Path
+mark = Path({str(self.base / "stub-ran")!r})
+hit = {trigger!r} in sys.argv[1:] and not mark.exists()
+def act():
+    mark.touch()
+    {action}
+if hit and not {after!r}:
+    act()
+status = subprocess.run(["/usr/bin/git", *sys.argv[1:]]).returncode
+if hit and {after!r}:
+    act()
+sys.exit(status)
+""")
+        (stubs / "git").chmod(0o755)
+        return {"PATH": f"{stubs}:{os.environ['PATH']}"}
+
+    def configure(self, *args):
+        return f"subprocess.run(['/usr/bin/git', '-C', {str(self.work)!r}, 'config', *{list(args)!r}], check=True)"
+
+    def test_a_change_right_after_the_snapshot_is_caught_when_the_push_ends(self):
+        head = self.tracked()
+        # Once the snapshot's last read has returned, before any check of it: nothing in between is missed.
+        extra = self.stub_git("--porcelain=v2", f"Path({str(self.work / 'tracked.txt')!r}).write_text('late')",
+                              after=True)
+        completed = self.push(head, extra=extra)
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["reason"], record["remoteSha"]),
+                         ("failed", "checkout-changed-during-push", head))
+
+    def test_a_destination_changed_at_launch_is_refused_before_anything_is_sent(self):
+        head = self.commit("one")
+        other = self.bare("other")
+        completed = self.push(head, extra=self.stub_git("push", self.configure("remote.origin.pushurl", str(other))))
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn("refused a push to a URL other than the checked one", completed.stdout)
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["reason"]), ("failed", "push-destination-changed"))
+        self.assertEqual((self.remote_head(), self.head_of(other)), (None, None))
+
+    def test_a_push_url_added_at_launch_receives_nothing(self):
+        head = self.commit("one")
+        other = self.bare("other")
+        self.git(self.work, "config", "remote.origin.pushurl", str(self.remote))
+        completed = self.push(head, extra=self.stub_git("push", self.configure("--add", "remote.origin.pushurl",
+                                                                               str(other))))
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["reason"], record["remoteSha"]),
+                         ("failed", "push-destination-changed", head))
+        self.assertEqual((self.remote_head(), self.head_of(other)), (head, None))
+
+    def test_a_destination_that_rewriting_would_change_again_is_refused(self):
+        head = self.commit("one")
+        middle, final = self.bare("middle"), self.bare("final")
+        # origin's URL becomes middle in one pass, as git push applies it; middle read directly becomes final.
+        self.git(self.work, "config", f"url.{middle}.insteadOf", str(self.remote))
+        self.git(self.work, "config", f"url.{final}.insteadOf", str(middle))
+        completed = self.push(head)
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["reason"]), ("refused", "push-destination-rewritten"))
+        self.assertEqual((self.remote_head(), self.head_of(middle), self.head_of(final)), (None, None, None))
+
+    def test_the_hooks_see_the_remote_name_and_the_checked_url(self):
+        hooks = self.base / "hooks"
+        hooks.mkdir()
+        (hooks / "pre-push").write_text(f'#!/bin/sh\necho "$1|$2|$PRE_COMMIT_REMOTE_NAME" > "{self.base}/seen"\n')
+        (hooks / "pre-push").chmod(0o755)
+        self.git(self.work, "config", "core.hooksPath", str(hooks))
+        head = self.commit("one")
+        completed = self.push(head)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual((self.base / "seen").read_text(), f"origin|{self.remote}|\n")
+
+    def test_untracked_files_count_even_when_the_configuration_hides_them(self):
+        head = self.slow_hook()
+        self.git(self.work, "config", "status.showUntrackedFiles", "no")
+        (self.work / "before.txt").write_text("untracked\n")
+        refused = self.push(head)
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        [first] = self.fleet.records("alpha")
+        self.assertEqual(first["reason"], "worktree-dirty")
+        (self.work / "before.txt").unlink()
+        pusher = self.start_push(head)
+        wait_for(lambda: self.hook_runs() == ["started"], message="the hook")
+        (self.work / "during.txt").write_text("untracked\n")
+        (self.base / "release").touch()
+        self.assertEqual(pusher.wait(timeout=60), 1)
+        [second] = [record for record in self.fleet.records("alpha") if record["job"] != first["job"]]
+        self.assertEqual(second["reason"], "checkout-changed-during-push")
+
+    def test_a_path_that_is_not_utf8_is_read_without_breaking_the_supervisor(self):
+        head = self.slow_hook()
+        name = os.path.join(os.fsencode(str(self.work)), b"caf\xe9.txt")
+        with open(name, "wb") as untracked:
+            untracked.write(b"x")
+        refused = self.push(head)
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        [first] = self.fleet.records("alpha")
+        self.assertEqual(first["reason"], "worktree-dirty")
+        os.unlink(name)
+        pusher = self.start_push(head)
+        wait_for(lambda: self.hook_runs() == ["started"], message="the hook")
+        with open(name, "wb") as untracked:
+            untracked.write(b"x")
+        (self.base / "release").touch()
+        self.assertEqual(pusher.wait(timeout=60), 1)
+        [second] = [record for record in self.fleet.records("alpha") if record["job"] != first["job"]]
+        self.assertEqual(second["reason"], "checkout-changed-during-push")
+
+    def test_a_remote_path_with_spaces_works(self):
+        head = self.commit("one")
+        spaced = self.bare("a remote with spaces")
+        self.git(self.work, "remote", "set-url", "origin", str(spaced))
+        completed = self.push(head)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual((self.fleet.record("alpha")["remoteSha"], self.head_of(spaced)), (head, head))
 
     def test_a_branch_or_tag_named_after_the_head_does_not_change_what_is_pushed(self):
         for kind in ("branch", "tag"):

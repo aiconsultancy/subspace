@@ -17,11 +17,21 @@ shares (GROUP), directories 0750 and files 0640. It records what job ran where a
 line, environment or output; each job's output goes to a private log in the officer's home. A job may report its
 current step by appending a step name as a line to the file FLEET_JOB_EVENTS names.
 
-A push holds its checkout's lock, so two pushes from one checkout never overlap, and its hooks run in that
-checkout: do not change the checkout while a push from it runs. A push whose checkout (HEAD, the index, tracked
-or untracked files) changed between the last check and the push's end ends `failed`
+A push resolves its remote's one push URL (rewriting applied, and refused if a second pass of rewriting would
+change it) and checks the head there, takes its checkout's lock, then reads the checkout once: that snapshot must
+show the branch checked out at the head with nothing uncommitted or untracked, and it is the baseline of the push.
+git pushes the commit by the remote's name, so the hooks see that name and the checked URL (prek's
+PRE_COMMIT_REMOTE_NAME and _URL), through a pre-push hook that refuses any other URL and then runs the checkout's
+own. The checkout lock covers one thing: another `fleet-job push` from that checkout, which waits for it (or exits
+75 with --no-wait). It does not stop anything else in the checkout, such as an edit, a commit or a checkout; the
+hooks run there, so do not change it while a push from it runs. A push whose checkout (HEAD, its branch, the
+index, tracked or untracked files) differs from the snapshot when the push ends is recorded `failed`
 (`checkout-changed-during-push`) with the remote SHA it read back: its hooks did not check that commit, so run
 them again.
+
+When a job ends or is stopped, its supervisor stops the job's whole process group, waits until none of it is
+left, and only then exits and so releases its locks. A process that left the group (setsid) is not tracked, and a
+supervisor killed with SIGKILL stops only the job itself (PR_SET_PDEATHSIG).
 
 `push --signed` is refused for now: Stargate's signed adapter publishes the checkout's HEAD, not an expected head,
 so it could publish a commit other than the one checked. Use `subspace-github-officer push` directly until it
@@ -38,6 +48,7 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -64,6 +75,19 @@ SHOWN_ENDED = ("left-queue", "refused", "interrupted")
 # The exit status of a job that ended without its own (an interrupted job's derived ending among them).
 EXIT = {"finished": 0, "skipped": 0, "refused": EXIT_BUSY, "left-queue": EXIT_BUSY, "interrupted": 1, "failed": 1}
 POLL = 0.2
+GIT_TIMEOUT = 300  # Seconds for any one git read, ls-remote and fetch included.
+# The pre-push hook of a push: refuse a URL other than the one checked, then run the checkout's own hook, by its
+# own path so that it finds what sits beside it (prek's pre-push.legacy).
+GUARD_HOOK = """#!/bin/sh
+if [ "$2" != "$FLEET_JOB_PUSH_URL" ]; then
+    echo "fleet-job: refused a push to a URL other than the checked one" >&2
+    : > "$FLEET_JOB_REFUSED"
+    exit 1
+fi
+if [ -x "$FLEET_JOB_PRE_PUSH" ]; then
+    exec "$FLEET_JOB_PRE_PUSH" "$@"
+fi
+"""
 
 
 class JobError(Exception):
@@ -285,23 +309,36 @@ class Supervisor:
             time.sleep(POLL)
 
     def git(self, *args, check=True):
-        result = subprocess.run(["git", *args], cwd=self.spec["cwd"], capture_output=True, text=True)
+        """One git command in the checkout, its output as raw bytes: no input or prompt, every untracked file
+        shown whatever the configuration, no optional index write, and never longer than GIT_TIMEOUT."""
+        try:
+            result = subprocess.run(["git", "-c", "status.showUntrackedFiles=all", "--no-optional-locks", *args],
+                                    cwd=self.spec["cwd"], stdin=subprocess.DEVNULL, capture_output=True,
+                                    timeout=GIT_TIMEOUT, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        except subprocess.TimeoutExpired as error:
+            raise JobError(f"git {args[0]} timed out") from error
         if check and result.returncode:
             raise JobError(f"git {args[0]} failed")
         return result
 
+    def lines(self, *args):
+        return [os.fsdecode(line) for line in self.git(*args, check=False).stdout.splitlines()]
+
     def push_destination(self):
-        """The one URL a push to the remote goes to (pushurl, pushInsteadOf and insteadOf applied), or None when
-        there is none or more than one."""
-        urls = self.git("remote", "get-url", "--push", "--all", "--end-of-options", self.spec["remote"],
-                        check=False).stdout.split()
-        return urls[0] if len(urls) == 1 else None
+        """The one URL a push to the remote goes to (pushurl, pushInsteadOf and insteadOf applied once, as git
+        push applies them), and why it cannot serve: none or several, or one that rewriting would change again
+        when the checks read it directly."""
+        urls = self.lines("remote", "get-url", "--push", "--all", "--end-of-options", self.spec["remote"])
+        if len(urls) != 1:
+            return None, "push-destination-ambiguous"
+        if self.lines("ls-remote", "--get-url", "--end-of-options", urls[0]) != urls:
+            return None, "push-destination-rewritten"
+        return urls[0], None
 
     def remote_sha(self):
-        out = self.git("ls-remote", "--heads", "--end-of-options", self.destination,
-                       f"refs/heads/{self.record['branch']}").stdout
-        return next((line.split("\t")[0] for line in out.splitlines()
-                     if line.endswith(f"\trefs/heads/{self.record['branch']}")), None)
+        ref = f"refs/heads/{self.record['branch']}"
+        out = self.lines("ls-remote", "--heads", "--end-of-options", self.destination, ref)
+        return next((line.split("\t")[0] for line in out if line.endswith(f"\t{ref}")), None)
 
     def remote_check(self):
         """None to push, or an exit status: the head already landed, or the remote moved elsewhere."""
@@ -320,54 +357,84 @@ class Supervisor:
             return self.end("refused", "remote-diverged", 1)
         return None
 
-    def checkout_problem(self):
-        """Why the checkout cannot publish the intended head: the branch checked out at that head, nothing
-        uncommitted, and the remote's push destination still the one checked, so its hooks check that commit."""
-        branch, head = self.record["branch"], self.record["head"]
-        current = self.git("symbolic-ref", "--quiet", "--short", "HEAD", check=False).stdout.strip()
-        if current != branch or self.git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip() != head \
-                or self.git("rev-parse", "--verify", "--end-of-options", f"refs/heads/{branch}").stdout.strip() != head:
+    def snapshot(self):
+        """One read of the checkout as the push hooks will read it, raw: the branch checked out, HEAD, the
+        branch's ref, the index and every tracked change and untracked file (ignored files aside). Returns the
+        reads and their digest, the push's baseline."""
+        reads = {
+            "symbolic": self.git("symbolic-ref", "--quiet", "HEAD", check=False),
+            "head": self.git("rev-parse", "--verify", "HEAD^{commit}", check=False),
+            "branch": self.git("rev-parse", "--verify", "--end-of-options",
+                               f"refs/heads/{self.record['branch']}^{{commit}}", check=False),
+            "index": self.git("ls-files", "--stage", "-z", check=False),
+            "status": self.git("status", "--porcelain=v2", "--untracked-files=all", "-z", check=False),
+        }
+        digest = hashlib.sha256()
+        for result in reads.values():
+            digest.update(f"{result.returncode}\0".encode() + result.stdout + b"\0")
+        return reads, digest.hexdigest()
+
+    def checkout_problem(self, reads):
+        """Why a snapshot cannot publish the job's head: the branch checked out at that head, and nothing
+        uncommitted or untracked, so the hooks check that commit."""
+        head = f"{self.record['head']}\n".encode()
+        if (reads["symbolic"].stdout != f"refs/heads/{self.record['branch']}\n".encode()
+                or reads["head"].stdout != head or reads["branch"].stdout != head):
             return "checkout-mismatch"
-        if self.git("status", "--porcelain").stdout.strip():
+        if reads["status"].returncode or reads["status"].stdout:
             return "worktree-dirty"
-        if self.push_destination() != self.destination:
-            return "push-destination-changed"
         return None
 
     def checkout_lock(self):
-        """One push at a time from a checkout: a lock in its own Git directory (a linked worktree's, not the
+        """The lock that one `fleet-job push` from a checkout holds and any other `fleet-job push` from it waits
+        for, and nothing else: a file in the checkout's own Git directory (a linked worktree's, not the
         repository's), named in the ledger by a digest of that directory, never its path."""
-        directory = self.git("rev-parse", "--absolute-git-dir").stdout.strip()
-        name = f"checkout:{hashlib.sha256(directory.encode()).hexdigest()[:12]}"
+        directory = os.fsdecode(self.git("rev-parse", "--absolute-git-dir").stdout.rstrip(b"\n"))
+        name = f"checkout:{hashlib.sha256(os.fsencode(directory)).hexdigest()[:12]}"
         return name, Path(directory) / "fleet-job-push.lock"
 
-    def fingerprint(self):
-        """The checkout as the push hooks read it: HEAD, the index and every tracked change and untracked file
-        (ignored files aside), without the optional index write a status may make."""
-        digest = hashlib.sha256()
-        for args in (("symbolic-ref", "--quiet", "HEAD"), ("rev-parse", "--verify", "HEAD^{commit}"),
-                     ("ls-files", "--stage", "-z"), ("status", "--porcelain=v2", "--untracked-files=all", "-z")):
-            result = self.git("--no-optional-locks", *args, check=False)
-            digest.update(f"{result.returncode}\0{result.stdout}\0".encode())
-        return digest.hexdigest()
+    def guard_hooks(self):
+        """A private hooks directory for the push: GUARD_HOOK as pre-push, and every other hook of the checkout
+        as it is. Returns it, and the environment GUARD_HOOK reads."""
+        original = Path(self.lines("rev-parse", "--path-format=absolute", "--git-path", "hooks")[0])
+        hooks = Path(self.record["log"]).with_suffix(".hooks")
+        shutil.rmtree(hooks, ignore_errors=True)
+        hooks.mkdir(mode=0o700)
+        if original.is_dir():
+            for entry in original.iterdir():
+                if entry.name != "pre-push":
+                    (hooks / entry.name).symlink_to(entry)
+        guard = os.open(hooks / "pre-push", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
+        with os.fdopen(guard, "w") as script:
+            script.write(GUARD_HOOK)
+        refused = Path(self.record["log"]).with_suffix(".refused")
+        refused.unlink(missing_ok=True)
+        return hooks, {"FLEET_JOB_PUSH_URL": self.destination, "FLEET_JOB_PRE_PUSH": str(original / "pre-push"),
+                       "FLEET_JOB_REFUSED": str(refused)}
 
-    def push_command(self):
-        """The push of exactly the checked head: git pushes the commit itself, through the remote's name so the
-        push hooks read it as an ordinary push to that remote."""
+    def push_command(self, hooks):
+        """The push of exactly the checked head: git pushes the commit itself, by the remote's name so the hooks
+        read it as an ordinary push to that remote, through the guard that refuses any URL but the checked one."""
         branch, head = self.record["branch"], self.record["head"]
-        return ["git", "push", "--end-of-options", self.spec["remote"], f"{commit(head)}:refs/heads/{branch}"]
+        return ["git", "-c", f"core.hooksPath={hooks}", "push", "--end-of-options", self.spec["remote"],
+                f"{commit(head)}:refs/heads/{branch}"]
 
     def stop(self, signum, _frame):
-        if self.child is not None and self.child.poll() is None:
+        if self.child is not None:
             terminate(self.child)
         self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
         sys.exit(128 + signum)
 
     def run(self):
+        """The job, then whatever is left of its process group stopped before the supervisor exits, which is
+        when its locks are released."""
         try:
             return self.supervise()
-        except (JobError, OSError):
+        except (JobError, OSError, ValueError):
             return self.end("failed", "supervisor-error")
+        finally:
+            if self.child is not None:
+                terminate(self.child)
 
     def supervise(self):
         job_lock = os.open(self.directory / f"{self.record['job']}.lock", os.O_RDONLY | os.O_CREAT, 0o640)
@@ -378,9 +445,9 @@ class Supervisor:
         self.save(state="queued", queuedAt=now(), holding=[], waitingOn=None)
         is_push = self.record["kind"] == "push"
         if is_push:
-            self.destination = self.push_destination()
-            if self.destination is None:
-                return self.end("refused", "push-destination-ambiguous", 1)
+            self.destination, problem = self.push_destination()
+            if problem:
+                return self.end("refused", problem, 1)
             if (status := self.remote_check()) is not None:
                 return status
         # Always the checkout lock, then the ship lock, then the fleet lock: a job never holds the fleet lock while
@@ -395,24 +462,27 @@ class Supervisor:
                 return status
         self.save(state="started", startedAt=now(), waitingOn=None, step=None)
         self.say(f"{self.record['job']} started")
-        command = self.spec["command"]
-        if is_push:
-            if (status := self.remote_check()) is not None:
-                return status
-            if problem := self.checkout_problem():
-                return self.end("refused", problem, 1)
-            command = self.push_command()
-            self.save(step="push")
-        return self.execute(command, is_push)
+        if not is_push:
+            return self.execute(self.spec["command"], {})
+        if (status := self.remote_check()) is not None:
+            return status
+        # The baseline first, and every check of the checkout from it: a change after it shows when the push ends.
+        reads, baseline = self.snapshot()
+        if problem := self.checkout_problem(reads) or (
+                "push-destination-changed" if self.push_destination() != (self.destination, None) else None):
+            return self.end("refused", problem, 1)
+        hooks, guard = self.guard_hooks()
+        self.save(step="push")
+        try:
+            status = self.execute(self.push_command(hooks), guard, baseline)
+        finally:
+            shutil.rmtree(hooks, ignore_errors=True)
+        return status
 
-    def execute(self, command, is_push):
+    def execute(self, command, extra_env, baseline=None):
         events = Path(self.record["log"]).with_suffix(".events")
         events.touch(mode=0o600)
-        env = {**self.spec["env"], "FLEET_JOB_EVENTS": str(events), "FLEET_JOB_ID": self.record["job"]}
-        if is_push:
-            if problem := self.checkout_problem():  # Right before publication, nothing in between.
-                return self.end("refused", problem, 1)
-            before = self.fingerprint()
+        env = {**self.spec["env"], **extra_env, "FLEET_JOB_EVENTS": str(events), "FLEET_JOB_ID": self.record["job"]}
         with open(self.record["log"], "ab") as log:
             self.child = subprocess.Popen(command, cwd=self.spec["cwd"], env=env, stdin=subprocess.DEVNULL,
                                           stdout=log, stderr=subprocess.STDOUT, preexec_fn=job_session)
@@ -420,10 +490,14 @@ class Supervisor:
             self.follow_step(events)
             time.sleep(POLL)
         self.follow_step(events)
-        if is_push:
+        terminate(self.child)  # What the job left behind in its group, before the locks are released.
+        if baseline is not None:
             self.save(remoteSha=self.remote_sha())
+            if Path(extra_env["FLEET_JOB_REFUSED"]).exists():
+                Path(extra_env["FLEET_JOB_REFUSED"]).unlink()
+                return self.end("failed", "push-destination-changed")
             # The hooks ran in this checkout: changed meanwhile, they did not check the commit that was pushed.
-            if self.fingerprint() != before:
+            if self.snapshot()[1] != baseline:
                 return self.end("failed", "checkout-changed-during-push")
             if status == 0 and self.record["remoteSha"] != self.record["head"]:
                 return self.end("failed", "remote-not-at-head")
@@ -459,17 +533,27 @@ def job_session():
 
 
 def terminate(process, grace=10):
-    """SIGTERM the job's process group, then SIGKILL whatever is left after grace seconds."""
+    """Stop the job's whole process group, the job and anything it left in it: SIGTERM, then SIGKILL whatever is
+    left after grace seconds, then wait until none of it is left (the job reaped, the rest reaped by init)."""
+
+    def gone():
+        process.poll()
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
     for signum in (signal.SIGTERM, signal.SIGKILL):
+        if gone():
+            return
         try:
             os.killpg(process.pid, signum)
         except ProcessLookupError:
             return
         deadline = time.monotonic() + grace
-        while process.poll() is None and time.monotonic() < deadline:
-            time.sleep(POLL)
-        if process.poll() is not None:
-            return
+        while not gone() and time.monotonic() < deadline:
+            time.sleep(POLL / 4)
 
 
 def supervise():

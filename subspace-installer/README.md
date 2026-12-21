@@ -4382,14 +4382,21 @@ records it in a job ledger:
 - `fleet-job push --repo KEY --branch NAME --head SHA [--remote NAME]` skips a
   head that already landed, refuses a remote that has moved elsewhere, and
   pushes exactly that SHA with the normal hooks from a clean checkout of the
-  branch at that head, to the remote's single push URL. It takes its
-  checkout's lock before the others, so two pushes from one checkout never
-  overlap. The push hooks run in that checkout, so do not change it while a
-  push from it runs: a push whose checkout (HEAD, the index, tracked or
-  untracked files) changed by the time it ends is recorded `failed`
+  branch at that head. It needs the remote's single push URL, after URL
+  rewriting, and refuses one that rewriting would change again. The push
+  goes by the remote's name, so the hooks receive that name and the checked
+  URL (`PRE_COMMIT_REMOTE_NAME` and `PRE_COMMIT_REMOTE_URL` under prek),
+  through a pre-push hook that refuses any other URL and then runs the
+  checkout's own. The push reads the checkout once before it starts: the
+  branch, HEAD, the index, tracked changes and untracked files. That
+  snapshot must be clean and at the head, and if the checkout differs from
+  it when the push ends, the push is recorded `failed`
   (`checkout-changed-during-push`) with the remote SHA it read back, as its
-  hooks did not check that commit; run them again. `--signed` is refused
-  for now: Stargate's signed adapter publishes the checkout's HEAD, not an
+  hooks did not check that commit; run them again. Do not change a checkout
+  while a push from it runs. The checkout's lock, taken before the others,
+  only keeps a second `fleet-job push` from that checkout waiting (or exiting
+  75 with `--no-wait`); it does not stop edits, commits or other Git
+  commands there. `--signed` is refused for now: Stargate's signed adapter publishes the checkout's HEAD, not an
   expected head, so use `subspace-github-officer push` directly until it takes
   one.
 - `fleet-job status [--json]` shows the running job, then the waiting jobs in
@@ -4397,7 +4404,10 @@ records it in a job ledger:
   or were interrupted. The rear admiral may run only this verb.
 
 A detached supervisor runs each job, so the job finishes if the shell that
-started it ends. Its output goes to a private log in the officer's home. A job
+started it ends. When the job ends or is stopped, the supervisor stops the
+job's whole process group and waits for it before it releases its locks; a
+process that left the group with `setsid`, or a job whose supervisor was
+killed with `SIGKILL`, can outlive it. Its output goes to a private log in the officer's home. A job
 can report its current step by appending a step name to the file
 `FLEET_JOB_EVENTS` names. Each officer writes its own directory under
 `/var/lib/subspace-fleet/jobs/`, owned by it in the `ss-fleet-jobs` group
