@@ -333,6 +333,20 @@ class LeaseTest(Rollout):
         self.assertNotEqual(a.local().key, old.key)
         self.assertEqual(self.document()["key"], a.local().key)
 
+    def test_reverting_to_a_retired_key_keeps_the_current_rollout_moving(self):
+        from dataclasses import replace
+        a = self.fleets()["fleet-a"]
+        self.round()
+        original = a.rollouts.settings
+        a.rollouts.settings = replace(original, shared=())
+        a.rollouts.coordinate()
+        current = a.local()
+        self.assertEqual(current.state, S.PLANNED)
+        a.rollouts.settings = original
+        a.rollouts.coordinate()
+        self.assertEqual(a.local().key, current.key)
+        self.assertEqual(self.state(), S.CANARY.value)
+
     def test_only_the_holder_writes_and_a_stale_write_is_refused(self):
         self.fleets()
         self.round()

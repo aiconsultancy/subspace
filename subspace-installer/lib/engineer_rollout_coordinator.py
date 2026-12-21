@@ -114,6 +114,7 @@ def well_formed(document, waves):
     """Whether a rollout document's step fields have the shapes document_of writes."""
     return (document["state"] in STATES and {document["haltedIn"], document["deferredFrom"]} <= {*STATES, None}
             and isinstance(document["wave"], int) and 0 <= document["wave"] < len(waves)
+            and (document["state"] != RolloutState.CANARY.value or document["wave"] == 0)
             and isinstance(document["targets"], dict) and isinstance(document.get("lease") or {}, dict)
             and (document["sharedAt"] is None or isinstance(document["sharedAt"], int)))
 
@@ -355,10 +356,8 @@ class Rollouts:
             if document is None:
                 return self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
                                          role=Role.COORDINATOR)
-            if document["key"] != key:
+            if document["key"] != key and self.store.find(key) is None:
                 # The exchange owns supersession. Until it accepts this replacement, keep serving the old rollout.
-                if self.store.find(key) is not None:
-                    return None
                 names = [name for wave in waves for name in wave]
                 names.extend(SHARED_PREFIX + item["component"] for item in shared)
                 replacement = {"key": key, "scope": self.settings.scope, "targetDigest": digest(plan.selected),
