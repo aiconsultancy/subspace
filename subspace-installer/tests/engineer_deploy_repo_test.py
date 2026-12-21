@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Prepare deployment repository updates against the update fixture's local repositories and LocalForge."""
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -447,6 +449,27 @@ class DeploymentUpdateTest(Fixture):
                     self.assertNotIn(absent, files)
                 git("push", "--quiet", str(self.remote), f"{prepared.commit}:refs/heads/main", cwd=deployment.store)
 
+    def test_the_scratch_area_and_its_exports_are_shared_with_the_check_group_only(self):
+        group = next((gid for gid in os.getgroups() if gid != os.getgid()), os.getgid())
+        deployment, base = self.store(self.remote)
+        deployment = replace(deployment, check_group=group)
+        with deployment.scratch(self.root) as workdir:
+            exported = deployment.export(base, workdir, "deployment").tree
+            (exported / "link").symlink_to("pins.json")
+            deployment.share(exported)
+            modes = {}
+            for folder, dirs, files in os.walk(workdir):
+                for path in (Path(folder), *(Path(folder) / name for name in (*dirs, *files))):
+                    info = os.lstat(path)
+                    if not stat.S_ISLNK(info.st_mode):
+                        self.assertEqual((info.st_uid, info.st_gid), (os.getuid(), group), path)
+                        modes[path.relative_to(workdir).as_posix()] = stat.S_IMODE(info.st_mode)
+        self.assertFalse(workdir.exists(), "removed after its run")
+        self.assertEqual(modes["."], 0o750)
+        self.assertEqual(modes["deployment"], 0o750)
+        self.assertEqual(modes["deployment/pins.json"], 0o640)
+        self.assertEqual(set(modes.values()) - {0o750, 0o640}, set(), "nothing for other users")
+
     def test_a_script_trusts_exactly_the_repository_it_reads(self):
         workdir = self.workdir()
         mirror = workdir / "tags" / "odd \"name\".git"
@@ -454,7 +477,7 @@ class DeploymentUpdateTest(Fixture):
         setting = trust_file(workdir, "tags-subspace", mirror)
         name, _, config = setting.partition("=")
         self.assertEqual(name, "GIT_CONFIG_GLOBAL")
-        self.assertEqual(os.stat(config).st_mode & 0o777, 0o444)
+        self.assertEqual(os.stat(config).st_mode & 0o777, 0o440, "read by the check group, no one else")
         listed = subprocess.run(("git", "config", "--file", config, "--get-all", "safe.directory"),
                                 capture_output=True, text=True, check=True).stdout
         self.assertEqual(listed, f"{mirror.resolve()}\n", "one exact path, no wildcard")

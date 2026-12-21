@@ -19,7 +19,9 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
+import tempfile
 from types import MappingProxyType
 from typing import NamedTuple
 
@@ -40,6 +42,9 @@ SCRIPT_SECONDS = 300
 # OWNER/NAME, where NAME gives update-pins.py's variable name (pins_url_variable): no dots.
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)")
 NO_SETTINGS = MappingProxyType({})
+# The static group check units join (SupplementaryGroups=): the scratch area and what the Engineer puts in it are
+# Engineer-owned, in this group, mode 0750 (files 0640, or 0750 when executable), and closed to everyone else.
+CHECK_GROUP = "ss-fleet-engineer-check"
 
 
 class DeployRepoError(RuntimeError):
@@ -277,10 +282,10 @@ def trust_file(workdir, name, repository):
     if any(char in path for char in "\n\0"):
         raise DeployRepoError(f"the scratch area path cannot be written as Git configuration: {path!r}")
     config = workdir / "git-config" / f"{name}.gitconfig"
-    config.parent.mkdir(mode=0o755, exist_ok=True)
+    config.parent.mkdir(mode=0o750, exist_ok=True)
     quoted = path.replace("\\", "\\\\").replace('"', '\\"')
     config.write_text(f'[safe]\n\tdirectory = "{quoted}"\n', encoding="utf-8")
-    config.chmod(0o444)
+    config.chmod(0o440)
     return f"GIT_CONFIG_GLOBAL={config.resolve()}"
 
 
@@ -349,8 +354,9 @@ class ScratchCopy:
 class DeploymentStore:
     """A deployment repository's private bare store and the services that update it: the Engineer's Git runner, the
     sandboxed check runner, the Subspace and Stargate stores holding the commits to pin ({"subspace", "stargate"}),
-    the commit identity (name, email) and a private directory (indexes) the sandbox cannot write. Call under the
-    caller's lock on store.
+    the commit identity (name, email), a private directory (indexes) the sandbox cannot write, and the check
+    group's ID (CHECK_GROUP), which shares the scratch area with the check runner. Call under the caller's lock on
+    store.
 
     The caller provisions workdir, the scratch area the check runner may write, owned by the Engineer and not
     writable by the sandbox user at its top, so a script cannot rename what is in it; prepare() makes only
@@ -361,6 +367,30 @@ class DeploymentStore:
     sources: Mapping[str, Path]
     identity: tuple[str, str]
     private: Path
+    check_group: int | None = None  # None leaves the Engineer's own group: for tests and single-user setups
+
+    def share(self, path):
+        """Give path, and everything in it, to the check group, closed to everyone else: directories 0750, files
+        0640 (0750 when executable). A link is never followed."""
+        for name in (path, *(Path(folder) / entry for folder, dirs, files in os.walk(path)
+                             for entry in (*dirs, *files))):
+            info = os.lstat(name)
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            if self.check_group is not None:
+                os.chown(name, -1, self.check_group, follow_symlinks=False)
+            executable = stat.S_ISDIR(info.st_mode) or info.st_mode & stat.S_IXUSR
+            os.chmod(name, 0o750 if executable else 0o640, follow_symlinks=False)
+
+    @contextmanager
+    def scratch(self, root):
+        """A fresh scratch area for prepare() in root, shared with the check group (share), removed afterwards."""
+        workdir = Path(tempfile.mkdtemp(prefix="deployment-", dir=root))
+        try:
+            self.share(workdir)
+            yield workdir
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
 
     def objects(self, store=None, *, work_tree=None, index=None):
         """A reader of store's objects (the deployment store by default), as engineer_git's helpers take one."""
@@ -378,6 +408,7 @@ class DeploymentStore:
         objects = self.objects(work_tree=tree, index=index)
         checked_git(objects, "read-tree", commit, what=f"read {commit[:12]}")
         checked_git(objects, "checkout-index", "--all", what=f"export {commit[:12]}")
+        self.share(tree)
         info = os.lstat(tree)
         return ScratchCopy(workdir, tree, index, (info.st_dev, info.st_ino))
 
@@ -403,12 +434,13 @@ class DeploymentStore:
         """A bare repository in workdir holding only the pin's commit, tagged with its release, for update-pins.py
         to resolve offline."""
         mirror = workdir / "tags" / f"{name}.git"
-        mirror.parent.mkdir(mode=0o755, exist_ok=True)
+        mirror.parent.mkdir(mode=0o750, exist_ok=True)
         objects = self.objects(mirror)
         checked_git(objects, "init", "--quiet", "--bare", what=f"start the {name} tag mirror")
         checked_git(objects, "fetch", "--quiet", "--no-tags", "--", str(self.sources[name]), pin.commit,
                     what=f"fetch {pin.commit[:12]}")
         checked_git(objects, "tag", "--", pin.release, pin.commit, what=f"tag {name} {pin.release}")
+        self.share(mirror.parent)
         return mirror
 
     def move_pins(self, copy, expected, mirrors):
@@ -448,19 +480,20 @@ class DeploymentStore:
                             if not remove_directory(tree, str(directory)):
                                 break
                 case Write(data, mode):
-                    write_regular(tree, relative, data, FILE_MODES[mode],
+                    write_regular(tree, relative, data, FILE_MODES[mode] & 0o750,
                                   create=isinstance(current, Absent))
         return kept
 
     def subspace_checkout(self, workdir, move):
         """A checkout of the new Subspace pin in workdir for the agent kit to read."""
         source, commit = workdir / "subspace", move.subspace.commit
-        source.mkdir(mode=0o755)
+        source.mkdir(mode=0o750)
         objects = self.objects(source / ".git", work_tree=source)
         checked_git(objects, "init", "--quiet", what="start the Subspace checkout")
         checked_git(objects, "fetch", "--quiet", "--no-tags", "--", str(self.sources["subspace"]), commit,
                     what=f"fetch {commit[:12]}")
         checked_git(objects, "checkout", "--quiet", "--detach", commit, what=f"check out {commit[:12]}")
+        self.share(source)
         return source
 
     def sync_kit(self, copy, trust):
@@ -489,7 +522,7 @@ class DeploymentStore:
                 encoded = json_like(text, data).encode("utf-8")
             except UnicodeEncodeError:
                 raise DeployRepoError(f"{FLEET_INPUTS} cannot be written as UTF-8") from None
-            write_regular(tree, FLEET_INPUTS, encoded, 0o644, create=False)
+            write_regular(tree, FLEET_INPUTS, encoded, 0o640, create=False)
         return added
 
     def branch_tip(self, branch):
@@ -581,6 +614,7 @@ class DeploymentStore:
                           trust_file(workdir, f"tags-{name}", self.tag_mirror(workdir, name, pin)))
                    for name, pin in move._asdict().items() if pin.release}
         trust = trust_file(workdir, "subspace", self.subspace_checkout(workdir, move))
+        self.share(workdir / "git-config")
         receipts = self.move_pins(copy, expected, mirrors)
         kept = self.refresh_templates(pins["subspace"].pin.commit, move, copy.tree)
         if isinstance(deployed(copy.tree, "scripts/agent-kit.py"), Present):

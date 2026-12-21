@@ -2,7 +2,7 @@
 components and settings, publish it as one Engineer pull request, follow that pull request to its merge and select
 the merged commit. No service loads it yet; the caller injects every service.
 
-    DeployRepoStep(forge, deployment, workdir, runner, repair=None)(plan, selected, context) -> Outcome
+    DeployRepoStep(forge, deployment, scratch, runner, repair=None)(plan, selected, context) -> Outcome
 
 One run of the step does what is due and settles:
 1. Prepare (engineer_deploy_repo.DeploymentStore.prepare): pins, templates, the agent kit and the explicit settings
@@ -136,14 +136,15 @@ class DeployRepoStep:
     - forge: the deployment repository's Forge;
     - deployment(): the locked DeploymentStore, its store holding the deployment repository's default branch as
       fetched for this run and its sources the commits to pin;
-    - workdir(): a fresh scratch area for prepare() (see DeploymentStore);
+    - scratch: the directory each run's scratch areas are made in (DeploymentStore.scratch: Engineer-owned, mode
+      0750, in the check group);
     - runner: the Engineer's Git runner, for Publication.push;
     - repair(prepared, failures): (change(tree), commit summary) to add after failed checks, or None to give up.
     The planner's StepContext gives the stored checkpoint (previous.external) and saves it before a push (save).
     """
     forge: Forge
     deployment: Callable[[], AbstractContextManager[DeploymentStore]]
-    workdir: Callable[[], AbstractContextManager[Path]]
+    scratch: Path
     runner: Callable
     repair: Callable[[Prepared, tuple], tuple[Callable[[Path], None], str] | None] | None = None
 
@@ -216,7 +217,7 @@ class Run:
         it is, never repaired or counted again."""
         step, checkpoint = self.step, self.checkpoint
         with step.deployment() as store:
-            with step.workdir() as workdir:
+            with store.scratch(step.scratch) as workdir:
                 prepared = store.prepare(self.base, self.move, workdir, settings=self.settings)
             if isinstance(prepared, Unchanged):
                 return done({"unchanged": True, "kept": dict(prepared.kept)},
@@ -232,7 +233,7 @@ class Run:
                     return Outcome(StepState.FAILED, {"branch": prepared.branch, "commit": prepared.commit,
                                                       "failed": list(failures)})
                 repairs += 1
-                with step.workdir() as workdir:
+                with store.scratch(step.scratch) as workdir:
                     prepared = store.add_fix(prepared, workdir, *change)
                 failures = tuple(map(brief, failed_receipts(prepared.receipts)))
             publication = step.forge.publication(prepared.branch, checkpoint.base or step.forge.default_branch())

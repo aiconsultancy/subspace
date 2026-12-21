@@ -8,9 +8,10 @@ from contextlib import contextmanager
 from io import BytesIO
 import json
 from pathlib import Path
+import os
 import re
+import stat
 import sys
-import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -35,6 +36,8 @@ REPO = "example-org/fleet-deployment"
 URL = f"https://github.com/{REPO}.git"
 TOKEN = "fixture_secret_not_a_real_token"
 HELPER = TEMPLATE_HELPER.removeprefix("deployment-repo/template/")
+# The check group stand-in: a supplementary group of this user where there is one, to show the group really moves.
+CHECK_GID = next((gid for gid in os.getgroups() if gid != os.getgid()), os.getgid())
 
 
 class LocalGitHub:
@@ -105,6 +108,9 @@ class DeployStepTestCase(PlannerTestCase):
         super().setUp()
         self.forge = LocalForge(self.root / "forge", {})
         self.checks_run = []
+        self.shared = set()
+        self.scratch = self.root / "scratch"
+        self.scratch.mkdir(mode=0o700)
         self.repair = None
         self.github = LocalGitHub(self.forge)
         self.lose_push = False  # the next push lands, but Git reports a failure
@@ -122,8 +128,24 @@ class DeployStepTestCase(PlannerTestCase):
         return remote
 
     def run_check(self, check, worktree):
+        """Run the check locally, after checking the scratch area it sees is shared with the check group only."""
         self.checks_run.append(check.name)
-        return run_locally(check, worktree)
+        workdir = next(path for path in (worktree, *worktree.parents) if path.parent == self.scratch)
+        for folder, dirs, files in os.walk(workdir):
+            for name in (Path(folder), *(Path(folder) / entry for entry in (*dirs, *files))):
+                info = os.lstat(name)
+                if stat.S_ISLNK(info.st_mode):
+                    continue
+                self.assertFalse(info.st_mode & 0o027, f"{name} is {oct(info.st_mode)}")
+                if stat.S_ISDIR(info.st_mode):
+                    self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)),
+                                     (os.getuid(), CHECK_GID, 0o750), name)
+        self.shared.add(workdir)
+        mask = os.umask(0o077)  # The check unit's UMask: what a script writes is its own.
+        try:
+            return run_locally(check, worktree)
+        finally:
+            os.umask(mask)
 
     @contextmanager
     def deployment(self):
@@ -136,11 +158,8 @@ class DeployStepTestCase(PlannerTestCase):
             store.chmod(0o700)
             private.mkdir(mode=0o700)
         yield DeploymentStore(run, self.run_check, store, {"subspace": self.fx.subspace_oss,
-                                                           "stargate": self.fx.stargate_oss}, IDENTITY, private)
-
-    @contextmanager
-    def workdir(self):
-        yield Path(tempfile.mkdtemp(dir=self.root))
+                                                           "stargate": self.fx.stargate_oss}, IDENTITY, private,
+                              CHECK_GID)
 
     def transport(self, argv, env, **kwargs):
         """The Engineer's Git, with the push's GitHub URL mapped to LocalForge's bare repository as Git resolves it."""
@@ -164,7 +183,7 @@ class DeployStepTestCase(PlannerTestCase):
 
     def deploy_step(self):
         forge = Forge(REPO, TOKEN, opener=self.github.open)
-        return engineer_update_deploy.DeployRepoStep(forge, self.deployment, self.workdir, self.transport, self.repair)
+        return engineer_update_deploy.DeployRepoStep(forge, self.deployment, self.scratch, self.transport, self.repair)
 
     def plan(self):
         return self.check(self.steps(deploy_repo=self.deploy_step()))
@@ -188,6 +207,8 @@ class PrivateDeploymentPinTests(DeployStepTestCase):
         changed = git("diff", "--name-only", "main", head, cwd=remote).split()
         self.assertEqual(sorted(changed), sorted(["pins.json", HELPER]), "pins and the synced kit move together")
         self.assertEqual(self.deploy(first["plan"]).external["head"], head)
+        self.assertTrue(self.shared, "the checks ran in a shared scratch area")
+        self.assertEqual(list(self.scratch.iterdir()), [], "each scratch area is removed after its run")
         self.assertEqual(self.deploy(first["plan"]).result["checks"], "none", "no checks yet is not a pass")
         self.assertEqual(self.forge.run_ci(REPO, pull["number"])["conclusion"], "success")
         self.assertEqual(self.plan()["state"], "waiting")
