@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 INSTALLER = TESTS.parent
@@ -43,8 +44,21 @@ SEED = "00" * 32
 # (setup_stubs.OfflineStargateTest).
 CHILD = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import runtime; "
          "runtime.require_stargate_capabilities = lambda *_: None; import render_root; render_root.main(sys.argv[1:])")
-# A render that fails part-way, after the seed and the first files are written: {} is the failure.
-FAILING = CHILD.replace("import render_root;", "import render_root, subprocess; runtime.render_mockups = {};")
+# CHILD with a seam: the statements in the argument after the library run before the render.
+SEAM = CHILD.replace("render_root.main(", "import os, subprocess; exec(sys.argv.pop(1)); render_root.main(")
+# A render that fails part-way, after the seed and the first files are written.
+FAILING = "runtime.render_mockups = {}"
+# A parent of DIR replaced by a link to another directory just before the step named, render or publish.
+REPLACE = """
+def replace(function):
+    def replaced(*args, **kwargs):
+        if not os.path.islink({parent!r}):
+            os.rename({parent!r}, {parent!r} + "-moved")
+            os.symlink({elsewhere!r}, {parent!r})
+        return function(*args, **kwargs)
+    return replaced
+render_root.{step} = replace(render_root.{step})
+"""
 
 
 def secret_values(value):
@@ -171,11 +185,58 @@ class RenderRootTest(unittest.TestCase):
                              ("lambda *_, **__: 1 / 0", "ZeroDivisionError")):
             for root in (self.work / "absent", empty):
                 with self.subTest(failure=failure, root=root):
-                    entry = [sys.executable, "-B", "-c", FAILING.format(failure), str(INSTALLER / "lib")]
-                    result = self.preview("local-api", root, entry=entry)
+                    result = self.preview("local-api", root, entry=self.seam(FAILING.format(failure)))
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(why, result.stderr)
                     self.assertEqual(list(root.iterdir()) if root.exists() else None, [] if root == empty else None)
+        self.assertNoSecret(self.work)
+
+    def seam(self, code):
+        return [sys.executable, "-B", "-c", SEAM, str(INSTALLER / "lib"), code]
+
+    def test_a_failed_publish_leaves_the_root_as_it_was(self):
+        empty = self.work / "empty"
+        empty.mkdir()
+        code = ("moved = []\nreal = render_root.move\ndef move(*args):\n    moved.append(args)\n"
+                "    if len(moved) == 3:\n        raise OSError('fixture failure')\n    real(*args)\n"
+                "render_root.move = move")
+        for root in (self.work / "absent", empty):
+            with self.subTest(root=root):
+                result = self.preview("local-api", root, entry=self.seam(code))
+                self.assertIn("fixture failure", result.stderr)
+                self.assertEqual(list(root.iterdir()) if root.exists() else None, [] if root == empty else None)
+        self.assertEqual(sorted(path.name for path in self.work.iterdir()),
+                         ["empty", "inputs-local-api", "stargate"], "no staging directory is left")
+        self.assertNoSecret(self.work)
+
+    def test_unsafe_parents_are_refused(self):
+        shared = self.work / "shared"
+        shared.mkdir()
+        shared.chmod(0o777)
+        with self.assertRaisesRegex(render_root.Refused, "writable by its group or by others"):
+            render_root.checked_root(shared / "out")
+        mine = self.work / "mine"
+        mine.mkdir()
+        # A privileged preview below a directory of another account's: only root is trusted, not the caller.
+        with patch.object(render_root, "trusted_uids", lambda: {0}), \
+                self.assertRaisesRegex(render_root.Refused, "not a trusted account"):
+            render_root.checked_root(mine / "out")
+        self.assertEqual([list(shared.iterdir()), list(mine.iterdir())], [[], []])
+
+    def test_a_parent_replaced_after_the_check_redirects_nothing(self):
+        for step, succeeds in (("render_stage", False), ("move", True)):
+            with self.subTest(step):
+                parent, elsewhere = self.work / f"parent-{step}", self.work / f"elsewhere-{step}"
+                parent.mkdir()
+                elsewhere.mkdir()
+                code = REPLACE.format(parent=str(parent), elsewhere=str(elsewhere), step=step)
+                result = self.preview("local-api", parent / "out", entry=self.seam(code))
+                self.assertEqual(result.returncode == 0, succeeds, result.stderr)
+                self.assertEqual(list(elsewhere.iterdir()), [], "nothing is written through the link")
+                moved = Path(f"{parent}-moved")
+                self.assertEqual(sorted(path.name for path in moved.iterdir()), ["out"] if succeeds else [])
+                if succeeds:
+                    self.assertTrue((moved / "out/.render.json").is_file())
         self.assertNoSecret(self.work)
 
     def test_the_staging_path_is_removed_only_where_it_names_a_path(self):
@@ -219,7 +280,7 @@ class RenderRootTest(unittest.TestCase):
         (probe / "esc").symlink_to(out)
         (probe / "esclink").symlink_to(out / "victim")
         script = f"""
-import os, subprocess, sys
+import io, os, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, {str(INSTALLER / "lib")!r})
 import render_root
@@ -234,7 +295,15 @@ for attempt in (lambda: open({str(outside)!r}, "w"), lambda: os.mkdir({str(outsi
                 lambda: os.unlink({str(probe / "esc/victim")!r}),
                 lambda: os.open("new", os.O_WRONLY | os.O_CREAT, dir_fd=outside_fd),
                 lambda: os.mkdir("new", dir_fd=outside_fd), lambda: os.unlink("victim", dir_fd=outside_fd),
-                lambda: os.rename("victim", "moved", src_dir_fd=outside_fd, dst_dir_fd=outside_fd)):
+                lambda: os.rename("victim", "moved", src_dir_fd=outside_fd, dst_dir_fd=outside_fd),
+                # Each path given by keyword.
+                lambda: os.open(path={str(outside)!r}, flags=os.O_WRONLY | os.O_CREAT),
+                lambda: open(file={str(outside)!r}, mode="w"), lambda: io.open(file={str(outside)!r}, mode="w"),
+                lambda: Path({str(outside)!r}).open("w"), lambda: Path({str(outside)!r}).write_bytes(b"x"),
+                lambda: os.mkdir(path={str(outside)!r}), lambda: os.makedirs(name={str(outside)!r}),
+                lambda: os.replace(src={str(probe / "a")!r}, dst={str(outside)!r}),
+                lambda: os.chmod(path={str(out / "victim")!r}, mode=0o777),
+                lambda: os.symlink(src={str(probe / "a")!r}, dst={str(outside)!r})):
     try:
         attempt()
     except render_root.Refused as error:
@@ -242,7 +311,7 @@ for attempt in (lambda: open({str(outside)!r}, "w"), lambda: os.mkdir({str(outsi
 open({str(probe / "inside")!r}, "w").write("ok")
 """
         result = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.stdout.count("refused"), 14, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count("refused"), 24, result.stdout + result.stderr)
         self.assertFalse(outside.exists() or (self.work / "escape").exists())
         self.assertEqual([path.name for path in out.iterdir()], ["victim"])
         self.assertEqual(((out / "victim").read_text(), (out / "victim").stat().st_mode & 0o777), ("kept", 0o600))

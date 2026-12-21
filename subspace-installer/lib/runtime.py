@@ -753,10 +753,6 @@ def agent_dispatch_config(value, api, agents):
     return settings
 
 
-# The incident monitoring source types validate() accepts (Stargate's guide defines each one's fields).
-MONITORING_SOURCES = ("sentry", "application-insights", "supabase", "datadog", "module")
-
-
 def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
     require(isinstance(value, list) and len(value) <= 20, "incidentMonitoring must be an array of up to 20 watches.")
     require(not value or rear_harness == "opencode",
@@ -772,7 +768,7 @@ def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
         mode = watch.get("mode", "file-only")
         require(mode in ("observe", "file-only", "dispatch"), "Incident monitoring mode must be observe, file-only or dispatch.")
         require(isinstance(watch["source"], dict)
-                and watch["source"].get("type") in MONITORING_SOURCES,
+                and watch["source"].get("type") in ("sentry", "application-insights", "supabase", "datadog", "module"),
                 "Choose Sentry, Application Insights, Supabase, Datadog or a trusted monitoring module.")
         if mode == "observe":
             require("subspace" not in watch, "Observe mode does not need a Subspace destination.")
@@ -1665,6 +1661,8 @@ def checkout_registry(*, allow_unreadable=False):
 EFFECTIVE_PRIVATE_PATHS = frozenset({
     ("proxy", "key"), ("passwords",), ("operatorPassword",), ("historyPassword",), ("token",),
     ("agentDispatch", "token"), ("incidentMonitoringEnv",), ("agentsview", "databaseUrl"), ("agentsview", "readerUrl"),
+    # File names in the secrets directory, but a pasted token would otherwise print.
+    ("sites", "readGateway", "credential"), ("sites", "fleetRead", "credential"),
 })
 
 
@@ -6957,11 +6955,13 @@ def print_effective_config(options):
     import engineer_effective
 
     try:
-        with engineer_effective.quiet():
+        # Silence what reading and validating print: it may quote an input.
+        with (open(os.devnull, "w", encoding="utf-8") as devnull, contextlib.redirect_stdout(devnull),
+              contextlib.redirect_stderr(devnull)):
             credentials = read_json(options.secrets, private=True)
             # Only the supplied files: not the host's checkout registry.
             cfg = validate(read_json(options.config, private=True), credentials, check_files=False, checkout_rows=[])
-            cfg = {**cfg, "incidentMonitoring": engineer_effective.monitoring_presence(cfg["incidentMonitoring"])}
+            cfg = {**cfg, "incidentMonitoring": engineer_effective.monitoring_summary(cfg["incidentMonitoring"])}
             result = engineer_effective.redacted_report(cfg, credentials, EFFECTIVE_PRIVATE_PATHS)
     except Exception:
         # An error from a validator may quote a rejected input. Never publish it.
