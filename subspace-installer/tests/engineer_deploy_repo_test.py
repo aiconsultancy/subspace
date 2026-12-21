@@ -101,10 +101,15 @@ class DeploymentUpdateTest(Fixture):
         work = self.workdir()
         copy = deployment.export(base, work, "timeout-fixture")
         script = work / "slow.py"
-        script.write_text('from pathlib import Path\nimport time\nPath("deployment/not-imported").touch()\ntime.sleep(10)\n')
-        with patch("engineer_deploy_repo.SCRIPT_SECONDS", 1), self.assertRaisesRegex(DeployRepoError, "exit 1") as error:
+        script.write_text('from pathlib import Path\nimport time\nPath("deployment/not-imported").touch()\n'
+                          'print("fixture partial write complete", flush=True)\ntime.sleep(10)\n')
+        deadline = 1
+        with patch("engineer_deploy_repo.SCRIPT_SECONDS", deadline), self.assertRaisesRegex(DeployRepoError, "exit 1") as error:
             deployment.script(copy, "fixture-timeout", str(script))
-        self.assertEqual((error.exception.receipt.outcome, error.exception.receipt.exit_code), ("exited", 1))
+        receipt = error.exception.receipt
+        self.assertEqual((receipt.outcome, receipt.exit_code), ("exited", 1))
+        self.assertIn("fixture partial write complete", receipt.tail)
+        self.assertGreaterEqual(receipt.duration, deadline)
         self.assertFalse((copy.tree / "not-imported").exists())
         self.assertFalse((work / "deployment").exists())
 

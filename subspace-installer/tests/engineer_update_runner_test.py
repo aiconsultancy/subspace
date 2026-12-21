@@ -339,16 +339,25 @@ class InputTests(unittest.TestCase):
                 self.assert_decision_token_refusals(api, decisions.project_id, key, header, claims)
                 client = runner.DecisionsClient(api.base_url, lambda: valid)
                 real_run = subprocess.run
+                attempts = []
 
                 def delayed_verifier(argv, **kwargs):
-                    self.assertEqual(argv[1:3], ("pkeyutl", "-verify"))
-                    self.assertLess(kwargs["timeout"], client.timeout)
-                    return real_run([sys.executable, "-c", "import time; time.sleep(10)"], **kwargs)
+                    timed_out = False
+                    try:
+                        return real_run([sys.executable, "-c", "import time; time.sleep(10)"], **kwargs)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                        raise
+                    finally:
+                        attempts.append((argv, kwargs.get("timeout"), timed_out))
 
-                with patch("engineer_update_fixture.subprocess.run", side_effect=delayed_verifier) as verify, \
+                with patch("subprocess.run", side_effect=delayed_verifier), \
                         self.assertRaisesRegex(runner.DecisionsUnavailable, "Decisions API answered 401"):
                     client.find(decisions.project_id, "engineer-fixture")
-                verify.assert_called_once()
+                (argv, timeout, timed_out), = attempts
+                self.assertEqual(argv[1:3], ("pkeyutl", "-verify"))
+                self.assertLess(timeout, client.timeout)
+                self.assertTrue(timed_out)
                 self.assertEqual(api.requests[-1]["status"], 401)
 
     def assert_decision_token_refusals(self, api, project, key, header, claims):

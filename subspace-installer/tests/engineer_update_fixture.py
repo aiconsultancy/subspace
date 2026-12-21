@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_inventory_fixture import GIT_ENV, MAIN, Host, git, url  # noqa: E402
 from engineer_checks import Check, CheckReceipt, _Log, read_checks  # noqa: E402
-from engineer_systemd import Outcome, client_outcome  # noqa: E402
+from engineer_systemd import Outcome  # noqa: E402
 
 TAG_PATTERN = "subspace-desktop-v*"
 CHECKS = ".subspace/engineer-checks.json"
@@ -71,6 +71,8 @@ def load_runtime(remote, commit):
 
 
 CHECK_DRAIN_SECONDS = 5
+# systemd-run --wait exits EXIT_FAILURE when RuntimeMaxSec stops the unit.
+RUNTIME_MAX_EXIT = 1
 VERIFY_SECONDS = 2  # Leave time for the Decisions client's HTTP round trip (10 seconds in production).
 
 
@@ -80,20 +82,24 @@ def leader_exited(pid):
 
 
 def run_check_locally(check: Check, cwd: Path) -> CheckReceipt:
+    log = _Log()
+    outcome = run_transient_locally(check, cwd, capture=log.append)
+    return CheckReceipt.of(check.name, outcome, tail=log.text(), sha256=log.digest.hexdigest())
+
+
+def run_transient_locally(check, cwd, *, capture):
     """Run fixture checks whose helpers stay in the leader's process group.
 
     Escaped descendants are outside this fixture's contract. A drained pipe proves only EOF, not containment.
     """
     started = time.monotonic()
-    log = _Log()
     try:
         child = subprocess.Popen(check.run, cwd=cwd, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, env={"PATH": os.environ["PATH"], "HOME": os.devnull,
+                                 stderr=subprocess.STDOUT, env={"PATH": os.environ["PATH"], "HOME": "/dev/shm",
                                                                 "TMPDIR": "/dev/shm", "LANG": "C.UTF-8",
                                                                 "GIT_CONFIG_NOSYSTEM": "1"})
     except OSError:
-        return CheckReceipt.of(check.name, Outcome("launchFailed", None, time.monotonic() - started),
-                               tail=log.text(), sha256=log.digest.hexdigest())
+        return Outcome("launchFailed", None, time.monotonic() - started)
 
     with child.stdout as pipe, selectors.DefaultSelector() as selector:
         def drain(wait):
@@ -101,7 +107,7 @@ def run_check_locally(check: Check, cwd: Path) -> CheckReceipt:
                 chunk = os.read(pipe.fileno(), 8192)
                 if not chunk:
                     selector.unregister(pipe)
-                log.append(chunk)
+                capture(chunk)
 
         deadline = started + check.timeout_seconds
         exited = False
@@ -126,9 +132,7 @@ def run_check_locally(check: Check, cwd: Path) -> CheckReceipt:
                 raise RuntimeError(f"Incomplete local check cleanup: {check.name} did not exit") from None
             if selector.get_map():
                 raise RuntimeError(f"Incomplete local check cleanup: {check.name} left its output pipe open")
-    # Model RuntimeMaxSec expiring with an observed systemd-run failure, not a client deadline.
-    outcome = client_outcome(code if exited else 1, time.monotonic() - started)
-    return CheckReceipt.of(check.name, outcome, tail=log.text(), sha256=log.digest.hexdigest())
+    return Outcome("exited", code if exited else RUNTIME_MAX_EXIT, time.monotonic() - started)
 
 
 def run_checks(directory):
@@ -533,33 +537,38 @@ class FakeDecisionsAPI:
             def problem(self, status, detail):
                 self.reply(status, {"status": status, "detail": detail}, "application/problem+json")
 
-            def handle_request(self, method):
-                path, _, query = self.path.partition("?")
-                body = None
+            def authorised(self):
+                scheme, _, token = self.headers.get("Authorization", "").partition(" ")
                 try:
-                    parts = urlsplit(self.path)
-                    path, query = parts.path, parts.query
-                    filters = parse_qs(query)
-                    length = int(self.headers.get("Content-Length") or 0)
-                    body = json.loads(self.rfile.read(length)) if length else None
+                    return scheme == "Bearer" and bool(token) and api.accepts(token) is True
+                except Exception:  # A broken verifier must not drop the connection.
+                    return False
+
+            def answer(self, method, parts, authorised, body, invalid_json):
+                if not authorised:
+                    return 401, "The bearer access token is invalid or expired."
+                if invalid_json:
+                    return 400, "Invalid request JSON."
+                try:
+                    return api.route(method, parts.path, parse_qs(parts.query), body)
+                except Exception:
+                    return 500, "The fixture could not handle the request."
+
+            def handle_request(self, method):
+                parts = urlsplit(self.path)
+                body, invalid_json = None, False
+                try:
+                    raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                except ValueError:
+                    raw, invalid_json = b"", True
+                authorised = self.authorised()
+                try:  # Decode even on refusal so the request record retains a valid body.
+                    body = json.loads(raw) if raw else None
                 except (ValueError, RecursionError):
-                    status, reply = 400, "Invalid request JSON."
-                else:
-                    scheme, _, token = self.headers.get("Authorization", "").partition(" ")
-                    try:
-                        accepted = scheme == "Bearer" and bool(token) and api.accepts(token) is True
-                    except Exception:  # A broken verifier must not drop the connection.
-                        accepted = False
-                    if not accepted:
-                        status, reply = 401, "The bearer access token is invalid or expired."
-                    else:
-                        try:
-                            with api.lock:
-                                status, reply = api.route(method, path, filters, body)
-                        except Exception:
-                            status, reply = 500, "The fixture could not handle the request."
+                    invalid_json = True
                 with api.lock:
-                    api.requests.append({"method": method, "path": path, "query": query, "body": body, "status": status})
+                    status, reply = self.answer(method, parts, authorised, body, invalid_json)
+                    api.requests.append({"method": method, "path": parts.path, "query": parts.query, "body": body, "status": status})
                 return self.reply(status, reply) if status < 400 else self.problem(status, reply)
 
             def do_GET(self):

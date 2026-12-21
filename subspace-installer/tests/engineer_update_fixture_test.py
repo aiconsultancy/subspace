@@ -361,6 +361,7 @@ while not Path("helper-started").exists():
 assert not sys.stdin.read()
 assert os.environ["LANG"] == "C.UTF-8"
 assert os.environ["TMPDIR"] == "/dev/shm"
+assert os.environ["HOME"] == "/dev/shm"
 sys.stdout.buffer.write(b"prefix" + b"x" * {LIMIT})
 '''
         receipt = run_check_locally(Check("log", (sys.executable, "-c", program), 5), work)
@@ -433,12 +434,20 @@ class DecisionsAPITests(unittest.TestCase):
             with patch.object(api, "route", side_effect=ValueError("fixture failure")), self.assertRaises(HTTPError) as failed:
                 self.call(api, "POST", "/api/v1/decisions", {})
             self.assertEqual(failed.exception.code, 500)
-            bad = Request(api.base_url + "/api/v1/decisions", method="POST", data=b"{invalid",
-                          headers={"Authorization": f"Bearer {FakeDecisionsAPI.TOKEN}"})
-            with self.assertRaises(HTTPError) as malformed:
-                build_opener().open(bad, timeout=5)
-            self.assertEqual(malformed.exception.code, 400)
-            self.assertEqual([request["status"] for request in api.requests], [401, 500, 400])
+            self.assertEqual([request["status"] for request in api.requests], [401, 500])
+            self.assertEqual(api.created(), [])
+
+    def test_authentication_takes_precedence_over_malformed_json(self):
+        with FakeDecisionsAPI() as api, patch.object(api, "route") as route:
+            for token, status in ((FakeDecisionsAPI.TOKEN, 400), ("wrong-token", 401)):
+                with self.subTest(status=status):
+                    bad = Request(api.base_url + "/api/v1/decisions", method="POST", data=b"{invalid",
+                                  headers={"Authorization": f"Bearer {token}"})
+                    with self.assertRaises(HTTPError) as malformed:
+                        build_opener().open(bad, timeout=5)
+                    self.assertEqual(malformed.exception.code, status)
+            self.assertEqual([(r["status"], r["body"]) for r in api.requests], [(400, None), (401, None)])
+            route.assert_not_called()
             self.assertEqual(api.created(), [])
 
     def test_create_search_by_tag_and_answer(self):
