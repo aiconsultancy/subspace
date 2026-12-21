@@ -310,6 +310,21 @@ class LeaseTest(Rollout):
         self.assertEqual(b.local().state, S.HALTED)
         self.assertEqual(b.store.target(b.local().id, "fleet-a").state, TargetState.FAILED)
 
+    def test_returning_holder_obtains_shared_vm_attempt_from_host(self):
+        irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
+        fleet = self.fleets(shared=irc, owned={"fleet-b": ("irc",)})
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        b.rollouts.take_part()
+        name = "shared:irc"
+        key = b.store.target(b.local().id, name).deploy_key
+        a.store.set_target(a.local().id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
+        document = self.document()
+        document["targets"][name] = TargetState.HEALTHY.value
+        adopted = a.rollouts.rollout_for(document, adopt=True)
+        a.rollouts.shared_verdict(adopted, irc[0])
+        self.assertEqual(a.store.target(adopted.id, name).verification["attempt"], 1)
+
     def test_remote_drift_halts_pending_wave_until_observed_repair(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
         self.offline.add("fleet-c")

@@ -255,6 +255,9 @@ class Rollouts:
             if target.state is TargetState.PENDING and name in turns and (
                     name.startswith(SHARED_PREFIX) or
                     self.store.resume_from_observed(rollout.id, name, snapshot) is Resume.SUBMIT):
+                current = self.exchange.read_rollout(self.settings.scope).document
+                if current != document or self.deferred():
+                    break
                 _, key, _ = self.deploy.submit(self.db, plan.id, document["targetDigest"], components=turns[name],
                                                rollout=document["key"])
                 self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
@@ -285,6 +288,8 @@ class Rollouts:
         run's id, and publishes the run's verification once the run has ended. Retry a failed check after the freshness interval while halted."""
         same = previous.get("fleet") == self.settings.fleet and previous.get("rollout") == document["key"]
         run_id, check = (previous.get("checkRun"), previous.get("checkNow")) if same else (None, None)
+        if check is not None and not isinstance(check, dict):
+            run_id, check = None, None
         checking = document["state"] == RolloutState.COMPAT.value
         halted = document["state"] == RolloutState.HALTED.value and document.get("haltedIn") == RolloutState.COMPAT.value
         if (checking or halted) and check and not self.recent(check.get("at")):
@@ -394,6 +399,12 @@ class Rollouts:
         if adopt or (document.get("lease") or {}).get("holder") != self.settings.fleet:
             settled = {name: state for name, state in document["targets"].items()
                        if state in (TargetState.HEALTHY.value, TargetState.SKIPPED.value)}
+            # A shared VM needs its own successful receipt, including the attempt number.
+            # Importing just HEALTHY would freeze an older keyed attempt on the returning holder.
+            if RolloutState.SHARED.value in (document["state"], document["haltedIn"], document["deferredFrom"]):
+                for item in shared:
+                    if item["kind"] == SharedKind.VM.value:
+                        settled.pop(SHARED_PREFIX + item["component"], None)
             self.store.follow(rollout, document["state"], document["wave"],
                               document["haltedIn"] and RolloutState(document["haltedIn"]),
                               document["deferredFrom"] and RolloutState(document["deferredFrom"]),
