@@ -106,11 +106,13 @@ export async function seedServiceIdentityForTest(
   let organisationId: string;
   if (sqlite) {
     const file = new SqliteFile(env.SQLITE_DATABASE_PATH!);
+    // Bun SQLite binds positional arguments in first-occurrence order, not $n order.
+    const binding = Object.fromEntries(userParams.map((value, i) => [`$${i + 1}`, value]));
     try {
       file.run("PRAGMA foreign_keys = ON");
       organisationId = file
         .transaction(() => {
-          const row = file.query<{ organisation_id: string }, string[]>(user).get(...userParams);
+          const row = file.query<{ organisation_id: string }, [typeof binding]>(user).get(binding);
           if (!row) throw new Error("Missing service fixture project or fleet");
           const org = row.organisation_id;
           file.run(confinement, [org, agentId, projectId, assigneeId, createdById]);
