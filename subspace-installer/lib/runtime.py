@@ -753,17 +753,8 @@ def agent_dispatch_config(value, api, agents):
     return settings
 
 
-# Stargate's incident monitoring sources: each type with the fields its guide defines. validate() accepts these types;
-# effective-config names these fields, and shows values only of the typed ones (integers), never the free-form text.
-MONITORING_SOURCES = {
-    "sentry": frozenset({"organization", "project", "region", "tokenEnv"}),
-    "application-insights": frozenset({"workspaceId", "applicationResourceId", "tenantId", "clientId",
-                                       "clientSecretEnv", "failureThreshold"}),
-    "supabase": frozenset({"projectRef", "tokenEnv", "failureThreshold"}),
-    "datadog": frozenset({"site", "tokenEnv", "index", "statusAttribute", "failureThreshold"}),
-    "module": frozenset({"path"}),
-}
-MONITORING_MODES = ("observe", "file-only", "dispatch")
+# The incident monitoring source types validate() accepts (Stargate's guide defines each one's fields).
+MONITORING_SOURCES = ("sentry", "application-insights", "supabase", "datadog", "module")
 
 
 def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
@@ -779,7 +770,7 @@ def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
         require(watch_id not in ids, "Incident monitoring watch IDs must be unique.")
         ids.add(watch_id)
         mode = watch.get("mode", "file-only")
-        require(mode in MONITORING_MODES, "Incident monitoring mode must be observe, file-only or dispatch.")
+        require(mode in ("observe", "file-only", "dispatch"), "Incident monitoring mode must be observe, file-only or dispatch.")
         require(isinstance(watch["source"], dict)
                 and watch["source"].get("type") in MONITORING_SOURCES,
                 "Choose Sentry, Application Insights, Supabase, Datadog or a trusted monitoring module.")
@@ -6961,8 +6952,7 @@ def print_effective_config(options):
             credentials = read_json(options.secrets, private=True)
             # Only the supplied files: not the host's checkout registry.
             cfg = validate(read_json(options.config, private=True), credentials, check_files=False, checkout_rows=[])
-            cfg = {**cfg, "incidentMonitoring": engineer_effective.monitoring_presence(
-                cfg["incidentMonitoring"], MONITORING_SOURCES, MONITORING_MODES)}
+            cfg = {**cfg, "incidentMonitoring": engineer_effective.monitoring_presence(cfg["incidentMonitoring"])}
             result = engineer_effective.redacted_report(cfg, credentials, EFFECTIVE_PRIVATE_PATHS)
     except Exception:
         # An error from a validator may quote a rejected input. Never publish it.

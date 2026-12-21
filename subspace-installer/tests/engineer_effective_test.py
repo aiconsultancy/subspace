@@ -28,18 +28,15 @@ class EffectiveSettingsTests(unittest.TestCase):
         self.assertEqual(json.loads(redacted_report(effective, {}, {("example", "dsn")}))["settings"],
                          {"proxy": {"key": "fixture-derived-key", "port": 8300}, "example": {"dsn": "[redacted]"}})
 
-    def test_monitoring_shows_only_typed_values(self):
+    def test_monitoring_shows_only_the_mode_and_source_type(self):
         watch = {"id": "web", "mode": "observe", "service": "web", "environment": "0123456789abcdef0123456789abcdef",
-                 "pollIntervalSeconds": 120,
-                 "source": {"type": "datadog", "site": "datadoghq.eu", "tokenEnv": "STARGATE_MONITOR_DATADOG_TOKEN",
-                            "failureThreshold": True, "unlisted": "fixture-unlisted"}}
-        self.assertEqual(monitoring_presence([watch], {"datadog": {"site", "tokenEnv", "failureThreshold"}},
-                                             ("observe",)),
+                 "pollIntervalSeconds": 123456,
+                 "source": {"type": "datadog", "site": "datadoghq.eu", "failureThreshold": 98765, "unlisted": None}}
+        self.assertEqual(monitoring_presence([watch]),
                          [{"id": PRESENT, "mode": "observe", "service": PRESENT, "environment": PRESENT,
-                           "pollIntervalSeconds": 120,
-                           "source": {"type": "datadog", "site": PRESENT, "tokenEnv": PRESENT,
-                                      "failureThreshold": PRESENT}}])
-
+                           "pollIntervalSeconds": PRESENT,
+                           "source": {"type": "datadog", "site": PRESENT, "failureThreshold": PRESENT,
+                                      "unlisted": PRESENT}}])
 
 if __name__ == "__main__":
     unittest.main()

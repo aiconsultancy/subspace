@@ -19,24 +19,13 @@ def quiet():
         yield
 
 
-def _typed(value):
-    """An integer as it is; any other value only as present: free-form text can hold a credential no secrets file
-    names, whatever its field or shape."""
-    return value if type(value) is int else PRESENT
-
-
-def monitoring_presence(watches, sources, modes):
-    """Each validated incident monitoring watch with its mode, its source type and integers shown, every other
-    field of the watch and of its source type's fields (sources) shown only as present, and other source keys
-    omitted."""
-    result = []
-    for watch in watches:
-        source = watch["source"]
-        result.append({**{key: _typed(value) for key, value in watch.items() if key not in ("mode", "source")},
-                       **({"mode": watch["mode"]} if watch.get("mode") in modes else {}),
-                       "source": {"type": source["type"], **{key: _typed(value) for key, value in source.items()
-                                                             if key in sources[source["type"]]}}})
-    return result
+def monitoring_presence(watches):
+    """Each validated incident monitoring watch with its mode and source type, the only values validate() checks,
+    and every other key of the watch and its source shown only as present: any other value, of any JSON type, can be
+    a credential that no secrets file names."""
+    return [{**dict.fromkeys(watch, PRESENT), "mode": watch["mode"],
+             "source": {**dict.fromkeys(watch["source"], PRESENT), "type": watch["source"]["type"]}}
+            for watch in watches]
 
 
 def _secret_leaves(value, path=()):
