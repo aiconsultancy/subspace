@@ -13,17 +13,6 @@ import { lockOrganisations } from "../../organisation-lock";
 import { switchRowPostgres } from "./guard";
 import type { ServiceSwitchStore } from "./policy";
 
-/**
- * Lets this transaction reactivate one service identity: the database refuses any other change of
- * a service identity's agent row from inactive to active, and the trigger consumes the mark.
- */
-export const markServiceReactivationPostgres = (tx: EffectPgDatabase, userId: string) =>
-  Effect.asVoid(
-    tx.execute(
-      sql`select set_config('subspace.service_reactivation', ${userId.toLowerCase()}, true)`,
-    ),
-  );
-
 /** The PostgreSQL switch command (`policy.ts`), in the transaction the caller opened. */
 export function serviceSwitchStorePostgres(tx: EffectPgDatabase): ServiceSwitchStore {
   const serviceIds = tx.select({ id: serviceAgents.userId }).from(serviceAgents);
@@ -38,7 +27,7 @@ export function serviceSwitchStorePostgres(tx: EffectPgDatabase): ServiceSwitchS
     lockSwitch: () =>
       switchRowPostgres(tx)
         .for("update")
-        .pipe(Effect.map(([row]) => row?.enabled !== false)),
+        .pipe(Effect.map(([row]) => row?.enabled)),
     repairRow: (at) =>
       tx
         .insert(serviceIdentitySwitch)

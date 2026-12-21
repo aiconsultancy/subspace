@@ -32,9 +32,9 @@ export interface ServiceSwitchStore {
   /**
    * Whether the switch is on, locked FOR UPDATE: enrolment, reactivation and key registration read
    * it FOR SHARE before their organisation lock (`serviceGuardedTransaction`), so they finish first
-   * or wait. Read after `repairRow`, so the row is there; were it not, it would read as on.
+   * or wait. Read after `repairRow`, absence after repair is an error.
    */
-  readonly lockSwitch: () => Query<boolean>;
+  readonly lockSwitch: () => Query<boolean | undefined>;
   readonly turnOff: (at: Date) => Query<void>;
   /**
    * Locks every organisation (`lockOrganisations`), after the switch and before any agent or key:
@@ -137,6 +137,8 @@ export const disableServiceIdentities = (store: ServiceSwitchStore, at: Date) =>
     if (!(yield* store.available())) return { available: false as const };
     const repaired = yield* store.repairRow(at);
     const on = yield* store.lockSwitch();
+    if (on === undefined)
+      return yield* Effect.die(new Error("Service switch missing after repair"));
     if (!on && !repaired) {
       const live = (yield* store.identities()).some(({ active }) => active);
       if (!live && (yield* store.activeKeys()) === 0)
@@ -179,7 +181,7 @@ export const disableServiceIdentities = (store: ServiceSwitchStore, at: Date) =>
  * Why the command must exit 1 for this result, or undefined: a missing switch row, which `status`
  * reports and `disable` repairs, is neither on nor retired.
  */
-export const serviceSwitchFailure = (result: ServiceSwitchStatus | { restoredSwitchRow?: true }) =>
+export const serviceSwitchFailure = (result: ServiceSwitchStatus | ServiceSwitchDisabled) =>
   ("enabled" in result && result.enabled === null) || "restoredSwitchRow" in result
     ? "the service identity switch row is missing"
     : undefined;

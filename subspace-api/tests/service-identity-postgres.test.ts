@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { connect } from "node:net";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
+import { serviceGuardedTransaction } from "../src/stores/service-switch/guard";
+import { serviceSwitchStorePostgres } from "../src/stores/service-switch/postgres";
+import { disableServiceIdentities } from "../src/stores/service-switch/policy";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { type AgentListener, agentLookup } from "../src/agent-listener";
 import { Database, databaseLayer } from "../src/db";
@@ -536,6 +539,46 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     Effect.runPromise(
       Effect.flatMap(Database, work).pipe(Effect.provide(databaseLayer(database.url, 2))),
     );
+
+  test("switch readings cannot escape their transaction or nest in an existing one", async () => {
+    const { rows } = await database.client.query("SELECT organisation_id FROM users WHERE id=$1", [
+      adminId,
+    ]);
+    const id = rows[0].organisation_id as string;
+    await withDb((db) =>
+      Effect.gen(function* () {
+        const reading = yield* serviceGuardedTransaction(db, id, (value, tx) =>
+          Effect.gen(function* () {
+            yield* value.require();
+            const nested = yield* Effect.exit(serviceGuardedTransaction(tx, id, () => Effect.void));
+            expect(Exit.isFailure(nested)).toBe(true);
+            expect(Exit.isFailure(yield* Effect.exit(value.mark(db, adminId)))).toBe(true);
+            return value;
+          }),
+        );
+        expect(Exit.isFailure(yield* Effect.exit(reading.require()))).toBe(true);
+      }),
+    );
+  });
+
+  test("disable fails if the switch is still missing after repair", async () => {
+    await withDb((db) =>
+      Effect.gen(function* () {
+        const store = serviceSwitchStorePostgres(db);
+        const result = yield* Effect.exit(
+          disableServiceIdentities(
+            {
+              ...store,
+              repairRow: () => Effect.succeed(false),
+              lockSwitch: () => Effect.succeed(undefined),
+            },
+            new Date(),
+          ),
+        );
+        expect(Exit.isFailure(result)).toBe(true);
+      }),
+    );
+  });
 
   test("the agent listener never resolves a service identity", async () => {
     const { agentId } = await enrolled("Engineer-listener");

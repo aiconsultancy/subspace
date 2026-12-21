@@ -14,17 +14,6 @@ import type { ServiceSwitchStore } from "./policy";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
-/**
- * Lets this transaction reactivate one service identity (`postgres.ts`): a mark the database's
- * trigger consumes when the agent row becomes active, inside the same transaction.
- */
-export const markServiceReactivationSqlite = (tx: Pick<SqliteTransaction, "run">, userId: string) =>
-  Effect.asVoid(
-    tx.run(
-      sql`insert or replace into service_lifecycle_marks (user_id) values (${userId.toLowerCase()})`,
-    ),
-  );
-
 /** The SQLite switch command (`policy.ts`), in the caller's BEGIN IMMEDIATE transaction. */
 export function serviceSwitchStoreSqlite(tx: SqliteTransaction): ServiceSwitchStore {
   const serviceIds = tx.select({ id: serviceAgents.userId }).from(serviceAgents);
@@ -37,7 +26,7 @@ export function serviceSwitchStoreSqlite(tx: SqliteTransaction): ServiceSwitchSt
         .pipe(Effect.map((rows) => rows.length > 0)),
     enabled: () => switchRowSqlite(tx).pipe(Effect.map(([row]) => row?.enabled)),
     // BEGIN IMMEDIATE already holds the database's one write lock.
-    lockSwitch: () => switchRowSqlite(tx).pipe(Effect.map(([row]) => row?.enabled !== false)),
+    lockSwitch: () => switchRowSqlite(tx).pipe(Effect.map(([row]) => row?.enabled)),
     repairRow: (at) =>
       tx
         .insert(serviceIdentitySwitch)

@@ -48,7 +48,7 @@ if (name !== "status" && name !== "disable") {
 }
 
 /** Runs work on the switch of the database the environment selects, as db:migrate does. */
-const run = <A>(work: (store: ServiceSwitchStore) => Effect.Effect<A, unknown>) => {
+const run = <A, E>(work: (store: ServiceSwitchStore) => Effect.Effect<A, E>) => {
   const database = databaseSelection(process.env);
   if (database.backend === "sqlite")
     return Effect.runPromise(

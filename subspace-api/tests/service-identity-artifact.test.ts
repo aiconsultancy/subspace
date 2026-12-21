@@ -1,7 +1,7 @@
 /**
  * A tripwire, not a proof: what the API image ships has no reviewed way to turn service identities
  * on, which needs proof this release cannot validate (the README's "Enabling service identities, and
- * rolling back"). It reads every file the Dockerfile copies into the image and fails on any change to
+ * rolling back"). It inventories application sources and pins the stage copies. It does not inspect generated assets or dependencies. It checks
  * how the switch is referenced, so a new reference is reviewed before it ships:
  * - only the inventoried files mention the switch table, each exactly as often as reviewed;
  * - every write of the switch, in Drizzle, an `sql` template or migration SQL, is one of the reviewed
@@ -14,9 +14,11 @@ import { join, relative } from "node:path";
 
 const root = join(import.meta.dir, "..");
 
+const image = readFileSync(join(root, "Dockerfile"), "utf8");
+
 /** The paths the image's `api` stage copies from this project, as the Dockerfile names them. */
 function shippedPaths() {
-  const dockerfile = readFileSync(join(root, "Dockerfile"), "utf8");
+  const dockerfile = image;
   const stage = dockerfile.slice(dockerfile.indexOf(" AS api\n"));
   return [...stage.matchAll(/^COPY (?!--from)(.+) \S+$/gmu)].flatMap((copy) =>
     copy[1]!.split(/\s+/u),
@@ -66,25 +68,39 @@ function switchWrites(text: string) {
     ),
     // An sql template or migration SQL, up to the end of the statement.
     ...text.matchAll(
-      /\b(?:update|insert\s+(?:or\s+\w+\s+)?into)\s+(?:\$\{\s*(?:\w+\.)*serviceIdentitySwitch\s*\}|["`]?service_identity_switch["`]?)[^;]*/giu,
+      /\b(?:update|(?:replace|merge)\s+into|insert\s+(?:or\s+\w+\s+)?into)\s+(?:\$\{\s*(?:\w+\.)*serviceIdentitySwitch\s*\}|(?:(?:["`]?\w+["`]?)\s*\.\s*)?["`]?service_identity_switch["`]?)[^;]*/giu,
     ),
   ];
-  return writes.map((match) => match[0]);
+  return writes.map((match) => match[0].replace(/\s+/gu, " ").trim());
 }
 
-/** Whether a write is one of the reviewed forms: it sets the switch off, and nothing else. */
-function setsOff(write: string) {
-  if (/onConflictDoUpdate|\bdo\s+update\b|\bset\s+["`]?enabled["`]?\s*=|\$\{/iu.test(write))
-    return false;
-  const drizzle = write.startsWith(".");
-  if (drizzle) {
-    const values = [...write.matchAll(/enabled:\s*([^,}\s]+)/gu)].map((match) => match[1]);
-    return values.length > 0 && values.every((value) => value === "false");
-  }
-  return /values\s*\(\s*1\s*,\s*(?:false|0)\s*\)/iu.test(write);
-}
+// Pin the whole statement, including its conflict handling and any trailing assignments.
+const storeWrites = [
+  ".insert(serviceIdentitySwitch) .values({ id: 1, enabled: false, changedAt: at }) .onConflictDoNothing() .returning({ id: serviceIdentitySwitch.id }) .pipe(Effect.map((rows) => rows.length > 0)),",
+  ".update(serviceIdentitySwitch) .set({ enabled: false, changedAt: at }) .where(eq(serviceIdentitySwitch.id, 1)), ),",
+];
+const reviewed = {
+  "src/stores/service-switch/postgres.ts": storeWrites,
+  "src/stores/service-switch/sqlite.ts": storeWrites,
+  "drizzle/20261221160459_service_identity_switch/migration.sql": [
+    'INSERT INTO "service_identity_switch" ("id", "enabled") VALUES (1, false)',
+  ],
+  "drizzle-sqlite/20261221160500_service_identity_switch/migration.sql": [
+    "INSERT INTO `service_identity_switch` (`id`, `enabled`) VALUES (1, 0)",
+  ],
+};
 
 describe("the shipped API has no activation operation (a tripwire)", () => {
+  test("all stage-to-stage inputs are reviewed", () => {
+    expect(image.split("\n").filter((line) => /^\s*(?:copy|add)\b.*--from/iu.test(line))).toEqual([
+      "COPY --from=web package.json pnpm-lock.yaml pnpm-workspace.yam[l] .pnpmfile.cj[s] .npmr[c] ./",
+      "COPY --from=web --exclude=node_modules --exclude=dist . ./",
+      "COPY --from=dependencies /app/node_modules ./node_modules",
+      "COPY --from=mcp-apps /app/dist/mcp-apps ./dist/mcp-apps",
+      "COPY --from=web-app /web/dist /app/web",
+    ]);
+  });
+
   test("the image copies the sources, scripts, migrations and package.json", () => {
     expect(shippedPaths()).toEqual(
       expect.arrayContaining(["src", "scripts", "drizzle", "drizzle-sqlite", "package.json"]),
@@ -102,12 +118,11 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
   });
 
   test("every write of the switch in shipped code sets it off", () => {
-    const writes = shipped().flatMap(({ path, text }) =>
-      switchWrites(text).map((write) => ({ path, write })),
-    );
-    // Two migrations' inserts, and each store's repair insert and its turn-off update.
-    expect(writes.length).toBe(6);
-    expect(writes.filter(({ write }) => !setsOff(write))).toEqual([]);
+    const writes = shipped().flatMap(({ path, text }) => {
+      const statements = switchWrites(text);
+      return statements.length ? [[path, statements]] : [];
+    });
+    expect(Object.fromEntries(writes)).toEqual(reviewed);
   });
 
   test("the write check catches the forms that could turn it on", () => {
@@ -121,10 +136,14 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
       'INSERT INTO "service_identity_switch" ("id", "enabled") VALUES (1, true);',
       "INSERT INTO service_identity_switch VALUES (1, false) ON CONFLICT (id) DO UPDATE SET enabled = true;",
       "UPDATE service_identity_switch SET enabled = 1;",
+      "REPLACE INTO main.service_identity_switch VALUES (1, 1);",
+      'MERGE INTO "public"."service_identity_switch" USING input ON true;',
+      "UPDATE public.service_identity_switch SET enabled = true;",
     ];
     for (const text of activations) {
       const writes = switchWrites(text);
-      expect([text, writes.length > 0 && writes.every(setsOff)]).toEqual([text, false]);
+      expect(writes).toHaveLength(1);
+      expect(Object.values(reviewed).flat()).not.toContain(writes[0]!);
     }
   });
 

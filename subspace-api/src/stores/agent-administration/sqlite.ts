@@ -12,7 +12,6 @@ import {
   serviceGuardedTransactionSqlite,
   serviceIdentitiesDisabled,
 } from "../service-switch/guard";
-import { markServiceReactivationSqlite } from "../service-switch/sqlite";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -31,10 +30,7 @@ export function agentAdministrationEditsSqlite(
     reads: (organisationId) => agentReadsSqlite(tx, organisationId),
     isServiceAgent: credentialReadsSqlite(tx).isServiceAgent,
     markServiceReactivation: (agentId) =>
-      Effect.andThen(
-        serviceSwitch?.require() ?? Effect.fail(serviceIdentitiesDisabled()),
-        markServiceReactivationSqlite(tx, agentId),
-      ),
+      serviceSwitch?.mark(tx, agentId) ?? Effect.fail(serviceIdentitiesDisabled()),
     signupProvider: (organisationId) =>
       tx
         .select({ provider: sqlite.organisations.provider })

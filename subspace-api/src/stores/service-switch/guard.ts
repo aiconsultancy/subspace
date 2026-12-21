@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
-import { Effect } from "effect";
+import { Context, Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { lockOrganisation } from "../../organisation-lock";
@@ -23,31 +23,61 @@ export const switchRowSqlite = (tx: Pick<SqliteDatabase, "select">) =>
     .from(sqlite.serviceIdentitySwitch)
     .where(eq(sqlite.serviceIdentitySwitch.id, 1));
 
-// Not exported: the constructor needs it, so no other module can make a reading.
-const reading: unique symbol = Symbol("service switch reading");
+/**
+ * Lets this transaction reactivate one service identity: the database refuses any other change of
+ * a service identity's agent row from inactive to active, and the trigger consumes the mark.
+ */
+const markServiceReactivationPostgres = (tx: EffectPgDatabase, userId: string) =>
+  Effect.asVoid(
+    tx.execute(
+      sql`select set_config('subspace.service_reactivation', ${userId.toLowerCase()}, true)`,
+    ),
+  );
 
 /**
- * The service identity switch as a guarded transaction read it. Only this module makes one, in
- * `serviceGuardedTransaction` and its SQLite form, so an operation that activates a service identity
- * or registers a service key can only run where the switch was read before the organisation's lock:
- * no caller can assert the switch without reading it. A missing row reads as off.
+ * Lets this transaction reactivate one service identity (`postgres.ts`): a mark the database's
+ * trigger consumes when the agent row becomes active, inside the same transaction.
  */
-export class ServiceSwitch {
-  // A private member makes the type nominal: no object literal stands in for a reading.
-  private readonly token: typeof reading;
+const markServiceReactivationSqlite = (tx: Pick<SqliteTransaction, "run">, userId: string) =>
+  Effect.asVoid(
+    tx.run(
+      sql`insert or replace into service_lifecycle_marks (user_id) values (${userId.toLowerCase()})`,
+    ),
+  );
 
+// Only this module creates a reading. Outside it one cannot be made without a cast.
+const reading = Symbol("service switch reading");
+const current = Context.Reference<GuardedSwitch | null>("subspace/ServiceSwitch", {
+  defaultValue: () => null,
+});
+
+type Transaction = EffectPgDatabase | SqliteTransaction;
+class GuardedSwitch {
   constructor(
-    token: typeof reading,
-    readonly on: boolean,
-  ) {
-    this.token = token;
+    private readonly token: typeof reading,
+    private readonly tx: Transaction,
+    private readonly on: boolean,
+    private readonly writeMark: (id: string) => ReturnType<typeof markServiceReactivationPostgres>,
+  ) {}
+
+  /** A reading is valid only in the guarded operation which acquired it. */
+  require() {
+    return Effect.flatMap(current, (active) =>
+      active === this && this.token === reading && this.on
+        ? Effect.void
+        : Effect.fail(serviceIdentitiesDisabled()),
+    );
   }
 
-  /** Fails with 409 unless the switch was read on. */
-  require() {
-    return this.on ? Effect.void : Effect.fail(serviceIdentitiesDisabled());
+  mark(tx: Transaction, id: string) {
+    if (tx !== this.tx) return Effect.fail(serviceIdentitiesDisabled());
+    return Effect.andThen(this.require(), () => this.writeMark(id));
   }
 }
+
+export type ServiceSwitch = GuardedSwitch;
+export const requireServiceSwitch = (value?: ServiceSwitch) =>
+  value?.require() ?? Effect.fail(serviceIdentitiesDisabled());
 
 export const serviceIdentitiesDisabled = () =>
   problem(409, "Service identities are disabled for this installation.");
@@ -64,16 +94,21 @@ export const serviceGuardedTransaction = <A, E>(
   db: EffectPgDatabase,
   organisationId: string,
   work: (serviceSwitch: ServiceSwitch, tx: EffectPgDatabase) => Effect.Effect<A, E>,
-) =>
-  db.transaction((tx) =>
-    Effect.flatMap(
-      switchRowPostgres(tx)
-        .for("share")
-        .pipe(Effect.map(([row]) => new ServiceSwitch(reading, row?.enabled === true))),
-      (serviceSwitch) =>
-        Effect.andThen(lockOrganisation(tx, organisationId), work(serviceSwitch, tx)),
-    ),
+) => {
+  // A Drizzle transaction exposes rollback. A nested call could already hold an organisation lock.
+  if ("rollback" in db) return Effect.die(new Error("Service guard requires a top-level database"));
+  return db.transaction((tx) =>
+    Effect.flatMap(switchRowPostgres(tx).for("share"), ([row]) => {
+      const value = new GuardedSwitch(reading, tx, row?.enabled === true, (id) =>
+        markServiceReactivationPostgres(tx, id),
+      );
+      return Effect.andThen(
+        lockOrganisation(tx, organisationId),
+        Effect.provideService(work(value, tx), current, value),
+      );
+    }),
   );
+};
 
 /**
  * SQLite's form of `serviceGuardedTransaction`: the write transaction is `BEGIN IMMEDIATE`, which
@@ -85,7 +120,10 @@ export const serviceGuardedTransactionSqlite = <A, E>(
   work: (serviceSwitch: ServiceSwitch, tx: SqliteTransaction) => Effect.Effect<A, E>,
 ) =>
   db.transaction((tx) =>
-    Effect.flatMap(switchRowSqlite(tx), ([row]) =>
-      work(new ServiceSwitch(reading, row?.enabled === true), tx),
-    ),
+    Effect.flatMap(switchRowSqlite(tx), ([row]) => {
+      const value = new GuardedSwitch(reading, tx, row?.enabled === true, (id) =>
+        markServiceReactivationSqlite(tx, id),
+      );
+      return Effect.provideService(work(value, tx), current, value);
+    }),
   );

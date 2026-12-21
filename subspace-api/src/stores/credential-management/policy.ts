@@ -9,7 +9,7 @@ import {
 import { isAdministrator, type Member } from "../../identity";
 import { problem, validationProblem } from "../../problems";
 import { dateTime, dateTimeOrNull } from "../../validation";
-import { type ServiceSwitch, serviceIdentitiesDisabled } from "../service-switch/guard";
+import { type ServiceSwitch, requireServiceSwitch } from "../service-switch/guard";
 import type { CredentialEdits, CredentialRow, CredentialStore } from "./contract";
 
 export interface AddCredential {
@@ -76,7 +76,7 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
     const { certificate } = values;
     const scopes = [...new Set(values.scopes)].sort();
     const service = yield* edits.isServiceAgent(values.organisationId, values.userId);
-    if (service) yield* values.serviceSwitch?.require() ?? Effect.fail(serviceIdentitiesDisabled());
+    if (service) yield* requireServiceSwitch(values.serviceSwitch);
     if (!serviceScopesFit(scopes, service))
       return yield* Effect.fail(
         problem(

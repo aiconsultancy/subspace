@@ -1880,7 +1880,8 @@ writes an older API could make to one.
     ordinary agent's reactivation or key takes its organisation alone, and if
     its target turns out to be a service identity it is refused (409). Only
     the guarded transaction can hand on the switch it read
-    (`ServiceSwitch`), so no caller can claim it. `disable` then locks every organisation `FOR NO KEY UPDATE`
+    (`ServiceSwitch`), which cannot be made outside the guard without a cast.
+    `disable` then locks every organisation `FOR NO KEY UPDATE`
     before any agent or key, the lock proposals, comments and agent changes
     take first, so it neither deadlocks with one in flight nor slips between
     an agent change's version check and its write.

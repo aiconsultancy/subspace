@@ -16,7 +16,6 @@ import {
   serviceGuardedTransaction,
   serviceIdentitiesDisabled,
 } from "../service-switch/guard";
-import { markServiceReactivationPostgres } from "../service-switch/postgres";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type Db = (typeof Database)["Service"];
@@ -34,10 +33,7 @@ export function agentAdministrationEditsPostgres(
     reads: (organisationId) => agentReadsPostgres(tx, organisationId),
     isServiceAgent: credentialReadsPostgres(tx).isServiceAgent,
     markServiceReactivation: (agentId) =>
-      Effect.andThen(
-        serviceSwitch?.require() ?? Effect.fail(serviceIdentitiesDisabled()),
-        markServiceReactivationPostgres(tx, agentId),
-      ),
+      serviceSwitch?.mark(tx, agentId) ?? Effect.fail(serviceIdentitiesDisabled()),
     signupProvider: (organisationId) =>
       tx
         .select({ provider: organisations.provider })
