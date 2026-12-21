@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_checks import Check, LIMIT, included_makefiles, protected_paths, read_checks, run_check  # noqa: E402
+from engineer_checks import (Check, LIMIT, included_makefiles, makefile_arguments, protected_paths, read_checks,
+                             run_check)  # noqa: E402
 
 
 class FleetVM:
@@ -29,6 +30,24 @@ class FleetVM:
 
 
 class ManifestTests(unittest.TestCase):
+    def test_check_code_is_protected_without_an_extension_and_unknown_code_needs_review(self):
+        shield = protected_paths((Check("verify", ("bash", "tools/verify", "-n"), 30),))
+        self.assertTrue(shield("tools/verify"))
+        self.assertFalse(protected_paths((Check("syntax", ("bash", "-n", "install.sh"), 30),))("install.sh"))
+        for argv in (("bash", "-c", "./tools/verify"), ("python3", "-m", "verify"), ("env", "tools/verify")):
+            with self.subTest(argv=argv), self.assertRaisesRegex(ValueError, "independent repair review"):
+                protected_paths((Check("indirect", argv, 30),))
+
+    def test_make_files_are_relative_to_the_final_effective_directory(self):
+        options = ("make", "-f", "Rules", "-C", "build", "-Cdeeper", "--directory=..", "--directory", "nested/.",
+                   "--file=../shared/Options")
+        check = Check("make", options, 30)
+        self.assertEqual(makefile_arguments(check), ("build/nested/Rules", "build/shared/Options"))
+        shield = protected_paths((check,))
+        self.assertTrue(shield("build/nested/Rules"))
+        self.assertTrue(shield("build/shared/Options"))
+        self.assertFalse(shield("Rules"))
+
     def test_repair_guard_distinguishes_check_programs_from_product_inputs(self):
         checks = (Check("syntax", ("bash", "-n", "install.sh"), 30),
                   Check("syntax-nested", ("bash", "-n", "subspace-installer/install.sh"), 30),

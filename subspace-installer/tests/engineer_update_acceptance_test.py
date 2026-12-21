@@ -271,15 +271,14 @@ class StepTests(PlannerTestCase):
         self.base = {**self.base, "forks": {"subspace": url(self.fx.fork)},
                      "deployment": {"repository": "example-org/fleet-deployment"}}
 
-        def integrate(plan, component):
+        def integrate(plan, component, context):
             self.calls.append(("integrate", component))
-            return done({"selected": {"components": {component: {"repository": url(self.fx.fork),
-                                                                 "commit": self.fx.private}}}})
+            self.assertEqual(context.name, f"integrate:{component}")
+            return done(selected={"components": {component: {"repository": url(self.fx.fork), "commit": self.fx.private}}})
 
         def deploy_repo(plan, selected):
             self.calls.append(("deploy-repo", selected))
-            return done({"selected": {"deployment": {"repository": "example-org/fleet-deployment",
-                                                     "commit": merged}}})
+            return done(selected={"deployment": {"repository": "example-org/fleet-deployment", "commit": merged}})
 
         result = self.check(self.steps(integrate=integrate, deploy_repo=deploy_repo))
         self.assertEqual(result["state"], "ready")
@@ -304,7 +303,7 @@ class DecisionTests(PlannerTestCase):
                 return Outcome(StepState.BLOCKED, {"action": "keep the installed release"})
             bundle = "/etc/example/irc.pem"
             settings = {"irc.auth": answers[QUESTION.key], "irc.certificateBundle": bundle}
-            return done({"selected": {"settings": settings}})
+            return done(selected={"settings": settings})
         return done({"question": QUESTION})
 
     def test_ac3b_one_question_one_report_and_the_answer_resumes_the_same_plan(self):

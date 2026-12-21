@@ -138,6 +138,13 @@ def parse_checks(data: bytes | str) -> tuple[Check, ...]:
 
 
 MAKEFILES = frozenset({"GNUmakefile", "Makefile", "makefile"})
+PROTECTED_DIRS = frozenset({".subspace", ".github", "test", "tests", "__tests__"})
+PROTECTED_NAMES = frozenset({"Cargo.toml", "package.json", "pyproject.toml", "pytest.ini", "tox.ini", "mise.toml",
+                             "conftest.py", "setup.cfg", ".shellcheckrc"})
+SHELLS = frozenset({"bash", "sh", "dash"})
+INTERPRETER_FLAGS = {"python": "BIESSsuO", "python3": "BIESSsuO", "bash": "neuxvfbBCEHPT", "sh": "neuxvf",
+                     "dash": "neuxvf", "bun": "", "node": ""}
+INPUT_CHECKS = frozenset({"test", "true", "false", "shellcheck"})
 
 
 def makefile_path(path):
@@ -145,16 +152,66 @@ def makefile_path(path):
     return item.name in MAKEFILES or item.suffix.lower() in {".mk", ".mak", ".make"}
 
 
-def makefile_arguments(check):
+def make_invocation(check):
     command, *args = check.run
     if Path(command).name not in {"make", "gmake"}:
-        return
-    for index, arg in enumerate(args):
-        path = (args[index + 1] if arg in {"-f", "--file", "--makefile"} and index + 1 < len(args)
-                else arg.partition("=")[2] if arg.startswith(("--file=", "--makefile="))
-                else arg[2:] if arg.startswith("-f") else "")
-        if path and not path.startswith("/"):
-            yield Path(path).as_posix()
+        return None
+    directory, files = ".", []
+    args = iter(args)
+    for arg in args:
+        if arg == "--":
+            break
+        flag, equal, value = arg.partition("=")
+        if flag in {"-C", "--directory", "-f", "--file", "--makefile"}:
+            if not equal:
+                value = next(args, "")
+        elif arg.startswith(("-C", "-f")):
+            flag, value = arg[:2], arg[2:]
+        elif arg.startswith(("--eval", "-E", "-I", "--include-dir")) or "=" in arg:
+            raise ValueError("Indirect make check code needs independent repair review")
+        else:
+            continue
+        if not value:
+            raise ValueError("Missing make check path needs independent repair review")
+        if flag in {"-C", "--directory"}:
+            directory = normpath(str(Path(directory) / value))
+            if not _in_tree(directory):
+                raise ValueError("A make directory outside the tree needs independent repair review")
+        else:
+            files.append(value)
+    paths = tuple(normpath(str(Path(directory) / file)) for file in files)
+    if not all(map(_in_tree, paths)):
+        raise ValueError("A makefile outside the tree needs independent repair review")
+    return directory, paths
+
+
+def _in_tree(path):
+    return not (path.startswith(("/", "../")) or path == "..")
+
+
+def makefile_arguments(check):
+    invocation = make_invocation(check)
+    return invocation[1] if invocation else ()
+
+
+def _interpreter_script(interpreter, args):
+    """Identify a literal entry point, or None for a shell parser invocation."""
+    syntax = False
+    args = iter(args)
+    for arg in args:
+        if arg == "--":
+            arg = next(args, "")
+        elif interpreter in SHELLS and arg in {"--noprofile", "--norc", "--posix"}:
+            continue
+        elif arg.startswith("-"):
+            if len(arg) < 2 or not all(flag in INTERPRETER_FLAGS[interpreter] for flag in arg[1:]):
+                break
+            syntax |= interpreter in SHELLS and "n" in arg[1:]
+            continue
+        if arg and arg != "-" and _in_tree(normpath(arg)) and arg not in {"test", "run", "exec", "eval"}:
+            return None if syntax else normpath(arg)
+        break
+    raise ValueError("Unidentified interpreter check code needs independent repair review")
 
 
 def protected_paths(checks, *, included=()):
@@ -162,29 +219,29 @@ def protected_paths(checks, *, included=()):
     executables = set(included)
     for check in checks:
         command, *args = check.run
-        if "/" in command and not command.startswith("/"):
-            executables.add(Path(command).as_posix())
-        # Select the script (not its arguments) of the interpreter forms we run.
         interpreter = Path(command).name
-        if interpreter in {"bash", "sh", "python", "python3", "bun", "node"} and not (
-                interpreter in {"bash", "sh"} and "-n" in args):
-            script = next((arg for arg in args if not arg.startswith("-")), "")
-            if script.endswith((".sh", ".py", ".js", ".mjs", ".ts")) and not script.startswith("/"):
-                executables.add(Path(script).as_posix())
-        executables.update(makefile_arguments(check))
+        if "/" in command and _in_tree(normpath(command)):
+            executables.add(normpath(command))
+        elif interpreter in INTERPRETER_FLAGS:
+            script = _interpreter_script(interpreter, args)
+            if script is not None:
+                executables.add(script)
+        elif interpreter in {"make", "gmake"}:
+            executables.update(makefile_arguments(check))
+        elif interpreter not in INPUT_CHECKS:
+            raise ValueError("Unidentified check code needs independent repair review")
 
     def protected(path):
         item = Path(path)
-        return (any(part in {".subspace", ".github", "test", "tests", "__tests__"} for part in item.parts)
-                or item.name in {"Cargo.toml", "package.json",
-                                 "pyproject.toml", "pytest.ini", "tox.ini", "mise.toml", "conftest.py", "setup.cfg"}
+        return (any(part in PROTECTED_DIRS for part in item.parts) or item.name in PROTECTED_NAMES
                 or makefile_path(path) or item.name.startswith(("test_", "jest.config."))
-                or item.stem.endswith(("_test", ".test", ".spec")) or path in executables)
+                or item.stem.endswith(("_test", ".test", ".spec"))
+                or any(path == script or script.startswith(path + "/") for script in executables))
 
     return protected
 
 
-def included_makefiles(paths, read, *, roots=()):
+def included_makefiles(paths, read, *, roots=(), directories=()):
     """Follow literal, in-tree GNU make includes without evaluating trusted or model-provided code."""
     paths = set(paths)
     remaining = set(filter(makefile_path, paths)) | (paths & set(roots))
@@ -206,7 +263,7 @@ def included_makefiles(paths, read, *, roots=()):
             for name in literals.split():
                 if name.startswith("/"):
                     continue
-                for pattern in {normpath(name), normpath(str(Path(path).parent / name))}:
+                for pattern in {normpath(str(Path(base) / name)) for base in (".", Path(path).parent, *directories)}:
                     if pattern.startswith("../") or pattern == "..":
                         continue
                     if any(char in pattern for char in "*?[") and pattern not in globs:

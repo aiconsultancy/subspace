@@ -415,12 +415,6 @@ class PlanStore:
             if all(isinstance(value, str) and COMMIT_SHA.fullmatch(value) for value in values):
                 yield Incorporation(*values)
 
-    def running_claim(self, plan_id, step):
-        """The planner's running digest and token for guarding a nested repair hand-off."""
-        return self.db.execute("SELECT s.input_digest, c.token FROM plan_steps s JOIN plan_step_claims c "
-                               "USING (plan, step) WHERE s.plan=? AND s.step=? AND s.state='running'",
-                               (plan_id, step)).fetchone()
-
     def owns_step_claim(self, plan_id, step, input_digest, claim: str):
         """Whether trusted hand-off may begin for this exact running step, under the planner lock."""
         return self.db.execute(f"SELECT 1 FROM plan_steps WHERE {RUNNING_CLAIM}",

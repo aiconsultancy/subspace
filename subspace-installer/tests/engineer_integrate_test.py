@@ -27,8 +27,10 @@ from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
 from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
-from engineer_update_fixture import CHECKS, LocalForge, PORT, RESOLUTION, ScriptedModel, UpdateFixture  # noqa: E402
+from engineer_update_acceptance_test import QUESTION  # noqa: E402
+from engineer_update_fixture import CHECKS, LocalForge, PORT, RESOLUTION, ScriptedModel, UpdateFixture, checks_file  # noqa: E402
 from engineer_updates import Planner, Steps, done  # noqa: E402
+from git_source import remote_key  # noqa: E402
 
 STEP = "integrate:subspace"
 
@@ -158,19 +160,26 @@ class IntegrationTests(unittest.TestCase):
 
     def publication(self, fork, integration):
         transport = LocalTransport(self.forge, fork.repository)
-        fixture_fork = replace(fork, repository=f"https://github.com/{transport.repository}.git")
-        return ForgePublication(transport, integration.mirror, fixture_fork, runner=transport.runner)
+        # A local bare remote stands in for the one GitHub repository, without changing the branch's pinned key.
+        def fixture_key(url):
+            return remote_key(fork.repository if url == f"https://github.com/{transport.repository}.git" else url)
+
+        with patch("engineer_integrate.remote_key", side_effect=fixture_key):
+            return ForgePublication(transport, integration.mirror, fork, runner=transport.runner)
 
     def plan(self, fork, scope="example-fork"):
         return self.plans.create(scope, {"subspace": {"repository": self.fixture.subspace_oss.as_uri(), "commit": fork.upstream}},
                                  {"components": {"subspace": {"commit": fork.head, "incorporatedUpstream": fork.upstream_base}},
                                   "forks": {"subspace": {"repository": fork.repository, "branch": fork.branch}}})
 
-    def phase(self, integration, plan):
-        steps = Steps(lambda _: plan.target, lambda *_: {}, lambda *_: done(), lambda *_: done(), integrate=integration)
+    def phase(self, integration, plan, *, effective=lambda *_: done()):
+        return self.advance(integration, plan, effective=effective)[1]
+
+    def advance(self, integration, plan, *, effective=lambda *_: done()):
+        steps = Steps(lambda _: plan.target, lambda *_: {}, effective, lambda *_: done(), integrate=integration)
         planner = Planner(self.plans.db, steps, clock=lambda: self.plans.now())
-        planner.advance(self.plans.get(plan.id))
-        return self.plans.step(plan.id, STEP).result
+        outcome = planner.advance(self.plans.get(plan.id))
+        return outcome, self.plans.step(plan.id, STEP).result
 
     @contextmanager
     def integration(self, fork, repair, *, check_runner=run_check, builtins=()):
@@ -289,6 +298,98 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertEqual(self.forge.pulls(), [])
 
+    def test_publication_checkpoint_survives_base_reset_merge_and_settings_answer(self):
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+
+        def effective(_base, _target, answers):
+            if QUESTION.key in answers:
+                return done(selected={"settings": {"irc.auth": answers[QUESTION.key]}})
+            return done({"question": QUESTION})
+
+        with self.integration(fork, self.fail) as integration:
+            tested = self.phase(integration, plan, effective=effective)["testedHead"]
+            published = self.phase(integration, plan, effective=effective)
+            external = self.plans.step(plan.id, STEP).external
+            old = self.plans.get(plan.id)
+            self.plans.refresh_base(old, {**old.base, "settingsRevision": 1})
+            waiting = self.phase(integration, plan, effective=effective)
+            self.assertEqual((waiting["number"], waiting["testedHead"]), (published["number"], tested))
+            self.assertEqual(self.plans.step(plan.id, STEP).external, external)
+        merged = self.forge.merge(fork.repository, published["number"], method="squash")
+        old = self.plans.get(plan.id)
+        self.plans.refresh_base(old, {**old.base, "settingsRevision": 2})
+        with self.integration(fork, self.fail) as integration:
+            outcome, landed = self.advance(integration, plan, effective=effective)
+            self.assertEqual(outcome[0], PlanState.BLOCKED)  # No Decisions transport in this fixture.
+            self.assertEqual(landed["mergedCommit"], merged)
+            self.plans.answer(plan.id, QUESTION.key, "certificate")
+            outcome, landed = self.advance(integration, plan, effective=effective)
+            self.assertEqual(outcome[0], PlanState.READY)
+            self.assertEqual(outcome[1]["settings"], {"irc.auth": "certificate"})
+            self.assertEqual(outcome[1]["components"]["subspace"]["commit"], merged)
+            self.assertEqual(landed["testedHead"], tested)
+            self.assertEqual(self.plans.step(plan.id, STEP).external, external)
+        self.assertEqual(len(self.forge.pulls()), 1)
+
+    def test_unchanged_fork_selects_its_commit_during_a_stargate_update(self):
+        fork = self.fork(self.fixture.base)
+        prior = self.plan(fork, "unchanged-fixture")
+        base = {**prior.base, "components": {**prior.base["components"], "stargate": {"commit": "a" * 40}}}
+        target = {**prior.target, "stargate": {"repository": "https://example.test/oss/stargate", "commit": "b" * 40}}
+        plan = self.plans.create("stargate-update", target, base)
+        with self.integration(fork, self.fail) as integration:
+            integration.publication = self.fail
+            (state, selected), report = self.advance(integration, plan)
+        self.assertEqual(state, PlanState.READY)
+        self.assertEqual(selected["components"]["subspace"]["commit"], fork.head)
+        self.assertEqual(selected["components"]["stargate"]["commit"], "b" * 40)
+        self.assertEqual(report, {"unchanged": True})
+        self.assertFalse(self.forge.pulls())
+        self.assertFalse(list(self.plans.incorporation_records("subspace", fork.repository)))
+
+    def test_replacement_plan_reclaims_the_same_pinned_publication(self):
+        fork = self.fork(self.fixture.newer_release())
+        old = self.plan(fork)
+        with self.integration(fork, self.fail) as integration:
+            self.phase(integration, old)
+            published = self.phase(integration, old)
+        merged = self.forge.merge(fork.repository, published["number"], method="squash")
+        with self.integration(fork, self.fail) as integration:
+            (state, selected), _ = self.advance(integration, old)
+            self.assertEqual(state, PlanState.READY)
+            self.assertTrue(self.plans.transition(self.plans.get(old.id), state, selected))
+            replacement_base = {**old.base, "settingsRevision": 1}
+            self.plans.invalidate_ready(old.scope, replacement_base)
+            target = {"subspace": {**old.target["subspace"], "replacesPlan": old.id}}
+            replacement = self.plans.create(old.scope, target, replacement_base)
+            (state, selected), landed = self.advance(integration, replacement)
+            self.assertEqual(state, PlanState.READY)
+            self.assertEqual(selected["components"]["subspace"]["commit"], merged)
+            self.assertEqual(landed["number"], published["number"])
+            self.assertEqual(self.plans.step(old.id, STEP).external, self.plans.step(replacement.id, STEP).external)
+        self.assertEqual(len(self.forge.pulls()), 1)
+
+    def test_changed_fork_pin_retires_old_owner_without_writing_the_old_publication(self):
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+        with self.integration(fork, self.fail) as integration:
+            prepared = self.phase(integration, plan)
+            published = self.phase(integration, plan)
+            old_owner = self.plans.step(plan.id, STEP).external["integration"]["owner"]
+            self.assertTrue(integration.mirror.objects("rev-parse", "--verify", old_owner).ok)
+        head = self.fixture.commit(self.fixture.fork, "fork-note.txt", "Pinned fork moved.\n")
+        new_fork = replace(fork, head=head)
+        new_base = {**plan.base, "components": {"subspace": {"commit": head, "incorporatedUpstream": fork.upstream_base}}}
+        self.plans.refresh_base(self.plans.get(plan.id), new_base)
+        with self.integration(new_fork, self.fail) as integration:
+            recent = self.phase(integration, plan)
+            self.assertNotEqual(recent["testedHead"], prepared["testedHead"])
+            self.assertFalse(integration.mirror.objects("rev-parse", "--verify", old_owner).ok)
+        [pull] = self.forge.pulls()
+        self.assertEqual(pull["number"], published["number"])
+        self.assertEqual(self.forge.ref(fork.repository, fork.integration_branch), prepared["testedHead"])
+
     def changed_squash(self, omit):
         fork = self.fork(self.fixture.release("1.2.0", {"README.md": "Fixture release.\n", "NEWS.md": "An upstream change.\n"}))
         plan = self.plan(fork)
@@ -401,6 +502,22 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(result["reason"], "The repair would change required check definitions")
         self.assertEqual(result["checks"][0]["failures"], ["fork:local-rule"])
         self.assertFalse(self.forge.pulls())
+
+    def test_check_repair_cannot_rewrite_an_extensionless_verifier(self):
+        self.fixture.private = self.fixture.commit_files(self.fixture.fork, {
+            "tools/verify": "exit 1\n", CHECKS: checks_file(("verify", ("bash", "tools/verify")))}, "Required verifier")
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+        with self.integration(fork, self.repair({"tools/verify": "exit 0\n"})) as integration:
+            result = self.phase(integration, plan)
+        self.assertEqual(result["reason"], "The repair would change required check definitions")
+        self.assertEqual(result["checks"][0]["failures"], ["fork:verify"])
+        step = self.plans.step(plan.id, STEP)
+        self.assertIs(step.state, StepState.BLOCKED)
+        self.assertGreater(step.due, self.plans.now())
+        with self.integration(fork, self.fail) as integration:
+            self.assertEqual(self.phase(integration, plan), result)
+        self.assertEqual(self.plans.step(plan.id, STEP).attempts, 1)
 
     def test_a_text_repair_cannot_silently_stage_an_unresolved_binary(self):
         self.fixture.private = self.fixture.commit(self.fixture.fork, "fixture.bin", "fork\0")
