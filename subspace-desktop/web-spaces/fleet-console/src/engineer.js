@@ -58,7 +58,7 @@ function statusOf(doc) {
     ? Object.entries(doc.components).map(([name, c]) => ({
         name,
         running: isObj(c) ? str(c.running) : null,
-        proposed: isObj(c) ? str(c.proposed) ?? str(c.desired) : null,
+        proposed: isObj(c) ? str(c.proposed) : null,
         drift: (isObj(c) ? oneOf(DRIFTS, c.drift) : null) ?? "unknown",
       }))
     : [];
@@ -66,7 +66,7 @@ function statusOf(doc) {
     ? {
         key: str(doc.rollout.key),
         state: str(doc.rollout.state),
-        wave: num(doc.rollout.wave),
+        wave: Number.isSafeInteger(doc.rollout.wave) && doc.rollout.wave >= 0 ? doc.rollout.wave : null,
         role: str(doc.rollout.role),
         targets: list(doc.rollout.targets)
           .filter(isObj)
@@ -79,9 +79,9 @@ function statusOf(doc) {
   return {
     components,
     health: healthOf(doc.health),
-    active: run(doc.activeRun),
-    last: run(doc.lastRun),
-    next,
+    active: doc.activeRun === null ? null : run(doc.activeRun) ?? {},
+    last: doc.lastRun === null ? null : run(doc.lastRun) ?? {},
+    next: doc.nextUpdate === null ? null : next ?? {},
     rollout,
     paused,
     pending: list(doc.pendingDecisions).map(str).filter(Boolean),

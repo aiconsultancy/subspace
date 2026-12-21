@@ -99,3 +99,21 @@ test("every universe shows the same Engineer section", async () => {
   const space = engineerHtml(await panel("canaryRunning"));
   for (const universe of ["movies", "business"]) assert.equal(engineerHtml(await panel("canaryRunning", universe)), space, universe);
 });
+
+test("desired revisions are not proposals and incomplete work reports stay unknown", () => {
+  for (const wave of [-1, 0.5]) {
+    const engineer = {
+      version: 1,
+      components: { api: { running: "old", desired: "new", proposed: null } },
+      rollout: { wave },
+      nextUpdate: false,
+      lastRun: null,
+    };
+    const { status } = engineerOf({ engineer });
+    assert.equal(status.components[0].proposed, null);
+    assert.equal(status.rollout.wave, null);
+    assert.deepEqual(status.active, {});
+    assert.deepEqual(status.next, {});
+    assert.equal(status.last, null);
+  }
+});
