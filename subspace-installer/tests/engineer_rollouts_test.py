@@ -625,6 +625,13 @@ class ReportLineTest(unittest.TestCase):
         self.assertEqual(line, f"Engineer #8: {SCOPE} planned; passed: no checks; impact: not checked; "
                                "next: start the canary.")
 
+    def test_many_revisions_never_push_out_the_impact_or_next_step(self):
+        verification = {"revisions": {f"component-{n}": "f" * 40 for n in range(30)}, "checks": []}
+        line = rollout_line(9, SCOPE, "canary halted", CHANNEL, "repair fleet-a, then resume",
+                            verification=verification, impact="fleet-b, fleet-c untouched")
+        self.assertIn("+", line.split("observed ")[1].split(";")[0])
+        self.assertTrue(line.endswith("impact: fleet-b, fleet-c untouched; next: repair fleet-a, then resume."))
+
     def test_a_rollout_line_fits_one_irc_line_in_bytes_and_keeps_its_next_step(self):
         channel = "#" + "c" * 49
         line = rollout_line(9, "é" * 300, "ü" * 300, channel, "repair fleet-a, then resume", target="ß" * 300,
