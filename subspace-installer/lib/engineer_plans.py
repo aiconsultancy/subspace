@@ -33,7 +33,7 @@ import time
 import uuid
 
 from engineer_journal import prepare
-from engineer_plan_model import FINAL, IN_FLIGHT, PlanState, StepState
+from engineer_plan_model import IN_FLIGHT, IN_FLIGHT_SQL, UNFINISHED_SQL, PlanState, StepState
 
 STAGES = ("resolve", "compare", "effective", "integrate", "checks", "decide", "pr", "merged", "deploy-repo",
           "pair-test")
@@ -159,17 +159,15 @@ class PlanStore:
 
     def active(self, scope):
         """The scope's plan in flight, if any."""
-        states, values = in_clause(IN_FLIGHT)
-        return next(iter(self.plans(f"WHERE scope=? AND state IN {states}", scope, *values)), None)
+        return next(iter(self.plans(f"WHERE scope=? AND {IN_FLIGHT_SQL}", scope)), None)
 
     def create(self, scope, target, base):
         """The plan for (scope, target), created once. Queue by plan ID if the scope has unfinished work."""
         key = (checked_name(scope), encoded(target))
         with self.write() as db:
             if db.execute("SELECT 1 FROM update_plans WHERE scope=? AND target=?", key).fetchone() is None:
-                states, values = in_clause(frozenset(PlanState) - FINAL)
-                unfinished = db.execute(f"SELECT 1 FROM update_plans WHERE scope=? AND state IN {states} LIMIT 1",
-                                        (scope, *values)).fetchone()
+                unfinished = db.execute(f"SELECT 1 FROM update_plans WHERE scope=? AND {UNFINISHED_SQL} LIMIT 1",
+                                        (scope,)).fetchone()
                 state = PlanState.PREPARING if unfinished is None else PlanState.QUEUED
                 now = self.now()
                 db.execute("INSERT INTO update_plans (scope, target, base, state, created, updated) "
@@ -188,9 +186,8 @@ class PlanStore:
 
     def promote(self, scope):
         """Start the scope's oldest queued plan if nothing is in flight: that plan, or None."""
-        states, values = in_clause(IN_FLIGHT)
         with self.write() as db:
-            if db.execute(f"SELECT 1 FROM update_plans WHERE scope=? AND state IN {states}", (scope, *values)).fetchone():
+            if self.active(scope) is not None:
                 return None
             row = db.execute("SELECT min(id) FROM update_plans WHERE scope=? AND state=?",
                              (scope, PlanState.QUEUED.value)).fetchone()
@@ -264,7 +261,13 @@ class PlanStore:
                               "WHERE plan=? AND step=? AND input_digest=? AND state='running' AND EXISTS "
                               "(SELECT 1 FROM plan_step_claims WHERE plan=? AND step=? AND token=?)",
                               (state.value, encoded(result), encoded(external), due, plan_id, step,
-                               input_digest, plan_id, step, claim)).rowcount > 0
+                              input_digest, plan_id, step, claim)).rowcount > 0
+
+    def owns_step_claim(self, plan_id, step, input_digest, claim):
+        """Whether trusted hand-off may begin for this exact running step, under the planner lock."""
+        return self.db.execute("SELECT 1 FROM plan_steps s JOIN plan_step_claims c USING (plan, step) "
+                               "WHERE s.plan=? AND s.step=? AND s.input_digest=? AND s.state='running' AND c.token=?",
+                               (plan_id, step, input_digest, claim)).fetchone() is not None
 
     def steps(self, plan_id):
         cursor = self.db.cursor()

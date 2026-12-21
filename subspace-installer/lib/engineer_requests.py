@@ -63,6 +63,7 @@ class Reply(str, Enum):
     INVALID = "invalid"
     REUSED = "reused"
     NOT_FOUND = "not-found"
+    ANSWERED = "answered"
 
 
 REFUSALS = {Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid request or oversized body",
@@ -128,6 +129,41 @@ def request_status(journal, query):
     return (Reply.NOT_FOUND, {}) if receipt is None else (Reply.RECEIPT, receipt_body(receipt))
 
 
+def answered(body):
+    if body.keys() != {"answer"} or not isinstance(body["answer"], str):
+        raise ValueError("Invalid Engineer reply")
+    return body["answer"]
+
+
+def decode_answer(who, frame):
+    """(plan, key, option) of a local answer to an update decision, when the Decisions API cannot take it."""
+    import engineer_decisions  # Only answers need update preparation's modules, which ship with it (PR 13).
+
+    plan, key, option = frame.get("plan"), frame.get("key"), frame.get("option")
+    if not valid_request_number(plan) or not isinstance(key, str) or not engineer_decisions.KEY.fullmatch(key):
+        raise ValueError("Invalid decision")
+    if not isinstance(option, str) or not engineer_decisions.OPTION_ID.fullmatch(option):
+        raise ValueError("Invalid option")
+    return plan, key, option
+
+
+def answer_decision(journal, query):
+    """Record the answer if the plan asked the question and offered the option. A decision keeps its first answer,
+    which the reply carries, so an answer that came first through the Decisions API is shown, not replaced."""
+    import engineer_decisions
+    from engineer_plans import PlanStore
+
+    plan, key, option = query
+    plans = PlanStore(journal.db)
+    step = next((step for step in plans.steps(plan) if step.name == engineer_decisions.decide_step(key)), None)
+    if plans.decision(plan, key) is None or step is None:
+        return Reply.NOT_FOUND, {}
+    if option not in engineer_decisions.recorded_options(step):
+        return Reply.INVALID, {}
+    plans.answer(plan, key, option)
+    return Reply.ANSWERED, {"answer": plans.decision(plan, key).answer}
+
+
 # The handshake's replies; each operation's decoder of its frame (caller, frame) -> query, its handler (journal,
 # query) -> (kind, body), and the replies, each with its body's parser, it may end with besides COMMON, which every
 # operation may. Any other reply leaves the result unconfirmed; the server sends nothing else (reply).
@@ -138,6 +174,9 @@ OPERATIONS = {op.name: op for op in (
     Operation("request", True, decode_request, submit_request, {Reply.ADMITTED: admitted, Reply.REUSED: bare}),
     Operation("status", False, decode_status, request_status, {Reply.RECEIPT: decode_receipt, Reply.NOT_FOUND: bare}),
 )}
+# A local answer to an update decision. Not in OPERATIONS until update preparation is enabled (SUB-174 PR 13), with
+# answer_verb. Its single short IMMEDIATE transaction is the plan store's own, so it takes no request write slot.
+ANSWER = Operation("answer", False, decode_answer, answer_decision, {Reply.ANSWERED: answered, Reply.NOT_FOUND: bare})
 
 
 def replies(operation):
@@ -388,6 +427,15 @@ def parser():
     return top
 
 
+def answer_verb(verbs):
+    """The answer verb, for when the Decisions API cannot take the answer."""
+    answer = verbs.add_parser("answer", help="answer an Engineer update decision locally")
+    answer.add_argument("plan", type=request_number)
+    answer.add_argument("key", help="the decision key, after engineer- in its tag")
+    answer.add_argument("option", help="the option ID to choose")
+    answer.set_defaults(handler=send_answer)
+
+
 def main(argv=None):
     args = parser().parse_args(argv)
     args.handler(args)
@@ -421,6 +469,21 @@ def lookup(args):
         print(json.dumps(receipt_body(receipt)))
         return
     sys.exit(REFUSALS.get(kind, "Engineer request status unavailable; try again."))
+
+
+def send_answer(args):
+    """Answer plan args.plan's decision args.key with args.option, and say which answer stands."""
+    try:
+        kind, answer = exchange({"op": "answer", "plan": args.plan, "key": args.key, "option": args.option})
+    except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
+        kind = Reply.RETRY
+    if kind is Reply.ANSWERED:
+        if answer != args.option:
+            sys.exit(f"Already answered: {answer}")
+        print(answer)
+        return
+    messages = {Reply.NOT_FOUND: "That plan has no such decision.", Reply.INVALID: "That decision has no such option."}
+    sys.exit(messages.get(kind) or REFUSALS.get(kind, "Answer not confirmed; try again."))
 
 
 if __name__ == "__main__":

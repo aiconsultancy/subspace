@@ -299,7 +299,7 @@ def model_run(settings, state_dir, context, job_id, root, *, run=command, sleep=
     if publish_attempt(private, context):
         transient(root, unit, (sys.executable, str(Path(__file__).resolve()), str(private), str(settings.resolve())),
                   f"User={ENGINEER_USER}", "UMask=0077", f"RuntimeMaxSec={RUNTIME_SECONDS}",
-                  "TimeoutStopSec=5", "StandardOutput=null")
+                  "TimeoutStopSec=5", "StandardOutput=null", stderr="journal")
     wait_for_unit(unit, run, sleep)
     return recover(private)
 
