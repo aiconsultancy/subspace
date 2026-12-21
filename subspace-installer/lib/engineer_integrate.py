@@ -36,7 +36,8 @@ COMPONENT = re.compile(r"[a-z][a-z0-9-]{0,31}")
 OFFLINE_GIT = (("protocol.allow", "never"), ("commit.gpgSign", "false"), ("rerere.enabled", "false"),
                ("user.name", "Subspace Engineer"), ("user.email", "engineer@example.com"))
 CHECK_MANIFEST = ".subspace/engineer-checks.json"
-CHECK_NAMES = frozenset({"GNUmakefile", "Makefile", "makefile", "package.json", "pyproject.toml", "pytest.ini", "tox.ini"})
+CHECK_NAMES = frozenset({"GNUmakefile", "Makefile", "makefile", "Cargo.toml", "package.json", "pyproject.toml",
+                         "pytest.ini", "tox.ini", "mise.toml"})
 
 
 class IntegrationError(RuntimeError):
@@ -108,20 +109,16 @@ class StepRepair:
         key = digest([plan.target, plan.base, step, prompt.kind, prompt.round])
         plans = self.worker.plans
 
-        def find():
-            return next((row for row in plans.steps(plan.id) if row.name == name), None)
-
-        attempt = find()
-        if attempt is None:
-            plans.evaluate(plan.id, {name: key})
-        elif attempt.input_digest != key:
-            raise IntegrationError("The recorded repair has different inputs")
-        elif attempt.state in {StepState.FAILED, StepState.BLOCKED}:
+        try:
+            attempt = plans.ensure_step(plan.id, name, key)
+        except ValueError:
+            raise IntegrationError("The recorded repair has different inputs") from None
+        if attempt.state in {StepState.FAILED, StepState.BLOCKED}:
             return RepairResult("failed")
-        if attempt is None or attempt.state != StepState.DONE:
+        if attempt.state != StepState.DONE:
             self.worker.step(plan.id, name, lambda item: self.prepare(item, prompt),
                              lambda item: self.handoff(item, prompt))
-            attempt = find()
+            attempt = plans.step(plan.id, name)
         if attempt is None or attempt.state != StepState.DONE or not attempt.result:
             return RepairResult("failed" if attempt is not None and attempt.state == StepState.FAILED else "blocked")
         metadata = attempt.result.get("handoff")
@@ -225,7 +222,7 @@ def _patch_paths(raw):
 
 def _protected(path, check_paths):
     parts = Path(path).parts
-    return (any(part in {".subspace", "tests", "test", "__tests__"} for part in parts)
+    return (any(part in {".subspace", ".github", "tests", "test", "__tests__"} for part in parts)
             or Path(path).name in CHECK_NAMES or Path(path).stem.endswith(("_test", ".test", ".spec"))
             or any(path == name or path.startswith(name + "/") for name in check_paths))
 
@@ -246,7 +243,11 @@ class Integrator:
             text, why = commit_file(self.mirror.objects, commit, CHECK_MANIFEST, LIMIT)
             if why is not None:
                 raise IntegrationError("Could not read the pinned check declaration")
-            for check in parse_checks(text) if text is not None else ():
+            try:
+                declared = parse_checks(text) if text is not None else ()
+            except ValueError:
+                raise IntegrationError("Invalid pinned integration check declaration") from None
+            for check in declared:
                 if found.setdefault(check.name, check) != check:
                     raise IntegrationError("Pinned commits disagree on a required integration check")
         return (*named_checks("installer", defaults), *named_checks("fork", found.values()))
@@ -388,11 +389,7 @@ class Integrator:
                      if previous is not None and previous.state in {StepState.FAILED, StepState.BLOCKED}
                      and previous.result else None)
         worktree = self._worktree(plan, fork, retry_ref=retry_ref)
-        try:
-            state, result = self._prepare_checkout(plan, fork, step, key, claim, required, explicit, worktree)
-        except (IntegrationError, OSError, ValueError) as error:
-            state = StepState.BLOCKED
-            result = {"reason": str(error) if isinstance(error, IntegrationError) else type(error).__name__}
+        state, result = self._prepare_checkout(plan, fork, step, key, claim, required, explicit, worktree)
         if state != StepState.DONE:
             result["retryRef"] = commit_sha(_checked(self._git(worktree, "rev-parse", "HEAD"), "recorded retry head"))
         _checked(self.mirror.objects("worktree", "remove", "--force", "--", str(worktree)),
@@ -448,6 +445,8 @@ class Integrator:
             return outcome(StepState.DONE, testedHead=head)
         except RepairNotConfirmed as error:
             return outcome(error.state, str(error))
+        except (IntegrationError, OSError, ValueError) as error:
+            return outcome(StepState.BLOCKED, str(error) if isinstance(error, IntegrationError) else type(error).__name__)
 
     def _step(self, plan, fork, stage, fn):
         target = {"repo": fork.repository, "commit": fork.upstream}
@@ -456,18 +455,19 @@ class Integrator:
             raise IntegrationError("Integration inputs do not match the recorded plan")
         name = f"{stage}:{fork.component}"
         key = digest([target, base])
-        step = next((row for row in self.store.steps(plan.id) if row.name == name), None)
-        if step is None:
-            self.store.evaluate(plan.id, {name: key})
-        elif step.input_digest != key:
-            raise IntegrationError("The recorded integration step has different inputs")
-        elif step.state == StepState.DONE:
-            return step.result
-        elif step.state in {StepState.FAILED, StepState.BLOCKED} and step.attempts > len(RETRY_DELAYS):
-            return step.result  # Hold after both retry windows until an input changes.
         current = self.store.get(plan.id)
         if current is None or current.state not in IN_FLIGHT:
-            return None
+            completed = self.store.step(plan.id, name)
+            return (completed.result if completed and completed.input_digest == key
+                    and completed.state == StepState.DONE else None)
+        try:
+            step = self.store.ensure_step(plan.id, name, key)
+        except ValueError:
+            raise IntegrationError("The recorded integration step has different inputs") from None
+        if step.state == StepState.DONE:
+            return step.result
+        if step.state in {StepState.FAILED, StepState.BLOCKED} and step.failures > len(RETRY_DELAYS):
+            return step.result  # Hold after both retry windows until an input changes.
         claim = self.store.start_step(plan.id, name, key)
         if claim is None:
             return None
@@ -477,15 +477,14 @@ class Integrator:
             state = StepState.BLOCKED
             # Only supervisor-authored error messages may enter the durable plan.
             result = {"reason": str(error) if isinstance(error, IntegrationError) else type(error).__name__}
-        if step is not None and step.result:
+        if step.result:
             earlier = step.result.get("firstFailure")
             if earlier is None and step.state in {StepState.FAILED, StepState.BLOCKED}:
                 earlier = step.result
             if earlier is not None:
                 result["firstFailure"] = earlier
-        attempts = next(row.attempts for row in self.store.steps(plan.id) if row.name == name)
-        delay = (RETRY_DELAYS[min(attempts - 1, len(RETRY_DELAYS) - 1)] if state in {StepState.FAILED, StepState.BLOCKED}
-                 else 60 if state == StepState.WAITING else 0)
+        delay = (RETRY_DELAYS[claim.failures] if state in {StepState.FAILED, StepState.BLOCKED}
+                 and claim.failures < len(RETRY_DELAYS) else 60 if state == StepState.WAITING else 0)
         due = self.store.now() + delay if delay else 0
         selected = result.get("selected") if state == StepState.DONE else None
         if not self.store.finish_step(plan.id, name, key, state, result=result, due=due, claim=claim, selected=selected):
@@ -497,9 +496,9 @@ class Integrator:
                           lambda step, key, claim, previous: self._prepare(plan, fork, step, key, claim, previous))
 
     def _done(self, plan, stage, fork):
-        for step in self.store.steps(plan.id):
-            if step.name == f"{stage}:{fork.component}" and step.state == StepState.DONE:
-                return step.result
+        step = self.store.step(plan.id, f"{stage}:{fork.component}")
+        if step and step.state == StepState.DONE:
+            return step.result
         raise IntegrationError(f"The {stage} step has not completed")
 
     def publish(self, plan, fork, publication: IntegrationForge):

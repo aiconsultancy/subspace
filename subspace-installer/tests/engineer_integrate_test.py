@@ -93,7 +93,7 @@ class LocalWorker:
         self.claims, self.workspaces = [], []
 
     def step(self, plan_id, name, prepare, handoff):
-        step = next(row for row in self.plans.steps(plan_id) if row.name == name)
+        step = self.plans.step(plan_id, name)
         claim = self.plans.start_step(plan_id, name, step.input_digest)
         if claim is None:
             return None
@@ -200,18 +200,31 @@ class IntegrationTests(unittest.TestCase):
             [row] = self.forge.pulls()
             self.assertEqual(row["base"], fork.branch)
             self.assertIn('    "api/route.py"\n', row["body"])
-            self.assertEqual(integration.follow(plan, fork, publication)["state"], "open")
+            now = self.plans.now()
+            name = "merged:subspace"
+            for poll in range(10):
+                self.plans.clock = lambda: now
+                self.assertEqual(integration.follow(plan, fork, publication)["state"], "open")
+                self.assertEqual(self.plans.step(plan.id, name).failures, 0)
+                now += 60
+            transport.fail_status = True
+            self.assertEqual(integration.follow(plan, fork, publication), {"reason": "ForgeError"})
+            step = self.plans.step(plan.id, name)
+            self.assertEqual((step.attempts, step.failures, step.due), (11, 1, now + 3600))
+            transport.fail_status = False
+            self.assertIsNone(integration.follow(plan, fork, publication))
         self.assertEqual(len(self.forge.pulls()), 1)
         self.assertEqual(self.forge.run_ci(fork.repository, published["number"])["conclusion"], "success")
         merged = self.forge.merge(fork.repository, published["number"], method="squash",
                                   message=f"Integrate fixture release\n\nUpstream-Commit: {fork.upstream}")
         # A due poll may start now.
-        self.plans.clock = lambda: 10**12
+        self.plans.clock = lambda: step.due
         with self.integration(fork, repair) as integration:
             merged_record = integration.follow(plan, fork, publication)
         self.assertEqual((merged_record["mergedCommit"], merged_record["incorporatedUpstream"],
                           merged_record["upstreamEvidence"]), (merged, fork.upstream, "trailer"))
-        self.assertEqual(self.plans.get(plan.id).selected["subspace"]["commit"], merged)
+        self.assertEqual(merged_record["firstFailure"], {"reason": "ForgeError"})
+        self.assertEqual(self.plans.selection(plan.id)["subspace"]["commit"], merged)
         self.assertEqual(self.plans.steps(plan.id)[-1].state, StepState.DONE)
 
         new_release = self.fixture.newer_release()
@@ -220,7 +233,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertNotEqual(next_plan.id, plan.id)
         self.assertIs(next_plan.state, PlanState.QUEUED)
         self.assertEqual(next_plan.target["subspace"]["commit"], new_release)
-        self.assertEqual(self.plans.get(plan.id).selected["subspace"]["commit"], merged)
+        self.assertEqual(self.plans.selection(plan.id)["subspace"]["commit"], merged)
         self.assertEqual(self.plans.get(plan.id).target["subspace"]["commit"], fork.upstream)
         self.assertTrue(self.plans.transition(self.plans.get(plan.id), PlanState.READY))
         self.assertEqual(self.plans.promote(plan.scope).id, next_plan.id)
@@ -310,6 +323,23 @@ class IntegrationTests(unittest.TestCase):
             self.assertIn("testedHead", prepared)
             self.assertEqual(prepared["firstFailure"], blocked)
             self.assertFalse(worktree.exists())
+
+    def test_empty_and_network_manifests_do_not_authorise_publication(self):
+        upstream = self.fixture.newer_release()
+        scenarios = (
+            ('{"checks": []}', "No required integration checks are declared for this component"),
+            ('{"checks": [{"name": "external", "run": ["fixture"], "timeoutSeconds": 1, "network": true}]}',
+             "Required network checks cannot be run during offline integration"),
+        )
+        for index, (manifest, why) in enumerate(scenarios):
+            with self.subTest(why=why):
+                self.fixture.private = self.fixture.commit(self.fixture.fork, CHECKS, manifest)
+                fork = self.fork(upstream)
+                plan = fork.plan(self.plans, f"example-fork-{index}")
+                with self.integration(fork, self.fail, check_runner=self.fail) as integration:
+                    result = integration.prepare(plan, fork)
+                self.assertEqual(result["reason"], why)
+                self.assertFalse(self.forge.pulls())
 
     def test_repair_cannot_import_after_the_parent_claim_is_retired(self):
         fork = self.fork(self.fixture.breaking_release())
