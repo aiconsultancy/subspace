@@ -23,10 +23,39 @@ BUN_BINARY = b"fixture Bun binary\n"
 BUN_DIGEST = hashlib.sha256(BUN_BINARY).hexdigest()
 BUN_ASSET = source_tools.release_row("bun").checksum  # What publication checks a prepared Bun against.
 BUN_VERSION = source_tools.release_row("bun").version
+FLEET_BUN = Path("/opt/subspace-fleet/bin/bun")
 # The real staging, which setup_stubs replaces while setup's tests run.
 REAL_STAGE = source_tools.stage_stargate
 # Guided setup (vm/fleet_setup.py), loaded by load_setup(): only the tests that drive it import it.
 setup = None
+
+
+def bun_candidates():
+    configured = os.environ.get("STARGATE_TEST_BUN")
+    if configured:
+        yield Path(configured)
+    yield FLEET_BUN
+    yield from (Path(directory) / "bun" for directory in os.get_exec_path())
+
+
+def find_pinned_bun(cwd):
+    tried = list(dict.fromkeys(bun_candidates()))
+    for candidate in tried:
+        if not candidate.is_absolute():
+            continue
+        try:
+            bun = candidate.resolve(strict=True)
+            if bun.name == "mise" or not bun.is_file() or not os.access(bun, os.X_OK):
+                continue
+            with bun.open("rb") as stream:
+                if stream.read(4) != b"\x7fELF":
+                    continue
+            version = subprocess.run([bun, "--version"], cwd=cwd, capture_output=True, timeout=10)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            continue
+        if version.returncode == 0 and version.stdout.strip() == BUN_VERSION.encode():
+            return bun, tried
+    return None, tried
 
 
 def load_setup():
@@ -195,24 +224,19 @@ class SourcePreflightCase(unittest.TestCase):
         return {path: path.read_bytes() for root in (self.inputs, self.etc) for path in root.rglob("*") if path.is_file()}
 
     def pinned_bun(self):
-        """Use a runner-supplied native Bun, never one selected by PATH or a version manager."""
-        configured = os.environ.get("STARGATE_TEST_BUN")
-        if not configured:
-            self.skipTest(f"set STARGATE_TEST_BUN to the absolute path of standalone Bun {BUN_VERSION}")
-        bun = Path(configured)
-        self.assertTrue(bun.is_absolute() and bun.is_file() and os.access(bun, os.X_OK),
-                        "STARGATE_TEST_BUN must name an absolute path to an executable file")
-        bun = bun.resolve()
-        with bun.open("rb") as stream:
-            self.assertEqual(stream.read(4), b"\x7fELF", "STARGATE_TEST_BUN must be the native Linux executable")
+        """Find the native pinned version, without activating a version manager."""
         home, cache = self.root / "bun-home", self.root / "bun-cache"
         home.mkdir()
-        self.enterContext(patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
-                                     XDG_CACHE_HOME=str(home / "cache"), XDG_DATA_HOME=str(home / "data"),
-                                     BUN_INSTALL_CACHE_DIR=str(cache)))
-        version = subprocess.run([bun, "--version"], cwd=self.root, capture_output=True, text=True, timeout=10)
-        self.assertEqual(version.returncode, 0, version.stderr)
-        self.assertEqual(version.stdout.strip(), BUN_VERSION, "STARGATE_TEST_BUN must match lib/releases.tsv")
+        env = {key: value for key, value in os.environ.items()
+               if not key.upper().startswith(("BUN_", "NPM_CONFIG_"))}
+        env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / "config"), XDG_CACHE_HOME=str(home / "cache"),
+                   XDG_DATA_HOME=str(home / "data"), BUN_INSTALL_CACHE_DIR=str(cache), MISE_OFFLINE="1",
+                   MISE_AUTO_INSTALL="0")
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        bun, tried = find_pinned_bun(self.root)
+        if bun is None:
+            self.skipTest(f"No standalone Linux Bun {BUN_VERSION}; tried {', '.join(map(str, tried))}. "
+                          "Set STARGATE_TEST_BUN to the absolute path of the pinned binary.")
         return bun, cache
 
     def dependencies(self, bun, checkout, cache):

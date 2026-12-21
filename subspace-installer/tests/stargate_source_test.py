@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -30,6 +31,56 @@ real_irc_source = setup.irc_source  # setup_stubs replaces it while this module'
 
 def setUpModule():
     stargate_fixture.install_stubs()
+
+
+class BunDiscoveryTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.shims = self.root / "shims"
+        self.shims.mkdir()
+        self.fleet_bun = self.root / "fleet/bin/bun"
+        self.enterContext(patch.object(stargate_fixture, "FLEET_BUN", self.fleet_bun))
+        self.enterContext(patch.dict(os.environ, PATH=str(self.shims), STARGATE_TEST_BUN=""))
+
+    def executable(self, path, data=b"\x7fELF"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(0o755)
+        return path
+
+    def test_shim_only_path_is_not_probed(self):
+        shim = self.shims / "bun"
+        mise = self.executable(self.root / "mise")
+        shim.symlink_to(mise)
+        with patch.object(subprocess, "run") as probe:
+            self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (None, [self.fleet_bun, shim]))
+            shim.unlink()
+            self.executable(shim, b"#!/bin/sh\nexit 99\n")
+            self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (None, [self.fleet_bun, shim]))
+        probe.assert_not_called()
+
+    def test_wrong_version_is_rejected(self):
+        wrong = self.executable(self.shims / "bun")
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"0.0.0\n")) as probe:
+            self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (None, [self.fleet_bun, wrong]))
+        probe.assert_called_once_with([wrong, "--version"], cwd=self.root, capture_output=True, timeout=10)
+
+    def test_fleet_install_is_found_before_path_after_a_bad_override(self):
+        override = self.executable(self.root / "wrong/bin/bun")
+        fleet_bun = self.executable(self.fleet_bun)
+        on_path = self.executable(self.shims / "bun")
+        with patch.dict(os.environ, STARGATE_TEST_BUN=str(override)), patch.object(subprocess, "run") as probe:
+            probe.side_effect = [subprocess.CompletedProcess([], 0, stdout) for stdout in
+                                 (b"0.0.0\n", stargate_fixture.BUN_VERSION.encode() + b"\n")]
+            self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (fleet_bun, [override, fleet_bun, on_path]))
+        self.assertEqual([call.args[0] for call in probe.call_args_list], [[override, "--version"], [fleet_bun, "--version"]])
+
+    def test_pinned_path_binary_is_found_without_a_fleet_install(self):
+        on_path = self.executable(self.shims / "bun")
+        version = subprocess.CompletedProcess([], 0, stargate_fixture.BUN_VERSION.encode() + b"\n")
+        with patch.object(subprocess, "run", return_value=version) as probe:
+            self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (on_path, [self.fleet_bun, on_path]))
+        probe.assert_called_once_with([on_path, "--version"], cwd=self.root, capture_output=True, timeout=10)
 
 
 class SourceTest(SourcePreflightCase):
