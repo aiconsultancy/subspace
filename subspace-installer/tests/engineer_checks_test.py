@@ -184,6 +184,12 @@ class ManifestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 protected_paths((Check("verify", ("bash", "wrapper"), 30),), sources=[(files, files.__getitem__)])
 
+    def test_recipe_prefix_flags_can_alternate_with_blanks(self):
+        for prefix in ("@ -", "- @", "+\t@ -"):
+            files = {"Makefile": "verify:\n\t" + prefix + "make verify"}
+            with self.assertRaisesRegex(ValueError, "Nested make"):
+                protected_paths((Check("verify", ("make", "verify"), 30),), sources=[(files, files.__getitem__)])
+
     def test_make_recipe_cannot_replace_its_script_or_imported_assertions(self):
         files = {"Makefile": "verify:\n\t@python3 tools/check.py\n\t./ci/run\n",
                  "tools/check.py": "import assertions\n", "tools/assertions.py": "assert False\n",

@@ -273,7 +273,7 @@ def shell_helpers(roots, paths, read, directories, recipes):
                 raise ValueError("Dynamic verifier commands need independent repair review")
             recipe = path in recipes and line.startswith("\t")
             if recipe:
-                line = line.lstrip(" \t").lstrip("@+-")
+                line = line.lstrip(" \t@+-")
             # Adjacent quoted and escaped fragments can form one command or argument.
             words = shlex.split(line)
             if any(set(word) & {"'", '"', chr(92)} for word in words):
