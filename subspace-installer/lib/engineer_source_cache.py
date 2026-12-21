@@ -260,6 +260,11 @@ class SourceCache:
         except OSError as error:
             raise FetchError(f"could not use the source cache: {error.strerror or type(error).__name__}") from error
 
+    def fetch_commit(self, dest, url, wanted, ref, what, *flags, expected=None):
+        """In a store the caller holds (locked()), fetch wanted from url into ref afresh and return the commit it
+        resolves to, which must be expected unless that is None. Raises FetchError."""
+        return self._fetch_commit(dest, url, wanted, ref, what, *flags, expected=expected)
+
     def _fetch_commit(self, dest, url, wanted, ref, what, *flags, expected):
         """Fetch wanted into ref and return the commit it resolves to, which must be expected unless that is None.
         A fetch must create its verification ref afresh: a successful transport alone proves nothing."""
