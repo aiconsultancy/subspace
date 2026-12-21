@@ -316,6 +316,7 @@ class Prove(unittest.TestCase):
                    "plan": replace(self.plan, id=1)}, Reason.RECEIPT),
                  ({"receipt": {**self.receipt, "plan": 8}}, Reason.RECEIPT),
                  ({"plan": replace(self.plan, state=PlanState.SUPERSEDED)}, Reason.PLAN),
+                 ({"plan": replace(self.plan, state="ready")}, Reason.PLAN),  # not PlanState.READY itself
                  ({"plan": replace(self.plan, selected=selection("other"))}, Reason.PLAN),
                  ({"plan": None}, Reason.PLAN), ({"plan": replace(self.plan, id=True)}, Reason.PLAN),
                  ({"found": Row(request=ADMITTED, at=None, verification=None)}, Reason.PENDING),

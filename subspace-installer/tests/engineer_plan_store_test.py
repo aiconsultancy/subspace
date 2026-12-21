@@ -15,7 +15,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_journal  # noqa: E402
 from engineer_journal import JOB_SCHEMA, SCHEMA, Journal  # noqa: E402
-from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
+import engineer_plans  # noqa: E402
+from engineer_plans import PlanState, PlanStore, StepState, canonical, digest, stored_digest  # noqa: E402
 
 SCOPE = "subspace+stargate"
 BASE = {"subspace": {"repo": "https://git.example.com/example-oss/subspace.git", "commit": "1" * 40}}
@@ -624,6 +625,41 @@ class ConcurrencyTest(Store):
         plan = self.plans.get(plan.id)
         moved = self.race(lambda store: store.transition(plan, PlanState.WAITING))
         self.assertEqual(moved.count(True), 1)
+
+
+class StoredDigestTest(unittest.TestCase):
+    """stored_digest: a stored JSON object's digest, its size bounded before anything is serialized."""
+
+    VALUE = {"components": {"subspace": {"repo": "https://git.example.com/example-oss/subspace.git",
+                                         "commit": "1" * 40, "mirrors": ["a", "b"], "weight": 2, "ratio": 0.5,
+                                         "pinned": True, "note": None}}}
+
+    def test_an_ordinary_stored_object_has_its_digest_up_to_the_exact_limit(self):
+        self.assertEqual(stored_digest(self.VALUE), digest(self.VALUE))
+        size = len(canonical(self.VALUE).encode())
+        with patch.object(engineer_plans, "VALUE_LIMIT", size):
+            self.assertEqual(stored_digest(self.VALUE), digest(self.VALUE), "exactly at the limit")
+        with patch.object(engineer_plans, "VALUE_LIMIT", size - 1):
+            self.assertIsNone(stored_digest(self.VALUE), "one byte past it")
+
+    def test_an_oversized_list_map_string_or_number_is_refused_before_it_is_serialized(self):
+        # Each refused by its container's own charge (brackets, commas, quotes, colons), before its entries.
+        for value in ({"list": [0] * 40}, {"map": {chr(97 + index): 0 for index in range(25)}}, {"text": "x" * 100},
+                      {"k" * 60: 0}, {"number": 10 ** 200}, {"nested": [[[[[[[[[["x" * 60]]]]]]]]]]}):
+            with self.subTest(value=str(value)[:40]), patch.object(engineer_plans, "VALUE_LIMIT", 64), \
+                    patch.object(engineer_plans, "canonical", wraps=canonical) as serialized:
+                self.assertIsNone(stored_digest(value))
+                serialized.assert_not_called()
+        with patch.object(engineer_plans, "canonical", wraps=canonical) as serialized:
+            self.assertIsNone(stored_digest({"list": [0] * 100_000}), "at the real limit too")
+            serialized.assert_not_called()
+
+    def test_anything_encoding_would_coerce_is_no_stored_object(self):
+        for value in ([], None, "x", {"a": ("b",)}, {1: "a"}, {"a": {True: 1}}, {"a": float("nan")},
+                      {"a": float("-inf")}, {"a": {"b"}}, {"a": b"b"}):
+            with self.subTest(value=value), patch.object(engineer_plans, "canonical", wraps=canonical) as serialized:
+                self.assertIsNone(stored_digest(value))
+                serialized.assert_not_called()
 
 
 if __name__ == "__main__":

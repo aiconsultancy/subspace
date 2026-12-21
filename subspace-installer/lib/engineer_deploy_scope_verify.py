@@ -7,7 +7,8 @@ phase, and the display snapshot (§4) is never an input.
     prove(*, receipt, held, plan, config, request, found, expected, gathered, drift, max_age, now) -> Proof | Reason
 
 The caller's own inputs, never read back from what the verifier reported; a malformed one is the caller's error and
-raises ValueError:
+raises ValueError. So is a wrapper of the wrong type for stored data (plan not a Plan or None, found not a Row or
+None, gathered not a Gathered or None); the fields inside a wrapper of the right type are stored data, judged.
 - held: Held(plan, digest), the plan id and full target digest the caller holds for this deploy, independently of
   any row it reads.
 - config: the Engineer settings the deploy was admitted under (not the live ones), checked as the executor checks
@@ -38,10 +39,11 @@ Stored and gathered data, judged: anything malformed in it is a Reason, never an
 - The result itself is judged by engineer_deploy_check.checked, the settlement's own validation.
 
 It proves (Proof) only when all of these hold, else it names the first failure as a Reason, failing closed:
-- RECEIPT: the receipt is a done fleet-scope deploy of held's plan, its target a stored JSON object (stored()) with
-  held's digest, with a valid phase["done"] time.
-- PLAN: the row exists, is held's plan by its own id, is still READY, and its selection is a stored JSON object with
-  held's digest.
+- RECEIPT: the receipt is a done fleet-scope deploy of held's plan, its target a JSON object exactly as the plan
+  store holds one (engineer_plans.stored_digest, bounded before it serializes) with held's digest, with a valid
+  phase["done"] time.
+- PLAN: the row exists, is held's plan by its own id, its state is PlanState.READY itself, and its selection is such
+  a stored JSON object with held's digest.
 - UNCOVERED: the target selects the deployment repository or any settings, which a §3 result has no evidence for (a
   gap, not a pass). It is decided from the target's keys after the stored-object and digest checks above, and
   before the admission's classification (write_set) reads those values.
@@ -83,7 +85,6 @@ Not delivered here, for wiring, each needing an agreed source before this can be
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
-import math
 from typing import NamedTuple
 
 from engineer_config import check_inventory
@@ -92,7 +93,7 @@ from engineer_deploy_executor import DIGEST, frozen, plain, write_set
 from engineer_deploy_model import DeployState
 import engineer_deploys as deploys
 from engineer_plan_model import PlanState
-from engineer_plans import VALUE_LIMIT, Plan, digest, encoded
+from engineer_plans import Plan, stored_digest
 
 
 class Reason(str, Enum):
@@ -150,33 +151,6 @@ class Proof:
     pins: tuple  # ((component, commit), ...), sorted
 
 
-def stored(value):
-    """The canonical digest of value if it is a JSON object the plan store would hold: only dicts with str keys,
-    lists, str, int, bool, None and finite floats (no tuple, other key or NaN that encoding would coerce), within
-    engineer_plans.VALUE_LIMIT once encoded; else None. The walk is iterative and bounded by that limit."""
-    if type(value) is not dict:
-        return None
-    pending, budget = [value], VALUE_LIMIT
-    while pending:
-        budget -= 1
-        if budget < 0:
-            return None  # Every value encodes to at least one byte: already past the limit.
-        item = pending.pop()
-        if type(item) is dict:
-            if not all(type(key) is str for key in item):
-                return None
-            pending.extend(item.values())
-        elif type(item) is list:
-            pending.extend(item)
-        elif not (item is None or type(item) in (str, int, bool) or type(item) is float and math.isfinite(item)):
-            return None
-    try:
-        encoded(value)
-    except (ValueError, RecursionError):  # Past the stored limit, or nested deeper than the encoder goes.
-        return None
-    return digest(value)
-
-
 def identity(value):
     """Whether value is a Request of exact non-negative integers."""
     return type(value) is Request and all(stamp(field) is not None for field in value)
@@ -200,11 +174,11 @@ def prove(*, receipt, held, plan, config, request, found, expected, gathered, dr
     if (not isinstance(receipt, Mapping) or receipt.get("state") != DeployState.DONE.value
             or receipt.get("scope") != "fleet" or stamp(receipt.get("id")) is None
             or not plain(receipt.get("key"), DIGEST) or stamp(receipt.get("plan")) != held.plan
-            or stored(receipt.get("target")) != held.digest or not isinstance(receipt.get("phase"), Mapping)
+            or stored_digest(receipt.get("target")) != held.digest or not isinstance(receipt.get("phase"), Mapping)
             or stamp(receipt["phase"].get("done")) is None):
         return Reason.RECEIPT
-    if (plan is None or stamp(plan.id) != held.plan or plan.state != PlanState.READY
-            or stored(plan.selected) != held.digest):
+    if (plan is None or stamp(plan.id) != held.plan or plan.state is not PlanState.READY
+            or stored_digest(plan.selected) != held.digest):
         return Reason.PLAN
     if "deployment" in receipt["target"] or receipt["target"].get("settings", {}) != {}:
         return Reason.UNCOVERED  # Refused unread: write_set is never handed values this proof cannot cover.
