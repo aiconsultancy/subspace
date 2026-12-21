@@ -288,8 +288,8 @@ Path(sys.argv[1]).write_text(str(child.pid))
                 cache = SourceCache(root, runner, schemes=("file",))
                 real = getattr(SourceCache, step)
 
-                def terminated(*args, real=real):
-                    result = real(cache, *args)
+                def terminated(*args, real=real, **kwargs):
+                    result = real(cache, *args, **kwargs)
                     signal.raise_signal(signal.SIGTERM)
                     return result
 

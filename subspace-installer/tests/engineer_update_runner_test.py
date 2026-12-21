@@ -523,6 +523,84 @@ def validate(config, *args, **kwargs):
         [stamp] = self.state.glob("fork-*.git.lock")
         self.assertEqual(stamp.read_text(), "123456 \n")
 
+    def test_uncertain_fork_mirror_fetch_with_a_successful_stamp_waits(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        invoke = fx.transport.runner
+        mirror = self.cache.store_path(fx.remote, Store.INTEGRATION)
+
+        def stuck(argv, *args, **kwargs):
+            if f"--git-dir={mirror}" in argv and "fetch" in argv:
+                raise GroupUncertain(123456)
+            return invoke(argv, *args, **kwargs)
+
+        with patch.object(fx.transport, "runner", side_effect=stuck):
+            self.assertEqual(fx.run(101)["state"], "waiting")
+        self.assertEqual(Path(f"{mirror}.lock").read_text(), "123456 \n")
+        self.assertFalse(intent_path(mirror).exists())
+        self.assertIn("fresh cache", fx.read(plan)["result"]["reason"])
+        self.assertEqual(fx.pushes, [])
+        with patch("engineer_repository_lease.group_exists", return_value=True):
+            self.assertEqual(fx.run(161)["state"], "waiting")
+        self.assertIn("fresh cache", fx.read(plan)["result"]["reason"])
+
+    def test_uncertain_fetch_waits_in_compare_effective_and_pair_steps(self):
+        self.fixture.clean_release()
+        for seam, stage in (("compare", "compare"), ("effective", "effective"), ("pair_test", "pair-test")):
+            with self.subTest(stage=stage), closing(sqlite3.connect(":memory:")) as db:
+                cache = self.root / seam
+                cache.mkdir(mode=0o700)
+                active, stamps = False, []
+
+                def stuck(argv, *args, **kwargs):
+                    if active and "fetch" in argv:
+                        path = Path(next(arg.removeprefix("--git-dir=") for arg in argv if arg.startswith("--git-dir=")))
+                        stamps.append(path)
+                        raise GroupUncertain(123456)
+                    return run(argv, *args, **kwargs)
+
+                self.cache = SourceCache(cache, stuck, schemes=("file",), temporary=True)
+                production = self.production()
+                steps = production.steps()
+                original = getattr(steps, seam)
+
+                def target(*args):
+                    nonlocal active
+                    active = True
+                    try:
+                        return original(*args)
+                    finally:
+                        active = False
+
+                with patch.object(production, "steps", return_value=replace(steps, **{seam: target})):
+                    result = production.run(db, clock=lambda: 100)
+                self.assertEqual(result["state"], "waiting")
+                [stamp] = stamps
+                self.assertEqual(Path(f"{stamp}.lock").read_text(), "123456 \n")
+                self.assertFalse(intent_path(stamp).exists())
+                step = next(row for row in runner.show(db, result["plan"])["steps"] if row["name"] == stage)
+                self.assertIn("fresh cache", step["result"]["reason"])
+
+    def test_head_moved_during_final_pr_lookup_does_not_post(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        self.prepare_publication(fx)
+        reply = fx.transport.reply
+        moved = []
+
+        def move(method, path, *, query, data):
+            if (method, path) == ("GET", "/pulls") and fx.pushes and not moved:
+                branch = query["head"].split(":", 1)[1]
+                git("update-ref", f"refs/heads/{branch}", self.fixture.private, cwd=self.fixture.fork)
+                moved.append(branch)
+            return reply(method, path, query=query, data=data)
+
+        with patch.object(fx.transport, "reply", side_effect=move):
+            self.assertEqual(fx.run(101)["state"], "failed")
+        self.assertEqual(len(moved), 1)
+        self.assertNotIn(("POST", "/pulls"), fx.transport.requests)
+
     def prepare_publication(self, fixture):
         first = fixture.run(100)
         self.assertEqual(first["state"], "waiting", fixture.read(first["plan"]))

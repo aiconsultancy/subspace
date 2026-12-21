@@ -26,7 +26,7 @@ import threading
 from typing import NamedTuple
 
 from engineer_git import GIT_TIMEOUT, ORIGINAL_OBJECTS, GroupUncertain, Result, Terminated, git, untrusted_objects
-from engineer_repository_lease import (FetchError, RepositoryLease, StoreNeedsReconciliation, check_stop,
+from engineer_repository_lease import (FetchError, RepositoryLease, StoreNeedsReconciliation, StoreQuarantined, check_stop,
                                        check_quarantine, exclusive_repository)
 from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
@@ -58,7 +58,7 @@ class StoreBusy(RuntimeError):
 
 
 class CacheBusy(FetchError):
-    """Another process holds the source cache lock."""
+    """The source cache cannot be used in this run; retry after contention or with fresh scratch."""
 
 
 
@@ -451,26 +451,36 @@ class SourceCache:
         """Hold the source repository lock, with command-scoped intent and deferred cancellation."""
         dest = self.store_path(oss, store)
         busy = CacheBusy(f"the source cache for {display_url(oss)} is busy")
+        retry = "The temporary source cache was quarantined; retry with a fresh cache"
         try:
             with self.defer_stop(), exclusive_repository(dest, busy) as handle:
-                self.check_quarantine(handle)
+                try:
+                    self.check_quarantine(handle)
+                except StoreQuarantined as error:
+                    if self.temporary:
+                        raise CacheBusy(retry) from error
+                    raise
                 lease = RepositoryLease(dest, handle, self.runner, self.signals)
                 self._leases[dest] = (lease, lease.run)
                 try:
-                    yield self.prepare_repository(dest)
+                    yield self.prepare_repository(dest, shared=store is Store.DEPLOYMENT)
+                except GroupUncertain as error:
+                    if self.temporary and lease.quarantined:
+                        raise CacheBusy(retry) from error
+                    raise
                 finally:
                     del self._leases[dest]
                     lease.close()
         except StoreNeedsReconciliation as error:
             if self.temporary and error.destination == dest:
-                raise CacheBusy("The temporary source cache was quarantined; retry with a fresh cache") from error
+                raise CacheBusy(retry) from error
             raise
 
     def check_quarantine(self, handle):
         check_quarantine(handle, self.root)
 
-    def prepare_repository(self, dest):
-        """Repair the private cache before its first Git read, then rebuild an unusable store once."""
+    def prepare_repository(self, dest, *, shared):
+        """Rebuild an unusable private cache once; never rebuild the shared deployment store."""
         for attempt in (1, 2):
             if not os.path.lexists(dest):
                 made = self.init(dest)
@@ -488,6 +498,8 @@ class SourceCache:
                     if probe.ok and probe.stdout.strip() == "true":
                         return dest
                     refused = f"not a readable bare repository (Git exit {probe.returncode})"
+            if shared:
+                raise StoreNeedsReconciliation(dest, repository_failure=refused)
             if attempt == 2 or os.path.islink(dest) or os.lstat(dest).st_uid != os.geteuid():
                 raise FetchError(f"refused the cache {dest}: {refused}")
             shutil.rmtree(dest)  # This account's own cache, which something could change: start again.

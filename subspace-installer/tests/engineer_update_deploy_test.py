@@ -459,7 +459,7 @@ class ProductionDeployTests(DeployStepTestCase):
     def production(self, forge=None, *, check_group=CHECK_GID, cache="production-cache", publication=None):
         cache_root = self.root / cache
         cache_root.mkdir(mode=0o700, exist_ok=True)
-        cache = SourceCache(cache_root, self.transport, schemes=("file",))
+        cache = SourceCache(cache_root, self.transport, schemes=("file",), temporary=True)
         return runner.Production(cache, None, None, SimpleNamespace(path=self.scratch), self.state, "fleet",
                                  catalogue=GitHubReleases(),
                                  forge_resolver=forge, check_runner=self.run_check, check_group=check_group,
@@ -558,6 +558,29 @@ class ProductionDeployTests(DeployStepTestCase):
             result = self.plan_with(self.production(self.deployment_forge))
         self.assertEqual(result["state"], "waiting")
         self.assertIn("component or scratch Git group", self.deploy(result["plan"]).result["error"])
+        self.assertEqual((self.state / "deployment.git.lock").read_bytes(), b"")
+        self.assertFalse(intent_path(self.state / "deployment.git").exists())
+
+    def test_uncertain_component_mirror_fetch_waits_without_stamping_deployment(self):
+        self.fx.clean_release()
+        remote = self.remote()
+        invoke = self.transport
+        failed = []
+
+        def stuck(argv, *args, **kwargs):
+            if "fetch" in argv and any(arg.startswith("file://") and arg != url(remote) for arg in argv):
+                path = Path(next(arg.removeprefix("--git-dir=") for arg in argv if arg.startswith("--git-dir=")))
+                failed.append(path)
+                raise GroupUncertain(123456)
+            return invoke(argv, *args, **kwargs)
+
+        with patch.object(self, "transport", side_effect=stuck):
+            result = self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(result["state"], "waiting")
+        self.assertIn("fresh cache", self.deploy(result["plan"]).result["error"])
+        [mirror] = failed
+        self.assertEqual(Path(f"{mirror}.lock").read_text(), "123456 \n")
+        self.assertFalse(intent_path(mirror).exists())
         self.assertEqual((self.state / "deployment.git.lock").read_bytes(), b"")
         self.assertFalse(intent_path(self.state / "deployment.git").exists())
 

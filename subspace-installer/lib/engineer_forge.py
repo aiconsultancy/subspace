@@ -507,10 +507,10 @@ class Publication:
 
     def _create_new(self, commit, title, body):
         self._admit_new()
-        remote = self.forge.remote_head(self.branch)
         if (existing := self.find(commit)) is not None:
             return existing
-        require_commit(remote, commit, "the published Engineer branch")
+        # GitHub's create API takes a branch name, not an expected commit. Read it after the final lookup.
+        require_commit(self.forge.remote_head(self.branch), commit, "the published Engineer branch")
         return self._create_or_reconcile(commit, title, body)
 
     def _create_or_reconcile(self, commit, title, body):

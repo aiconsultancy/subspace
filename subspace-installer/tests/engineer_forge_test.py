@@ -119,7 +119,7 @@ class ForgeTests(unittest.TestCase):
         self.fake.lose_reply = True
         self.assertEqual(self.create(), Pull(17, SHA, "open", None))
         self.assertEqual(self.fake.calls, [("GET", "/pulls"), ("GET", ""),
-                                           ("GET", BRANCH_REF), ("GET", "/pulls"),
+                                           ("GET", "/pulls"), ("GET", BRANCH_REF),
                                            ("POST", "/pulls"), ("GET", "/pulls"), ("GET", "/pulls/17")])
         self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
         self.assertEqual(self.create().merged_commit, MERGED)

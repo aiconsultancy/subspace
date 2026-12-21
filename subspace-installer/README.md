@@ -3391,6 +3391,12 @@ never clear another writer's individual Git lockfiles. Release the flock and
 retry the survey or update. If you cannot prove the writers stopped, leave the
 intent in place.
 
+The shared `deployment.git` also requires reconciliation if the survey cannot
+verify it as a private bare repository. The survey does not replace it:
+that store can hold unpublished Engineer refs. Keep the flock while inspecting
+and repairing it, and preserve the refs and objects before making repairs.
+A failed probe alone is not evidence that an intent or stamp can be cleared.
+
 ### Chief Engineer acceptance
 
 Prove the Engineer on a disposable fleet VM, never on one that does work.

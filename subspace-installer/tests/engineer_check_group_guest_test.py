@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from pathlib import Path
+import signal
 import sys
 import tempfile
 import stat
@@ -16,6 +17,20 @@ import engineer_model as model  # noqa: E402
 
 
 class GuestScenarioTests(unittest.TestCase):
+    def test_interrupt_during_workspace_allocation_cleans_up_registered_path(self):
+        with tempfile.TemporaryDirectory() as work:
+            workspace = Path(work) / "fixture"
+
+            def allocate(**kwargs):
+                workspace.mkdir()
+                signal.raise_signal(signal.SIGINT)
+                return str(workspace)
+
+            with patch.object(fixture, "mkdtemp", side_effect=allocate), \
+                    self.assertRaises(KeyboardInterrupt), fixture.fixture_host(self.fail):
+                self.fail("interrupted fixture must not provision accounts")
+            self.assertFalse(workspace.exists())
+
     def test_scenario_only_starts_scratch_then_runs_the_one_test_and_cleans_up(self):
         for fail, cleanup_fail in ((False, False), (True, False), (True, True)):
             with self.subTest(fail=fail, cleanup_fail=cleanup_fail), tempfile.TemporaryDirectory() as work:

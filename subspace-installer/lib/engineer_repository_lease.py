@@ -22,13 +22,22 @@ class FetchError(RuntimeError):
 
 
 class StoreNeedsReconciliation(FetchError):
-    """An intent or stamp cannot prove the previous writer stopped."""
+    """The store needs operator verification before it can be used again."""
 
-    def __init__(self, dest):
+    def __init__(self, dest, *, repository_failure=None):
         self.destination = dest
+        if repository_failure is not None:
+            super().__init__(f"Reconcile {dest} without removing it: {repository_failure}. Stop all Git writers, "
+                             f"verify their exit, take the flock on {dest}.lock, and verify and repair the repository "
+                             "before retrying. See the installer README.")
+            return
         super().__init__(f"Reconcile {intent_path(dest)}: stop all Git writers, verify their exit, take the flock on "
                          f"{dest}.lock, verify the repository, truncate that lock file without unlinking it, "
                          "then remove the intent and retry. See the installer README.")
+
+
+class StoreQuarantined(FetchError):
+    """The previous Git process group may still be alive."""
 
 
 STAMP_BYTES = 256
@@ -234,7 +243,7 @@ def check_quarantine(handle, cache_root):
         return
     record = re.fullmatch(rb"([1-9][0-9]{0,9}) ((?:pin-proof-[a-zA-Z0-9_]+)?)\n", value)
     if not record or int(record[1]) >= 2**31 or group_exists(int(record[1])):
-        raise FetchError("the source cache is quarantined: a previous Git group's exit is unknown")
+        raise StoreQuarantined("the source cache is quarantined: a previous Git group's exit is unknown")
     if record[2]:
         with suppress(FileNotFoundError):
             shutil.rmtree(cache_root / record[2].decode("ascii"))

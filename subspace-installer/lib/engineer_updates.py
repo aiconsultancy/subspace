@@ -37,6 +37,7 @@ from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_s
 from engineer_plan_model import FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
 from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, Stream, recommended_stargate, release_candidates
+from engineer_source_cache import CacheBusy
 from engineer_update_policy import Reason, preserve_defaults
 from fleet_validate import COMMIT_SHA
 
@@ -361,6 +362,8 @@ class Planner:
             outcome = self.perform(plan, context, steps)
         except DecisionsUnavailable as error:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": error_text(error)})
+        except CacheBusy as error:
+            outcome = Outcome(StepState.WAITING, {"reason": str(error)}, retry_after=60)
         except UnprovedRevision as error:
             outcome = Outcome(StepState.BLOCKED, {"action": str(error)}, backoff=True)
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.

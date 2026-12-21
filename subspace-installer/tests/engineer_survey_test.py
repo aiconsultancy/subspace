@@ -124,6 +124,30 @@ class SurveyTests(InventoryTestCase):
         self.assertFalse(marker.exists())
         self.assertIsNone(self.check()["deploymentRepositoryFetch"])
 
+    def test_failed_probe_preserves_shared_deployment_repository_and_refs(self):
+        self.assertIsNotNone(self.check())
+        store = self.state / "deployment.git"
+        sentinel = store / "refs/heads/engineer/fixture"
+        sentinel.parent.mkdir(parents=True, exist_ok=True)
+        sentinel.write_bytes((store / "HEAD").read_bytes())
+        before = store.stat().st_ino, sentinel.read_bytes()
+        calls = []
+
+        class BadProbe(Runner):
+            def __call__(self, argv, *args, **kwargs):
+                if f"--git-dir={store}" in argv:
+                    calls.append(argv[-1])
+                    if argv[-1] == "--is-bare-repository":
+                        return Result(1, "", "")
+                return super().__call__(argv, *args, **kwargs)
+
+        self.assertIsNone(self.check(BadProbe()))
+        self.assertEqual(calls, ["--is-bare-repository"])
+        self.assertEqual((store.stat().st_ino, sentinel.read_bytes()), before)
+        with closing(sqlite3.connect(self.database)) as db:
+            _, action = Journal(db).status(survey.SIGNATURE)["deployment repository"]
+        self.assertIn(f"Reconcile {store} without removing it", action)
+
     def test_same_second_survey_is_fresh_only_if_it_started_after_the_fence(self):
         def capture(epoch_ns):
             return survey.survey(self.config, Runner(), (), clock=lambda: 1700000000, schemes=("file",),
