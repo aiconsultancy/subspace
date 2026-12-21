@@ -13,8 +13,10 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploy_proof_reader as reader  # noqa: E402
 from engineer_deploy_proof_reader import Check, Deploy, PlanRow, Refusal, Snapshot, read  # noqa: E402
-from engineer_journal import Journal  # noqa: E402
-from engineer_plans import VALUE_LIMIT, canonical, digest, encoded  # noqa: E402
+from engineer_deploy_model import DeployState  # noqa: E402
+from engineer_journal import VERSION, Journal  # noqa: E402
+from engineer_plan_model import PlanState  # noqa: E402
+from engineer_plans import VALUE_LIMIT, digest, encoded  # noqa: E402
 from engineer_verify import RESULT_LIMIT  # noqa: E402
 
 A = "a" * 40
@@ -121,25 +123,71 @@ class Read(unittest.TestCase):
         self.assertIs(self.read(empty), Refusal.UNAVAILABLE)
         older = sqlite3.connect(self.path.with_name("older.sqlite3"))
         self.addCleanup(older.close)
+        older.execute(f"PRAGMA user_version={VERSION}")  # the tables, not the version, are what is missing
         older.execute("CREATE TABLE update_plans (id INTEGER PRIMARY KEY, state TEXT, selected TEXT)")
         older.execute("CREATE TABLE deploys (id INTEGER PRIMARY KEY, key TEXT, plan INTEGER, scope TEXT, state TEXT, "
                       "target TEXT, phase TEXT, phase_inputs TEXT)")
         self.assertIs(self.read(older), Refusal.UNAVAILABLE, "no deploy_checks yet")
+        older.execute("CREATE TEMP TABLE deploy_checks (id INTEGER PRIMARY KEY, requested INTEGER, run INTEGER, "
+                      "at INTEGER, verification TEXT)")
+        older.execute("INSERT INTO temp.deploy_checks VALUES (1, 1100, 9, 1150, '{}')")
+        self.assertIs(self.read(older), Refusal.UNAVAILABLE, "never read from a TEMP table in its place")
+        older.execute("DROP TABLE temp.deploy_checks")
         older.execute("CREATE TABLE deploy_checks (id INTEGER PRIMARY KEY, requested INTEGER, run INTEGER)")
         self.assertIs(self.read(older), Refusal.UNAVAILABLE, "deploy_checks without its result columns")
 
+    def test_another_journal_version_is_unavailable_and_only_main_tables_are_read(self):
+        for version in (VERSION - 1, VERSION + 1):
+            with self.subTest(version=version):
+                self.db.execute(f"PRAGMA user_version={version}")
+                self.assertIs(self.read(), Refusal.UNAVAILABLE)
+        self.db.execute(f"PRAGMA user_version={VERSION}")
+        expected = self.read()
+        self.db.execute("CREATE TEMP TABLE deploys AS SELECT * FROM main.deploys")
+        self.db.execute("UPDATE temp.deploys SET state='failed', key=?", ("f" * 64,))
+        self.db.execute("CREATE TEMP TABLE update_plans AS SELECT * FROM main.update_plans")
+        self.db.execute("UPDATE temp.update_plans SET state='abandoned'")
+        self.assertEqual(self.read(), expected, "main's rows, not the TEMP tables of the same name")
+
+    def test_the_key_and_states_are_bounded_and_known(self):
+        cases = [("UPDATE deploys SET key=? WHERE id=3", ("K" * 64,), "deploy"),  # not a digest
+                 ("UPDATE deploys SET key=? WHERE id=3", ("a" * 65,), "deploy"),  # past 64 bytes
+                 ("UPDATE deploys SET state='paused' WHERE id=3", (), "deploy"),  # no such DeployState
+                 ("UPDATE deploys SET state=? WHERE id=3", ("d" * 100,), "deploy"),  # wider than any
+                 ("UPDATE update_plans SET state='prepared' WHERE id=7", (), "plan")]
+        for statement, arguments, part in cases:
+            with self.subTest(statement=statement, arguments=arguments):
+                self.setUp()
+                self.db.execute(statement, arguments)
+                self.db.commit()
+                self.assertIs(getattr(self.read(), part), Refusal.MALFORMED)
+        for statement, arguments in (("UPDATE deploys SET key=? WHERE id=3", ("a" * 65,)),
+                                     ("UPDATE deploys SET state=? WHERE id=3", ("d" * 100,))):
+            with self.subTest(statement=statement):  # refused in SQL: nothing of the row is projected
+                self.setUp()
+                self.db.execute(statement, arguments)
+                row = self.db.execute(reader.QUERY, {"deploy": 3, "plan": 7, "check": 1}).fetchone()
+                self.assertEqual(row[1:1 + 1 + len(reader.DEPLOY)], (0, *[None] * len(reader.DEPLOY)))
+        self.setUp()
+        snapshot = self.read()
+        self.assertIs(snapshot.deploy.state, DeployState.DONE)
+        self.assertIs(snapshot.plan.state, PlanState.READY)
+
     def test_each_field_is_bounded_by_its_store_before_it_is_decoded(self):
-        def sized(size):  # a JSON object of exactly size bytes
-            value = {"pad": ""}
-            value["pad"] = "x" * (size - len(canonical(value).encode()))
-            return value
+        def sized(size):  # JSON text of exactly size UTF-8 bytes, mostly two-byte characters (stored unescaped)
+            room = size - len(raw({"pad": ""}).encode())
+            return raw({"pad": "é" * (room // 2) + "x" * (room % 2)})
+
+        def raw(value):
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         for limit, column, part in ((VALUE_LIMIT, "update_plans SET selected=? WHERE id=7", "plan"),
                                     (VALUE_LIMIT, "deploys SET phase_inputs=? WHERE id=3", "deploy"),
                                     (RESULT_LIMIT, "deploy_checks SET verification=? WHERE id=1", "check")):
             for size, accepted in ((limit, True), (limit + 1, False)):
                 with self.subTest(column=column, size=size):
-                    text = canonical(sized(size))
+                    text = sized(size)
                     self.assertEqual(len(text.encode()), size)
+                    self.assertLess(len(text), size, "fewer characters than bytes")
                     self.db.execute("UPDATE " + column, (text,))
                     self.db.commit()
                     with mock.patch.object(reader.json, "loads", wraps=json.loads) as decoded:
@@ -149,8 +197,8 @@ class Read(unittest.TestCase):
                         self.assertNotIsInstance(found, Refusal)
                         self.assertIn(size, passed)
                     else:
-                        self.assertIs(found, Refusal.OVERSIZE)
-                        self.assertNotIn(size, passed, "never decoded")
+                        self.assertIs(found, Refusal.MALFORMED)
+                        self.assertNotIn(size, passed, "never decoded: the row's values are not even projected")
                     self.assertTrue(all(length <= limit for length in passed))
 
     def test_wrong_types_invalid_utf8_and_bad_json_are_malformed(self):

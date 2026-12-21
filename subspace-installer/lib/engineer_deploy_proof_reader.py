@@ -4,22 +4,27 @@ tests. It reads; it never certifies trust or claims proof, and never writes.
 
     read(db, *, deploy, plan, check) -> Snapshot | Refusal
 
-- One parameterized SELECT, so the three rows come from one snapshot of the journal. It begins, commits and rolls
-  back nothing and works on a read-only connection. It reads through a cursor of its own whose row factory it sets
-  to None; the connection's row factory and text_factory are untouched and play no part, since types come back as
-  number tags and text as bytes.
-- Each stored value is checked in SQL before it leaves SQLite: an id, run or time must be a non-negative integer,
-  and a text column text within its stored limit, measured in bytes. Only then are its bytes transferred, decoded as
-  strict UTF-8 (the journal's default encoding: a journal in another encoding reads as MALFORMED) and, for an
-  object-shaped field, parsed as a JSON object. The limits are the stores' own: engineer_plans.VALUE_LIMIT for the
-  plan's selection and the deploy's fields (engineer_plans.encoded writes them), engineer_verify.RESULT_LIMIT for the
-  check's verification (the settlement writes it). Nothing larger is decoded.
+- One parameterized SELECT over the main schema only (main.deploys, main.update_plans, main.deploy_checks, and
+  main's user_version, which must be engineer_journal.VERSION), never a TEMP or attached table of the same name. It
+  sees what the caller's connection sees at that statement: the latest committed state, or inside the caller's own
+  transaction that transaction's view, its uncommitted writes included. It begins, commits and rolls back nothing,
+  changes no connection setting (no prepare(), so no busy_timeout either) and works on a read-only connection. Its
+  own cursor's row factory is None; the connection's row factory and text_factory play no part, since every text
+  column is fetched as bytes.
+- Each row is judged in SQL with engineer_journal's bounded columns before any value leaves SQLite: one valid flag
+  per row, and no projected value of an invalid row. Ids, runs and times must be non-negative integers, and text
+  within its stored limit in bytes: engineer_plans.VALUE_LIMIT for the plan's selection and the deploy's JSON fields
+  (engineer_plans.encoded writes them), engineer_verify.RESULT_LIMIT for the verification (the settlement writes it),
+  64 for the deploy key (a SHA-256 digest), the longest DeployState or PlanState value for a state, and
+  engineer_plans.NAME_LIMIT for the scope. Then the bytes are decoded as strict UTF-8 (the journal's default
+  encoding; another encoding reads as MALFORMED), JSON fields parsed as objects, the key checked as a digest and the
+  states as DeployState and PlanState.
 - Only SQL NULL is absent: a stored JSON null, or any non-object where an object belongs, is MALFORMED. A check is
   pending when its at and verification are both NULL (Check with both None); the settlement writes them together,
   so one without the other is MALFORMED.
-- A row the caller named is returned only under that id; a missing row, or one with a wrong-typed, malformed or
-  oversized field, is a Refusal in its place.
-- A journal without these tables or columns (missing or older) is UNAVAILABLE, and contention LOCKED; any other
+- A row the caller named is returned only under that id; a missing row is MISSING and one that fails a check
+  MALFORMED, in its place.
+- A journal without these tables or columns, or of another version, is UNAVAILABLE, and contention LOCKED; any other
   database error propagates. A Refusal names no path, key or setting.
 - The caller keeps the admission identity, settings and collection independently; nothing here is trusted because
   it was read. Ids must be exact integers from 0 to SQLite's largest (ValueError otherwise, the caller's error).
@@ -31,17 +36,19 @@ import json
 import sqlite3
 from typing import NamedTuple
 
-from engineer_journal import contention
-from engineer_plans import VALUE_LIMIT
+from engineer_deploy_executor import DIGEST
+from engineer_deploy_model import DeployState
+from engineer_journal import VERSION, bounded, contention, integer, text
+from engineer_plan_model import PlanState
+from engineer_plans import NAME_LIMIT, VALUE_LIMIT
 from engineer_verify import RESULT_LIMIT
 
 
 class Refusal(str, Enum):
-    UNAVAILABLE = "unavailable"  # the journal has no such tables or columns (missing or older): nothing read
+    UNAVAILABLE = "unavailable"  # no such tables or columns, or another journal version: nothing read
     LOCKED = "locked"  # another connection holds the journal: nothing read, try again
     MISSING = "missing"  # no row with that id
-    MALFORMED = "malformed"  # a field of the wrong type, not UTF-8 or not JSON
-    OVERSIZE = "oversize"  # a field past its stored limit: never transferred or decoded
+    MALFORMED = "malformed"  # a field of the wrong type or size, not UTF-8, not a JSON object or not a known value
 
 
 class Deploy(NamedTuple):
@@ -49,16 +56,16 @@ class Deploy(NamedTuple):
     key: str
     plan: "int | None"
     scope: str
-    state: str
-    target: object  # decoded JSON
-    phase: object
-    phase_inputs: object  # None when NULL
+    state: DeployState
+    target: dict
+    phase: dict
+    phase_inputs: "dict | None"
 
 
 class PlanRow(NamedTuple):
     id: int
-    state: str
-    selected: object  # decoded JSON, None when NULL
+    state: PlanState
+    selected: "dict | None"
 
 
 class Check(NamedTuple):
@@ -66,7 +73,7 @@ class Check(NamedTuple):
     run: int
     requested: int
     at: "int | None"
-    verification: object  # decoded JSON, None while the check is pending
+    verification: "dict | None"  # None, with at, while the check is pending
 
 
 class Snapshot(NamedTuple):
@@ -75,37 +82,39 @@ class Snapshot(NamedTuple):
     check: "Check | Refusal"
 
 
-NULL, INTEGER, TEXT, OTHER = 0, 1, 2, 3  # SQL type tags, numbers whatever the connection's text_factory
+def width(states):
+    return max(len(state.value) for state in states)
+
+
 MAX_ID = 2 ** 63 - 1  # SQLite's largest INTEGER
+DEPLOY = {"id": integer("id", nonnegative=True), "key": text("key", 64),
+          "plan": integer("plan", nullable=True, nonnegative=True), "scope": text("scope", NAME_LIMIT),
+          "state": text("state", width(DeployState)), "target": text("target", VALUE_LIMIT),
+          "phase": text("phase", VALUE_LIMIT), "phase_inputs": text("phase_inputs", VALUE_LIMIT, nullable=True)}
+PLAN = {"id": integer("id", nonnegative=True), "state": text("state", width(PlanState)),
+        "selected": text("selected", VALUE_LIMIT, nullable=True)}
+CHECK = {"id": integer("id", nonnegative=True), "run": integer("run", nonnegative=True),
+         "requested": integer("requested", nonnegative=True), "at": integer("at", nullable=True, nonnegative=True),
+         "verification": text("verification", RESULT_LIMIT, nullable=True)}
+OBJECTS = frozenset({"target", "phase", "phase_inputs", "selected", "verification"})  # JSON objects when present
+ENUMS = {(Deploy, "state"): DeployState, (PlanRow, "state"): PlanState}
 
 
-def tag(column):
-    return f"CASE typeof({column}) WHEN 'null' THEN {NULL} WHEN 'integer' THEN {INTEGER} WHEN 'text' THEN {TEXT} " \
-           f"ELSE {OTHER} END"
+def source(table, columns, parameter):
+    """table's one row with id :parameter, as (valid, each column only when valid), from the main schema."""
+    projected, valid = bounded(columns)
+    return (f"(SELECT valid, {projected} FROM (SELECT {', '.join(columns)}, {valid} AS valid "
+            f"FROM main.{table} WHERE id = :{parameter}))")
 
 
-def integer(column):
-    """The column's type tag, and its value only when it is a non-negative integer."""
-    return f"{tag(column)}, CASE WHEN typeof({column})='integer' AND {column} >= 0 THEN {column} END"
-
-
-def text(column, limit):
-    """The column's type tag, and its bytes only when it is text within limit (a named parameter), measured in SQL."""
-    return (f"{tag(column)}, CASE WHEN typeof({column})='text' AND length(CAST({column} AS BLOB)) <= :{limit} "
-            f"THEN CAST({column} AS BLOB) END")
-
-
-DEPLOY = (("id", None), ("key", "value"), ("plan", None), ("scope", "value"), ("state", "value"),
-          ("target", "value"), ("phase", "value"), ("phase_inputs", "value"))
-PLAN = (("id", None), ("state", "value"), ("selected", "value"))
-CHECK = (("id", None), ("run", None), ("requested", None), ("at", None), ("verification", "result"))
-OBJECTS = frozenset({"target", "phase", "phase_inputs", "selected", "verification"})  # JSON objects, when present
-NULLABLE = frozenset({"plan", "phase_inputs", "selected", "at", "verification"})  # SQL NULL, never JSON null
-QUERY = ("SELECT " + ", ".join(integer(f"{alias}.{name}") if limit is None else text(f"{alias}.{name}", limit)
-                               for alias, fields in (("d", DEPLOY), ("p", PLAN), ("c", CHECK))
-                               for name, limit in fields)
-         + " FROM (SELECT 1) LEFT JOIN deploys d ON d.id = :deploy LEFT JOIN update_plans p ON p.id = :plan"
-         " LEFT JOIN deploy_checks c ON c.id = :check")
+PARTS = ((Deploy, "deploys", DEPLOY, "deploy", "d"), (PlanRow, "update_plans", PLAN, "plan", "p"),
+         (Check, "deploy_checks", CHECK, "check", "c"))
+QUERY = ("SELECT v.user_version, "
+         + ", ".join(f"{alias}.valid, " + ", ".join(f"{alias}.{column}" for column in columns)
+                     for _, _, columns, _, alias in PARTS)
+         + " FROM (SELECT user_version FROM main.pragma_user_version) AS v"
+         + "".join(f" LEFT JOIN {source(table, columns, parameter)} AS {alias} ON 1"
+                   for _, table, columns, parameter, alias in PARTS))
 
 
 def read(db, *, deploy, plan, check):
@@ -115,57 +124,40 @@ def read(db, *, deploy, plan, check):
     try:
         with closing(db.cursor()) as cursor:
             cursor.row_factory = None  # This cursor's rows only: the connection's own factory is untouched.
-            row = cursor.execute(QUERY, {"deploy": deploy, "plan": plan, "check": check,
-                                         "value": VALUE_LIMIT, "result": RESULT_LIMIT}).fetchone()
+            row = cursor.execute(QUERY, {"deploy": deploy, "plan": plan, "check": check}).fetchone()
     except sqlite3.OperationalError as error:
         if contention(error):
             return Refusal.LOCKED
         if str(error).startswith(("no such table", "no such column")):
             return Refusal.UNAVAILABLE
         raise
-    values = iter(row)
-    deploy_row, plan_row, check_row = (record(kind, fields, values)
-                                       for kind, fields in ((Deploy, DEPLOY), (PlanRow, PLAN), (Check, CHECK)))
+    if row[0] != VERSION:
+        return Refusal.UNAVAILABLE
+    values, parts = iter(row[1:]), []
+    for kind, _, columns, _, _ in PARTS:
+        valid, found = next(values), {column: next(values) for column in columns}
+        parts.append(Refusal.MISSING if valid is None else Refusal.MALFORMED if not valid else record(kind, found))
+    deploy_row, plan_row, check_row = parts
     if type(check_row) is Check and (check_row.at is None) != (check_row.verification is None):
         check_row = Refusal.MALFORMED  # The settlement writes both at once: pending is neither, settled both.
     return Snapshot(deploy_row, plan_row, check_row)
 
 
-def record(kind, fields, values):
-    """kind built from this row's fields, consuming them from values, or the Refusal of the first bad one."""
-    found, refusal = {}, None
-    for name, limit in fields:
-        value = integral(values) if limit is None else stored(values, name in OBJECTS)
-        if name == "id" and value is None:
-            refusal = refusal or Refusal.MISSING  # The LEFT JOIN found no row with that id.
-        elif isinstance(value, Refusal):
-            refusal = refusal or value
-        elif value is None and name not in NULLABLE:
-            refusal = refusal or Refusal.MALFORMED
-        found[name] = value
-    return refusal or kind(**found)
-
-
-def integral(values):
-    """A non-negative integer, None for SQL NULL, else MALFORMED."""
-    kind, value = next(values), next(values)
-    if kind == NULL:
-        return None
-    return value if kind == INTEGER and value is not None else Refusal.MALFORMED
-
-
-def stored(values, object_shaped):
-    """The text, or for an object-shaped field its JSON object; None only for SQL NULL; else a Refusal."""
-    kind, data = next(values), next(values)
-    if kind == NULL:
-        return None
-    if kind != TEXT:
-        return Refusal.MALFORMED
-    if data is None:
-        return Refusal.OVERSIZE  # Text, but past its limit: SQLite kept it.
+def record(kind, found):
+    """kind from a valid row's projected values, text decoded and checked, or MALFORMED."""
     try:
-        decoded = data.decode("utf-8")
-        value = json.loads(decoded) if object_shaped else decoded
-    except (UnicodeDecodeError, ValueError, RecursionError):  # Not UTF-8, not JSON, or nested past the decoder.
+        for column, value in found.items():
+            if type(value) is bytes:
+                value = value.decode("utf-8")
+                if column in OBJECTS:
+                    value = json.loads(value)
+                    if type(value) is not dict:
+                        return Refusal.MALFORMED  # A JSON null or other value is never SQL NULL.
+                elif (kind, column) in ENUMS:
+                    value = ENUMS[kind, column](value)
+                found[column] = value
+    except (UnicodeDecodeError, ValueError, RecursionError):  # Not UTF-8, not JSON, nested too deep, no such state.
         return Refusal.MALFORMED
-    return value if not object_shaped or type(value) is dict else Refusal.MALFORMED  # JSON null is no SQL NULL.
+    if kind is Deploy and not DIGEST.fullmatch(found["key"]):
+        return Refusal.MALFORMED
+    return kind(**found)
