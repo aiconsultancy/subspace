@@ -21,7 +21,7 @@ from engineer_checks import run_check
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
 from engineer_deploy_repo import DeploymentStore
-from engineer_forge import CredentialUnavailable, PublicationScopeError, branch_ref
+from engineer_forge import CredentialUnavailable, ForgeError, PublicationScopeError, branch_ref
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER_IDENTITY, STATE, SUDO,
                             check_group_id)
@@ -37,8 +37,8 @@ from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
 from engineer_update_deploy import DeployRepoStep
 from engineer_update_policy import Reason
-from engineer_updates import (Decisions, Outcome, Steps, check, compared, credential_blocked, fork_inputs, kept_defaults,
-                              release_target, scope_blocked, show)
+from engineer_updates import (Decisions, Outcome, Steps, check, compared, forge_outcome, fork_inputs, kept_defaults,
+                              release_target, show)
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern
@@ -217,7 +217,7 @@ class Production:
         config = self.inputs.fleet
         before, candidate = (evaluate(inputs["subspace"], config) for inputs in (base["components"], target))
         if before is None or candidate is None:
-            return Outcome(StepState.BLOCKED, {"action": "verify both effective configurations offline"})
+            return Outcome.blocked({"action": "verify both effective configurations offline"}, operator=False)
         outcome = kept_defaults(before, candidate, config, lambda edited: evaluate(target["subspace"], edited))
         paths = outcome.result["remaining"]
         if not paths:
@@ -235,11 +235,11 @@ class Production:
                             tuple(tuple(path.split(".")) for path in paths), tested_pair=True)
         answer = answers.get(question.key)
         if answer == "keep":
-            return Outcome(StepState.BLOCKED, {"action": "the administrator kept the current installation"})
+            return Outcome.blocked({"action": "the administrator kept the current installation"}, operator=False)
         if answer == "prepare":
             return outcome  # The planner's pair-test checks the selected candidate, not the question again.
         if not all(self.pair(option).state is StepState.DONE for option in (base, candidate_inputs)):
-            return Outcome(StepState.BLOCKED, {"action": "both options must pass pair checks before asking"})
+            return Outcome.blocked({"action": "both options must pass pair checks before asking"}, operator=False)
         return replace(outcome, result={**outcome.result, "question": question})
 
     def pair(self, selected):
@@ -277,11 +277,9 @@ class Production:
     def integrate_with_forge(self, plan, component, context):
         try:
             forge = self.forge_for(fork_inputs(plan.base)[component].repository)
-        except CredentialUnavailable as error:
-            return credential_blocked(error)
-        except PublicationScopeError as error:
-            return scope_blocked(error)
-        return self.integrate(plan, component, context, forge=forge)
+            return self.integrate(plan, component, context, forge=forge)
+        except ForgeError as error:
+            return forge_outcome(error)
 
     def deployment_forge(self, repository):
         forge = self.forge_for(repository)
@@ -309,13 +307,11 @@ class Production:
         deployment = plan.base["deployment"]
         repository, base = deployment["repository"], deployment["commit"]
         if self.check_group is None:
-            return Outcome(StepState.BLOCKED, {"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"})
+            return Outcome.blocked({"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"}, operator=True)
         try:
             forge = self.resolve_forge(repository)  # Validate scope and static credentials before local work.
-        except CredentialUnavailable as error:
-            return credential_blocked(error)
-        except PublicationScopeError as error:
-            return scope_blocked(error)
+        except ForgeError as error:
+            return forge_outcome(error)
         step = self.deploy_step(forge, partial(self.deployment_store, repository, base, selected),
                                 self.scratch.path, self.cache.runner, self.deployment_repair)
         # The step names the repository as its forge does (owner/name); the plan keeps the proved remote.

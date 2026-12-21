@@ -113,7 +113,7 @@ class LocalWorker:
             metadata = handoff(attempt)
         status = IntegrationResult.COMPLETED
         if self.plans.finish_step(plan_id, name, step.input_digest, StepState.DONE,
-                                  {"status": status.value, "handoff": metadata}, claim=claim.token):
+                                  {"status": status.value, "handoff": metadata}, claim=claim.token, charged=False):
             return status
 
 
@@ -389,6 +389,40 @@ class IntegrationTests(unittest.TestCase):
                 self.phase(integration, plan)
             row = self.plans.step(plan.id, STEP)
             self.assertEqual((row.state, row.failures, row.due), (StepState.WAITING, 0, self.plans.now() + 60))
+
+    def test_definite_fork_push_refusal_has_an_action(self):
+        self.assert_persistent_fork_push_failure(ambiguous=False)
+
+    def test_ambiguous_fork_push_failures_have_a_limit(self):
+        self.assert_persistent_fork_push_failure(ambiguous=True)
+
+    def assert_persistent_fork_push_failure(self, *, ambiguous):
+        fork = self.fork(self.fixture.newer_release())
+        with self.integration(fork, self.fail) as integration:
+            plan = self.plan(fork)
+            self.phase(integration, plan)
+            publication = integration.publication(fork)
+            original = publication.runner
+            attempts = []
+
+            def refuse(argv, env, **kwargs):
+                if "push" in argv:
+                    attempts.append(argv)
+                    return (Result(1, "", "unexpected disconnect") if ambiguous else
+                            Result(1, "!\tfixture\t[remote rejected] (missing workflows permission)", ""))
+                return original(argv, env, **kwargs)
+
+            now = self.plans.now()
+            with patch.object(publication, "runner", side_effect=refuse), patch.object(self.plans, "clock", side_effect=lambda: now):
+                for _ in range(3):
+                    self.phase(integration, plan)
+                    row = self.plans.step(plan.id, STEP)
+                    if row.state is StepState.BLOCKED:
+                        break
+                    self.assertEqual((row.state, row.failures), (StepState.WAITING, 0))
+                    now = row.due
+            self.assertEqual((row.state, row.failures, len(attempts)), (StepState.BLOCKED, 1, 3 if ambiguous else 1))
+            self.assertIn("guarded retries" if ambiguous else "missing workflows permission", row.result["action"])
 
     def test_unchanged_fork_selects_its_commit_during_a_stargate_update(self):
         fork = self.fork(self.fixture.base)

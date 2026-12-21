@@ -208,12 +208,13 @@ class StepTests(PlannerTestCase):
         self.assertIsNotNone(stale)
         self.pair = done({"receipts": []})
         self.assertEqual(self.check()["state"], "ready")
-        self.assertFalse(store.finish_step(plan, "pair-test", pair.input_digest, StepState.FAILED, claim=stale.token))
+        self.assertFalse(store.finish_step(plan, "pair-test", pair.input_digest, StepState.FAILED,
+                                           claim=stale.token, charged=True))
         self.assertEqual(self.step(plan, "pair-test").state, StepState.DONE)
 
     def test_a_held_blockage_does_not_freeze_a_new_release(self):
         self.fx.clean_release()
-        self.pair = Outcome(StepState.BLOCKED, {"reason": "unavailable"}, backoff=True)
+        self.pair = Outcome.blocked({"reason": "unavailable"}, operator=False)
         for advance in (0, 3600, 6 * 3600):
             self.clock.now += advance
             self.assertEqual(self.check()["state"], "blocked")
@@ -309,7 +310,7 @@ class StepTests(PlannerTestCase):
         key = store.step(plan, name).input_digest
         claim = store.start_step(plan, name, key)
         self.assertTrue(store.finish_step(plan, name, key, StepState.DONE, claim=claim.token,
-                                          selected={"components": {"subspace": {"repository": url(self.fx.fork)}}}))
+                                          selected={"components": {"subspace": {"repository": url(self.fx.fork)}}}, charged=False))
         self.assertEqual(self.check(steps), {"plan": plan, "state": "blocked"})
         effective = store.step(plan, "effective")
         self.assertEqual(effective.result, {"action": "Integration must select the fork repository and an exact commit for subspace"})
@@ -330,7 +331,7 @@ class StepTests(PlannerTestCase):
             key = inputs[name]
             claim = store.start_step(plan.id, name, key)
             self.assertTrue(store.finish_step(plan.id, name, key, StepState.DONE, claim=claim.token,
-                                              selected={"components": components}))
+                                              selected={"components": components}, charged=False))
         planner = updates.Planner(self.db, self.steps())
         steps = {step.name: step for step in store.steps(plan.id)}
         self.assertEqual(planner.effective_candidate(plan, steps), {**target, "subspace": fork})
@@ -379,7 +380,7 @@ class DecisionTests(PlannerTestCase):
         self.calls.append(("effective", dict(answers)))
         if QUESTION.key in answers:
             if answers[QUESTION.key] == "keep-release":
-                return Outcome(StepState.BLOCKED, {"action": "keep the installed release"})
+                return Outcome.blocked({"action": "keep the installed release"}, operator=False)
             bundle = "/etc/example/irc.pem"
             settings = {"irc.auth": answers[QUESTION.key], "irc.certificateBundle": bundle}
             return done(selected={"settings": settings})
@@ -449,7 +450,7 @@ class DecisionTests(PlannerTestCase):
         def custom(base, target, answers):
             answers_seen.append(dict(answers))
             if answers.get(question.key) == "prepare":
-                return Outcome(StepState.BLOCKED, {"action": "adapter validation refused preparation"})
+                return Outcome.blocked({"action": "adapter validation refused preparation"}, operator=False)
             return done({"question": question})
 
         steps = self.steps(effective=custom)

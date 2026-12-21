@@ -19,7 +19,7 @@ It records; the planner decides what to record.
     plans.recover_running(plan_id)               requeue interrupted work once after acquiring updates.lock
     plans.start_step(plan_id, step, input_digest) a Claim (token, attempt, failures) for this attempt, or None
     plans.finish_step(plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim: str,
-                      selected=None, charged=False)
+                      selected=None, charged: bool)
                                                   settle a step only for the attempt (claim's token) and inputs its
                                                   result came from
     plans.requeue_step(plan_id, step, input_digest, claim: str)
@@ -424,9 +424,11 @@ class PlanStore:
             return Claim(claim, started.attempts, started.failures)
 
     def finish_step(self, plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim: str,
-                    selected=None, charged=False):
+                    selected=None, charged: bool):
         """Settle only the running attempt that produced this result, under the same writer lock as start_step. A
-        failure or a budgeted block counts one failure; a done one may select build inputs."""
+        caller explicitly supplies the retry-budget charge; the store records it without inferring it from state."""
+        if charged != (state is StepState.FAILED or state is StepState.BLOCKED and charged):
+            raise ValueError("Only a failure or a budgeted block may charge a retry")
         if state not in SETTLED or (selected is not None and state is not StepState.DONE):
             raise ValueError("A step settles as waiting, done, failed or blocked, and only a done step selects")
         selected = encoded(checked_selection(selected))

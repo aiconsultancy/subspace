@@ -9,7 +9,7 @@ allows the model to write to the supervisor's checkout.
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
-from functools import cached_property
+from functools import cached_property, partial
 import json
 import os
 from pathlib import Path
@@ -20,7 +20,7 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import ForgeError, Pull, branch_ref, commit_sha, merge_record
+from engineer_forge import ForgeError, Pull, PushRejected, PushUnconfirmed, branch_ref, commit_sha, merge_record
 from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
@@ -82,6 +82,9 @@ class Fork:
         return {"components": {self.component: {"repository": self.repository, "commit": commit}}}
 
 
+MAX_PUSH_FAILURES = 3  # One initial push and two ambiguous redeliveries; full delivery sharing follows #579.
+
+
 class Phase(str, Enum):
     PREPARE = "prepare"
     PUBLISH = "publish"
@@ -100,6 +103,7 @@ class Checkpoint:
     number: int | None = None
     checks_run: int = 0
     repair_paths: tuple[str, ...] = ()
+    push_failures: int = 0
 
     @classmethod
     def prepare(cls, plan_id, fork):
@@ -265,7 +269,8 @@ class Preparation:
         self.repaired.update(self.engine._apply(self, prompt))
 
     def result(self, state, **values):
-        return Outcome(state, {"repairs": self.rounds, "checks": self.checks, "repairPaths": sorted(self.repaired),
+        build = partial(Outcome.blocked, operator=False) if state is StepState.BLOCKED else partial(Outcome, state)
+        return build({"repairs": self.rounds, "checks": self.checks, "repairPaths": sorted(self.repaired),
                                **values})
 
 
@@ -294,8 +299,8 @@ def failure(error):
         state = error.state
     else:
         state = StepState.BLOCKED if isinstance(error, IntegrationError) else StepState.FAILED
-    return Outcome(state, {"reason": str(error) if isinstance(error, IntegrationError) else type(error).__name__},
-                   backoff=True)
+    result = {"reason": str(error) if isinstance(error, IntegrationError) else type(error).__name__}
+    return Outcome.blocked(result, operator=False) if state is StepState.BLOCKED else Outcome(state, result)
 
 
 INTEGRATION_FAILURES = (IntegrationError, ForgeError, OSError, ValueError)
@@ -640,11 +645,17 @@ class Integrator:
                 publication = (ForgePublication(forge, self.mirror, fork, runner=self.runner)
                                if forge is not None else self.publication(fork))
                 if checkpoint.phase is Phase.PUBLISH:
+                    if checkpoint.push_failures >= MAX_PUSH_FAILURES:
+                        raise PushRejected("Verify the Engineer branch: Git did not confirm delivery after guarded retries")
                     pull = self._publish(plan, fork, publication, checkpoint)
                     checkpoint = replace(checkpoint, phase=Phase.FOLLOW, number=pull.number)
                     outcome = Outcome(StepState.WAITING)
                 else:
                     outcome = self._follow(fork, publication, checkpoint)
+        except PushUnconfirmed as error:
+            checkpoint = replace(checkpoint, push_failures=checkpoint.push_failures + 1)
+            outcome = failure(PushRejected(f"Verify the Engineer branch after guarded retries: {error}")
+                              if checkpoint.push_failures >= MAX_PUSH_FAILURES else error)
         except INTEGRATION_FAILURES as error:
             outcome = failure(error)
         result = {key: previous[key] for key in ("repairs", "checks", "repairPaths", "firstFailure") if key in previous}
@@ -672,8 +683,8 @@ class Integrator:
                 try:
                     encoded(external)
                 except ValueError:
-                    return Outcome(StepState.BLOCKED, {"reason": "Fork checkpoint history needs reconciliation"},
-                                   context.previous.external, backoff=True)
+                    return Outcome.blocked({"reason": "Fork checkpoint history needs reconciliation"},
+                                           context.previous.external, operator=True)
         return replace(outcome, result=result, external=external or None)
 
     def _publish(self, plan, fork, publication, prepared):
@@ -699,8 +710,10 @@ class Integrator:
         if pull.commit != tested:
             raise IntegrationError("The pull request head changed after testing")
         if pull.state != "merged":
-            return Outcome(StepState.WAITING if pull.state == "open" else StepState.BLOCKED,
-                           {"state": pull.state}, retry_after=60)
+            if pull.state == "open":
+                return Outcome(StepState.WAITING, {"state": pull.state}, retry_after=60)
+            return Outcome.blocked({"state": pull.state, "action": f"Reopen pull request #{pull.number} after review"},
+                                   operator=True)
         objects = self.mirror.objects
         evidence = merge_record(pull, objects, default_head=publication.default_head(),
                                 tested_head=tested, plan_upstream=fork.upstream)
@@ -709,10 +722,10 @@ class Integrator:
             batch = self._check_commit(merged, self._required_checks(fork))
             evidence["retest"] = batch.summary
             if batch.summary["failed"]:
-                return Outcome(StepState.BLOCKED if batch.environment else StepState.FAILED, evidence)
+                return Outcome.blocked(evidence, operator=False) if batch.environment else Outcome(StepState.FAILED, evidence)
             if not clean_landing(objects, tested, merged):
-                return Outcome(StepState.BLOCKED, {**evidence, "incorporationVerified": False,
-                                                  "reason": "Merged tree differs from clean integration on its parent"})
+                return Outcome.blocked({**evidence, "incorporationVerified": False,
+                                        "reason": "Merged tree differs from clean integration on its parent"}, operator=False)
             evidence.update(incorporatedUpstream=fork.upstream, upstreamEvidence="clean parent integration and retest")
         return Outcome(StepState.DONE, {**evidence, "repository": fork.repository, "upstreamBase": fork.upstream_base,
                                         "incorporationVerified": True}, selected=fork.selected(merged))

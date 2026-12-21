@@ -252,7 +252,7 @@ class StepTest(Store):
             claim = self.plans.start_step(self.plan, name, self.inputs[name])
             self.assertIsNotNone(claim)
             self.assertTrue(self.plans.finish_step(self.plan, name, self.inputs[name], StepState.DONE,
-                                                   claim=claim.token,
+                                                   claim=claim.token, charged=False,
                                                    result={"step": name}, external={"pr": 7}))
 
     def states(self):
@@ -288,7 +288,7 @@ class StepTest(Store):
         self.assertIsNotNone(claim)
         self.assertFalse(self.plans.start_step(self.plan, "merged", moved), "already running")
         self.plans.evaluate(self.plan, {"merged": digest("newest")})
-        self.assertFalse(self.plans.finish_step(self.plan, "merged", moved, StepState.DONE, claim=claim.token,
+        self.assertFalse(self.plans.finish_step(self.plan, "merged", moved, StepState.DONE, claim=claim.token, charged=False,
                                                 result={"old": True}))
         self.assertIs(self.states()["merged"], StepState.PENDING)
 
@@ -301,8 +301,8 @@ class StepTest(Store):
         other.evaluate(self.plan, {"compare": digest("second")})
         current = other.start_step(self.plan, "merged", key)
         self.assertNotEqual(old, current)
-        self.assertFalse(self.plans.finish_step(self.plan, "merged", key, StepState.DONE, claim=old.token))
-        self.assertTrue(other.finish_step(self.plan, "merged", key, StepState.DONE, claim=current.token))
+        self.assertFalse(self.plans.finish_step(self.plan, "merged", key, StepState.DONE, claim=old.token, charged=False))
+        self.assertTrue(other.finish_step(self.plan, "merged", key, StepState.DONE, claim=current.token, charged=False))
 
     def test_reset_invalidates_an_earlier_ready_transition(self):
         plan = self.plans.get(self.plan)
@@ -331,7 +331,7 @@ class StepTest(Store):
         claim = self.plans.start_step(self.plan, name, key)
         self.assertIsNotNone(claim)
         self.assertTrue(self.plans.finish_step(self.plan, name, key, StepState.WAITING,
-                                               claim=claim.token, external={"pr": 8}, due=2000))
+                                               claim=claim.token, charged=False, external={"pr": 8}, due=2000))
         self.assertEqual(self.plans.recover_running(self.plan), 0)
         self.assertFalse(self.plans.start_step(self.plan, name, key))
         self.time = 2000
@@ -340,26 +340,26 @@ class StepTest(Store):
         resumed = PlanStore(self.db, lambda: self.time)
         self.assertEqual(resumed.recover_running(self.plan), 1)
         self.assertEqual(resumed.recover_running(self.plan), 0)
-        self.assertFalse(self.plans.finish_step(self.plan, name, key, StepState.DONE, claim=claim.token))
+        self.assertFalse(self.plans.finish_step(self.plan, name, key, StepState.DONE, claim=claim.token, charged=False))
         claim = resumed.start_step(self.plan, name, key)
         self.assertIsNotNone(claim)
         step = next(s for s in resumed.steps(self.plan) if s.name == name)
         self.assertEqual((step.external, step.attempts), ({"pr": 8}, 3))
-        self.assertTrue(resumed.finish_step(self.plan, name, key, StepState.DONE, claim=claim.token))
+        self.assertTrue(resumed.finish_step(self.plan, name, key, StepState.DONE, claim=claim.token, charged=False))
 
     def test_a_step_waits_until_it_is_due(self):
         self.plans.evaluate(self.plan, {"merged": digest("retry")})
         claim = self.plans.start_step(self.plan, "merged", digest("retry"))
         self.assertIsNotNone(claim)
         self.assertTrue(self.plans.finish_step(self.plan, "merged", digest("retry"), StepState.FAILED,
-                                               claim=claim.token,
+                                               claim=claim.token, charged=True,
                                                due=2000))
         self.assertFalse(self.plans.start_step(self.plan, "merged", digest("retry")))
         self.time = 2000
         claim = self.plans.start_step(self.plan, "merged", digest("retry"))
         self.assertIsNotNone(claim)
         with self.assertRaisesRegex(ValueError, "settles"):
-            self.plans.finish_step(self.plan, "merged", digest("retry"), StepState.RUNNING, claim=claim.token)
+            self.plans.finish_step(self.plan, "merged", digest("retry"), StepState.RUNNING, claim=claim.token, charged=False)
 
 
 class StepApiTest(Store):
@@ -369,10 +369,10 @@ class StepApiTest(Store):
         super().setUp()
         self.plan = self.plans.create(SCOPE, target("a" * 40), BASE).id
 
-    def settle(self, name, key, state, **fields):
+    def settle(self, name, key, state, *, charged=False, **fields):
         claim = self.plans.start_step(self.plan, name, key)
         self.assertIsNotNone(claim)
-        self.assertTrue(self.plans.finish_step(self.plan, name, key, state, claim=claim.token, **fields))
+        self.assertTrue(self.plans.finish_step(self.plan, name, key, state, claim=claim.token, charged=charged, **fields))
         return claim
 
     def test_step_and_ensure_step(self):
@@ -411,7 +411,7 @@ class StepApiTest(Store):
             self.plans.finish_step(self.plan, "integrate:subspace", inputs["integrate:subspace"], StepState.WAITING,
                                    claim=self.plans.start_step(self.plan, "integrate:subspace",
                                                                inputs["integrate:subspace"]).token,
-                                   selected={"components": {}})
+                                   selected={"components": {}}, charged=False)
         self.plans.recover_running(self.plan)
         self.settle("integrate:subspace", inputs["integrate:subspace"], StepState.DONE,
                     selected={"components": {"subspace": {"repository": "fork", "commit": "b" * 40}}})
@@ -501,9 +501,9 @@ class StepApiTest(Store):
         for invalid in (None, [], "fixture"):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "sections must be objects"):
                 self.plans.finish_step(self.plan, first, key, StepState.DONE, claim=claim.token,
-                                       selected={"components": invalid})
+                                       selected={"components": invalid}, charged=False)
         self.assertTrue(self.plans.finish_step(self.plan, first, key, StepState.DONE, claim=claim.token,
-                                               selected={"components": {}}))
+                                               selected={"components": {}}, charged=False))
         self.db.execute("UPDATE plan_step_outcomes SET selected=? WHERE plan=? AND step=?",
                         ('{"components": null}', self.plan, first))
         self.db.commit()
@@ -560,7 +560,7 @@ class StepApiTest(Store):
         step = self.plans.step(self.plan, "integrate:subspace")
         self.assertEqual((step.state, step.failures, step.attempts), (StepState.PENDING, 0, 1))
         self.assertFalse(self.plans.finish_step(self.plan, "integrate:subspace", key, StepState.DONE,
-                                                claim=claim.token), "the requeued attempt cannot settle")
+                                                claim=claim.token, charged=False), "the requeued attempt cannot settle")
 
     def test_a_legacy_checks_step_stays_readable_but_is_never_recorded(self):
         self.plans.evaluate(self.plan, {"integrate:subspace": digest(1), "deploy-repo": digest(2)})
@@ -598,7 +598,7 @@ class DecisionTest(Store):
                 self.plans.ask(plan_id, "another")
             self.assertFalse(self.plans.answer(plan_id, "choice", "keep"))
         self.assertFalse(self.plans.checkpoint_step(plan.id, "resolve", key, {}, claim=claim.token))
-        self.assertFalse(self.plans.finish_step(plan.id, "resolve", key, StepState.DONE, claim=claim.token))
+        self.assertFalse(self.plans.finish_step(plan.id, "resolve", key, StepState.DONE, claim=claim.token, charged=False))
         with self.assertRaises(sqlite3.IntegrityError), self.db:
             self.db.execute("INSERT INTO plan_decisions (plan, key) VALUES (?, 'orphan')", (plan.id + 1,))
 

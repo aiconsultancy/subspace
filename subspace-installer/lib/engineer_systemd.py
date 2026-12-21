@@ -10,7 +10,7 @@ from typing import Callable, Literal, NamedTuple
 from uuid import uuid4
 
 from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH, UPDATE, UPDATE_SCRATCH
-from systemd_show import absent, main_exit, queued_job, show_blocks
+from systemd_show import absent, main_exit, queued_job, single_block
 
 SYSTEMCTL = "/usr/bin/systemctl"
 ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
@@ -84,10 +84,6 @@ def command(*args, timeout=8, capture=False, input=None):
         return subprocess.CompletedProcess(args, COMMAND_TIMEOUT, "")
 
 
-def flags(output):
-    return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
-
-
 def show(unit, properties, run):
     return run(SYSTEMCTL, "show", "--property=" + properties, "--", unit, capture=True)
 
@@ -99,13 +95,7 @@ def unit_activity(unit, run):
 
 def unit_fields(unit, run, extra=""):
     shown = show(unit, "Id,ActiveState,LoadState,Job" + extra, run)
-    output = (shown.stdout or "").strip()
-    if "\n\n" in output:  # Never combine or silently replace records, even for the same unit.
-        return {}
-    names = [line.partition("=")[0] for line in output.splitlines()]
-    if len(set(names)) != len(names):
-        return {}
-    fields = show_blocks(output).get(unit, {})
+    fields = single_block(shown.stdout or "", unit)
     if not fields.get("LoadState") or not fields.get("ActiveState") or "Job" not in fields:
         return {}
     if absent(fields) and shown.returncode in {0, 1, 4}:

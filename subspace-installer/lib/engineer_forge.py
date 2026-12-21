@@ -56,7 +56,19 @@ class Unconfirmed(RetryableForgeError):
 
 
 class PushUnconfirmed(Unconfirmed):
-    """A Git transport or lease refusal did not establish delivery."""
+    """A transport interruption may have lost the reply to a Git push."""
+
+
+class PushRejected(ForgeError):
+    """Git rejected the write, or failed without evidence that its reply was lost."""
+
+
+class VisibilityLag(Unconfirmed):
+    """A successful read did not yet report a tested ref or an identified PR."""
+
+
+class BranchMissing(VisibilityLag):
+    """An acknowledged first push is not visible at the Engineer ref."""
 
 
 class StaleHead(ForgeError):
@@ -143,6 +155,31 @@ def require_commit(observed, expected, what):
         raise StaleHead(f"{what} does not name the expected commit")
 
 
+def push_failure(result, authorization):
+    """Classify Git's porcelain status before considering loss-of-reply diagnostics."""
+    output = (result.stdout or "") + "\n" + (result.stderr or "")
+    encoded = authorization.removeprefix("Authorization: Basic ")
+    if encoded and encoded != authorization:
+        output = output.replace(encoded, "[redacted]")
+        _, _, token = base64.b64decode(encoded).decode().partition(":")
+        if token:
+            output = output.replace(token, "[redacted]")
+    lines = output.splitlines()
+    rejected = ("[rejected]", "[remote rejected]", "gh013", "protected branch", "pre-receive hook",
+                "permission", "refusing to allow", "stale info", "authentication failed", "write access")
+    definite = next((line for line in lines if any(word in line.lower() for word in rejected)), "")
+    ambiguous = ("connection closed", "connection reset", "unexpected disconnect", "remote end hung up",
+                 "failed to report status", "timed out", "early eof")
+    if not definite and (result.returncode == 124 or any(word in output.lower() for word in ambiguous)):
+        return PushUnconfirmed(f"Git did not confirm publication (exit {result.returncode})")
+    detail = definite or next((line for line in reversed(lines) if line.strip()), f"exit {result.returncode}")
+    # Git gets the credential only in a header; don't surface header values, URL userinfo, or terminal controls.
+    detail = re.sub(r"(?i)authorization:\s*.*|(?<=://)[^/\s@]+@|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+",
+                    "[redacted]", detail)
+    detail = "".join(c if c.isprintable() else " " for c in detail)[:160].strip()
+    return PushRejected(f"Correct the Git publication refusal (exit {result.returncode}): {detail}")
+
+
 def commit_sha(value):
     if not isinstance(value, str) or not COMMIT_SHA.fullmatch(value):
         raise ForgeError("a full commit SHA is required")
@@ -212,7 +249,7 @@ class Forge:
         token, why = read_trusted(Path(directory) / CREDENTIAL, trusted_uids(), max_bytes=2049)
         if why or token is None:
             raise CredentialUnavailable("the update service cannot read its forge credential")
-        return token.removesuffix("\n")
+        return Forge._checked_token(token.removesuffix("\n"))
 
     @staticmethod
     def _checked_token(token):
@@ -418,68 +455,94 @@ class Publication:
         with self._scratch(store, runner) as objects:
             if not self._needs_write(store, runner, objects, commit, previous):
                 return
+            env = self.forge.push_environment()
             pushed = objects("push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
                              f"--force-with-lease={self.ref}:{previous or ''}", "--", self.forge.push_url,
-                             f"{commit}^{{commit}}:{self.ref}", config=PUSH_CONFIG, env=self.forge.push_environment())
+                             f"{commit}^{{commit}}:{self.ref}", config=PUSH_CONFIG, env=env)
         if not pushed.ok:
-            raise PushUnconfirmed(f"Git did not confirm publication (exit {pushed.returncode})")
+            raise push_failure(pushed, env.get("GIT_CONFIG_VALUE_0", ""))
 
-    def _find(self):
+    def _find(self, remember=None):
         rows = self._bound()
         if len(rows) > 1:
             raise ForgeError("the Engineer branch does not identify a unique pull request")
-        return self.status(rows[0][0]) if rows else None
+        if not rows:
+            return None
+        number = rows[0][0]
+        if remember is not None:
+            remember(number)
+        return self.pending_status(number)
 
     def require_head(self, pull, commit, *, delivered=False):
         """Prove the tested head on the bound pull; a lagging open pull is not a stale-head refusal."""
         if pull.state == "open" and pull.commit != commit and (delivered or self._published_head() == commit):
-            raise Unconfirmed("The open pull request has not caught up with the published branch")
+            raise VisibilityLag("The open pull request has not caught up with the published branch")
         require_commit(pull.commit, commit, "the pull request")
         return pull
 
-    def find(self, commit):
+    def find(self, commit, *, delivered=False, remember=None):
         """Find the PR bound to this head and base, refusing any untested head (or waiting while it lags)."""
         commit_sha(commit)
-        pull = self._find()
-        return self.require_head(pull, commit) if pull is not None else None
+        pull = self._find(remember)
+        return self.require_head(pull, commit, delivered=delivered) if pull is not None else None
 
     def _create(self, title, body):
         try:
             row = self.forge._request("POST", "/pulls", data={"head": self.branch, "base": self.base,
                                                                 "title": title, "body": body})
         except HTTPFailure as error:
-            if error.code not in {408, 429} and error.code < 500:
+            if error.code != 408 and error.code < 500:
                 raise
             raise Unconfirmed("GitHub did not confirm pull request creation") from error
+        except RateLimited:
+            raise  # An explicit throttle is not ambiguous. Do not send a recovery GET.
         except NoAnswer as error:
             raise Unconfirmed("GitHub did not confirm pull request creation", retry_after=error.retry_after) from error
         try:
-            return self.status(self._identity(row))
+            return self._identity(row)
         except ForgeError as error:
             raise Unconfirmed("GitHub did not confirm the created pull request") from error
 
-    def find_or_create(self, commit, title, body):
+    def pending_status(self, number):
+        """Read an identified PR even if its numbered read is not yet visible."""
+        try:
+            return self.status(number)
+        except HTTPFailure as error:
+            if error.code != 404:
+                raise
+            raise VisibilityLag(f"Pull request #{number} is not yet visible") from None
+
+    def find_or_create(self, commit, title, body, *, delivered=False, remember=None):
+        return self.bind(commit, lambda: (title, body), delivered=delivered, remember=remember)
+
+    def bind(self, commit, message, *, delivered=False, remember=None):
         """A deterministic head owns one PR, even after it closes or merges. Never blindly retry a POST."""
-        pull = self.find(commit)
+        pull = self.find(commit, delivered=delivered, remember=remember)
         if pull is None:
             visible = self._published_head()
             if visible is None:
-                raise Unconfirmed("The Engineer branch is not visible; it may be missing or the ref read may lag")
+                raise BranchMissing("The Engineer branch is not visible; it may be missing or the ref read may lag")
             if visible != commit:
-                raise Unconfirmed("The Engineer branch does not yet report the tested commit")
+                raise VisibilityLag("The Engineer branch does not yet report the tested commit")
+            title, body = message()
             try:
-                pull = self._create(title, body)
+                number = self._create(title, body)
             except (Unconfirmed, HTTPFailure) as error:
                 if isinstance(error, HTTPFailure) and error.code != 422:
                     raise
-                # 422 can mean a PR already exists. An empty successful lookup confirms refusal, not uncertainty.
                 try:
-                    pull = self._find()
-                except ForgeError as lookup_error:
+                    pull = self._find(remember)  # Typed retryable reads keep their original delay.
+                except HTTPFailure as lookup_error:
+                    if lookup_error.code < 500:
+                        raise
                     raise Unconfirmed("Could not look up the pull request after an unconfirmed create") from lookup_error
                 if pull is None:
-                    raise
-        return self.require_head(pull, commit)
+                    raise VisibilityLag("The pull request is not yet visible after an unconfirmed create") from error
+            else:
+                if remember is not None:
+                    remember(number)
+                pull = self.pending_status(number)
+        return self.require_head(pull, commit, delivered=delivered)
 
 
 def merge_record(pull, objects, *, default_head, tested_head, plan_upstream):

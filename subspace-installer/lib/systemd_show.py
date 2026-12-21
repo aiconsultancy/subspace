@@ -13,6 +13,15 @@ def show_blocks(output, *, partial=False):
     return result
 
 
+def single_block(output, unit):
+    """One exact unit record with no repeated properties, or an empty mapping."""
+    output = output.strip()
+    names = [line.partition("=")[0] for line in output.splitlines()]
+    if "\n\n" in output or len(set(names)) != len(names):
+        return {}
+    return show_blocks(output).get(unit, {})
+
+
 def main_exit(props):
     """The main process's normal exit status, or None without a numeric CLD_EXITED sample."""
     status = props.get("ExecMainStatus", "")

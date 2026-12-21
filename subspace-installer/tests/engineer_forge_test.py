@@ -134,12 +134,11 @@ class ForgeTests(unittest.TestCase):
         self.assertEqual([call for call in self.fake.calls if call[1] == "/pulls"],
                          [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
 
-    def test_create_422_with_empty_lookup_is_a_definite_refusal(self):
+    def test_create_422_with_empty_lookup_waits_for_visibility(self):
         self.fake.commit_create = False
         self.fake.create_error = 422
-        with self.assertRaises(HTTPFailure) as caught:
+        with self.assertRaisesRegex(Unconfirmed, "not yet visible") as caught:
             self.create()
-        self.assertEqual(caught.exception.code, 422)
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertEqual([call for call in self.fake.calls if call[1] == "/pulls"],
                          [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
@@ -443,7 +442,7 @@ class ForgeTests(unittest.TestCase):
             ref = f"refs/heads/{BRANCH}"
             git("push", "--quiet", str(remote), f"{other}:{ref}", cwd=repo)
             self.fake.branch_commit = None  # The API's absent observation races with creation on the forge.
-            with self.assertRaisesRegex(ForgeError, "did not confirm publication"):
+            with self.assertRaisesRegex(ForgeError, "stale info"):
                 self.publication().push(store, self.transport(remote), tested)
             self.assertEqual(git("rev-parse", ref, cwd=remote), other)
             git("update-ref", "-d", ref, cwd=remote)
@@ -465,7 +464,7 @@ class ForgeTests(unittest.TestCase):
             git("commit", "--allow-empty", "-qm", "Newer", cwd=repo)
             newer = git("rev-parse", "HEAD", cwd=repo)
             git("push", "--quiet", "--force", str(store), f"{newer}:{ref}", cwd=repo)
-            with self.assertRaisesRegex(ForgeError, "did not confirm publication"):
+            with self.assertRaisesRegex(ForgeError, "stale info"):
                 self.publication().push(store, self.transport(remote), newer, previous=tested)
             self.assertEqual(git("rev-parse", ref, cwd=remote), other, "the lease kept the other writer's head")
 
@@ -665,7 +664,7 @@ class ForgeTests(unittest.TestCase):
             claim = plans.start_step(plan.id, "merged", inputs)
             self.assertIsNotNone(claim)
             self.assertTrue(plans.finish_step(plan.id, "merged", inputs, StepState.DONE, result=record,
-                                              claim=claim.token))
+                                              claim=claim.token, charged=False))
             self.assertEqual(plans.steps(plan.id)[0].result, record)
 
 

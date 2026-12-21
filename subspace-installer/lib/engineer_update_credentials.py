@@ -27,7 +27,7 @@ def app_credentials(owner):
 class PublicationCredentials:
     """Mint at most once per configured installation, and refuse every other repository."""
 
-    def __init__(self, mode, repositories, directory=None, *, mint=installation_token, inspect=app_material):
+    def __init__(self, mode, repositories, directory=None, *, mint=installation_token, inspect=app_material, opener=None):
         if (mode not in {"app", "token"} or not isinstance(repositories, list) or not 1 <= len(repositories) <= 3
                 or not all(is_pins_repository(repo) for repo in repositories)):
             raise ForgeError("Invalid Engineer publication scope")
@@ -36,6 +36,7 @@ class PublicationCredentials:
             raise ForgeError("A static publication token can cover only one repository owner")
         self.mode = mode
         self.directory = directory if directory is not None else os.environ.get("CREDENTIALS_DIRECTORY")
+        self.opener = opener
         self.mint, self.inspect, self.tokens = mint, inspect, {}
 
     def owner(self, repository):
@@ -51,14 +52,18 @@ class PublicationCredentials:
     def forge(self, repository):
         owner = self.owner(repository)
         if self.mode == "token":
-            return Forge.from_systemd(repository, str(self.credentials_path()))
-        return Forge(repository, partial(self._token_for, owner))
+            return Forge(repository, self._static_token, opener=self.opener)
+        return Forge(repository, partial(self._token_for, owner), opener=self.opener)
+
+    def _static_token(self):
+        return Forge.systemd_token(str(self.credentials_path()))
 
     def preflight(self, repository):
         """Deploy checks App material before preparing; fork preparation does not need it."""
         owner = self.owner(repository)
-        if self.mode != "app":
-            return  # Static tokens were read by forge().
+        if self.mode == "token":
+            self._static_token()  # Apply the same format validation as authenticated use.
+            return
         try:
             self.inspect(self.credentials_path(), app_credentials(owner))
         except GitHubAppError as error:

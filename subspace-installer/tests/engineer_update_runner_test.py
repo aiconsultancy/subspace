@@ -35,7 +35,7 @@ from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
-from engineer_forge import ForgeError, NoAnswer  # noqa: E402
+from engineer_forge import CredentialUnavailable, ForgeError  # noqa: E402
 from engineer_update_fixture import FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
 from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
 
@@ -580,24 +580,35 @@ class InputTests(unittest.TestCase):
         self.assertEqual(requests, [])
         with self.assertRaisesRegex(ForgeError, "outside the configured publication scope"):
             production.forge_for("https://github.com/example-org/unrelated.git")
-        with self.assertRaises(NoAnswer):
-            production.integrate_with_forge(plan, "stargate", "publish")
+        self.assertEqual(production.integrate_with_forge(plan, "stargate", "publish").state, StepState.WAITING)
         self.assertEqual(requests, [(PUBLICATION_PERMISSIONS, ["fork"], "example-org")])
 
     def test_integrate_with_forge_distinguishes_credential_and_scope_blocks(self):
         repo = "example-org/fork"
         credentials = PublicationCredentials("token", [repo], "")
         production = runner.Production(None, None, None, None, Path("/fixture-state"), "fixture-fleet",
-                                       publication=credentials, integrate=self.fail, catalogue=GitHubReleases())
+                                       publication=credentials, integrate=lambda *_, forge: forge.default_branch(),
+                                       catalogue=GitHubReleases())
         production.forges = dict.fromkeys(credentials.repositories)
         for name, action, delay in ((repo, "Configure the scoped publication credential", 3600),
-                                     ("example-org/other", "Verify the recorded publication repository scope", 0)):
+                                     ("example-org/other", "Verify the recorded publication repository scope", 3600)):
             with self.subTest(repo=name):
                 plan = SimpleNamespace(base={"forks": {"stargate": {"repository": f"https://github.com/{name}.git",
                                                                   "branch": "main"}}})
                 result = production.integrate_with_forge(plan, "stargate", None)
-                self.assertEqual((result.state, result.retry_after, result.backoff), (StepState.BLOCKED, delay, False))
+                self.assertEqual((result.state, result.retry_after, result.block), (StepState.BLOCKED, delay, "operator"))
                 self.assertIn(action, result.result["action"])
+
+    def test_static_token_is_not_read_until_preflight_or_authenticated_use(self):
+        repo = "example-org/fork"
+        with TemporaryDirectory() as directory:
+            credentials = PublicationCredentials("token", [repo], directory, opener=self.fail)
+            forge = credentials.forge(repo)
+            self.assertEqual(forge.repository, repo)
+            with self.assertRaises(CredentialUnavailable):
+                credentials.preflight(repo)
+            with self.assertRaises(CredentialUnavailable):
+                forge.default_branch()
 
 
 if __name__ == "__main__":
