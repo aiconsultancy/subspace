@@ -118,8 +118,12 @@ def protected_paths(checks, *, included=(), sources=()):
     # a syntax-only argument as a verifier or declaring the whole product root immutable.
     folders = {str(Path(path).parent) for path in scripts if "/" in path}
     for paths, read in sources:
-        executables.update(python_helpers(python, paths, read))
-        executables.update(shell_helpers(scripts - python, paths, read))
+        available = set(paths)
+        recipes = set(included) & available
+        helpers = shell_helpers((scripts - python) | recipes, available, read)
+        executables.update(helpers)
+        executables.update(python_helpers(python | {path for path in helpers if path.endswith(".py")},
+                                          available, read))
     patterns = [name for name in included if any(char in name for char in "*?[")]
 
     def protected(path):
@@ -194,6 +198,14 @@ def shell_helpers(roots, paths, read):
         if len(found) > 128:
             raise ValueError("Too many check helpers to verify for repair")
         for line in read(path).splitlines():
+            if line.startswith("\t"):
+                line = line.lstrip().lstrip("@+-")
+                # A recipe runs from the Make invocation directory. Also cover nested Makefiles.
+                for word in re.findall(r"[a-zA-Z0-9._+@/-]+", line):
+                    for base in (Path("."), Path(path).parent):
+                        helper = normpath(str(base / word))
+                        if _in_tree(helper) and helper in available and helper not in found:
+                            pending.add(helper)
             # Literal executables and interpreter arguments can name other helpers too.
             for token in re.findall(r"""(?:^|[;&|() \t])['"]?([a-zA-Z0-9._+@-]+/[a-zA-Z0-9._/+@-]+)""", line):
                 helper = normpath(token)

@@ -83,6 +83,16 @@ class ManifestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 makefile_arguments(Check("verify", ("make", flag), 30))
 
+    def test_make_recipe_cannot_replace_its_script_or_imported_assertions(self):
+        files = {"Makefile": "verify:\n\t@python3 tools/check.py\n\t./ci/run\n",
+                 "tools/check.py": "import assertions\n", "tools/assertions.py": "assert False\n",
+                 "ci/run": "exit 1\n"}
+        guard = protected_paths((Check("verify", ("make", "verify"), 30),),
+                                included=included_makefiles(files, files.__getitem__),
+                                sources=[(files, files.__getitem__)])
+        for path in files:
+            self.assertTrue(guard(path), path)
+
     def test_python_verifier_helpers_cannot_be_repaired_away(self):
         files = {"tools/check.py": "from helpers import assertions\n",
                  "tools/helpers/assertions.py": "from .more import verify\n",
