@@ -334,6 +334,21 @@ class LeaseTest(Rollout):
         a.rollouts.shared_verdict(adopted, irc[0])
         self.assertEqual(a.store.target(adopted.id, name).verification["attempt"], 1)
 
+    def test_repaired_shared_drift_releases_an_unstarted_host(self):
+        shared = ({"component": "irc", "kind": "vm", "host": "fleet-b"},
+                  {"component": "api", "kind": "vm", "host": "fleet-c"})
+        fleet = self.fleets(shared=shared, owned={"fleet-b": ("irc",), "fleet-c": ("api",)})
+        self.offline.add("fleet-c")
+        self.run_until(lambda: self.document() and self.document()["targets"]["shared:irc"] == "healthy")
+        host = fleet["fleet-b"].deploy
+        revision = host.running.pop("irc")
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.offline.clear()
+        self.round()
+        self.assertEqual(self.submits("fleet-c"), [])
+        host.running["irc"] = revision
+        self.run_until(lambda: self.state() == S.DONE.value)
+
     def test_remote_drift_halts_pending_wave_until_observed_repair(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
         self.offline.add("fleet-c")

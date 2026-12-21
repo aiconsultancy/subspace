@@ -434,8 +434,14 @@ class Rollouts:
                           if self.store.target(rollout.id, name).state in (TargetState.HEALTHY, TargetState.FAILED)]
                 if active:
                     verdict = worst(self.fleet_verdict(rollout, name) for name in active)
-            if verdict is Verdict.PASSED or (verdict is Verdict.WAITING and rollout.halted_in is not RolloutState.ROLLING and failed and all(
-                    self.store.target(rollout.id, name).state is TargetState.HEALTHY for name in failed)):
+            if verdict is Verdict.WAITING and rollout.halted_in is RolloutState.SHARED:
+                settled = [item for item in rollout.shared
+                           if self.store.target(rollout.id, SHARED_PREFIX + item["component"]).state
+                           in (TargetState.HEALTHY, TargetState.FAILED)]
+                if settled:
+                    verdict = worst(self.shared_verdict(rollout, item) for item in settled)
+            if verdict is Verdict.PASSED and all(
+                    self.store.target(rollout.id, name).state is TargetState.HEALTHY for name in failed):
                 self.move(rollout, rollout.halted_in, "resumed after repair", "continue")
         else:
             verdict = self.verdict(rollout, state)
