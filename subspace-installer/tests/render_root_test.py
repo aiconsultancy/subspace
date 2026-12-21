@@ -62,7 +62,8 @@ class RenderRootTest(unittest.TestCase):
         self.stargate = stargate(self.work / "stargate")
         self.fleets = sessions_test.InstalledFleet("test_the_default_modes_render_byte_for_byte_as_before").fleets()
 
-    def preview(self, mode, root, *, seed=SEED, entry=None):
+    def preview(self, mode, root, *, seed=SEED, entry=None, umask=0o022):
+        """Render mode into root, under umask (by default Ubuntu's, which would leave unmoded files world-readable)."""
         config, secrets = self.fleets[mode]
         inputs = self.work / f"inputs-{mode}"
         inputs.mkdir(exist_ok=True)
@@ -73,11 +74,11 @@ class RenderRootTest(unittest.TestCase):
                 "--extra", str(inputs / "extra.json"), "--stargate", str(self.stargate), "--seed", seed]
         command = entry or [sys.executable, "-B", "-c", CHILD, str(INSTALLER / "lib")]
         return subprocess.run([*command, *argv], capture_output=True, text=True, timeout=300,
-                              env={**os.environ, "HOME": str(self.work)})
+                              env={**os.environ, "HOME": str(self.work)}, preexec_fn=lambda: os.umask(umask))
 
-    def rendered(self, mode, name="out"):
+    def rendered(self, mode, name="out", umask=0o022):
         root = self.work / name
-        result = self.preview(mode, root)
+        result = self.preview(mode, root, umask=umask)
         self.assertEqual(result.returncode, 0, result.stderr)
         return root, json.loads((root / ".render.json").read_text())
 
@@ -133,6 +134,16 @@ class RenderRootTest(unittest.TestCase):
         third = self.work / "third"
         self.assertEqual(self.preview("plain-names", third, seed="11" * 32).returncode, 0)
         self.assertNotEqual(json.loads((third / ".render.json").read_text()), first, "the seed keys the secrets")
+
+    def test_the_callers_umask_changes_nothing(self):
+        manifests = {}
+        for umask in (0o022, 0o077):
+            root, manifests[umask] = self.rendered("local-api", f"umask-{umask:03o}", umask)
+            seed = manifests[umask]["paths"]["/var/lib/subspace-fleet/engine.seed"]
+            self.assertEqual(seed["mode"], "0600")
+            self.assertEqual((root / "var/lib/subspace-fleet/engine.seed").read_text(), f"sha256:{seed['sha256']}\n")
+            self.assertEqual(manifests[umask]["paths"]["/etc/subspace-fleet"]["mode"], "0711")
+        self.assertEqual(manifests[0o022], manifests[0o077])
 
     def test_nothing_outside_the_root_changes(self):
         before = sorted(path for path in self.work.rglob("*") if "inputs-" not in str(path))

@@ -18,7 +18,8 @@ Host state is replaced, never read:
 - Linux accounts and groups: a synthetic passwd and group table. Fleet service accounts get UIDs from 2100 in the
   order render provisions them, any other name (an operator, say) from 3000; root is 0. The manifest has names.
 - Ownership: chown is recorded for the manifest, never applied; modes are recorded as asked, applied without
-  setuid, setgid or sticky bits.
+  setuid, setgid or sticky bits. The umask is install.sh's (077), never the caller's, and every file and directory
+  the preview makes itself has an explicit mode, so the caller's umask changes nothing.
 - Memory: the engines' limits are sized for --memory-mib (default 64154, a 64 GB VM), never /proc/meminfo.
 - Randomness: the engine seed (--seed, by default the SHA-256 of the inputs) keys every secrets token, so the same
   inputs render the same tree.
@@ -227,6 +228,15 @@ def rebind(root, app):
                 setattr(module, name, root / value.relative_to("/"))
 
 
+def make(path, mode, parents=0o755):
+    """A directory with mode, and any missing parents with parents (install -d -m MODE), through confine's mkdir and
+    chmod, which record each mode."""
+    for missing in reversed([path, *path.parents]):
+        if not missing.exists():
+            os.mkdir(missing, mode if missing == path else parents)
+    os.chmod(path, mode)
+
+
 def deterministic(seed):
     """Replace the secrets module's tokens with a generator keyed by seed."""
     import secrets
@@ -270,11 +280,14 @@ def finish(root, owners, modes, identities, actions):
             entry["link"] = os.readlink(path).replace(str(root), "")
         entries[relative] = entry
     manifest = {"paths": entries, "actions": actions}
-    (root / MANIFEST).write_text(json.dumps(manifest, indent=1, sort_keys=True).replace(str(root), "") + "\n")
-    os.chmod(root / MANIFEST, 0o644)
+    descriptor = os.open(root / MANIFEST, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    os.fchmod(descriptor, 0o644)
+    with os.fdopen(descriptor, "w") as manifest_file:
+        manifest_file.write(json.dumps(manifest, indent=1, sort_keys=True).replace(str(root), "") + "\n")
 
 
 def render_root(options):
+    os.umask(0o077)  # install.sh's.
     import runtime
     root = checked_root(options.root)
     config, secrets = (json.loads(Path(path).read_text()) for path in (options.config, options.secrets))
@@ -321,9 +334,8 @@ def render_root(options):
         mode = command[3] if command[:3] == ["mkdir", "-p", "-m"] else None
         if user and command[:2] == ["mkdir", "-p"] and command[4 if mode else 2:][:1] == ["--"]:
             for path in command[5 if mode else 3:]:
-                Path(path).mkdir(parents=True, exist_ok=True)
-                if mode:
-                    os.chmod(path, int(mode, 8))
+                if not Path(path).exists():  # As mkdir -p under install.sh's umask.
+                    make(Path(path), int(mode or "700", 8), 0o700)
                 owners[str(Path(path).absolute())] = (identities.users[user], identities.groups[user])
             return
         if user and command[0] == str(runtime.APP / "lib/runtime.py"):
@@ -360,11 +372,15 @@ def render_root(options):
         setattr(runtime, name, lambda *_args, _name=name, _unit=unit(runtime), **_kwargs: (actions.append(_name),
                                                                                            _unit)[1])
     confine(root, owners, modes, emulate)
-    # The directories install.sh makes before render (install -d), and the seed render would otherwise draw.
-    for path in (runtime.ETC, runtime.STATE, runtime.SYSTEMD, runtime.APP, runtime.AGENT_TMPFILES.parent,
-                 runtime.fleet_sections.RUN_ROOT):
-        path.mkdir(parents=True, exist_ok=True)
-    (runtime.STATE / "engine.seed").write_text((options.seed or seed_text) + "\n")
+    # The directories install.sh makes before render (install -d -m), and the seed render would otherwise draw,
+    # private as render writes it.
+    for path, mode in ((runtime.ETC, 0o711), (runtime.STATE, 0o755), (runtime.SYSTEMD, 0o755), (runtime.APP, 0o755),
+                       (runtime.AGENT_TMPFILES.parent, 0o755), (runtime.fleet_sections.RUN_ROOT, 0o711)):
+        make(path, mode)
+    descriptor = os.open(runtime.STATE / "engine.seed", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    os.fchmod(descriptor, 0o600)
+    with os.fdopen(descriptor, "w") as seed_file:
+        seed_file.write((options.seed or seed_text) + "\n")
     cfg = runtime.validate(config, secrets, check_files=False)
     runtime.render(cfg, extra, features, bundles=runtime.effective_irc_bundles(cfg, {}, generate_missing=False))
     shutil.rmtree(root / ".tmp")
