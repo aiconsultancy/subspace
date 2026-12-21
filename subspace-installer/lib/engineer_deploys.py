@@ -1,43 +1,50 @@
-"""The Chief Engineer's deploy record on this VM (SUB-DOC-10 rev 3 §2 and §5): one row per deploy, its steps, and the
-releases that keep failing. The journal prepares engineer_deploy_model.DEPLOY_SCHEMA; this module holds every query
-on it. It records; the deploy executor (a later change) decides what to record. No executor, unit or socket here.
+"""The Chief Engineer's deploy record on this VM (SUB-DOC-10 revision 4 §2 and §5): one row per deploy, its steps,
+its controls, and the releases that keep failing. The journal prepares engineer_deploy_model.DEPLOY_SCHEMA; this
+module holds every query on it. It records; the deploy executor (a later change) decides what to record.
 
     submit(db, plan, target_digest, components=None, rollout=None, retry=False, now=False)
                                     -> (id, key, reused): the deploy of a ready plan's target, created once
-    get(db, key=None, id=None) / runs_for_rollout(db, rollout)
+    get(db, key=None, id=None) / runs_for_rollout(db, rollout)   read only: a connection opened mode=ro will do
     transition(db, id, state, expected=None, **fields)   the executor's checked change of state (EDGES)
     hold(db, key=None, until=None, reason="") / release(db, key=None)
     release_failure(db, target_digest, deploy=None, reason="")  back off a broken release, or hold it
     step(db, deploy, name) / mark_step(db, deploy, name, state, evidence=None, receipt=None)
 
 Every function takes the journal's connection, and clock by keyword; submit also takes config (the Engineer
-settings, read with engineer_config.read_inventory_config from CONFIG_PATH when absent). Each call is one
-IMMEDIATE transaction in journal.transaction(), so concurrent callers on other connections are serialised, and each
-change of state writes a runs row (target "deploy <scope>", Action.OBSERVE, which never blocks repairs or model jobs)
-and its queued report with it, and points deploys.run at that run.
+settings, read with engineer_config.read_inventory_config from CONFIG_PATH when absent). Each write is one IMMEDIATE
+transaction in journal.transaction(), so concurrent callers on other connections are serialised, and each change of
+state writes a runs row (target "deploy <scope>", Action.OBSERVE, which never blocks repairs or model jobs) and its
+queued report with it, and points deploys.run at that run. A refusal (DeployRefused) writes nothing, except
+DeployWaiting, which says the supersede it recorded as a request was committed.
 
 Choices the contract leaves open:
 - Key: engineer_plans.digest({"fleet", "scope", "target"}) of the configured fleet name, the derived scope and the
   target digest, never the rollout. Scope: "fleet", or "shared:" and the sorted component names, each one a shared
   component (the settings' shared map) this fleet owns and the plan selects.
-- Supersede or refuse (rev 4): a submit supersedes the active deploy only if it has the same scope and another
-  target digest, is not a retry, and the active deploy is queued, deferred or held. While it is quiescing or
-  capturing, the supersede is recorded as a request for the executor and the submit refused; in any other case the
-  submit is refused (DeployRefused, naming the active deploy) and its caller submits again later. Only one deploy is
-  ever active on the VM (the active_deploy index).
-- A first submit counts attempt 1. A submit of a superseded key (which never changed the VM), or retry of a restored
-  or failed one, reopens the same row, one attempt more, with its phase times, verification, failure and decision
-  cleared. Without retry, any other existing row is returned unchanged; a rollout key is recorded once.
-- Start state (start_state), the one policy for a new, reopened or released deploy: a held release (HOLD_AFTER
-  failures) is refused; a backing-off release starts deferred until next_allowed, never sooner; under the fleet hold
-  it starts held, keeping that due.
-- phase holds the time each state was entered, and "control": now (skip the maintenance window, never a back-off or
-  hold), a hold's until and reason (apart from the back-off's due), and a request recorded for the executor.
+- Supersede (revision 4): a submit supersedes the active deploy only if it has the same scope and another target, is
+  not a retry, and the active deploy is queued, deferred or held. While it is quiescing or capturing, the supersede is
+  recorded as a request (DeployWaiting) unless a hold is requested; otherwise the submit is refused, naming the active
+  deploy, and its caller submits again later. Only one deploy is ever active on the VM (the active_deploy index).
+- A first submit counts attempt 1. A submit of a superseded key, or retry of a restored or failed one, reopens the
+  same row, one attempt more: phase times, previous, observed, recovery, phase_inputs, verification, failure and
+  decision are cleared, and every step but a migration (migrate:*) is pending again, so the new attempt captures and
+  applies afresh while an applied migration is never run again. Any other existing row is returned unchanged.
+- Start state (start_state), the one policy for a new, reopened, released or expired deploy: a held release
+  (HOLD_AFTER failures) is refused; a backing-off release starts deferred until next_allowed, never sooner; under the
+  fleet hold it starts held, keeping that due.
+- Controls live in deploy_controls, apart from phase's {state: time}: now (skip the maintenance window, never a
+  back-off or hold), a hold's until and reason (apart from the back-off's due), who holds it (by: "fleet", "key"),
+  and a request for the executor ("held" or "superseded").
 - hold with a key holds that deploy while it is queued or deferred, or records the request while it is quiescing or
-  capturing; without a key it also records the fleet hold (status deployHold), so later submits start held. A hold
-  with until expires then, on the next store call. release with a key releases that deploy, its request and its held
-  release; without one, the fleet hold, the active deploy and every held release. A released deploy starts again by
-  start_state, so a back-off is kept.
+  capturing (a hold request replaces a supersede request); without a key it also records the fleet hold (status
+  deployHold), so later submits start held. A second hold joins the first: the longer until wins, and no until (an
+  indefinite hold) beats any. A hold expires at its until: reads report the deploy as released, and the next write
+  releases it. A keyed hold of an ended deploy is refused (False). release with a key ends the key's hold, its
+  request and its held release; without one, the fleet's hold and request and every held release. A deploy no longer
+  held by anyone starts again by start_state, so a back-off and the fleet hold are kept.
+- Requests are honoured by the executor through transition, as HONOUR edges, in the same transaction as the check:
+  while one is pending, the only steps are to the requested state, to deferred (which becomes the requested state:
+  held, or superseded) and to failed (which clears it).
 """
 
 from contextlib import contextmanager
@@ -45,10 +52,9 @@ import json
 import sqlite3
 import time
 
-from engineer_config import CONFIG_PATH, read_inventory_config
-from engineer_config import COMPONENT_NAME
-from engineer_deploy_model import (EDGES, ENDING, ENDING_SQL, HOLD, RELEASE, REOPEN, REQUESTABLE, STEP, STEP_EDGES,
-                                   SUPERSEDE, DeployState, Failure, StepState, Trigger)
+from engineer_config import COMPONENT_NAME, CONFIG_PATH, read_inventory_config
+from engineer_deploy_model import (EDGES, ENDING, ENDING_SQL, HOLD, HONOUR, RELEASE, REOPEN, REQUESTABLE, RETRY, STEP,
+                                   STEP_EDGES, SUPERSEDE, DeployState, Failure, StepState, Trigger)
 from engineer_journal import Journal
 from engineer_model import Action, Fault, clip, observed_settlement, printable
 from engineer_plan_model import PlanState
@@ -61,13 +67,17 @@ FLEET_HOLD = "deployHold"
 EVIDENCE_LIMIT = 4096  # bytes of a step's evidence JSON
 REPORT_LIMIT = 400  # bytes of a report line
 REASON_LIMIT, RECEIPT_LIMIT = 200, 1024  # bytes of a hold's or failure's reason, and of a step's receipt path
-JSON_COLUMNS = ("target", "previous", "observed", "phase", "recovery", "verification", "decision")
+JSON_COLUMNS = ("target", "previous", "observed", "phase", "phase_inputs", "recovery", "verification", "decision")
 FIELDS = frozenset({"previous", "observed", "recovery", "verification", "decision", "failure", "phase_inputs", "due"})
-REOPENING = frozenset({S.RESTORED, S.FAILED})  # reopened by retry; superseded by any submit
+FRESH = dict.fromkeys(("previous", "observed", "recovery", "phase_inputs", "verification", "failure", "decision"))
 
 
 class DeployRefused(ValueError):
     """The request breaks a rule of the deploy record; nothing was written."""
+
+
+class DeployWaiting(DeployRefused):
+    """The submit waits for the active deploy, whose supersede was recorded as a request (and committed)."""
 
 
 def settings(config):
@@ -83,13 +93,13 @@ def settings(config):
 
 def derive_scope(components, fleet, shared, selected):
     """"fleet" with no components, else "shared:" and the sorted names of shared components this fleet owns."""
-    if not components:
-        return "fleet"
     if isinstance(components, (str, bytes, dict)):
         raise DeployRefused("components is a list of component names")
-    if not all(isinstance(name, str) and COMPONENT_NAME.fullmatch(name) for name in components):
+    names = sorted(set(components or ()))  # Read once: components may be any iterable.
+    if not names:
+        return "fleet"
+    if not all(isinstance(name, str) and COMPONENT_NAME.fullmatch(name) for name in names):
         raise DeployRefused("A component name is not valid")
-    names = sorted(set(components))
     for name in names:
         if name not in shared:
             raise DeployRefused(f"{name} is not a shared component")
@@ -118,9 +128,11 @@ def rows(db, clause, *args):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
     found = []
-    for row in cursor.execute("SELECT * FROM deploys WHERE " + clause + " ORDER BY id", args):
+    for row in cursor.execute("SELECT d.*, c.control FROM deploys d LEFT JOIN deploy_controls c ON c.deploy=d.id "
+                              "WHERE " + clause + " ORDER BY d.id", args):
         record = dict(row)
-        record.update({column: loaded(record[column]) for column in JSON_COLUMNS})
+        record.update({column: loaded(record[column]) for column in (*JSON_COLUMNS, "control")})
+        record["control"] = record["control"] or {}
         found.append(record)
     return found
 
@@ -133,18 +145,22 @@ def active(db):
     return one(db, f"state NOT IN ({ENDING_SQL})")
 
 
+def reading(db, clock, clause, *args):
+    """The deploys as they stand now: an expired hold reads as released. It never writes or takes the writer lock."""
+    journal = Journal(db, clock, create=False)
+    return [effective(journal, deploy) for deploy in rows(db, clause, *args)]
+
+
 def get(db, key=None, id=None, *, clock=time.time):
-    """The deploy with key or id, as a dict with its JSON columns decoded, or None. Expired holds are released."""
+    """The deploy with key or id, as a dict with its JSON columns and control decoded, or None."""
     if key is None and id is None:
         raise ValueError("Name a deploy by key or id")
-    with writing(db, clock):
-        return one(db, "key=?", key) if key is not None else one(db, "id=?", id)
+    return next(iter(reading(db, clock, "key=?", key) if key is not None else reading(db, clock, "d.id=?", id)), None)
 
 
 def runs_for_rollout(db, rollout, *, clock=time.time):
     """Every deploy recorded for that rollout key, oldest first."""
-    with writing(db, clock):
-        return rows(db, "rollout=?", rollout)
+    return reading(db, clock, "rollout=?", rollout)
 
 
 def number(value, label):
@@ -153,11 +169,26 @@ def number(value, label):
     return value
 
 
-def control(deploy, **changes):
-    """deploy's phase with its control entry changed: None removes a key."""
-    entry = {name: value for name, value in {**deploy["phase"].get("control", {}), **changes}.items()
-             if value is not None}
-    return {**deploy["phase"], "control": entry}
+def with_control(control, **changes):
+    """control with changes; None removes a key."""
+    return {name: value for name, value in {**control, **changes}.items() if value is not None}
+
+
+def joined(control, who, until, reason):
+    """control holding for who as well: the longer until wins, and no until (indefinite) beats any."""
+    held = "by" in control
+    keep = None if held and control.get("until") is None or until is None else max(until, control.get("until") or 0)
+    return with_control(control, by=sorted({*control.get("by", ()), who}), until=keep,
+                        reason=reason or control.get("reason"))
+
+
+def save_control(journal, deploy, control):
+    """In the caller's transaction: record deploy's controls, a change the executor compares by version."""
+    if control:
+        journal.db.execute("INSERT OR REPLACE INTO deploy_controls VALUES (?, ?)", (deploy["id"], encoded(control)))
+    else:
+        journal.db.execute("DELETE FROM deploy_controls WHERE deploy=?", (deploy["id"],))
+    journal.db.execute("UPDATE deploys SET updated=?, version=version+1 WHERE id=?", (journal.now(), deploy["id"]))
 
 
 def report(journal, deploy, old, new, cause=""):
@@ -171,32 +202,39 @@ def report(journal, deploy, old, new, cause=""):
     return run.id
 
 
-def move(journal, deploy, state, via, cause="", phase=None, **columns):
-    """In the caller's transaction: deploy's change to state, made by via, if EDGES allow it (else DeployRefused),
-    with its phase time, columns and report. Reaching a requested state settles the request."""
+def move(journal, deploy, state, via, cause="", control=None, phase=None, **columns):
+    """In the caller's transaction: deploy's change to state, made by via, if EDGES allow it (else DeployRefused), with
+    its phase time, controls, columns and report. An executor's step (STEP) honours a pending request (HONOUR edges,
+    module docstring), and leaves deferred only once its due has passed."""
     current, now = S(deploy["state"]), journal.now()
+    control = deploy["control"] if control is None else control
+    requested = control.get("request")
+    if via == STEP and requested:
+        if state is S.DEFERRED:
+            state = S(requested)
+        if state is S.FAILED:
+            control = with_control(control, request=None, by=None, until=None, reason=None)
+        elif state.value != requested:
+            raise DeployRefused(f"Deploy {deploy['id']} has a request to become {requested}")
+        else:
+            via, control = HONOUR, with_control(control, request=None)
+    if via == STEP and current is S.DEFERRED and state is not S.FAILED and deploy["due"] > now:
+        raise DeployRefused(f"Deploy {deploy['id']} backs off until {deploy['due']}")
     if EDGES.get(current, {}).get(state) != via:
         raise DeployRefused(f"Deploy {deploy['id']} cannot move from {current.value} to {state.value} by {via}")
-    phase = control(deploy) if phase is None else phase
-    if phase["control"].get("request") == state.value:
-        phase = control({"phase": phase}, request=None)
     run = report(journal, deploy, current, state, cause)
-    values = {**columns, "state": state.value, "phase": encoded({**phase, state.value: now}), "run": run,
-              "updated": now}
+    values = {**columns, "state": state.value, "phase": encoded({**(deploy["phase"] if phase is None else phase),
+                                                                 state.value: now}), "run": run, "updated": now}
     journal.db.execute(f"UPDATE deploys SET {', '.join(f'{name}=?' for name in values)}, version=version+1 "
                        "WHERE id=?", (*values.values(), deploy["id"]))
+    if control != deploy["control"]:
+        save_control(journal, deploy, control)
     return run
 
 
-def request(journal, deploy, **changes):
-    """In the caller's transaction: record control changes (a request for the executor) without a change of state."""
-    journal.db.execute("UPDATE deploys SET phase=?, updated=?, version=version+1 WHERE id=?",
-                       (encoded(control(deploy, **changes)), journal.now(), deploy["id"]))
-
-
 def transition(db, id, state, expected=None, *, clock=time.time, **fields):
-    """The executor's move of deploy id to state (a STEP edge), only from expected if given; DeployRefused otherwise.
-    fields (FIELDS) are written with it."""
+    """The executor's move of deploy id to state (a STEP or HONOUR edge), only from expected if given;
+    DeployRefused otherwise. fields (FIELDS) are written with it."""
     state = S(state)
     if set(fields) - FIELDS:
         raise ValueError(f"Unknown deploy fields: {sorted(set(fields) - FIELDS)}")
@@ -206,7 +244,7 @@ def transition(db, id, state, expected=None, *, clock=time.time, **fields):
     if "failure" in fields:
         columns["failure"] = fields["failure"] and Failure(fields["failure"]).value
     with writing(db, clock) as journal:
-        deploy = one(db, "id=?", id)
+        deploy = one(db, "d.id=?", id)
         if deploy is None:
             raise LookupError(f"No deploy {id}")
         if expected is not None and S(expected).value != deploy["state"]:
@@ -214,62 +252,85 @@ def transition(db, id, state, expected=None, *, clock=time.time, **fields):
         return move(journal, deploy, state, STEP, **columns)
 
 
-def start_state(journal, target_digest, fleet=True):
+def fleet_hold(journal):
+    """The fleet hold, unless it has expired, or None."""
+    hold = journal.status(FLEET_HOLD)
+    return hold if hold and (hold.get("until") is None or hold["until"] > journal.now()) else None
+
+
+def start_state(journal, target_digest):
     """(state, due) a deploy of target_digest starts in (the module docstring); it writes nothing."""
     row = journal.db.execute("SELECT failures, next_allowed FROM release_failures WHERE target_digest=?",
                              (target_digest,)).fetchone()
     if row and row[0] >= HOLD_AFTER:
         raise DeployRefused("This release is held after repeated failures; release it first")
     due = row[1] if row and row[1] > journal.now() else 0
-    if fleet and journal.status(FLEET_HOLD):
+    if fleet_hold(journal):
         return S.HELD, due
     return (S.DEFERRED if due else S.QUEUED), due
 
 
-def make_room(journal, scope, target_digest, retry, keep=None):
-    """In the caller's transaction: supersede the active deploy for a new target, or record that request; the reason
-    the submit must wait, or None (the module docstring)."""
-    current = active(journal.db)
-    if current is None or current["id"] == keep:
-        return None
-    state = S(current["state"])
-    wait = f"Deploy {current['id']} ({current['scope']}) is {state.value}; submit again when it ends"
-    if retry or current["scope"] != scope or digest(current["target"]) == target_digest:
-        return wait
-    if state in REQUESTABLE:
-        request(journal, current, request=S.SUPERSEDED.value)
-        return wait.replace("; submit", "; its supersede is requested; submit")
-    if EDGES[state].get(S.SUPERSEDED) != SUPERSEDE:
-        return wait
-    move(journal, current, S.SUPERSEDED, SUPERSEDE, " (a new target)")
-    return None
+def starting(journal, control, target_digest):
+    """(state, due, control) of a deploy starting by start_state: under the fleet hold, held by the fleet."""
+    state, due = start_state(journal, target_digest)
+    control = with_control(control, by=None, until=None, reason=None, request=None)
+    if state is S.HELD:
+        hold = fleet_hold(journal)
+        control = with_control(control, by=["fleet"], until=hold.get("until"), reason=hold.get("reason"))
+    return state, due, control
 
 
-def release_held(journal, deploy, cause, fleet=True):
-    """In the caller's transaction: start a held deploy again by start_state, without its hold; unless the release
-    is held, or (fleet) the fleet hold still applies."""
+def effective(journal, deploy):
+    """deploy as it stands now: once its hold or hold request's until has passed, released (writes nothing)."""
+    control, now = deploy["control"], journal.now()
+    if control.get("until") is None or control["until"] > now:
+        return deploy
+    if deploy["state"] != S.HELD.value:
+        return {**deploy, "control": with_control(control, request=None, by=None, until=None, reason=None)}
     try:
-        state, due = start_state(journal, digest(deploy["target"]), fleet)
+        state, due, control = starting(journal, control, digest(deploy["target"]))
     except DeployRefused:
-        return
-    if state is not S.HELD:
-        move(journal, deploy, state, RELEASE, cause, control(deploy, until=None, reason=None, request=None), due=due)
+        return deploy
+    return {**deploy, "state": state.value, "due": due, "control": control}
 
 
 def expire(journal):
-    """In the caller's transaction: release the holds whose until has passed."""
-    hold, now = journal.status(FLEET_HOLD), journal.now()
-    if hold and hold.get("until") is not None and hold["until"] <= now:
+    """In the caller's transaction: release the holds and hold requests whose until has passed."""
+    hold = journal.status(FLEET_HOLD)
+    if hold and not fleet_hold(journal):
         journal.put_status(FLEET_HOLD, None)
-    for deploy in rows(journal.db, "state=?", S.HELD.value):
-        until = deploy["phase"].get("control", {}).get("until")
-        if until is not None and until <= now:
-            release_held(journal, deploy, " (hold expired)")
+    for deploy in rows(journal.db, "c.control IS NOT NULL"):
+        now = effective(journal, deploy)
+        if now["state"] != deploy["state"]:
+            move(journal, deploy, S(now["state"]), RELEASE, " (hold expired)", now["control"], due=now["due"])
+        elif now["control"] != deploy["control"]:
+            save_control(journal, deploy, now["control"])
+
+
+def make_room(journal, scope):
+    """In the caller's transaction: supersede the active deploy for a new target of scope, or record that request;
+    the refusal to raise once the transaction is committed, or None (the module docstring)."""
+    current = active(journal.db)
+    if current is None:
+        return None
+    state, control = S(current["state"]), current["control"]
+    wait = f"Deploy {current['id']} ({current['scope']}) is {state.value}; submit again when it ends"
+    if current["scope"] != scope or state in REQUESTABLE and control.get("request") == S.HELD.value:
+        return DeployRefused(wait)
+    if state in REQUESTABLE:
+        save_control(journal, current, with_control(control, request=S.SUPERSEDED.value))
+        return DeployWaiting(wait + "; its supersede is requested")
+    if EDGES[state].get(S.SUPERSEDED) != SUPERSEDE:
+        return DeployRefused(wait)
+    move(journal, current, S.SUPERSEDED, SUPERSEDE, " (a new target)",
+         with_control(control, request=None, by=None, until=None, reason=None))
+    return None
 
 
 def submit(db, plan, target_digest, components=None, rollout=None, retry=False, now=False, *, config=None,
            clock=time.time):
-    """(id, key, reused) for the deploy of ready plan's target_digest on this fleet (the module docstring)."""
+    """(id, key, reused) for the deploy of ready plan's target_digest on this fleet (the module docstring); raises
+    DeployWaiting once a supersede request is committed."""
     fleet, shared = settings(read_inventory_config(CONFIG_PATH) if config is None else config)
     if rollout is not None:
         checked_name(rollout)
@@ -285,56 +346,63 @@ def submit(db, plan, target_digest, components=None, rollout=None, retry=False, 
         deploy = one(db, "key=?", key)
         if deploy is not None and rollout is not None and deploy["rollout"] is None:
             db.execute("UPDATE deploys SET rollout=?, version=version+1 WHERE id=?", (rollout, deploy["id"]))
-        reopen = deploy is not None and (deploy["state"] == S.SUPERSEDED.value
-                                         or retry and S(deploy["state"]) in REOPENING)
-        if deploy is not None and not reopen:
+        kind = deploy and EDGES.get(S(deploy["state"]), {}).get(S.QUEUED)
+        if deploy is not None and not (kind == REOPEN or kind == RETRY and retry):
             return deploy["id"], key, True
-        state, due = start_state(journal, target_digest)
-        refused = make_room(journal, scope, target_digest, retry, deploy and deploy["id"])
+        state, due, control = starting(journal, {"now": bool(now)}, target_digest)
+        refused = DeployRefused(f"Deploy {active(db)['id']} is active; a retry never supersedes it") if (
+            retry and active(db)) else make_room(journal, scope)
+        if refused is None and deploy is not None:
+            db.execute("UPDATE deploy_steps SET state=?, evidence=NULL, receipt=NULL, started=NULL, finished=NULL "
+                       "WHERE deploy=? AND step NOT LIKE 'migrate:%'", (StepState.PENDING.value, deploy["id"]))
+            move(journal, deploy, state, kind, " (retry)" if retry else " (submitted again)", control, {},
+                 attempts=deploy["attempts"] + 1, due=due, **FRESH)
+            return deploy["id"], key, True
         if refused is None:
-            hold = journal.status(FLEET_HOLD) if state is S.HELD else {}
-            phase = control({"phase": {}}, now=bool(now), until=hold.get("until"), reason=hold.get("reason"))
-            if reopen:
-                move(journal, deploy, state, REOPEN, " (retry)" if retry else " (submitted again)", phase,
-                     attempts=deploy["attempts"] + 1, due=due, verification=None, failure=None, decision=None)
-                return deploy["id"], key, True
             stamp = journal.now()
             deploy_id = db.execute(
                 "INSERT INTO deploys (key, plan, trigger, scope, target, state, phase, rollout, attempts, due, "
                 "created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
                 (key, plan, Trigger.PLAN.value, scope, encoded(selected), state.value,
-                 encoded({**phase, state.value: stamp}), rollout, due, stamp, stamp)).lastrowid
-            run = report(journal, {"key": key, "scope": scope}, None, state)
-            db.execute("UPDATE deploys SET run=? WHERE id=?", (run, deploy_id))
+                 encoded({state.value: stamp}), rollout, due, stamp, stamp)).lastrowid
+            created = {"id": deploy_id, "key": key, "scope": scope, "control": {}}
+            save_control(journal, created, control)
+            db.execute("UPDATE deploys SET run=?, version=0 WHERE id=?",
+                       (report(journal, created, None, state), deploy_id))
             return deploy_id, key, False
-    raise DeployRefused(refused)  # After its request, if any, is committed.
+    raise refused  # After its request, if any, is committed.
 
 
 def hold(db, key=None, until=None, reason="", *, clock=time.time):
-    """Hold deploy key, or with no key the fleet (module docstring). False if that deploy is past holding."""
-    until, reason = number(until, "until"), clip(reason, REASON_LIMIT) or None
+    """Hold deploy key, or with no key the fleet (module docstring); False if that deploy can no longer be held."""
+    if not isinstance(reason, str):
+        raise ValueError("A hold's reason is text")
+    until, reason, who = number(until, "until"), clip(reason, REASON_LIMIT) or None, "key" if key else "fleet"
     cause = printable(f" (held: {reason})" if reason else " (held)", REASON_LIMIT + 9)
     with writing(db, clock) as journal:
         if key is None:
-            journal.put_status(FLEET_HOLD, {"until": until, "reason": reason})
+            journal.put_status(FLEET_HOLD, joined(fleet_hold(journal) or {}, who, until, reason))
             deploy = active(db)
         elif (deploy := one(db, "key=?", key)) is None:
             raise LookupError("No deploy with that key")
-        if deploy is None or deploy["state"] == S.HELD.value:
+        if deploy is None:
             return True
-        state = S(deploy["state"])
-        if state in REQUESTABLE:
-            request(journal, deploy, request=S.HELD.value, until=until, reason=reason)
-            return True
-        if EDGES[state].get(S.HELD) != HOLD:
+        state, control = S(deploy["state"]), deploy["control"]
+        if state is S.HELD or state in REQUESTABLE and control.get("request") == S.HELD.value:
+            save_control(journal, deploy, joined(control, who, until, reason))
+        elif state in REQUESTABLE:
+            save_control(journal, deploy, joined(with_control(control, request=S.HELD.value), who, until, reason))
+        elif EDGES.get(state, {}).get(S.HELD) == HOLD:
+            move(journal, deploy, S.HELD, HOLD, cause, joined(control, who, until, reason))
+        else:
             return key is None
-        move(journal, deploy, S.HELD, HOLD, cause, control(deploy, until=until, reason=reason))
         return True
 
 
 def release(db, key=None, *, clock=time.time):
-    """Release deploy key, its request and its held release, or with no key the fleet hold, the active deploy and
-    every held release. A held deploy starts again by start_state."""
+    """End the key's hold of deploy key, or with no key the fleet's (module docstring). A deploy no longer held by
+    anyone starts again by start_state."""
+    who = "key" if key else "fleet"
     with writing(db, clock) as journal:
         if key is None:
             journal.put_status(FLEET_HOLD, None)
@@ -345,11 +413,19 @@ def release(db, key=None, *, clock=time.time):
                 raise LookupError("No deploy with that key")
             db.execute("DELETE FROM release_failures WHERE target_digest=? AND failures>=?",
                        (digest(deploy["target"]), HOLD_AFTER))
-        if deploy is not None and deploy["phase"].get("control", {}).get("request") == S.HELD.value:
-            request(journal, deploy, request=None, until=None, reason=None)
-            deploy = one(db, "id=?", deploy["id"])
-        if deploy is not None and deploy["state"] == S.HELD.value:
-            release_held(journal, deploy, " (released)", fleet=False)
+        if deploy is None or who not in deploy["control"].get("by", ()):
+            return True
+        control = with_control(deploy["control"], by=sorted(set(deploy["control"]["by"]) - {who}) or None)
+        if "by" in control:  # Still held by the other.
+            save_control(journal, deploy, control)
+        elif deploy["state"] != S.HELD.value:  # A hold request, withdrawn.
+            save_control(journal, deploy, with_control(control, request=None, until=None, reason=None))
+        else:
+            state, due, control = starting(journal, control, digest(deploy["target"]))
+            if state is S.HELD:
+                save_control(journal, deploy, control)
+            else:
+                move(journal, deploy, state, RELEASE, " (released)", control, due=due)
         return True
 
 

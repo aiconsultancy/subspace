@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploys as deploys  # noqa: E402
-from engineer_deploys import DeployRefused, deploy_key  # noqa: E402
+from engineer_deploys import DeployRefused, DeployWaiting, deploy_key  # noqa: E402
 from engineer_deploy_model import EDGES, STEP, DeployState  # noqa: E402
 import engineer_journal  # noqa: E402
 from engineer_journal import JOB_SCHEMA, SCHEMA, Journal  # noqa: E402
@@ -82,7 +82,7 @@ class Store(unittest.TestCase):
         return self.get(id=deploy_id)["state"]
 
     def control(self, deploy_id):
-        return self.get(id=deploy_id)["phase"]["control"]
+        return self.get(id=deploy_id)["control"]
 
     def counts(self):
         return [self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
@@ -110,6 +110,7 @@ class MigrationTest(unittest.TestCase):
         self.assertLess(names.index("update_plans"), names.index("deploys"))
         self.assertLess(names.index("deploys"), names.index("rollouts"))
         with closing(sqlite3.connect(self.path)) as db:
+            Journal(db)
             self.assertEqual(deploys.runs_for_rollout(db, "none"), [])
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
             self.assertLessEqual({"deploys", "deploy_steps", "release_failures", "rollouts", "update_plans"},
@@ -197,8 +198,8 @@ class SubmitTest(Store):
         record = self.get(id=deploy_id)
         self.assertEqual((record["state"], record["attempts"], record["failure"], record["verification"]),
                          ("queued", 2, None, None))
-        self.assertEqual(sorted(record["phase"]), ["control", "queued"], "the earlier attempt's times are cleared")
-        self.assertIs(record["phase"]["control"]["now"], True)
+        self.assertEqual(sorted(record["phase"]), ["queued"], "the earlier attempt's times are cleared")
+        self.assertIs(record["control"]["now"], True)
         self.assertEqual(self.counts()[0], 1)
 
     def test_a_retry_backs_off_then_holds_the_release_until_it_is_released(self):
@@ -231,7 +232,7 @@ class ActiveTest(Store):
         self.assertEqual(self.submit(), (first, first_key, True), "the superseded row never touched the VM")
         self.assertEqual((self.state(first), self.get(id=first)["attempts"]), ("queued", 2))
         # A retry of the failed one waits instead of superseding the queued one.
-        with self.assertRaisesRegex(DeployRefused, f"Deploy {first} \\(fleet\\) is queued"):
+        with self.assertRaisesRegex(DeployRefused, f"Deploy {first} is active; a retry never supersedes it"):
             self.submit(newer, retry=True)
         self.assertEqual((self.state(first), self.state(second)), ("queued", "failed"))
 
@@ -239,7 +240,7 @@ class ActiveTest(Store):
         first, _, _ = self.submit()
         self.move(first, S.QUIESCING)
         newer = self.ready(selected("b" * 40))
-        with self.assertRaisesRegex(DeployRefused, "supersede is requested"):
+        with self.assertRaisesRegex(DeployWaiting, "supersede is requested"):
             self.submit(newer)
         self.assertEqual((self.state(first), self.control(first)["request"]), ("quiescing", "superseded"))
         with self.assertRaisesRegex(DeployRefused, "is quiescing, not capturing"):
@@ -266,7 +267,7 @@ class ActiveTest(Store):
         deploy_id, key, _ = self.submit()
         self.assertTrue(deploys.hold(self.db, key, until=5000, reason="fixture\r\nline", clock=self.clock))
         record = self.get(id=deploy_id)
-        self.assertEqual((record["state"], record["due"], record["phase"]["control"]["until"]), ("held", 0, 5000))
+        self.assertEqual((record["state"], record["due"], record["control"]["until"]), ("held", 0, 5000))
         self.assertFalse([message for message, in self.db.execute("SELECT message FROM reports")
                           if "\r" in message or "\n" in message], "report lines are cleaned")
         with self.assertRaisesRegex(DeployRefused, "by step"):
@@ -326,6 +327,93 @@ class ActiveTest(Store):
         self.assertEqual(self.counts(), before, "no change of state, so no report")
         deploys.release(self.db, key, clock=self.clock)
         self.assertEqual((self.state(deploy_id), self.control(deploy_id)), ("quiescing", {"now": False}))
+
+
+class RequestTest(Store):
+    """Requests recorded while quiescing or capturing, honoured only through transition's checks (HONOUR)."""
+
+    def setUp(self):
+        super().setUp()
+        self.deploy, self.key, _ = self.submit()
+        self.executor = self.connect()  # The executor's own connection.
+
+    def step(self, state, expected):
+        return deploys.transition(self.executor, self.deploy, state, expected, clock=self.clock)
+
+    def hold(self, **options):
+        return deploys.hold(self.db, self.key, clock=self.clock, **options)
+
+    def test_a_hold_requested_after_the_executor_read_the_state_stops_it_applying(self):
+        self.move(self.deploy, S.QUIESCING, S.CAPTURING)
+        self.assertTrue(self.hold(until=9000))  # Between the executor's read and its step.
+        with self.assertRaisesRegex(DeployRefused, "request to become held"):
+            self.step(S.APPLYING, S.CAPTURING)
+        self.step(S.HELD, S.CAPTURING)
+        self.assertEqual((self.state(self.deploy), self.control(self.deploy)),
+                         ("held", {"by": ["key"], "now": False, "until": 9000}))
+
+    def test_a_hold_withdrawn_after_the_executor_read_it_is_not_honoured(self):
+        self.move(self.deploy, S.QUIESCING)
+        self.hold()
+        deploys.release(self.db, self.key, clock=self.clock)  # Between the executor's read and its step.
+        with self.assertRaisesRegex(DeployRefused, "by step"):
+            self.step(S.HELD, S.QUIESCING)
+        self.step(S.CAPTURING, S.QUIESCING)
+        self.assertEqual(self.control(self.deploy), {"now": False})
+
+    def test_a_step_to_deferred_or_failed_settles_the_request(self):
+        self.move(self.deploy, S.QUIESCING)
+        self.hold()
+        self.step(S.DEFERRED, S.QUIESCING)  # A hold request becomes the hold.
+        self.assertEqual((self.state(self.deploy), self.control(self.deploy)["by"]), ("held", ["key"]))
+        deploys.release(self.db, self.key, clock=self.clock)
+        self.move(self.deploy, S.QUIESCING)
+        self.hold()
+        self.step(S.FAILED, S.QUIESCING)  # Failing clears it.
+        self.assertEqual((self.state(self.deploy), self.control(self.deploy)), ("failed", {"now": False}))
+
+    def test_a_timed_hold_request_expires(self):
+        self.move(self.deploy, S.QUIESCING, S.CAPTURING)
+        self.hold(until=1500)
+        self.time = 1600
+        self.assertEqual(self.control(self.deploy), {"now": False}, "reads show it expired")
+        self.step(S.APPLYING, S.CAPTURING)
+
+    def test_a_key_release_keeps_the_fleet_hold(self):
+        self.hold()
+        deploys.hold(self.db, clock=self.clock)
+        deploys.release(self.db, self.key, clock=self.clock)
+        self.assertEqual((self.state(self.deploy), self.control(self.deploy)["by"]), ("held", ["fleet"]))
+        deploys.release(self.db, clock=self.clock)
+        self.assertEqual(self.state(self.deploy), "queued")
+        self.move(self.deploy, S.QUIESCING)
+        deploys.hold(self.db, clock=self.clock)  # The fleet's request ...
+        deploys.release(self.db, self.key, clock=self.clock)  # ... which a key release never cancels.
+        self.assertEqual(self.control(self.deploy)["request"], "held")
+
+    def test_a_second_hold_joins_the_first(self):
+        self.hold(until=2000)
+        self.hold(until=1500)
+        self.assertEqual(self.control(self.deploy)["until"], 2000, "the longer wins")
+        self.hold()
+        self.hold(until=9000)
+        self.assertNotIn("until", self.control(self.deploy), "an indefinite hold beats a timed one")
+
+    def test_a_keyed_hold_of_an_ended_deploy_is_refused(self):
+        self.move(self.deploy, S.QUIESCING, S.CAPTURING, S.APPLYING, S.MIGRATING, S.VERIFYING, S.RESUMING, S.DONE)
+        before = self.counts()
+        self.assertFalse(self.hold())
+        self.assertEqual((self.counts(), self.control(self.deploy)), (before, {"now": False}))
+
+    def test_reads_work_on_a_read_only_connection_and_never_write(self):
+        self.hold(until=1500)
+        self.time = 1600
+        before = self.counts()
+        with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)) as reader:
+            record = deploys.get(reader, key=self.key, clock=self.clock)
+        self.assertEqual((record["state"], self.counts()), ("queued", before), "released as read, not written")
+        deploys.release_failure(self.db, digest(self.plan.selected), clock=self.clock)  # A write expires it.
+        self.assertEqual(self.db.execute("SELECT state FROM deploys").fetchone(), ("queued",))
 
 
 class TransitionTest(Store):
