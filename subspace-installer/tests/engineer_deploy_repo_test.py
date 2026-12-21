@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,7 +21,6 @@ from engineer_deploy_repo import (Absent, Blocked, Delete, DeploymentStore, Depl
                                   pins_url_variable, template_action, trust_file)
 from engineer_deploy_repo import GIVE_BACK, IGNORED  # noqa: E402
 from engineer_git import object_id, run  # noqa: E402
-from engineer_scratch import share_check_export  # noqa: E402
 from engineer_update_fixture import (CHECKS, KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
                                      git, load_runtime, tag)
 from engineer_update_policy import preserve_defaults  # noqa: E402
@@ -101,12 +99,19 @@ class DeploymentUpdateTest(Fixture):
         self.remote = self.fx.fleet_deployment()
         self.move = move(self.candidate, self.fx.st2, tag("1.1.0"), "v0.2.0")
 
-    def test_registered_deployment_check_export_has_group_read_only_access(self):
+    def test_deployment_check_export_has_group_read_only_access(self):
         deployment, base = self.store(self.remote)
         work = self.workdir()
-        with patch("engineer_deploy_repo.UPDATE_SCRATCH", work), \
-                patch("engineer_deploy_repo.share_check_export", side_effect=lambda tree: share_check_export(tree, gid=os.getegid())):
-            deployment.checks(base, work)
+
+        def verify_export(check, worktree, *, private_copy):
+            self.assertTrue(private_copy)
+            for path, mode in ((worktree, 0o750), (worktree / "pins.json", 0o640)):
+                info = path.stat()
+                self.assertEqual((info.st_gid, stat.S_IMODE(info.st_mode)), (deployment.check_group, mode))
+            return run_locally(check, worktree, private_copy=private_copy)
+
+        receipts = replace(deployment, run_check=verify_export).checks(base, work)
+        self.assertTrue(any(receipt.outcome == "exited" for receipt in receipts))
         self.assertFalse((work / f"checks-{base[:12]}").exists())
 
     def test_pins_templates_and_settings_move_together_and_the_kit_check_is_recorded(self):
@@ -432,19 +437,6 @@ class DeploymentUpdateTest(Fixture):
 
     def test_a_hard_link_into_the_scratch_copy_is_never_staged(self):
         linked = ("import os\nif not os.path.exists('deployment/linked.txt'):\n"
-                  "    open('outside.txt', 'w').write('not the deployment\\'s')\n"
-                  "    os.chmod('outside.txt', 0o600)\n"
-                  "    os.link('outside.txt', 'deployment/linked.txt')\n")
-        self.fx.commit_files(self.remote, {"scripts/update-pins.py": linked + UPDATE_PINS_TAIL},
-                             "chore: a pin script that links in a file")
-        deployment, base = self.store(self.remote)
-        workdir = self.workdir()
-        with self.assertRaisesRegex(DeployRepoError, "linked.txt has another hard link"):
-            deployment.prepare(base, self.move, workdir)
-        self.assertEqual((workdir / "outside.txt").stat().st_mode & 0o777, 0o600)
-
-    def test_the_hand_back_leaves_a_hard_linked_outside_file_as_it_was(self):
-        linked = ("import os\nif not os.path.exists('deployment/linked.txt'):\n"
                   "    os.link('outside.txt', 'deployment/linked.txt')\n")
         self.fx.commit_files(self.remote, {"scripts/update-pins.py": linked + UPDATE_PINS_TAIL},
                              "chore: a pin script that links in a file from outside")
@@ -458,6 +450,7 @@ class DeploymentUpdateTest(Fixture):
         before = outside.stat()
         with self.assertRaisesRegex(DeployRepoError, "linked.txt has another hard link"):
             deployment.prepare(base, self.move, workdir)
+        self.assertEqual(git("for-each-ref", "--format=%(refname)", "refs/heads/engineer/", cwd=deployment.store), "")
         after = outside.stat()
         self.assertEqual((after.st_uid, after.st_gid, stat.S_IMODE(after.st_mode)),
                          (before.st_uid, before.st_gid, 0o600), "owner, group and mode are the outside file's own")
