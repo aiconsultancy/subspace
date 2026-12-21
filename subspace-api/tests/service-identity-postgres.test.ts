@@ -548,7 +548,7 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     expect(await withDb((db) => agentLookup(db, listener, "Engineer-listener"))).toEqual([]);
   });
 
-  test("it mentions no one and reads no approval target, even of a moved issue", async () => {
+  test("it mentions no one", async () => {
     const { key } = await enrolled("Engineer-quiet");
     const created = await api.call("/api/v1/decisions", await as(key), "POST", proposal());
     const decision = (await created.json()) as { id: string };
@@ -561,51 +561,6 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
       },
     );
     expect(mention.status).toBe(403);
-
-    const issue = await api.call("/api/v1/issues", admin, "POST", {
-      projectId: own,
-      title: "Document under review",
-      summary: "Its document needs approval.",
-    });
-    const issueId = ((await issue.json()) as { id: string }).id;
-    const approval = await api.call("/api/v1/decisions", admin, "POST", proposal());
-    const approvalId = ((await approval.json()) as { id: string }).id;
-    await database.client.query("UPDATE project_decisions SET choices = $2 WHERE id = $1", [
-      approvalId,
-      JSON.stringify({
-        documentApproval: {
-          issueId,
-          documentId: crypto.randomUUID(),
-          documentRevision: 1,
-          documentReference: "UPD-1/design",
-        },
-        options: [
-          { id: "approve-document", label: "Approve" },
-          { id: "request-changes", label: "Request changes" },
-        ],
-        recommendedOptionId: "approve-document",
-      }),
-    ]);
-    // The issue moves to another project, as the move route moves it.
-    const moved = await (await api.call(`/api/v1/issues/${issueId}`, admin)).json();
-    const args = { destinationProjectId: other, version: moved.version };
-    const preview = await api.call(`/api/v1/issues/${issueId}/move-preview`, admin, "POST", args);
-    expect(preview.status).toBe(200);
-    const move = await api.call(`/api/v1/issues/${issueId}/move`, admin, "POST", {
-      ...args,
-      token: ((await preview.json()) as { token: string }).token,
-    });
-    expect(move.status).toBe(200);
-    const read = await (await api.call(`/api/v1/decisions/${approvalId}`, await as(key))).json();
-    expect(read.choices).toBeNull();
-    expect(JSON.stringify(read)).not.toContain(issueId);
-    const listed = await (await api.call(`/api/v1/decisions?project=${own}`, await as(key))).json();
-    const item = listed.items.find((entry: { id: string }) => entry.id === approvalId);
-    expect(item.choices ?? null).toBeNull();
-    expect(JSON.stringify(item)).not.toContain(issueId);
-    expect(
-      (await (await api.call(`/api/v1/decisions/${approvalId}`, admin)).json()).choices,
-    ).not.toBeNull();
   });
 
   test("its proposals fall back to the enrolling administrator, or are refused clearly", async () => {
@@ -637,8 +592,162 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     await deactivate(otherAdmin.id);
     const refused = await api.call("/api/v1/decisions", await as(stranded), "POST", proposal());
     expect(refused.status).toBe(409);
-    expect((await refused.json()).detail).toBe(
-      "Neither this service identity's assignee nor the administrator who enrolled it can answer in this project.",
+    expect((await refused.json()).detail).toContain("replace its assignee");
+  });
+
+  /** An officer of fleet alpha signing with its own key, enrolled with a fleet enrolment token. */
+  const officer = async (name: string) => {
+    const issued = await api.call("/api/v1/fleets/alpha/enrolment-tokens", admin, "POST", {});
+    const key = agentKey();
+    const enrolledOfficer = await api.call(
+      "/api/v1/agents/enrol",
+      ((await issued.json()) as { token: string }).token,
+      "POST",
+      {
+        name,
+        rank: "captain",
+        ship: `${name}-ship`,
+        model: "example-model",
+        ircNick: name,
+        certificate: key.certificate,
+        scopes: ["api"],
+      },
     );
+    expect(enrolledOfficer.status).toBe(201);
+    return key;
+  };
+
+  test("approval decisions are never a service identity's to read, even after their issue moves", async () => {
+    const approvals = await api.call("/api/v1/projects", admin, "POST", {
+      key: "APR",
+      name: "Approvals",
+      requiredHumanApprovalTypes: ["spec", "design"],
+    });
+    expect(approvals.status).toBe(201);
+    const projectId = ((await approvals.json()) as { id: string }).id;
+    const key = agentKey();
+    await seedServiceIdentityForTest({ DATABASE_URL: database.url }, {
+      name: "Engineer-approvals", fleet: "alpha", key, projectId, createdById: adminId,
+    });
+    const issue = await api.call("/api/v1/issues", admin, "POST", {
+      projectId,
+      title: "Design the release dialog",
+      summary: "Needs a spec and a design.",
+    });
+    const issueId = ((await issue.json()) as { id: string }).id;
+    // The real workflow: an officer's required document queues its approval (queueDocumentApproval).
+    const writer = await officer("Scribe");
+    for (const type of ["spec", "design"]) {
+      const document = await api.call(
+        `/api/v1/issues/${issueId}/documents`,
+        await agentToken(writer, audience),
+        "POST",
+        {
+          type,
+          title: `Release dialog ${type}`,
+          content: `The ${type} for the release dialog.`,
+        },
+      );
+      expect([type, document.status]).toEqual([type, 201]);
+    }
+    const queued = (await (await api.call(`/api/v1/decisions?project=${projectId}`, admin)).json())
+      .items as { id: string }[];
+    const approvalIds: string[] = [];
+    for (const { id } of queued) {
+      const { choices } = await (await api.call(`/api/v1/decisions/${id}`, admin)).json();
+      if (choices?.documentApproval || choices?.designApproval) approvalIds.push(id);
+    }
+    expect(approvalIds).toHaveLength(2);
+    const ordinary = await api.call("/api/v1/decisions", await as(key), "POST", {
+      ...proposal(),
+      projectId,
+    });
+    expect(ordinary.status).toBe(201);
+    const ordinaryId = ((await ordinary.json()) as { id: string }).id;
+
+    // The issue moves away; the approvals stay in the service identity's project.
+    const moved = await (await api.call(`/api/v1/issues/${issueId}`, admin)).json();
+    const args = { destinationProjectId: other, version: moved.version };
+    const preview = await api.call(`/api/v1/issues/${issueId}/move-preview`, admin, "POST", args);
+    const move = await api.call(`/api/v1/issues/${issueId}/move`, admin, "POST", {
+      ...args,
+      token: ((await preview.json()) as { token: string }).token,
+    });
+    expect(move.status).toBe(200);
+
+    const listed = async (query: string) =>
+      (await (await api.call(`/api/v1/decisions${query}`, await as(key))).json()).items.map(
+        (item: { id: string }) => item.id,
+      );
+    expect(await listed(`?project=${projectId}`)).toEqual([ordinaryId]);
+    expect(await listed("?q=Approve")).toEqual([]);
+    const problemOf = async (response: Response) => {
+      const { type, title, status, detail } = await response.json();
+      return { type, title, status, detail };
+    };
+    const missing = await problemOf(
+      await api.call(`/api/v1/decisions/${crypto.randomUUID()}`, await as(key)),
+    );
+    for (const id of approvalIds) {
+      const read = await api.call(`/api/v1/decisions/${id}`, await as(key));
+      expect([id, read.status]).toEqual([id, 404]);
+      expect(await problemOf(read)).toEqual(missing);
+      for (const [method, body] of [["GET"], ["POST", { body: "Seen." }]] as const) {
+        const comments = await api.call(
+          `/api/v1/decisions/${id}/comments`,
+          await as(key),
+          method,
+          body,
+        );
+        expect([id, method, comments.status]).toEqual([id, method, 404]);
+      }
+      expect((await api.call(`/api/v1/decisions/${id}`, admin)).status).toBe(200);
+    }
+  });
+
+  test("an administrator replaces a service identity's assignee, and no one else can", async () => {
+    const { key, agentId } = await enrolled("Engineer-reassigned");
+    const person = async (given_name: string) => {
+      const token = await tenant.sign(crypto.randomUUID(), { given_name });
+      return ((await (await api.call("/api/v1/me", token)).json()) as { userId: string }).userId;
+    };
+    const next = await person("Demelza");
+    const path = `/api/v1/service-identities/${agentId}/assignee`;
+    const before = (await (await api.call(`/api/v1/agents/${agentId}`, admin)).json()).version;
+
+    expect((await api.call(path, member, "PUT", { assigneeId: next })).status).toBe(403);
+    const refused = await api.call(path, await as(key), "PUT", { assigneeId: next });
+    expect(refused.status).toBe(403);
+    expect((await refused.json()).detail).toBe(serviceRouteRefusal);
+    expect((await api.call(path, admin, "PUT", { assigneeId: crypto.randomUUID() })).status).toBe(
+      400,
+    );
+    expect((await api.call(path, admin, "PUT", { assigneeId: agentId })).status).toBe(400);
+    expect(
+      (
+        await api.call(`/api/v1/service-identities/${adminId}/assignee`, admin, "PUT", {
+          assigneeId: next,
+        })
+      ).status,
+    ).toBe(404);
+
+    const changed = await api.call(path, admin, "PUT", { assigneeId: next, version: before });
+    expect(changed.status).toBe(200);
+    expect(await changed.json()).toMatchObject({
+      agentId,
+      projectId: own,
+      assigneeId: next,
+      version: before + 1,
+    });
+    expect(
+      (await api.call(path, admin, "PUT", { assigneeId: adminId, version: before })).status,
+    ).toBe(409);
+    const proposed = await api.call("/api/v1/decisions", await as(key), "POST", proposal());
+    expect(await proposed.json()).toMatchObject({ assigneeId: next });
+    const { rows } = await database.client.query(
+      "SELECT action FROM audit_logs WHERE entity_id = $1 AND action = 'serviceAgentAssigneeChanged'",
+      [agentId],
+    );
+    expect(rows).toHaveLength(1);
   });
 });

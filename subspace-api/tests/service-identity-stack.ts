@@ -170,9 +170,9 @@ export async function sqliteServiceStack() {
   const audience = `http://127.0.0.1:${main}`;
   const device = agentKey("p256");
   const key = agentKey();
-  const request = (path: string, token?: string, body?: unknown) =>
+  const request = (path: string, token?: string, body?: unknown, method?: "PUT") =>
     fetch(`${audience}/api/v1${path}`, {
-      method: body === undefined ? "GET" : "POST",
+      method: method ?? (body === undefined ? "GET" : "POST"),
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -210,8 +210,8 @@ export async function sqliteServiceStack() {
     certificate: device.certificate,
   });
   expect(paired.status).toBe(201);
-  const asOwner = async (path: string, body?: unknown) =>
-    request(path, await deviceToken(device, audience), body);
+  const asOwner = async (path: string, body?: unknown, method?: "PUT") =>
+    request(path, await deviceToken(device, audience), body, method);
   expect(
     (
       await asOwner("/fleets", {

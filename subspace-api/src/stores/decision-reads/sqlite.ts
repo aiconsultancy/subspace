@@ -48,7 +48,14 @@ const maker = alias(users, "decision_maker");
 const projectJoin = (organisationId: string) => decisionQueries(schema, organisationId).projectJoin;
 const actorJoin = (organisationId: string) => decisionQueries(schema, organisationId).actorJoin;
 const queries = (member: DecisionScope) =>
-  decisionQueries(schema, member.organisationId, member.service?.projectId);
+  decisionQueries(
+    schema,
+    member.organisationId,
+    member.service && {
+      projectId: member.service.projectId,
+      noApproval: sql`json_extract(${schema.decisions.choices}, '$.documentApproval') is null and json_extract(${schema.decisions.choices}, '$.designApproval') is null`,
+    },
+  );
 
 function joinedDecisionsSqlite(db: Reader, organisationId: string) {
   return db

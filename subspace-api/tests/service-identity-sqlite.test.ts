@@ -73,34 +73,8 @@ test("a service identity is confined on SQLite", async () => {
       ),
     ).toEqual([own]);
 
-    const issue = await asOwner("/issues", {
-      projectId: own,
-      title: "Document under review",
-      summary: "Its document needs approval.",
-    });
-    expect(issue.status).toBe(201);
-    const issueId = ((await issue.json()) as { id: string }).id;
-    const approval = await asOwner("/decisions", { ...proposal(own), issueIds: [issueId] });
-    expect(approval.status).toBe(201);
-    const approvalId = ((await approval.json()) as { id: string }).id;
     const file = new SqliteFile(fixture.path);
     try {
-      file.query("UPDATE project_decisions SET choices = ? WHERE id = ?").run(
-        JSON.stringify({
-          documentApproval: {
-            issueId,
-            documentId: crypto.randomUUID(),
-            documentRevision: 1,
-            documentReference: "UPD-1/design",
-          },
-          options: [
-            { id: "approve-document", label: "Approve" },
-            { id: "request-changes", label: "Request changes" },
-          ],
-          recommendedOptionId: "approve-document",
-        }),
-        approvalId,
-      );
       const agentId = file.query("SELECT user_id FROM service_agents").get() as {
         user_id: string;
       };
@@ -131,10 +105,96 @@ test("a service identity is confined on SQLite", async () => {
     } finally {
       file.close();
     }
-    const read = await (await asService(`/decisions/${approvalId}`)).json();
-    expect(read.choices).toBeNull();
-    expect(JSON.stringify(read)).not.toContain(issueId);
-    expect((await (await asOwner(`/decisions/${approvalId}`)).json()).choices).not.toBeNull();
+
+    // Approval decisions, queued by the real document workflow, are never its to read, even after
+    // their issue moves to another project.
+    const approvals = await asOwner("/projects", {
+      key: "APR",
+      name: "Approvals",
+      requiredHumanApprovalTypes: ["spec", "design"],
+    });
+    const approvalsId = ((await approvals.json()) as { id: string }).id;
+    const reader = agentKey();
+    expect(
+      (
+        await asOwner("/service-identities", {
+          name: "Engineer-approvals",
+          model: "example-model",
+          fleet: "example",
+          projectId: approvalsId,
+          certificate: reader.certificate,
+        })
+      ).status,
+    ).toBe(201);
+    const issued = await asOwner("/fleets/example/enrolment-tokens", {});
+    const writer = agentKey();
+    const officer = await request(
+      "/agents/enrol",
+      ((await issued.json()) as { token: string }).token,
+      {
+        name: "Scribe",
+        rank: "captain",
+        ship: "Scribe-ship",
+        model: "example-model",
+        ircNick: "Scribe",
+        certificate: writer.certificate,
+        scopes: ["api"],
+      },
+    );
+    expect(officer.status).toBe(201);
+    const issue = await asOwner("/issues", {
+      projectId: approvalsId,
+      title: "Design the release dialog",
+      summary: "Needs a spec and a design.",
+    });
+    const issueId = ((await issue.json()) as { id: string }).id;
+    for (const type of ["spec", "design"]) {
+      const document = await request(
+        `/issues/${issueId}/documents`,
+        await agentToken(writer, audience),
+        { type, title: `Release dialog ${type}`, content: `The ${type} for the release dialog.` },
+      );
+      expect([type, document.status]).toEqual([type, 201]);
+    }
+    const queued = (await (await asOwner(`/decisions?project=${approvalsId}`)).json()).items as {
+      id: string;
+    }[];
+    expect(queued).toHaveLength(2);
+    const moved = await (await asOwner(`/issues/${issueId}`)).json();
+    const args = { destinationProjectId: other, version: moved.version };
+    const preview = await asOwner(`/issues/${issueId}/move-preview`, args);
+    const move = await asOwner(`/issues/${issueId}/move`, {
+      ...args,
+      token: ((await preview.json()) as { token: string }).token,
+    });
+    expect(move.status).toBe(200);
+    const asReader = async (path: string, body?: unknown) =>
+      request(path, await agentToken(reader, audience), body);
+    expect((await (await asReader(`/decisions?project=${approvalsId}`)).json()).items).toEqual([]);
+    const missing = await problemOf(await asReader(`/decisions/${crypto.randomUUID()}`));
+    for (const { id } of queued) {
+      const read = await asReader(`/decisions/${id}`);
+      expect(await problemOf(read)).toEqual(missing);
+      expect((await asReader(`/decisions/${id}/comments`)).status).toBe(404);
+      expect((await asReader(`/decisions/${id}/comments`, { body: "Seen." })).status).toBe(404);
+    }
+
+    // Only an administrator replaces its assignee, with someone who can answer in its project.
+    const engineerId = (await (await asOwner("/agents")).json()).items.find(
+      (agent: { name: string }) => agent.name === "Engineer-approvals",
+    ).userId;
+    const path = `/service-identities/${engineerId}/assignee`;
+    const refusedService = await request(
+      path,
+      await agentToken(reader, audience),
+      { assigneeId: owner.id },
+      "PUT",
+    );
+    expect(refusedService.status).toBe(403);
+    expect((await asOwner(path, { assigneeId: crypto.randomUUID() }, "PUT")).status).toBe(400);
+    const reassigned = await asOwner(path, { assigneeId: owner.id }, "PUT");
+    expect(reassigned.status).toBe(200);
+    expect(await reassigned.json()).toMatchObject({ assigneeId: owner.id, projectId: approvalsId });
   } finally {
     await close();
   }

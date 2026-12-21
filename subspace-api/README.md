@@ -1815,9 +1815,9 @@ are deferred to PR B.
 
 - Its reads see its project's decisions only: another project's decision is
   missing (404, as one that does not exist), and a search finds nothing
-  there. Linked issues and the targets of document and design approvals
-  (their issue, document and answer) are left out of everything it reads,
-  even in its own project.
+  there. Document and design approval decisions are left out of everything
+  it reads, even in its own project, as if they did not exist: their titles,
+  text and targets name issues and documents. So are linked issues.
 - It cannot mention people in its comments (403), and the people mentioned in
   others' comments are not looked up for it.
 - It only proposes decisions of its own, in its project (404 for another):
@@ -1829,8 +1829,14 @@ are deferred to PR B.
   - the proposal goes to its configured assignee; it may name that assignee
     and no one else (400). If the assignee can no longer answer in the
     project, it goes to the administrator who enrolled the identity; if
-    neither can, the proposal is refused (409). Enrolment is unavailable in
-    this release.
+    neither can, the proposal is refused (409) until an administrator
+    replaces the assignee.
+- `PUT /api/v1/service-identities/{agentId}/assignee` with
+  `{ "assigneeId", "version"? }` replaces the assignee: only a person who
+  administers the organisation (403), with someone who can answer in its
+  project, which never changes (400), against the agent's current version
+  when given (409). It advances that version and is audited
+  (`serviceAgentAssigneeChanged`). A service identity can't call it.
 - Its credential and standing are read again under the write lock when it
   proposes or comments, so a revocation or deactivation that
   committed first refuses the write.
