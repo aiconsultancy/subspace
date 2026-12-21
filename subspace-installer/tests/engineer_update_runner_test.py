@@ -530,7 +530,8 @@ class InputTests(unittest.TestCase):
         production = runner.Production(None, None, None, None, Path("/fixture-state"), "fixture-fleet",
                                        publication=credentials, integrate=integrate)
         production.forges = dict.fromkeys(credentials.repositories)
-        plan = SimpleNamespace(base={"forks": {"stargate": f"https://github.com/{repo}.git"}})
+        plan = SimpleNamespace(base={"forks": {"stargate": {"repository": f"https://github.com/{repo}.git",
+                                                          "branch": "main"}}})
         self.assertEqual(production.integrate_with_forge(plan, "stargate", "prepare"), "local preparation completed")
         self.assertEqual(requests, [])
         with self.assertRaisesRegex(ForgeError, "No scoped publication credential"):
