@@ -30,6 +30,9 @@ lib/engineer_model.py lib/engineer_model.py 0644
 lib/engineer_effective.py lib/engineer_effective.py 0644
 lib/engineer_plan_model.py lib/engineer_plan_model.py 0644
 lib/engineer_deploy_model.py lib/engineer_deploy_model.py 0644
+lib/engineer_plans.py lib/engineer_plans.py 0644
+lib/engineer_deploys.py lib/engineer_deploys.py 0644
+lib/engineer_deploy_status.py lib/engineer_deploy_status.py 0644
 lib/engineer_rollout_model.py lib/engineer_rollout_model.py 0644
 lib/engineer_probes.py lib/engineer_probes.py 0644
 lib/engineer_journal.py lib/engineer_journal.py 0644

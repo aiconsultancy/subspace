@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Exercise the deploy snapshot and check-now (engineer_deploy_status.py, SUB-DOC-10 §3–§5)."""
+
+from contextlib import closing, redirect_stdout
+import io
+import json
+from pathlib import Path
+import sqlite3
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import engineer  # noqa: E402
+import engineer_deploy_status as status  # noqa: E402
+import engineer_deploys as deploys  # noqa: E402
+from engineer_journal import LAST_PASS, Journal  # noqa: E402
+from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
+
+UNKNOWN = {"fleet": None, "components": {}, "health": {"at": None, "ok": None, "failing": []}, "activeRun": None,
+           "lastRun": None, "recent": [], "releaseHolds": [], "window": {"open": True, "next": None}, "paused": None,
+           "pendingDecisions": []}
+SHARED = {"irc": "fleet-a"}
+LEAKS = ("https://", "git.internal.example.com", "fixture-secret")
+
+
+def selected(commit):
+    return {"components": {name: {"repository": f"example-oss/{name}", "commit": commit} for name in ("subspace", "irc")}}
+
+
+class Snapshot(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.path = self.root / "engineer.sqlite3"
+        self.db = sqlite3.connect(self.path)
+        self.addCleanup(self.db.close)
+        self.time = 1000
+        Journal(self.db, self.clock)
+        self.config = {"fleet": "fleet-a", "shared": SHARED, "stateDir": str(self.root)}
+
+    def clock(self):
+        return self.time
+
+    def snapshot(self, db=None):
+        return status.snapshot(db or self.db, self.config, clock=self.clock)
+
+    def ready(self, commit):
+        plans = PlanStore(self.db, self.clock)
+        plan = plans.create(f"scope-{commit[:4]}", selected(commit), {})
+        self.assertTrue(plans.transition(plans.get(plan.id), PlanState.READY, selected=selected(commit)))
+        return plans.get(plan.id)
+
+    def submit(self, plan):
+        return deploys.submit(self.db, plan.id, digest(plan.selected), config=self.config, clock=self.clock)
+
+    def inventory(self, components):
+        (self.root / "inventory.json").write_text(json.dumps({"at": 900, "components": components}))
+
+    def test_a_fresh_journal_gives_every_unknown_form(self):
+        self.config = {}
+        self.assertEqual(self.snapshot(), UNKNOWN)
+
+    def test_a_snapshot_of_deploys_holds_plans_health_and_the_survey(self):
+        first = self.ready("a" * 40)
+        failed, _, _ = self.submit(first)
+        deploys.transition(self.db, failed, "failed", failure="outside", clock=self.clock)
+        deploys.release_failure(self.db, digest(first.selected), failed, clock=self.clock)
+        self.time = 1100
+        newer = self.ready("b" * 40)
+        active, key, _ = self.submit(newer)
+        deploys.hold(self.db, key, reason="fixture-secret", clock=self.clock)
+        deploys.hold(self.db, clock=self.clock)
+        plans = PlanStore(self.db, self.clock)
+        plans.ask(newer.id, "question")
+        plans.attach(newer.id, "question", "00000000-0000-4000-8000-000000000001", "D-00001-SUB")
+        Journal(self.db).set_status(LAST_PASS, {"at": 1050, "checks": {"api": True, "gateway": False},
+                                                "faults": ["gateway"]})
+        self.inventory({"subspace": {"status": "drift", "runningRevision": {"commit": "c" * 40},
+                                     "desiredPin": {"commit": "d" * 40, "repo": "https://git.internal.example.com/x"},
+                                     "evidence": ["drift: gateway on git.internal.example.com"]}})
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot["fleet"], "fleet-a")
+        self.assertEqual(snapshot["components"], {
+            "irc": {"running": None, "desired": None, "proposed": "b" * 40, "drift": "unknown"},
+            "subspace": {"running": "c" * 40, "desired": "d" * 40, "proposed": "b" * 40, "drift": "drift"}})
+        self.assertEqual(snapshot["health"], {"at": 1050, "ok": False, "failing": ["gateway"]})
+        self.assertEqual(snapshot["activeRun"], {"id": active, "key": key, "state": "held", "since": 1100})
+        self.assertEqual(snapshot["lastRun"]["id"], failed)
+        self.assertEqual((snapshot["lastRun"]["state"], snapshot["lastRun"]["failure"]), ("failed", "outside"))
+        self.assertEqual([run["id"] for run in snapshot["recent"]], [active, failed])
+        self.assertEqual(snapshot["releaseHolds"], [{"targetDigest": digest(first.selected), "failures": 1,
+                                                     "nextAllowed": 1000 + 3600}])
+        self.assertEqual(snapshot["paused"], {"by": "control", "until": None})
+        self.assertEqual(snapshot["pendingDecisions"], ["D-00001-SUB"])
+        text = json.dumps(snapshot)
+        self.assertFalse([leak for leak in LEAKS if leak in text], "no URL, hostname or secret")
+
+    def test_the_snapshot_stays_within_16_kib(self):
+        self.ready("e" * 40)
+        self.inventory({f"component-{index:03}": {"status": "match", "runningRevision": {"commit": "f" * 64},
+                                                  "desiredPin": {"commit": "f" * 64}} for index in range(500)})
+        self.assertLessEqual(len(json.dumps(self.snapshot()).encode()), status.SNAPSHOT_LIMIT)
+
+    def test_a_read_only_connection_will_do_and_nothing_is_written(self):
+        self.submit(self.ready("a" * 40))
+        before = self.path.read_bytes()
+        with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)) as reader:
+            self.assertEqual(self.snapshot(reader)["activeRun"]["state"], "queued")
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_check_now_queues_one_pending_check_with_its_run_and_report(self):
+        run, check = status.check_now(self.db, clock=self.clock)
+        self.assertEqual(status.check_now(self.db, clock=self.clock), (run, check), "a pending check is reused")
+        self.assertEqual(self.db.execute("SELECT runs.target, runs.action, reports.state FROM runs JOIN reports "
+                                         "ON reports.run=runs.id").fetchall(), [("deploy check", "observe", "queued")])
+        with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)) as reader:
+            self.assertEqual(status.check_result(reader, check),
+                             {"id": check, "requested": 1000, "at": None, "verification": None})
+        self.assertIsNone(status.check_result(self.db, check + 1))
+        self.db.execute("UPDATE deploy_checks SET at=1200, verification='{\"healthy\": true}'")  # As verify will.
+        self.db.commit()
+        self.assertEqual(status.check_result(self.db, check)["verification"], {"healthy": True})
+        self.assertNotEqual(status.check_now(self.db, clock=self.clock)[1], check, "a finished check is not reused")
+
+    def test_engineer_status_shows_the_deploy_snapshot(self):
+        path = self.root / "engineer.json"
+        path.write_text(json.dumps(self.config))
+        config = SimpleNamespace(state_dir=self.root, skipped_units=(), database=self.path)
+        output = io.StringIO()
+        with patch.object(engineer, "load_config", return_value=config), redirect_stdout(output):
+            engineer.main(["status", "--config", str(path), "--json"])
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["deploy"], {**UNKNOWN, "fleet": "fleet-a"})
+
+
+if __name__ == "__main__":
+    unittest.main()

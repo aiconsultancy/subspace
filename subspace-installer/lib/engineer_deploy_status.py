@@ -1,0 +1,142 @@
+"""The Chief Engineer's deploy status on this VM (SUB-DOC-10 §3–§5): the snapshot SUB-DOC-10 §4 describes, and
+check-now requests. snapshot reads only, through engineer_deploys' read path, and works on a connection opened
+mode=ro; check_now writes one IMMEDIATE transaction.
+
+    snapshot(db, config=None) -> dict     the §4 object: at most SNAPSHOT_LIMIT bytes of JSON, with no secrets, URLs or
+                                          hostnames (only names, commits, states, digests and times)
+    check_now(db) -> (run_id, check_id)   a check request, verified later by the verify change
+    check_result(db, check_id)            {id, requested, at, verification}: verification is null while pending
+
+Each source the snapshot reads may be missing (no Engineer settings, survey, health pass, plan or deploy tables yet):
+its fields then take their unknown form (null, {} or []), never an error. window is {"open": true, "next": null}
+until maintenance windows exist (a later change): a deploy may start whenever it is due. paused is {"by": "control",
+"until"} while the fleet hold is set ("window" comes with maintenance windows), else null.
+
+check_now coalesces: while a check is pending (no verification yet), another request returns that check and its run,
+so repeated requests queue one check and one report.
+"""
+
+from contextlib import closing
+import json
+from pathlib import Path
+import re
+import time
+
+from engineer_config import CONFIG_PATH, read_inventory_config
+from engineer_deploy_model import ENDING
+import engineer_deploys as deploys
+from engineer_journal import LAST_PASS, Journal
+from engineer_plan_model import PlanState
+from engineer_plans import PlanStore, loaded
+import engineer_survey as survey
+
+SNAPSHOT_LIMIT = 16 * 1024  # bytes of the snapshot's JSON (engineer_plans.VALUE_LIMIT)
+RECENT, HOLDS, DECISIONS, NAMES = 5, 10, 20, 64  # entries shown, and bytes of a name
+COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+DRIFT = {"match": "none", "drift": "drift"}  # the inventory's status; anything else is unknown
+
+
+def tables(db):
+    return {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def name(value):
+    """value if it is a short plain name (a check, component or decision identifier), else None."""
+    return value if isinstance(value, str) and re.fullmatch(r"[\w.:@-]{1,%d}" % NAMES, value) else None
+
+
+def commit(value):
+    return value if isinstance(value, str) and COMMIT.fullmatch(value) else None
+
+
+def components(config, proposed):
+    """{name: {running, desired, proposed, drift}} from the latest stored survey and the newest ready plan."""
+    try:
+        reports = json.loads((Path(config["stateDir"]) / survey.STORE).read_text())["components"]
+        reports = {key: value for key, value in reports.items() if name(key) and isinstance(value, dict)}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        reports = {}
+    found = {}
+    for key in sorted({*reports, *(name(key) for key in proposed if name(key))})[:NAMES]:
+        report = reports.get(key, {})
+        found[key] = {"running": commit((report.get("runningRevision") or {}).get("commit")),
+                      "desired": commit((report.get("desiredPin") or {}).get("commit")),
+                      "proposed": commit((proposed.get(key) or {}).get("commit")),
+                      "drift": DRIFT.get(report.get("status"), "unknown")}
+    return found
+
+
+def health(journal):
+    """{at, ok, failing} from the repair loop's last pass, or its unknown form."""
+    last = journal.status(LAST_PASS)
+    checks = last.get("checks") if isinstance(last, dict) else None
+    if not isinstance(checks, dict) or type(last.get("at")) is not int:
+        return {"at": None, "ok": None, "failing": []}
+    failing = sorted(filter(None, (name(check) for check, ok in checks.items() if ok is False)))
+    known = all(ok is not None for ok in checks.values()) and not last.get("deferred")
+    return {"at": last["at"], "ok": (not failing and not last.get("faults")) if known else None,
+            "failing": failing[:DECISIONS]}
+
+
+def run(deploy, **fields):
+    return {"id": deploy["id"], "key": deploy["key"], "state": deploy["state"], **fields}
+
+
+def snapshot(db, config=None, *, clock=time.time):
+    """The §4 status object (the module docstring); it never writes."""
+    if config is None:
+        try:
+            config = read_inventory_config(CONFIG_PATH)
+        except (OSError, ValueError):
+            config = {}
+    journal, present = Journal(db, clock, create=False), tables(db)
+    plans = PlanStore.reader(db, clock)
+    ready = next(iter(plans._plans("WHERE state=? ORDER BY id DESC LIMIT 1", PlanState.READY.value)), None) if (
+        plans) else None
+    rows = deploys.reading(db, clock, "d.id > (SELECT max(id) - 50 FROM deploys)")[::-1] if (
+        "deploy_controls" in present) else []  # The newest first.
+    active = next((deploy for deploy in rows if deploy["state"] not in {state.value for state in ENDING}), None)
+    ended = next((deploy for deploy in rows if deploy["state"] in {state.value for state in ENDING}), None)
+    hold = deploys.fleet_hold(journal) if "status" in present else None
+    result = {
+        "fleet": name(config.get("fleet")),
+        "components": components(config, ((ready.selected or {}).get("components") or {}) if ready else {}),
+        "health": health(journal) if "status" in present else {"at": None, "ok": None, "failing": []},
+        "activeRun": active and run(active, since=active["phase"].get(active["state"])),
+        "lastRun": ended and run(ended, failure=ended["failure"], at=ended["updated"]),
+        "recent": [run(deploy, at=deploy["updated"]) for deploy in rows[:RECENT]],
+        "releaseHolds": [{"targetDigest": digest, "failures": failures, "nextAllowed": after}
+                         for digest, failures, after in db.execute(
+                             "SELECT target_digest, failures, next_allowed FROM release_failures "
+                             "ORDER BY next_allowed DESC LIMIT ?", (HOLDS,))] if "release_failures" in present else [],
+        "window": {"open": True, "next": None},
+        "paused": None if hold is None else {"by": "control", "until": hold.get("until")},
+        "pendingDecisions": sorted(filter(None, (name(decision.identifier) for decision in plans._decisions(
+            "WHERE answered IS NULL AND identifier IS NOT NULL ORDER BY plan DESC LIMIT ?", DECISIONS)))) if plans
+        else [],
+    }
+    while len(json.dumps(result).encode()) > SNAPSHOT_LIMIT and result["components"]:
+        result["components"].popitem()  # Only an inventory of very many components gets here.
+    return result
+
+
+def check_now(db, *, clock=time.time):
+    """(run_id, check_id) of a check request: the pending one, or a new one with its runs row and queued report."""
+    with deploys.writing(db, clock) as journal:
+        pending = db.execute("SELECT run, id FROM deploy_checks WHERE verification IS NULL ORDER BY id").fetchone()
+        if pending:
+            return tuple(pending)
+        check_id = db.execute("INSERT INTO deploy_checks (requested, run) VALUES (?, 0)", (journal.now(),)).lastrowid
+        run_id = journal.write_observation("deploy check", "requested", f"check {check_id} requested",
+                                           lambda run: f"Engineer #{run}: deploy check {check_id} requested")
+        db.execute("UPDATE deploy_checks SET run=? WHERE id=?", (run_id, check_id))
+        return run_id, check_id
+
+
+def check_result(db, check_id):
+    """The check's {id, requested, at, verification}, verification null while pending; None if there is no such
+    check. It never writes."""
+    with closing(db.cursor()) as cursor:
+        row = cursor.execute("SELECT id, requested, at, verification FROM deploy_checks WHERE id=?",
+                             (check_id,)).fetchone()
+    return None if row is None else {"id": row[0], "requested": row[1], "at": row[2], "verification": loaded(row[3])}
