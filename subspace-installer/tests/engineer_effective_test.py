@@ -23,6 +23,12 @@ class EffectiveSettingsTests(unittest.TestCase):
         self.assertEqual(result["secretLengths"], [{"path": [key], "length": len(value)}
                                                    for key, value in sorted(secrets.items())])
 
+    def test_redacts_an_unexpected_nested_credential_by_its_key_name(self):
+        effective = {"credentials": {"unexpected": "fictional-derived"}, "example": {"apiKey": "fixture-derived"},
+                     "normal": True}
+        self.assertEqual(json.loads(redacted_report(effective, {}, set()))["settings"],
+                         {"credentials": "[redacted]", "example": {"apiKey": "[redacted]"}, "normal": True})
+
     def test_redacts_exactly_the_private_paths_it_is_given(self):
         effective = {"proxy": {"key": "fixture-derived-key", "port": 8300}, "example": {"dsn": "fixture-derived-dsn"}}
         self.assertEqual(json.loads(redacted_report(effective, {}, {("example", "dsn")}))["settings"],
@@ -32,7 +38,7 @@ class EffectiveSettingsTests(unittest.TestCase):
         watch = {"id": "web", "mode": "observe", "service": "web", "environment": "0123456789abcdef0123456789abcdef",
                  "pollIntervalSeconds": 123456,
                  "source": {"type": "datadog", "site": "datadoghq.eu", "fixture-key-as-name": "x"}}
-        self.assertEqual(monitoring_summary([watch]), [{"mode": "observe", "sourceType": "datadog"}])
+        self.assertEqual(monitoring_summary([watch]), [{"mode": "observe", "source": {"type": "datadog"}}])
 
 if __name__ == "__main__":
     unittest.main()

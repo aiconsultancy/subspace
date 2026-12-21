@@ -167,7 +167,8 @@ class EffectiveConfigTests(unittest.TestCase):
                        str(numeric_secret), key_secret):
             self.assertNotIn(secret, completed.stdout)
         self.assertEqual(json.loads(completed.stdout)["settings"]["incidentMonitoring"],
-                         [{"mode": "observe", "sourceType": "module"}, {"mode": "observe", "sourceType": "sentry"}])
+                         [{"mode": "observe", "source": {"type": "module"}},
+                          {"mode": "observe", "source": {"type": "sentry"}}])
 
 
     @staticmethod
