@@ -101,10 +101,10 @@ def accepted(target, run):
     """What run settles target as: its gate, only for the target's deploy key and from its latest attempt, never the
     failed attempt itself again; None when it settles nothing."""
     verdict = gate(run)
-    if not target.deploy_key or verdict is None or verdict is target.state or run.get("key") != target.deploy_key:
+    if not target.deploy_key or verdict is None or (verdict is target.state and verdict is not TargetState.FAILED) or run.get("key") != target.deploy_key:
         return None
     attempt, seen = run.get("attempts"), (target.verification or {}).get("attempt")
-    if not isinstance(attempt, int) or seen is not None and (
+    if type(attempt) is not int or attempt < 1 or seen is not None and (
             attempt < seen or attempt == seen and target.state is TargetState.FAILED):
         return None
     return verdict
@@ -199,10 +199,13 @@ class Rollouts:
     def fresh(self, fleet, rollout):
         """fleet's own status for rollout, published within stale_seconds, else None."""
         status = self.exchange.read_status(fleet).document
-        if not isinstance(status, dict) or not isinstance(status.get("health"), dict) or status.get("fleet") != fleet or status.get("rollout") != rollout.key:
+        if not isinstance(status, dict) or status.get("fleet") != fleet or status.get("rollout") != rollout.key:
             return None
         at = status.get("at")
-        return status if self.recent(at) else None
+        if not self.recent(at):
+            return None
+        # A fresh failure still counts when the health survey was unavailable.
+        return status if isinstance(status.get("health"), dict) else {**status, "health": {}}
 
     def recent(self, at):
         return type(at) is int and 0 <= self.now() - at <= self.settings.stale_seconds
@@ -455,8 +458,10 @@ class Rollouts:
         verdict = accepted(target, run)
         if verdict is None:
             return False
-        return self.store.set_target(rollout.id, target.name, verdict, target.state,
-                                     verification={**(run.get("verification") or {}), "attempt": run["attempts"]})
+        verification = {**(run.get("verification") or {}), "attempt": run["attempts"]}
+        if verdict is target.state is TargetState.FAILED:
+            return self.store.record_failure_retry(target, rollout.id, verification)
+        return self.store.set_target(rollout.id, target.name, verdict, target.state, verification=verification)
 
     def shared_verdict(self, rollout, item):
         name = SHARED_PREFIX + item["component"]
@@ -469,6 +474,10 @@ class Rollouts:
                 entry = entries.get(name) if isinstance(entries, dict) else None
                 run = entry.get("run") if isinstance(entry, dict) else None
                 if gate(run) is not TargetState.HEALTHY:
+                    return Verdict.WAITING
+                current = self.store.target(rollout.id, name)
+                if current.deploy_key and (run.get("key") != current.deploy_key or
+                                           run.get("attempts") != (current.verification or {}).get("attempt")):
                     return Verdict.WAITING
                 revisions = run["verification"].get("revisions")
                 revision = revisions.get(item["component"]) if isinstance(revisions, dict) else None

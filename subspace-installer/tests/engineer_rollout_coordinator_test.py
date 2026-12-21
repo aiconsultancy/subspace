@@ -304,6 +304,18 @@ class LeaseTest(Rollout):
         self.offline.clear()
         self.run_until(lambda: self.state() == S.DONE.value)
 
+    def test_fresh_remote_failures_count_without_snapshot_health_and_advance_the_failure_attempt(self):
+        fleet = self.fleets(coordinator="fleet-b", standby=None, shared=(), outcomes={"fleet-a": ["failed", "failed"]})
+        a = fleet["fleet-a"]
+        a.deploy.snapshot = lambda db: {}
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        _, key, _ = a.deploy.submit(a.db, a.plan.id, DIGEST, retry=True)
+        self.round()
+        self.assertEqual(self.document()["failedAttempts"]["fleet-a"], {"key": key, "attempt": 2})
+        a.deploy.rows[key].update(state="done", verification={"healthy": True})
+        self.round()
+        self.assertEqual(self.state(), S.HALTED.value)
+
     def test_only_the_holder_writes_and_a_stale_write_is_refused(self):
         self.fleets()
         self.round()
