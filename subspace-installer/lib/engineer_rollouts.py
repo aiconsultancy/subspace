@@ -290,7 +290,7 @@ class RolloutStore:
             self.record(db, "rollouts", "id=?", (rollout.id,), run)
         return True
 
-    def follow(self, rollout, state, wave, halted_in, deferred_from, shared_at, settled):
+    def follow(self, rollout, state, wave, halted_in, deferred_from, shared_at, settled, failed=None):
         """Set rollout, as read and not final, to the shared copy's state, as a lease holder does when it takes over
         from another. settled names the targets the copy shows healthy or skipped; a target only ever moves forward to
         them, so a fleet's own submitted target is never set back. The rollout keeps the role it was created with.
@@ -308,6 +308,15 @@ class RolloutStore:
             db.executemany(f"UPDATE rollout_targets SET state=?, updated=? WHERE rollout=? AND target=? "
                            f"AND state NOT IN {states}",
                            [(target.value, self.now(), rollout.id, name, *values) for name, target in settled.items()])
+            for name, result in (failed or {}).items():
+                target = self.target(rollout.id, name)
+                if (target is not None and target.state not in TARGET_FINAL
+                        and target.deploy_key in (None, result["key"])
+                        and result["attempt"] >= (target.verification or {}).get("attempt", 0)):
+                    db.execute("UPDATE rollout_targets SET state=?, deploy_key=?, verification=?, updated=? "
+                               "WHERE rollout=? AND target=?",
+                               (TargetState.FAILED.value, result["key"], encoded({"attempt": result["attempt"]}),
+                                self.now(), rollout.id, name))
         return True
 
     def confirm_shared(self, rollout, at):
