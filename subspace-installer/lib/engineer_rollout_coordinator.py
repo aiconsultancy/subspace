@@ -44,8 +44,14 @@ RUN_FIELDS = ("key", "state", "attempts", "verification", "decision")
 STATES = frozenset(state.value for state in RolloutState)
 
 
+class Refused(RuntimeError):
+    """The deploy API declined a submit for now, such as while another deploy on the VM is applying: nothing was
+    written, and the same submit is made again on a later tick."""
+
+
 class DeployPort(Protocol):
-    """This fleet's deploy API, as stream A provides it in process (SUB-DOC-10 rev 3 §5)."""
+    """This fleet's deploy API, as stream A provides it in process (SUB-DOC-10 rev 3 §5). submit raises Refused when
+    it declines a submit for now."""
 
     def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False): ...
     def get(self, db, key=None, id=None): ...
@@ -253,12 +259,10 @@ class Rollouts:
         published = {}
         for name in names:
             target = self.store.target(rollout.id, name)
-            if target.state is TargetState.PENDING and name in turns and (
-                    name.startswith(SHARED_PREFIX) or
-                    self.store.resume_from_observed(rollout.id, name, snapshot) is Resume.SUBMIT):
-                _, key, _ = self.deploy.submit(self.db, plan.id, document["targetDigest"], components=turns[name],
-                                               rollout=document["key"])
-                self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
+            busy = target.state is TargetState.PENDING and name in turns and (
+                name.startswith(SHARED_PREFIX) or
+                self.store.resume_from_observed(rollout.id, name, snapshot) is Resume.SUBMIT) and not self.submit(
+                    rollout, name, plan, document, turns[name])
             target = self.store.target(rollout.id, name)
             run = self.deploy.get(self.db, key=target.deploy_key) if target.deploy_key else None
             if name == self.settings.fleet and gate(run) is TargetState.HEALTHY and not running_target(
@@ -267,9 +271,21 @@ class Rollouts:
             if self.record_run(rollout, target, run):
                 target = self.store.target(rollout.id, name)
             published[name] = {"state": target.state.value, "key": target.deploy_key,
-                               "run": None if run is None else {field: run.get(field) for field in RUN_FIELDS}}
+                               "run": None if run is None else {field: run.get(field) for field in RUN_FIELDS},
+                               **({"busy": True} if busy else {})}
         return {"rollout": document["key"], "targets": published,
                 **self.compat_check(document, published[self.settings.fleet]["state"], previous)}
+
+    def submit(self, rollout, name, plan, document, components):
+        """Submit target name and keep the key stream A returns; False when A refuses it for now, which leaves the
+        target pending, to be submitted again on a later tick."""
+        try:
+            _, key, _ = self.deploy.submit(self.db, plan.id, document["targetDigest"], components=components,
+                                           rollout=document["key"])
+        except Refused:
+            return False
+        self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
+        return True
 
     def compat_check(self, document, own, previous):
         """{"checkRun", "checkNow"} to publish for document: in the compatibility step, a fleet not yet healthy asks
