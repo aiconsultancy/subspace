@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -21,6 +22,7 @@ FORK = "https://git.example.com/other/stargate.git"
 BUN_BINARY = b"fixture Bun binary\n"
 BUN_DIGEST = hashlib.sha256(BUN_BINARY).hexdigest()
 BUN_ASSET = source_tools.release_row("bun").checksum  # What publication checks a prepared Bun against.
+BUN_VERSION = source_tools.release_row("bun").version
 # The real staging, which setup_stubs replaces while setup's tests run.
 REAL_STAGE = source_tools.stage_stargate
 # Guided setup (vm/fleet_setup.py), loaded by load_setup(): only the tests that drive it import it.
@@ -191,6 +193,27 @@ class SourcePreflightCase(unittest.TestCase):
 
     def snapshot(self):
         return {path: path.read_bytes() for root in (self.inputs, self.etc) for path in root.rglob("*") if path.is_file()}
+
+    def pinned_bun(self):
+        """Use a runner-supplied native Bun, never one selected by PATH or a version manager."""
+        configured = os.environ.get("STARGATE_TEST_BUN")
+        if not configured:
+            self.skipTest(f"set STARGATE_TEST_BUN to the absolute path of standalone Bun {BUN_VERSION}")
+        bun = Path(configured)
+        self.assertTrue(bun.is_absolute() and bun.is_file() and os.access(bun, os.X_OK),
+                        "STARGATE_TEST_BUN must name an absolute path to an executable file")
+        bun = bun.resolve()
+        with bun.open("rb") as stream:
+            self.assertEqual(stream.read(4), b"\x7fELF", "STARGATE_TEST_BUN must be the native Linux executable")
+        home, cache = self.root / "bun-home", self.root / "bun-cache"
+        home.mkdir()
+        self.enterContext(patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
+                                     XDG_CACHE_HOME=str(home / "cache"), XDG_DATA_HOME=str(home / "data"),
+                                     BUN_INSTALL_CACHE_DIR=str(cache)))
+        version = subprocess.run([bun, "--version"], cwd=self.root, capture_output=True, text=True, timeout=10)
+        self.assertEqual(version.returncode, 0, version.stderr)
+        self.assertEqual(version.stdout.strip(), BUN_VERSION, "STARGATE_TEST_BUN must match lib/releases.tsv")
+        return bun, cache
 
     def dependencies(self, bun, checkout, cache):
         for name in ("one", "two"):

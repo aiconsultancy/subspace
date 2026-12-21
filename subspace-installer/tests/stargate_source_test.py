@@ -216,19 +216,7 @@ class SourceTest(SourcePreflightCase):
         self.assertEqual(sorted(path.name for path in cache.iterdir()), [f"{row.checksum}-{row.asset}"])
 
     def test_only_a_binary_lockfile_is_supported_through_the_frozen_install_and_publish(self):
-        # Publication copies this executable, so a mise shim does not qualify as Bun. Find the standalone input
-        # even when the runner's PATH puts a shim first, without asking mise to activate or install anything.
-        for directory in os.get_exec_path():
-            if candidate := shutil.which("bun", path=directory or os.curdir):
-                bun = Path(candidate).resolve()
-                if bun.name != "mise":
-                    break
-        else:
-            self.fail("Put the standalone Bun from lib/releases.tsv on PATH to test binary lockfile publication.")
-        home, cache = self.root / "bun-home", self.root / "bun-cache"
-        home.mkdir()
-        self.enterContext(patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
-                                     XDG_CACHE_HOME=str(home / "cache"), BUN_INSTALL_CACHE_DIR=str(cache)))
+        bun, cache = self.pinned_bun()
         self.git(self.repo, "rm", "bun.lock")
         dep = self.repo / "dep"
         dep.mkdir()
@@ -267,12 +255,11 @@ class SourceTest(SourcePreflightCase):
                 source_tools.build_candidate(self.root / "bun", source, self.root / "cache", BUN_DIGEST, BUN_ASSET)
             install.assert_not_called()
 
-    @unittest.skipUnless(shutil.which("bun"), "needs the pinned Bun to bundle the gateway")
     def test_the_build_check_refuses_a_gateway_that_imports_a_missing_module(self):
+        bun, cache = self.pinned_bun()
         marker = self.root / "macro-ran"
         (self.repo / "src/macro.ts").write_text(
             f"export function run() {{ require('fs').writeFileSync({str(marker)!r}, 'x'); return 1; }}\n")
-        bun = Path(shutil.which("bun"))
         # A valid lockfile with a locked dependency, as the frozen install proves: only the import graph is broken.
         (self.repo / "dep").mkdir()
         (self.repo / "dep/package.json").write_text('{"name": "dep", "version": "1.0.0"}\n')
@@ -281,7 +268,7 @@ class SourceTest(SourcePreflightCase):
         (self.repo / "bun.lock").write_text(json.dumps({
             "lockfileVersion": 1, "workspaces": {"": {"name": "fixture", "dependencies": {"dep": "file:./dep"}}},
             "packages": {"dep": ["dep@file:dep", {}]}}))
-        source_tools.install_dependencies(bun, self.repo, self.root / "bun-cache")
+        source_tools.install_dependencies(bun, self.repo, cache)
         self.assertTrue((self.repo / "node_modules/dep/package.json").is_file())
         for main, refusal in (("import { run } from './macro.ts' with { type: 'macro' };\nconsole.log(run());\n",
                                "Macros are disabled"),
