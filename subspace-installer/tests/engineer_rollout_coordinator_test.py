@@ -368,6 +368,17 @@ class LeaseTest(Rollout):
         a.rollouts.take_part()
         self.assertEqual(self.submits("fleet-a"), [])
 
+    def test_remote_canary_rollback_blocks_compatibility_until_repaired(self):
+        fleet = self.fleets(coordinator="fleet-b", standby=None, check_delay=2)
+        self.run_until(lambda: self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.COMPAT.value)
+        fleet["fleet-a"].deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.assertEqual(self.submits("fleet-b"), [])
+        fleet["fleet-a"].deploy.running = dict(TARGET)
+        self.run_until(lambda: self.state() == S.DONE.value)
+
     def test_remote_drift_halts_pending_wave_until_observed_repair(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
         self.offline.add("fleet-c")

@@ -491,9 +491,10 @@ class Rollouts:
             return worst(self.shared_verdict(rollout, item) for item in rollout.shared
                          if item["kind"] == SharedKind.PIPELINE.value)
         if state is RolloutState.COMPAT:
-            return worst(self.compat_verdict(rollout, target.name) for target in
-                         self.store.targets(rollout.id)
-                         if not target.name.startswith(SHARED_PREFIX) and target.state is not TargetState.HEALTHY)
+            # A pre-shared canary receipt alone cannot establish what is running now.
+            return worst(self.fleet_verdict(rollout, target.name) if target.state is TargetState.HEALTHY
+                         else self.compat_verdict(rollout, target.name)
+                         for target in self.store.targets(rollout.id) if not target.name.startswith(SHARED_PREFIX))
         return Verdict.WAITING
 
     def fleet_verdict(self, rollout, fleet):
