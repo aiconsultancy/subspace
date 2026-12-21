@@ -271,6 +271,23 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("LoadCredential", " ".join(argv))
         self.assertEqual(argv[-len(check.run):], ("python3", "tests/example.py", "$$PASSWORD", "a b"))
 
+    def test_a_writable_projection_is_the_only_writable_path_and_keeps_output_group_readable(self):
+        vm = FleetVM()
+        check = Check("script", ("python3", "-B", "deployment/scripts/update-pins.py"), 10)
+        run_check(check, Path("/srv"), spawn=vm.spawn)
+        run_check(check, Path("/srv"), writable=Path("/srv/deployment"), spawn=vm.spawn)
+        (plain, _), (projected, _) = vm.launches
+        self.assertIn("--property=UMask=0077", plain)
+        self.assertIn("--property=ReadWritePaths=/srv", plain)
+        self.assertIn("--property=UMask=0007", projected)
+        self.assertIn("--property=ReadWritePaths=/srv/deployment", projected)
+        self.assertNotIn("--property=ReadWritePaths=/srv", projected)
+        self.assertIn("--property=WorkingDirectory=/srv", projected)
+        for outside in (Path("/srv"), Path("/srv/../etc"), Path("/etc")):
+            with self.subTest(writable=outside), self.assertRaises(ValueError):
+                run_check(check, Path("/srv"), writable=outside, spawn=vm.spawn)
+        self.assertEqual(len(vm.launches), 2)
+
     def test_literal_dollars_use_execstart_escaping_supported_by_systemd_252(self):
         vm = FleetVM()
         check = Check("literal", ("echo", "$NAME", "before${NAME}after", "$$", "", "two words"), 10)
