@@ -5,6 +5,7 @@ AC1b (the deployment pin's pull request, followed to its squash merge), AC3a (a 
 the deployment's inputs) and AC3c (a failed check, failed or repaired forward). Local only."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from io import BytesIO
 import json
 from pathlib import Path
@@ -482,6 +483,8 @@ class ProductionDeployTests(DeployStepTestCase):
         self.assertEqual(self.plan_with(production), {"plan": first["plan"], "state": "ready"})
         selected = updates.show(self.db, first["plan"])["selected"]
         self.assertEqual(selected["deployment"], {"repository": url(remote), "commit": merged})
+        self.assertEqual(self.deploy(first["plan"]).result["selected"], {"deployment": selected["deployment"]},
+                         "the result names the same selection")
         pins = json.loads(self.shown(merged, "pins.json"))
         self.assertEqual((pins["subspace"]["commit"], pins["stargate"]["commit"]), (v110, self.fx.st2))
         self.assertEqual(len(self.forge.pulls(REPO)), 1)
@@ -541,6 +544,55 @@ class ProductionDeployTests(DeployStepTestCase):
                 self.assertIn(action, self.deploy(result["plan"]).result["action"])
         self.assertEqual(self.forge.pulls(REPO), [])
         self.assertEqual(minted, [], "no token is requested for a repository outside the scope")
+
+
+@dataclass(frozen=True)
+class BoundPlan:
+    base: dict
+
+
+@dataclass(frozen=True)
+class ScriptedStep:
+    """An injected deploy step with a forge, as Production rebinds DeployRepoStep: it answers outcome."""
+    forge: object
+    outcome: object
+
+    def __call__(self, plan, selected, context):
+        return self.outcome
+
+
+class ProductionSelectionTests(unittest.TestCase):
+    """Production's publication paths name the deployment by the remote the plan records, keep the rest of the
+    selection, and pass every other outcome through as it is."""
+
+    REMOTE = f"https://github.com/{REPO}"
+
+    def production(self, outcome):
+        publication = SimpleNamespace(repositories=frozenset({REPO}),
+                                      forge=lambda repo: SimpleNamespace(repository=repo))
+        production = runner.Production(None, None, None, None, None, "fleet", publication=publication,
+                                       deploy_repo=ScriptedStep(None, outcome), check_group=CHECK_GID)
+        production.forges = dict.fromkeys(publication.repositories)
+        return production
+
+    def test_waiting_blocked_and_failed_outcomes_pass_through_the_injected_step(self):
+        plan = BoundPlan({"deployment": {"repository": self.REMOTE, "commit": "a" * 40}})
+        for outcome in (updates.Outcome(StepState.WAITING, {"pull": 1}), updates.Outcome(StepState.BLOCKED,
+                        {"action": "reopen it"}), updates.Outcome(StepState.FAILED, {"error": "push"})):
+            with self.subTest(state=outcome.state):
+                self.assertEqual(self.production(outcome).steps().deploy_repo(plan, {}, None), outcome)
+
+    def test_a_selection_is_named_by_the_remote_keeping_its_other_keys_in_both_places(self):
+        plan = BoundPlan({"deployment": {"repository": self.REMOTE, "commit": "a" * 40}})
+        chosen = {"deployment": {"repository": REPO, "commit": "b" * 40}, "settings": {"a.b": 1}}
+        for outcome in (updates.done({"pull": 1}, selected=chosen), updates.done({"pull": 1, "selected": chosen})):
+            with self.subTest(selected_in="outcome" if outcome.selected else "result"):
+                mapped = self.production(outcome).steps().deploy_repo(plan, {}, None)
+                expected = {"deployment": {"repository": self.REMOTE, "commit": "b" * 40}, "settings": {"a.b": 1}}
+                self.assertEqual((mapped.selected, mapped.result["selected"], mapped.result["pull"]),
+                                 (expected, expected, 1))
+        unchanged = updates.done(selected={"deployment": {"repository": "other/repo", "commit": "c" * 40}})
+        self.assertIs(runner.remote_selection(unchanged, REPO, self.REMOTE), unchanged)
 
 
 class PreservedDefaultTests(DeployStepTestCase):

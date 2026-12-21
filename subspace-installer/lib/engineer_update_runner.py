@@ -288,12 +288,7 @@ class Production:
         # DeployRepoStep takes owner/name, while the planner journals the proved remote URL.
         bound = replace(plan, base={**plan.base, "deployment": {**deployment, "repository": forge.repository}})
         outcome = replace(self.deploy_repo, forge=forge)(bound, selected, context)
-        result = outcome.result or {}
-        part = outcome.selected or result.get("selected") or {}
-        chosen = part.get("deployment", {})
-        if outcome.state is StepState.DONE and chosen.get("repository") == forge.repository:
-            part = {**part, "deployment": {**chosen, "repository": repository}}
-            return replace(outcome, selected=part, result={**result, "selected": part})
+        return remote_selection(outcome, forge.repository, repository)
 
     def persistent(self, name):
         """A directory of the Engineer's own in the state directory, kept across runs."""
@@ -345,11 +340,7 @@ class Production:
                               self.scratch.path, self.cache.runner, self.check_group, self.deployment_repair)
         # DeployRepoStep names the repository as its forge does (owner/name); the plan keeps the proved remote.
         bound = replace(plan, base={**plan.base, "deployment": {**deployment, "repository": forge.repository}})
-        outcome = step(bound, selected, context)
-        chosen = (outcome.selected or {}).get("deployment")
-        if chosen is not None:
-            return replace(outcome, selected={"deployment": {**chosen, "repository": repository}})
-        return outcome
+        return remote_selection(step(bound, selected, context), forge.repository, repository)
 
     def steps(self):
         if self.deploy_repo is None:
@@ -371,6 +362,18 @@ class Production:
             self.forges = dict.fromkeys(self.publication.repositories)
         return check(db, self.steps(), scope=self.scope, base=base, state_dir=self.state,
                      decisions=self.decisions, clock=clock)
+
+
+def remote_selection(outcome, published, remote):
+    """outcome with its selected deployment named by the remote the plan records, not the forge's owner/name
+    (published), every other selected key kept, and outcome.selected and result["selected"] the same value."""
+    result = outcome.result or {}
+    part = outcome.selected or result.get("selected") or {}
+    chosen = part.get("deployment") or {}
+    if outcome.state is not StepState.DONE or chosen.get("repository") != published:
+        return outcome
+    part = {**part, "deployment": {**chosen, "repository": remote}}
+    return replace(outcome, selected=part, result={**result, "selected": part})
 
 
 def save_detail(state, key, data):
