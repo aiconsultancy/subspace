@@ -88,6 +88,15 @@ class ManifestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 makefile_arguments(Check("verify", ("make", flag), 30))
 
+    def test_node_verifier_follows_extensionless_local_modules(self):
+        files = {"verify.js": "require('./assertions')", "assertions.js": "require('./lib/check')",
+                 "lib/check/index.js": "throw Error()"}
+        guard = protected_paths((Check("verify", ("node", "verify.js"), 30),),
+                                sources=[(files, files.__getitem__)])
+        for path in (*files, "assertions", "lib/check.js"):
+            self.assertTrue(guard(path), path)
+        self.assertFalse(guard("product.js"))
+
     def test_recipe_resolves_from_make_directory_and_normalises_direct_commands(self):
         files = {"build/Makefile": "include ../rules.mk\n", "rules.mk": "verify:\n\tbash verify\n",
                  "build/verify": "exit 1\n"}

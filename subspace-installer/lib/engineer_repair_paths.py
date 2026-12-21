@@ -97,6 +97,7 @@ def protected_paths(checks, *, included=(), sources=()):
     """Return a path predicate for check definitions, not the product files a syntax check reads."""
     executables = set(included)
     python = set()
+    javascript = set()
     directories = set()
     for check in checks:
         command, *args = check.run
@@ -109,6 +110,8 @@ def protected_paths(checks, *, included=(), sources=()):
                 executables.add(script)
                 if interpreter in {"python", "python3"}:
                     python.add(script)
+                elif interpreter in {"node", "bun"}:
+                    javascript.add(script)
         elif interpreter in {"make", "gmake"}:
             directory, files = make_invocation(check)
             directories.add(Path(directory))
@@ -125,6 +128,8 @@ def protected_paths(checks, *, included=(), sources=()):
         recipes = set(included) & available if directories else set()
         helpers = shell_helpers((scripts - python) | recipes, available, read, directories)
         executables.update(helpers)
+        modules = javascript | {path for path in helpers if Path(path).suffix in JS_EXTENSIONS}
+        executables.update(module_helpers(modules, available, read))
         executables.update(python_helpers(python | {path for path in helpers if path.endswith(".py")},
                                           available, read))
     patterns = [name for name in included if any(char in name for char in "*?[")]
@@ -138,6 +143,35 @@ def protected_paths(checks, *, included=(), sources=()):
                 or item.stem.endswith(("_test", ".test", ".spec"))
                 or any(path == script or script.startswith(path + "/") for script in executables))
 
+    return protected
+
+
+JS_EXTENSIONS = (".js", ".json", ".node", ".cjs", ".mjs", ".ts", ".cts", ".mts", ".jsx", ".tsx")
+
+
+def module_helpers(roots, available, read):
+    """Cover literal local imports, including files that could shadow an extensionless module."""
+    pending = set(roots)
+    seen = set()
+    protected = set()
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        candidates = {path, *(path + ext for ext in JS_EXTENSIONS),
+                      *(f"{path}/index{ext}" for ext in JS_EXTENSIONS)}
+        protected.update(candidates)
+        if len(protected) > 4096:
+            raise ValueError("Too many verifier modules to trace for repair")
+        for module in candidates & available:
+            if Path(module).suffix in {".json", ".node"}:
+                continue
+            text = read(module)
+            for specifier in re.findall(r"""['"](\.\.?/[^'"\n]+)['"]""", text):
+                target = normpath(str(Path(module).parent / specifier))
+                if _in_tree(target) and target not in seen:
+                    pending.add(target)
     return protected
 
 
