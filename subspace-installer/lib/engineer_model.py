@@ -781,6 +781,7 @@ MODEL_AGENT = "engineer"
 MODEL_STEPS = 8
 ENGINEER_USER = "ss-fleet-engineer"
 ENGINEER_CHECK_GROUP = "ss-fleet-engineer-check"
+ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
 # The Engineer's Git commit identity (name, email): its integration and deployment commits carry it.
@@ -793,7 +794,6 @@ def check_group_id():
         return grp.getgrnam(ENGINEER_CHECK_GROUP).gr_gid
     except KeyError:
         return None
-ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
 class JobKind(str, Enum):
