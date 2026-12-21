@@ -12,17 +12,18 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from engineer_checks import Check, CheckReceipt, read_checks, run_check
-from engineer_model import ENGINEER_PATH, STATE
+from engineer_model import ENGINEER_PATH, PAIR_MEMORY_CEILING_MIB, STATE, UPDATE_SCRATCH
 from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LIB, HELPER_PROGRAM, PAIR_MARKER,
                                  PAYLOAD_MANIFEST, STARGATE_INPUT, STARGATE_MIRROR, STARGATE_TREE,
                                  SUBSPACE_MIRROR, SUBSPACE_TREE)
 from engineer_systemd import command as systemd_command, run_transient
-from fleet_validate import HTTPS_GIT_URL
+from fleet_validate import HTTPS_GIT_URL, linux_users
 import stargate_source
 
 
 # Reject live installation paths independently of the configured state device.
 LIVE_ROOTS = (APP, Path("/opt/subspace"), Path("/etc"), Path("/run"), STATE)
+SCRATCH_ROOTS = (UPDATE_SCRATCH,)
 LIB = Path(__file__).resolve().parent
 SHA256 = re.compile(r"[0-9a-f]{64}")
 DEFAULT_TESTS = (
@@ -31,7 +32,7 @@ DEFAULT_TESTS = (
 )
 STAGING_TIMEOUT = 300
 PLAN_TIMEOUT = 180
-MAX_SCRATCH_BYTES = 8 * 1024**3
+MAX_SCRATCH_BYTES = PAIR_MEMORY_CEILING_MIB << 20
 # A size-capped tmpfs only: it uses no disk blocks, and its pages are charged to the memory cgroup of the unit that
 # writes them. A disk filesystem, even a small dedicated one, can be a loop image stored on / and pass every check.
 SCRATCH_FILESYSTEM = "tmpfs"
@@ -71,22 +72,31 @@ def default_checks(*, shellcheck):
                        for name in DEFAULT_TESTS))
 
 
-def _write_inputs(app, inputs, selection):
-    config = {**inputs.config, "stargate": {**inputs.config.get("stargate", {}), "repo": selection.repo,
-                                            "ref": selection.ref}}
+def pair_inputs(inputs, selection):
+    return replace(inputs, config={**inputs.config, "stargate": {**inputs.config.get("stargate", {}),
+                                                                "repo": selection.repo, "ref": selection.ref}})
+
+
+def _write_inputs(app, inputs):
     directory = app / "inputs"
     directory.mkdir(mode=0o700)
-    for name, value in (("fleet.json", config), ("secrets.json", inputs.fixture_secrets)):
+    for name, value in (("fleet.json", inputs.config), ("secrets.json", inputs.fixture_secrets)):
         fd = os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(value, stream, allow_nan=False)
 
 
-def _plan_etc(directory):
-    """Resolve synthetic UID 0 and parse a sudo policy that grants nothing."""
+def _plan_etc(directory, config):
+    """Resolve fixture requesters with unique synthetic UIDs and no sudo grants."""
+    users = linux_users(config.get("engineer", {}).get("requestUsers", []), "engineer.requestUsers")
+    accounts = sorted(set(users) - {"root"})
+    if len(accounts) > 1024:
+        raise ValueError("Too many synthetic Engineer requester accounts")
     directory.mkdir(mode=0o755)
-    (directory / "passwd").write_text("root:x:0:0:root:/root:/bin/sh\n")
-    (directory / "group").write_text("root:x:0:\n")
+    ids = list(enumerate(accounts, 40000))
+    (directory / "passwd").write_text("root:x:0:0:root:/root:/bin/sh\n" + "".join(
+        f"{user}:x:{uid}:{uid}:Fixture requester:/nonexistent:/usr/sbin/nologin\n" for uid, user in ids))
+    (directory / "group").write_text("root:x:0:\n" + "".join(f"{user}:x:{uid}:\n" for uid, user in ids))
     (directory / "nsswitch.conf").write_text("passwd: files\ngroup: files\n")
     (directory / "sudoers.d").mkdir(mode=0o755)
     (directory / "sudoers").write_text("# Synthetic policy; no grants.\n@includedir /etc/sudoers.d\n")
@@ -140,7 +150,11 @@ def _plan_command():
 
 def _scratch(path):
     resolved = path.resolve(strict=True)
-    if resolved == Path("/") or any(resolved.is_relative_to(root) for root in LIVE_ROOTS):
+    if resolved == Path("/"):
+        raise ValueError("Pair checks cannot use a live installer path.")
+    if any(resolved.is_relative_to(root) for root in SCRATCH_ROOTS):
+        return resolved  # bounded_scratch still proves the mount and device before any write.
+    if any(resolved.is_relative_to(root) for root in LIVE_ROOTS):
         raise ValueError("Pair checks cannot use a live installer path.")
     return resolved
 
@@ -313,10 +327,10 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         gateway = read_checks(stargate)
         plan_app = root / "plan-app"
         (plan_app / "plan").mkdir(mode=0o700, parents=True)
-        _write_inputs(plan_app, inputs, selected)
+        _write_inputs(plan_app, pair_inputs(inputs, selected))
         shutil.copyfile(app / PAYLOAD_MANIFEST, plan_app / PAYLOAD_MANIFEST)
         accounts = root / "plan-etc"
-        _plan_etc(accounts)
+        _plan_etc(accounts, inputs.config)
         plan_mounts = ((subspace, BOOTSTRAP), (stargate, STARGATE_INPUT), (accounts, "/etc"))
         plan = _phase("installer-plan", plan_app, plan_mounts, _plan_command(), PLAN_TIMEOUT, spawn, run)
         # The dry plan imports the clean staged checkout and therefore runs
