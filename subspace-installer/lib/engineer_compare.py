@@ -409,7 +409,11 @@ def migration_risk(objects, candidate, change):
 
 
 def template_rows(deployment, span, change):
-    """Whether the deployment still holds each changed template file as scaffolded."""
+    """Whether the deployment still holds each changed template file as scaffolded: its (mode, object ID) at the
+    current deployment commit equals the scaffold commit's, placeholders filled. This is the reviewer's view of every
+    template file before any script runs. The update itself (engineer_deploy_repo.template_action) asks a narrower
+    question, of the files it may write, against the template's own file after the deployment's scripts, so a file
+    with placeholders can be a "scaffold match" here and still be kept for review there."""
     rows = []
     for path in sorted(path.removeprefix(TEMPLATE) for path in change.paths() if path.startswith(TEMPLATE)):
         before = entries_at(deployment.objects, deployment.scaffold, [path])
