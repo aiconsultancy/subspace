@@ -396,12 +396,15 @@ class DeploymentUpdateTest(Fixture):
     def test_a_hard_link_into_the_scratch_copy_is_never_staged(self):
         linked = ("import os\nif not os.path.exists('deployment/linked.txt'):\n"
                   "    open('outside.txt', 'w').write('not the deployment\\'s')\n"
+                  "    os.chmod('outside.txt', 0o600)\n"
                   "    os.link('outside.txt', 'deployment/linked.txt')\n")
         self.fx.commit_files(self.remote, {"scripts/update-pins.py": linked + UPDATE_PINS_TAIL},
                              "chore: a pin script that links in a file")
         deployment, base = self.store(self.remote)
+        workdir = self.workdir()
         with self.assertRaisesRegex(DeployRepoError, "linked.txt has another hard link"):
-            deployment.prepare(base, self.move, self.workdir())
+            deployment.prepare(base, self.move, workdir)
+        self.assertEqual((workdir / "outside.txt").stat().st_mode & 0o777, 0o600)
 
     def test_every_pin_must_be_a_commit_its_store_holds_before_any_script_runs(self):
         deployment, base = self.store(self.remote)

@@ -435,6 +435,8 @@ class DeploymentStore:
         """Run one of the deployment's scripts from copy's scratch area; a non-zero exit fails the update, and so
         does a scratch copy that was replaced meanwhile."""
         # Earlier scripts and template writes can create files in the primary group.
+        with safely(copy.tree.name):
+            check_regular_tree(copy.tree)
         self.share(copy.tree)
         receipt = self.run_check(Check(name, ("/usr/bin/env", *env, "python3", "-B", path, *args), SCRIPT_SECONDS),
                                  copy.workdir)
