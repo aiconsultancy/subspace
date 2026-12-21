@@ -20,7 +20,7 @@ from engineer_rollout_coordinator_test import API, DIGEST, LEASE, Fleet, Rollout
 from engineer_rollout_exchange import INVALID, Read, Unavailable  # noqa: E402
 from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakePins  # noqa: E402
 from engineer_plans import canonical  # noqa: E402
-from engineer_rollout_git import BRANCH, TIP_SECONDS, GitExchange, designation  # noqa: E402
+from engineer_rollout_git import BRANCH, TIP_SECONDS, GitExchange, designation, shareable  # noqa: E402
 from engineer_rollout_model import RolloutState  # noqa: E402
 from engineer_rollout_publish import CONTROLS, ROLLOUT, STATUS  # noqa: E402
 from engineer_source_cache import DEPLOYMENT_SOURCE, SourceCache, Store  # noqa: E402
@@ -139,6 +139,20 @@ class WriteTest(Exchange):
             a.write_status("fleet-a", {"at": 3}, "f" * 40)
         self.assertEqual(self.remote.branch(), before)
         self.assertEqual(a.read_rollout(SCOPE).document["state"], "canary")
+
+    def test_a_file_whose_mode_changed_since_the_read_is_contention(self):
+        a = self.exchange("fleet-a")
+        self.assertTrue(a.write_rollout(SCOPE, {"key": "k", "state": "planned"}, None))
+        read = a.read_rollout(SCOPE)
+        # Behind the exchange's back, the same content becomes executable, then the branch moves on.
+        work = self.root / "mode"
+        git("clone", "--quiet", "--branch", "engineer/rollouts", self.remote.url, str(work))
+        git("update-index", "--chmod=+x", f"rollouts/{SCOPE}.json", cwd=work)
+        git("commit", "--quiet", "-m", "mode", cwd=work)
+        git("push", "--quiet", "origin", "HEAD:refs/heads/engineer/rollouts", cwd=work)
+        before = self.remote.branch()
+        self.assertFalse(a.write_rollout(SCOPE, {"key": "k", "state": "canary"}, read.version))
+        self.assertEqual(self.remote.branch(), before)
 
     def test_status_reads_reuse_a_recent_listing_and_writes_forget_it(self):
         now = [0]
@@ -271,9 +285,10 @@ class DocumentTest(Exchange):
         for status, field in (
                 ({"targets": {"fleet-a": {"state": "failed", "run": {"verification": {"checks": [
                     {"name": "ok"}, {"name": "timed out at api.example.com"}]}}}}},
-                 "document.targets.fleet-a.run.verification.checks[1].name is not shareable"),
+                 "document.targets[key 0].run.verification.checks[1].name is not shareable"),
                 ({"health": {"at": "soon", "ok": True}}, "document.health.at is not publishable"),
-                ({"components": {"api": {"running": "main"}}}, "document.components.api.running is not publishable")):
+                ({"components": {"api": {"running": "main"}}},
+                 "document.components[key 0].running is not publishable")):
             with self.subTest(field=field), self.assertRaises(Unavailable) as raised:
                 a.write_status("fleet-a", status, None)
             self.assertEqual(str(raised.exception), f"rollout exchange: refused fleets/fleet-a.json: {field}")
@@ -336,13 +351,13 @@ class DocumentTest(Exchange):
         self.assertEqual(a.read_rollout(SCOPE).document, document)
         record = json.loads(pull)
         for forged, field in (
-                ("e" * 64, "failedAttempts.shared:api.key"),
-                (json.dumps({**record, "number": "1"}, sort_keys=True), "failedAttempts.shared:api.key"),
-                (json.dumps({**record, "number": 0}, sort_keys=True), "failedAttempts.shared:api.key"),
-                (json.dumps({**record, "head": "f" * 40}, sort_keys=True), "failedAttempts.shared:api.key"),
-                (json.dumps({**record, "repository": "example-org"}, sort_keys=True), "failedAttempts.shared:api.key"),
-                (json.dumps(record, sort_keys=True, separators=(",", ":")), "failedAttempts.shared:api.key"),
-                (None, "targets.shared:web")):
+                ("e" * 64, r"failedAttempts\[key 0\]\.key"),
+                (json.dumps({**record, "number": "1"}, sort_keys=True), r"failedAttempts\[key 0\]\.key"),
+                (json.dumps({**record, "number": 0}, sort_keys=True), r"failedAttempts\[key 0\]\.key"),
+                (json.dumps({**record, "head": "f" * 40}, sort_keys=True), r"failedAttempts\[key 0\]\.key"),
+                (json.dumps({**record, "repository": "example-org"}, sort_keys=True), r"failedAttempts\[key 0\]\.key"),
+                (json.dumps(record, sort_keys=True, separators=(",", ":")), r"failedAttempts\[key 0\]\.key"),
+                (None, r"targets\[key 3\]")):
             forgery = {**document, "failedAttempts": {**document["failedAttempts"],
                                                       "shared:api": {"key": forged, "attempt": 1}}}
             if forged is None:
@@ -376,6 +391,39 @@ class DocumentTest(Exchange):
             a.write_controls(SCOPE, {"defer": "yes"}, a.read_controls(SCOPE).version)
         self.remote.commit("engineer/rollouts", {f"controls/{SCOPE}.json": '{"defer": "yes"}'}, orphan=True)
         self.assertIs(a.read_controls(SCOPE).document, INVALID)
+
+    def test_a_status_is_read_as_its_projection_and_a_refused_one_is_no_document(self):
+        raw = {"fleet": "fleet-a", "at": 6, "notes": "operator text", "health": {"at": 6, "ok": True, "summary": "x"}}
+        self.remote.commit("engineer/rollouts", {"fleets/fleet-a.json": json.dumps(raw),
+                                                 "fleets/fleet-b.json": json.dumps({"at": "soon"})}, orphan=True)
+        a = self.exchange("fleet-a")
+        self.assertEqual(a.read_status("fleet-a").document, {"fleet": "fleet-a", "at": 6, "health": {"at": 6, "ok": True}})
+        self.assertIsNone(a.read_status("fleet-b").document)
+
+    def test_invalid_unicode_is_unreadable_and_refused(self):
+        lone = '{"fleet": "fleet-a", "at": 1, "notes": "\\ud800"}'
+        self.remote.commit("engineer/rollouts", {"fleets/fleet-a.json": lone,
+                                                 f"controls/{SCOPE}.json": '{"defer": true, "\\udc00": 1}'},
+                           orphan=True)
+        a = self.exchange("fleet-a")
+        self.assertIsNone(a.read_status("fleet-a").document)
+        self.assertIs(a.read_controls(SCOPE).document, INVALID)
+        for status in ({"fleet": "\ud800"}, {"fleet": "fleet-a", "components": {"\udfff": {}}}):
+            with self.subTest(status=status):
+                with self.assertRaises(Unavailable) as raised:
+                    a.write_status("fleet-a", status, a.read_status("fleet-a").version)
+                self.assertTrue(str(raised.exception).endswith(": document is not shareable"))
+        with self.assertRaisesRegex(Unavailable, ": document is not shareable$"):
+            shareable("fleets/fleet-a.json", {"fleet": "fleet-a", "notes": "\ud800"})
+
+    def test_a_refusal_never_names_a_map_key(self):
+        a = self.exchange("fleet-a")
+        for status in ({"components": {"api.example.com": {"running": None}}},
+                       {"components": {"web": {"running": "main"}, "db.internal": {"running": None}}}):
+            with self.subTest(status=status), self.assertRaises(Unavailable) as raised:
+                a.write_status("fleet-a", status, None)
+            for key in ("example.com", "db.internal"):
+                self.assertNotIn(key, str(raised.exception))
 
     def test_a_malformed_status_is_no_document_but_malformed_coordination_state_stops_the_tick(self):
         files = {"fleets/fleet-a.json": "x" * (16 * 1024 + 1), "fleets/fleet-b.json": "[1, 2]",
@@ -558,6 +606,20 @@ class DesignationTest(Exchange):
                 self.remote.commit("main", {"fleet/rollout.json": json.dumps(bad)})
                 with self.assertRaises(ValueError):
                     designation(self.cache(), self.remote.url, bad["coordinator"]["*"], scope)
+
+    def test_a_designation_naming_a_host_is_refused_without_naming_it(self):
+        for bad, scope in (({"coordinator": {"*": "fleet-a"}, "waves": [["fleet-a"], ["api.example.com"]]}, SCOPE),
+                           ({"coordinator": {"*": "fleet-a"}, "waves": [["fleet-a"]],
+                             "shared": [{"component": "db.internal", "kind": "pipeline"}]}, SCOPE),
+                           ({"coordinator": {"*": "fleet-a"}, "waves": [["fleet-a"]]}, "rollout.example.net")):
+            with self.subTest(scope=scope):
+                self.remote.commit("main", {"fleet/rollout.json": json.dumps(bad)})
+                with self.assertRaises(ValueError) as raised:
+                    designation(self.cache(), self.remote.url, "fleet-a", scope)
+                for name in ("example.com", "db.internal", "example.net"):
+                    self.assertNotIn(name, str(raised.exception))
+        with self.assertRaises(ValueError):
+            self.exchange("fleet.example.com")
 
     def test_no_file_is_no_designation_and_a_bad_one_is_refused(self):
         self.remote.commit("main", {"pins.json": "{}"})
