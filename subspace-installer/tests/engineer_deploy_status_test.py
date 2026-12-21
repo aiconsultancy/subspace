@@ -48,6 +48,14 @@ class Snapshot(unittest.TestCase):
     def snapshot(self, db=None):
         return status.snapshot(db or self.db, self.config, clock=self.clock)
 
+    def test_health_is_independent_of_reportable_check_names(self):
+        journal = Journal(self.db)
+        for checks, expected in (({"Subspace API": False}, False), ({"gateway endpoint": False}, False),
+                                 ({"fleet config": True}, True), ({"api": "unknown"}, None), ({}, None)):
+            with self.subTest(checks=checks):
+                journal.set_status(LAST_PASS, {"at": 1050, "checks": checks})
+                self.assertEqual(self.snapshot()["health"], {"at": 1050, "ok": expected, "failing": []})
+
     def ready(self, commit):
         plans = PlanStore(self.db, self.clock)
         plan = plans.create(f"scope-{commit[:4]}", selected(commit), {})
