@@ -22,7 +22,8 @@ The coordinator holds the document's lease: it takes it when free (the standby o
 it with every write. Taking over from another holder, it first takes on the document's state. Each tick moves the
 rollout at most one step, on the verdict of the step it is in. A failed verdict halts it, and it returns to that step
 once the step no longer fails. The scope's controls defer and resume it. A finished rollout is never written or moved
-again, whatever its key: recovering one is an explicit operator action. Standard library only.
+again, whatever its key: recovering one is an explicit operator action. When the exchange is unavailable, or its
+rollout or controls document is INVALID, a tick stops where it is and says so. Standard library only.
 """
 
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from typing import Callable, Protocol
 
 from engineer_plans import PlanStore, digest
 from engineer_report import rollout_line
+from engineer_rollout_exchange import INVALID, Unavailable
 from engineer_rollout_model import FINAL, Role, RolloutState, SharedKind, TargetState
 from engineer_rollouts import (SHARED_PREFIX, Resume, RolloutStore, after, checked_shared, checked_waves,
                                rollout_key, running_target)
@@ -165,9 +167,24 @@ class Rollouts:
         return int(self.clock())
 
     def tick(self):
-        self.take_part()
-        if self.settings.fleet in (self.settings.coordinator, self.settings.standby):
-            self.coordinate()
+        """One tick: True, or False when the exchange is unavailable or its rollout or controls document is INVALID,
+        which takes no further step this tick."""
+        try:
+            if self.invalid():
+                return False
+            self.take_part()
+            if self.settings.fleet in (self.settings.coordinator, self.settings.standby):
+                if self.invalid():
+                    return False
+                self.coordinate()
+        except Unavailable:
+            return False
+        return True
+
+    def invalid(self):
+        """Whether the scope's rollout or controls document is present but unusable: never read as absent."""
+        return any(read.document is INVALID for read in (self.exchange.read_rollout(self.settings.scope),
+                                                         self.exchange.read_controls(self.settings.scope)))
 
     def deferred(self):
         return (self.exchange.read_controls(self.settings.scope).document or {}).get("defer") is True

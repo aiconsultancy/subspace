@@ -20,6 +20,7 @@ import re
 import engineer_jobs as jobs
 from engineer_launcher import check_model_settings
 import engineer_config
+import engineer_deploy_status as deploy_status
 import engineer_survey as survey
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
@@ -918,6 +919,11 @@ def status(args):
             result["summaryError"] = f"Engineer journal summary unavailable ({type(error).__name__})"
         else:
             result.update(summary)
+        try:  # The deploy record's status (SUB-DOC-10 §4), read only, next to SUB-174's update status.
+            with closing(sqlite3.connect(config.database.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+                result["deploy"] = deploy_status.snapshot(db, engineer_config.decode(args.config.read_text(), "config"))
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as error:
+            result["deployError"] = f"Engineer deploy status unavailable ({type(error).__name__})"
     print(json.dumps(result))
 
 
@@ -944,6 +950,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("verb", choices=VERBS)
     parser.add_argument("--config", type=Path, default=ENGINEER_CONFIG)
+    parser.add_argument("--json", action="store_true", help="accepted for status, which always prints JSON")
     args = parser.parse_args(argv)
     os.umask(0o077)
     if args.verb != "status":
