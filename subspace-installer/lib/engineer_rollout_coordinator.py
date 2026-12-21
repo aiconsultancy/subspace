@@ -22,7 +22,9 @@ The coordinator holds the document's lease: it takes it when free (the standby o
 it with every write. Taking over from another holder, it first takes on the document's state. Each tick moves the
 rollout at most one step, on the verdict of the step it is in. A failed verdict halts it, and it returns to that step
 once the step no longer fails. The scope's controls defer and resume it. A finished rollout is never written or moved
-again, whatever its key: recovering one is an explicit operator action. When the exchange is unavailable, or its
+again, whatever its key: recovering one is an explicit operator action. A step is reported once its publication
+succeeds: a step whose write was lost is taken again from the published state and reported then, and a finished
+state is never reported before it is published. When the exchange is unavailable, or its
 rollout or controls document is INVALID, a tick stops where it is and says so. Standard library only.
 """
 
@@ -342,6 +344,7 @@ class Rollouts:
         return document is not None and lapsed and bool(lease.get("holder"))
 
     def coordinate(self):
+        self.unpublished = []  # (from, to, event, next step, impact) of each step taken, reported once published
         read = self.exchange.read_rollout(self.settings.scope)
         document = read.document
         if document is not None and (not isinstance(document, dict) or not document.get("key")):
@@ -389,6 +392,9 @@ class Rollouts:
                 if self.deferred() or any(self.fleet_verdict(rollout, fleet) is not Verdict.PASSED
                                           for wave in rollout.waves for fleet in wave):
                     return
+            # Its step's report waited for this publication.
+            self.unpublished.append((RolloutState(document["state"]), rollout.state, rollout.state.value, "monitor",
+                                     None))
         else:
             self.advance(rollout, document["targets"] if mine else {})
         rollout = self.store.get(rollout.id)
@@ -399,7 +405,10 @@ class Rollouts:
         if unchanged and not renewing and not adopting:
             return
         updated["lease"] = {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}
-        self.exchange.write_rollout(self.settings.scope, updated, read.version)
+        if self.exchange.write_rollout(self.settings.scope, updated, read.version):
+            for old, new, event, next_step, impact in self.unpublished:
+                self.store.report(rollout, new.value, f"{old.value} to {new.value}", lambda run: rollout_line(
+                    run, self.settings.scope, event, self.settings.channel, next_step, impact=impact))
 
     def rollout_for(self, document, adopt=False, version=None):
         """The local rollout to coordinate: on the designated coordinator, the newest ready plan's, which supersedes
@@ -494,8 +503,8 @@ class Rollouts:
                 self.move(rollout, following, following.value, "monitor" if following in FINAL else "continue")
 
     def move(self, rollout, state, event, next_step, impact=None):
-        self.store.transition(rollout, state, report=lambda run: rollout_line(
-            run, self.settings.scope, event, self.settings.channel, next_step, impact=impact))
+        if self.store.transition(rollout, state):
+            self.unpublished.append((rollout.state, RolloutState(state), event, next_step, impact))
 
     def verdict(self, rollout, state):
         """The verdict of step state for rollout, recording what the fleets' fresh statuses show of its targets."""
