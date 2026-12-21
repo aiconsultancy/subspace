@@ -8,8 +8,11 @@ query on it. It records; the coordinator decides what to record.
                                                   once; it supersedes the scope's older rollout in flight
     rollouts.get(rollout_id) / rollouts.find(key) / rollouts.active(scope)
     rollouts.transition(rollout, state, report=None)
+    rollouts.report(rollout, observed, cause, report)   a change made earlier, reported once it is published
                                                   a guarded change of state; False if the rollout changed or may
                                                   not move
+    rollouts.follow(rollout, state, wave, halted_in, deferred_from, shared_at, settled)
+                                                  take on the shared copy's state when taking over its lease
     rollouts.confirm_shared(rollout, at)          record once when the shared components were confirmed deployed
     rollouts.targets(rollout_id) / rollouts.target(rollout_id, target)
     rollouts.set_target(rollout_id, target, state, expected, deploy_key=None, verification=None, report=None)
@@ -231,6 +234,14 @@ class RolloutStore:
         if run is not None:
             db.execute(f"UPDATE {table} SET report_run=? WHERE {where}", (run, *key))
 
+    def report(self, rollout, observed, cause, report):
+        """Write report(run_id) for a change of rollout made earlier without one, such as a coordinator's step once
+        its publication succeeded, and point the rollout at it."""
+        with self.write() as db:
+            run = self.write_report(rollout.scope, observed, cause, report)
+            self.record(db, "rollouts", "id=?", (rollout.id,), run)
+        return run
+
     def create(self, plan_id, scope, target_digest, waves, shared=(), role=Role.MEMBER, report=None):
         """The rollout for (scope, target_digest, waves, shared), created once from a ready plan whose selected inputs
         have that digest, with a pending target per fleet and per shared component. A new key supersedes the scope's
@@ -284,6 +295,35 @@ class RolloutStore:
             self.record(db, "rollouts", "id=?", (rollout.id,), run)
         return True
 
+    def follow(self, rollout, state, wave, halted_in, deferred_from, shared_at, settled, failed=None):
+        """Set rollout, as read and not final, to the shared copy's state, as a lease holder does when it takes over
+        from another. settled names the targets the copy shows healthy or skipped; a target only ever moves forward to
+        them, so a fleet's own submitted target is never set back. The rollout keeps the role it was created with.
+        Version-checked, and reports nothing."""
+        settled = {name: TargetState(value) for name, value in settled.items()}
+        if rollout.state in FINAL or not set(settled.values()) <= TARGET_FINAL:
+            return False
+        states, values = in_clause(TARGET_FINAL)
+        with self.write() as db:
+            if not db.execute("UPDATE rollouts SET state=?, wave=?, halted_in=?, deferred_from=?, shared_at=?, "
+                              "updated=?, version=version+1 WHERE id=? AND version=?",
+                              (RolloutState(state).value, wave, value(halted_in),
+                               value(deferred_from), shared_at, self.now(), rollout.id, rollout.version)).rowcount:
+                return False
+            db.executemany(f"UPDATE rollout_targets SET state=?, updated=? WHERE rollout=? AND target=? "
+                           f"AND state NOT IN {states}",
+                           [(target.value, self.now(), rollout.id, name, *values) for name, target in settled.items()])
+            for name, result in (failed or {}).items():
+                target = self.target(rollout.id, name)
+                if (target is not None and target.state not in TARGET_FINAL
+                        and target.deploy_key in (None, result["key"])
+                        and result["attempt"] >= (target.verification or {}).get("attempt", 0)):
+                    db.execute("UPDATE rollout_targets SET state=?, deploy_key=?, verification=?, updated=? "
+                               "WHERE rollout=? AND target=?",
+                               (TargetState.FAILED.value, result["key"], encoded({k: result[k] for k in ("attempt", "driftAt") if k in result}),
+                                self.now(), rollout.id, name))
+        return True
+
     def confirm_shared(self, rollout, at):
         """Record when the rollout's shared components were confirmed deployed, once, while it is in its shared step."""
         if rollout.state is not RolloutState.SHARED or not isinstance(at, int):
@@ -303,6 +343,16 @@ class RolloutStore:
 
     def target(self, rollout_id, name):
         return next((item for item in self.targets(rollout_id) if item.name == name), None)
+
+    def record_failure_retry(self, target, rollout_id, verification):
+        """Keep the latest failed attempt without changing state or emitting another halt."""
+        states, values = in_clause(FINAL)
+        with self.write() as db:
+            return db.execute("UPDATE rollout_targets SET verification=?, updated=? WHERE rollout=? AND target=? "
+                              "AND state=? AND deploy_key=? AND verification IS ? AND rollout IN "
+                              f"(SELECT id FROM rollouts WHERE state NOT IN {states})",
+                              (encoded(verification), self.now(), rollout_id, target.name, TargetState.FAILED.value,
+                               target.deploy_key, encoded(target.verification), *values)).rowcount > 0
 
     def set_target(self, rollout_id, target, state, expected, deploy_key=None, verification=None, report=None):
         """Move a target from expected, the state it was read in, to state, if TARGET_ALLOWED permits it and its

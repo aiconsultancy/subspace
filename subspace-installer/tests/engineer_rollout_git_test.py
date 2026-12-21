@@ -1,0 +1,971 @@
+#!/usr/bin/env python3
+"""Exercise the rollout exchange over Git on local file:// bare repositories only: compare-and-swap writes, the
+orphan branch, document limits, an unreachable remote, the designation file, and acceptance check 3 with each fake
+fleet on its own clone."""
+
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from engineer_git import Result, run  # noqa: E402
+from engineer_rollout_coordinator import Settings  # noqa: E402
+from engineer_rollout_coordinator_test import API, DIGEST, LEASE, Fleet, Rollout  # noqa: E402
+from engineer_rollout_exchange import INVALID, Read, Unavailable  # noqa: E402
+from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakePins  # noqa: E402
+from engineer_plans import canonical  # noqa: E402
+from engineer_rollout_git import BRANCH, TIP_SECONDS, GitExchange, designation  # noqa: E402
+from engineer_rollout_model import RolloutState  # noqa: E402
+from engineer_rollout_publish import CONTROLS, ROLLOUT, STATUS  # noqa: E402
+from engineer_source_cache import DEPLOYMENT_SOURCE, SourceCache, Store  # noqa: E402
+
+S = RolloutState
+ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+       "GIT_AUTHOR_NAME": "Example", "GIT_AUTHOR_EMAIL": "example@example.test", "GIT_COMMITTER_NAME": "Example",
+       "GIT_COMMITTER_EMAIL": "example@example.test"}
+
+
+def git(*args, cwd=None):
+    return subprocess.run(["git", "-c", "protocol.file.allow=always", *args], cwd=cwd, env=ENV, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+class Remote:
+    """A bare deployment repository and a way to commit to it behind the exchange's back."""
+
+    def __init__(self, root):
+        self.path = root / "remote.git"  # not root/deployment.git, which is a cache under root's deployment store
+        git("init", "--quiet", "--bare", "--initial-branch=main", str(self.path))
+        self.url = self.path.as_uri()
+        self.work = root / "work"
+
+    def commit(self, branch, files, orphan=False):
+        if not self.work.exists():
+            git("clone", "--quiet", self.url, str(self.work))
+        if orphan:
+            self.orphans = getattr(self, "orphans", 0) + 1
+            git("checkout", "--quiet", "--orphan", f"orphan-{self.orphans}", cwd=self.work)
+            git("rm", "-rfq", "--ignore-unmatch", ".", cwd=self.work)
+        else:
+            git("checkout", "--quiet", "-B", branch, cwd=self.work)
+        for name, text in files.items():
+            (self.work / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / name).write_text(text)
+        git("add", "-A", cwd=self.work)
+        git("commit", "--quiet", "-m", "fixture", cwd=self.work)
+        git("push", "--quiet", "--force", "origin", f"HEAD:refs/heads/{branch}", cwd=self.work)
+
+    def branch(self):
+        return git("ls-remote", "--heads", self.url, BRANCH)
+
+
+class DeployedPins(FakePins):
+    """Pins whose merged pull request is a prerequisite only: deployed() reports the pipeline's own verdict on the
+    merged revision, None until the test sets it."""
+
+    def __init__(self):
+        super().__init__()
+        self.health = {}
+
+    def deployed(self, pull, component):
+        return self.health.get(pull["number"])
+
+
+class Exchange(unittest.TestCase):
+    def tick(self):
+        """The exchange's clock: TIP_SECONDS pass between any two calls, so no listed tip is reused."""
+        self.ticks = getattr(self, "ticks", 0) + TIP_SECONDS
+        return self.ticks
+
+    def setUp(self):
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        self.remote = Remote(self.root)
+
+    def exchange(self, fleet, url=None):
+        cache = SourceCache(self.root / f"{fleet}-cache", run, schemes=("file",))
+        (self.root / f"{fleet}-cache").mkdir(mode=0o700, exist_ok=True)
+        return GitExchange(cache, url or self.remote.url, fleet, clock=self.tick)
+
+
+class WriteTest(Exchange):
+    def test_the_first_write_creates_an_orphan_branch_with_one_file(self):
+        a = self.exchange("fleet-a")
+        self.remote.commit("main", {"pins.json": "{}"})
+        self.assertEqual(a.read_status("fleet-a"), (None, None))
+        self.assertTrue(a.write_status("fleet-a", {"fleet": "fleet-a", "at": 1}, None))
+        read = a.read_status("fleet-a")
+        self.assertEqual(read.document, {"fleet": "fleet-a", "at": 1})
+        self.assertEqual(self.remote.branch().split()[0], read.version)
+        self.assertEqual(git("rev-list", "--parents", "-n1", read.version, cwd=self.remote.path), read.version)
+        self.assertEqual(git("ls-tree", "-r", "--name-only", read.version, cwd=self.remote.path),
+                         "fleets/fleet-a.json")
+        self.assertEqual(json.loads(git("show", f"{read.version}:fleets/fleet-a.json", cwd=self.remote.path)),
+                         {"at": 1, "fleet": "fleet-a"})
+
+    def test_two_writers_on_the_same_base_one_wins(self):
+        a, b = self.exchange("fleet-a"), self.exchange("fleet-b")
+        doc = {"key": "k", "state": "planned"}
+        self.assertEqual([a.write_rollout(SCOPE, doc, None), b.write_rollout(SCOPE, doc, None)], [True, False])
+        base = a.read_rollout(SCOPE).version
+        self.assertEqual(b.read_rollout(SCOPE).version, base)
+        self.assertTrue(b.write_rollout(SCOPE, {**doc, "state": "canary"}, base))
+        self.assertFalse(a.write_rollout(SCOPE, {**doc, "state": "halted"}, base))
+        self.assertEqual(a.read_rollout(SCOPE).document["state"], "canary")
+
+    def test_the_compare_and_swap_is_per_document_on_the_exact_tip(self):
+        a, b = self.exchange("fleet-a"), self.exchange("fleet-b")
+        self.assertTrue(a.write_rollout(SCOPE, {"key": "k", "state": "planned"}, None))
+        base = a.read_status("fleet-a").version
+        self.assertEqual(b.read_status("fleet-b").version, base)
+        # Both fleets read the same tip and write their own files: both land, on each other.
+        self.assertTrue(a.write_status("fleet-a", {"at": 1}, base))
+        self.assertTrue(b.write_status("fleet-b", {"at": 2}, base))
+        tip = self.remote.branch().split()[0]
+        self.assertEqual(git("rev-list", "--count", tip, cwd=self.remote.path), "3")
+        self.assertEqual((a.read_status("fleet-b").document, b.read_status("fleet-a").document), ({"at": 2}, {"at": 1}))
+        # A rollout write against a rollout file that moved since the read is contention.
+        self.assertTrue(b.write_rollout(SCOPE, {"key": "k", "state": "canary"}, tip))
+        before = self.remote.branch()
+        self.assertFalse(a.write_rollout(SCOPE, {"key": "k", "state": "halted"}, tip))
+        with self.assertRaises(Unavailable, msg="a base the store has never seen is not contention"):
+            a.write_status("fleet-a", {"at": 3}, "f" * 40)
+        self.assertEqual(self.remote.branch(), before)
+        self.assertEqual(a.read_rollout(SCOPE).document["state"], "canary")
+
+    def test_status_reads_reuse_a_recent_listing_and_writes_forget_it(self):
+        now = [0]
+        a = GitExchange(self.exchange("fleet-a").cache, self.remote.url, "fleet-a", clock=lambda: now[0])
+        b = self.exchange("fleet-b")
+        self.assertTrue(a.write_status("fleet-a", {"at": 1}, None))
+        listings = []
+        run = a.run
+
+        def counted(dest, *args, **kwargs):
+            listings.extend(args[:1] == ("ls-remote",) and [1] or [])
+            return run(dest, *args, **kwargs)
+
+        with patch.object(a, "run", counted):
+            first = a.read_status("fleet-a").version
+            self.assertTrue(b.write_status("fleet-b", {"at": 2}, b.read_status("fleet-b").version))
+            self.assertEqual([a.read_status(name).version for name in ("fleet-a", "fleet-b")], [first, first])
+            self.assertEqual(len(listings), 1, "one listing serves the tick's status reads")
+            self.assertNotEqual(a.read_controls(SCOPE).version, first, "coordination state is always listed")
+            now[0] += TIP_SECONDS
+            self.assertNotEqual(a.read_status("fleet-a").version, first, "a listing expires")
+            self.assertTrue(a.write_status("fleet-a", {"at": 3}, a.read_status("fleet-a").version))
+            count = len(listings)
+            a.read_status("fleet-a")
+            self.assertEqual(len(listings), count + 1, "a write forgets the listing")
+
+    def test_a_fleet_writes_only_its_own_status(self):
+        with self.assertRaisesRegex(ValueError, "own status"):
+            self.exchange("fleet-a").write_status("fleet-b", {"at": 1}, None)
+        self.assertEqual(self.remote.branch(), "")
+
+
+class PublicationTest(Exchange):
+    def test_a_branch_deleted_or_rewound_after_the_read_is_not_written_over(self):
+        a, b = self.exchange("fleet-a"), self.exchange("fleet-b")
+        self.assertTrue(a.write_status("fleet-a", {"at": 1}, None))
+        first = a.read_status("fleet-a").version
+        self.assertTrue(b.write_status("fleet-b", {"at": 2}, b.read_status("fleet-b").version))
+        second = a.read_status("fleet-a").version
+        git("update-ref", BRANCH, first, cwd=self.remote.path)  # rewound to an ancestor of what a read
+        self.assertFalse(a.write_status("fleet-a", {"at": 3}, second))
+        self.assertEqual(self.remote.branch().split()[0], first)
+        git("update-ref", "-d", BRANCH, cwd=self.remote.path)  # deleted after the read
+        self.assertFalse(a.write_status("fleet-a", {"at": 3}, first))
+        self.assertEqual(self.remote.branch(), "")
+
+    def test_a_ref_race_at_the_server_is_contention_and_a_refusal_is_unavailable(self):
+        a = self.exchange("fleet-a")
+        self.assertTrue(a.write_status("fleet-a", {"at": 1}, None))
+        lock = self.remote.path / f"{BRANCH}.lock"
+        lock.write_text("")  # another push holds the ref while this one updates it
+        self.assertFalse(a.write_status("fleet-a", {"at": 2}, a.read_status("fleet-a").version))
+        lock.unlink()
+        hook = self.remote.path / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o700)
+        with self.assertRaisesRegex(Unavailable, r"did not confirm the write \(refused\)"):
+            a.write_status("fleet-a", {"at": 2}, a.read_status("fleet-a").version)
+        hook.unlink()
+
+    def test_a_confirmed_push_is_true_even_if_the_local_record_fails_and_an_unknown_one_is_unavailable(self):
+        a = self.exchange("fleet-a")
+        run = a.run
+
+        def no_record(dest, *args, **kwargs):
+            return Result(1, "", "") if args[:1] == ("update-ref",) else run(dest, *args, **kwargs)
+
+        with patch.object(a, "run", no_record):
+            self.assertTrue(a.write_status("fleet-a", {"at": 1}, None))
+        self.assertEqual(a.read_status("fleet-a").document, {"at": 1}, "the next read reconciles the store")
+        version = a.read_status("fleet-a").version
+
+        def lost(dest, *args, **kwargs):
+            return Result(128, "", "") if args[:1] == ("push",) else run(dest, *args, **kwargs)
+
+        with patch.object(a, "run", lost), self.assertRaisesRegex(Unavailable, r"did not confirm the write \(Git"):
+            a.write_status("fleet-a", {"at": 2}, version)
+        self.assertEqual(a.read_status("fleet-a"), (({"at": 1}), version), "the next read finds what landed")
+
+    def test_the_store_is_compacted_past_its_loose_object_limit(self):
+        a = self.exchange("fleet-a")
+        store = a.cache.store_path(self.remote.url, Store.EXCHANGE)
+
+        def loose():
+            return int(git("--git-dir", str(store), "count-objects", "-v").splitlines()[0].split()[1])
+
+        with patch("engineer_rollout_git.LOOSE_LIMIT", 6):
+            for at in range(4):
+                self.assertTrue(a.write_status("fleet-a", {"at": at}, a.read_status("fleet-a").version))
+                self.assertLessEqual(loose(), 6)
+        self.assertEqual(a.read_status("fleet-a").document, {"at": 3})
+
+    def test_an_interrupted_write_leaves_nothing_that_blocks_the_next(self):
+        a = self.exchange("fleet-a")
+        self.assertTrue(a.write_status("fleet-a", {"at": 1}, None))
+        store = a.cache.store_path(self.remote.url, Store.EXCHANGE)
+        stale = ["exchange-index", "exchange-index.lock", "exchange-index-x1", "exchange-index-x1.lock",
+                 "exchange-blob-x1"]
+        for name in stale:
+            (store / name).write_text("left by an interrupted write")
+        self.assertTrue(a.write_status("fleet-a", {"at": 2}, a.read_status("fleet-a").version))
+        self.assertEqual(sorted(name for name in os.listdir(store) if name.startswith("exchange-")), [])
+
+
+class DocumentTest(Exchange):
+    def test_non_object_and_disclosing_documents_are_refused(self):
+        a = self.exchange("fleet-a")
+
+        def checked(name):
+            return {"targets": {"fleet-a": {"state": "failed", "run": {"verification": {"checks": [
+                {"name": "ok", "ok": True}, {"name": name, "ok": False}]}}}}}
+
+        for document in (["not", "an", "object"], "text", {"fleet": "see https://example.com/x"},
+                         {"rollout": "git@example.com:org/repo"}, {"fleet": "ghp_" + "a" * 36},
+                         {"rollout": "Bearer abc"}, {"fleet": "api.example.com"}, {"rollout": "reached 192.0.2.4"},
+                         {"components": {"user:pass@": {"running": None}}}, checked("db.internal")):
+            with self.subTest(document=document), self.assertRaises(Unavailable) as raised:
+                a.write_status("fleet-a", document, None)
+            for value in ("example.com", "ghp_", "192.0.2.4", "Bearer", "db.internal", "pass"):
+                self.assertNotIn(value, str(raised.exception), "the diagnostic names the field, never the value")
+        self.assertEqual(self.remote.branch(), "")
+        ordinary = {"fleet": "saturn.calypso", "rollout": DIGEST, "at": 1,
+                    "components": {"subspace-api.service": {"running": "a" * 40}},
+                    "targets": {"fleet-a": {"state": "failed", "key": "engineer.json", "run": {"state": "done"}}},
+                    **checked("site:status.page")}
+        self.assertTrue(a.write_status("fleet-a", ordinary, None))
+
+    def test_a_refusal_names_the_field_path(self):
+        a = self.exchange("fleet-a")
+        for status, field in (
+                ({"targets": {"fleet-a": {"state": "failed", "run": {"verification": {"checks": [
+                    {"name": "ok"}, {"name": "timed out at api.example.com"}]}}}}},
+                 "document.targets.fleet-a.run.verification.checks[1].name is not shareable"),
+                ({"health": {"at": "soon", "ok": True}}, "document.health.at is not publishable"),
+                ({"components": {"api": {"running": "main"}}}, "document.components.api.running is not publishable")):
+            with self.subTest(field=field), self.assertRaises(Unavailable) as raised:
+                a.write_status("fleet-a", status, None)
+            self.assertEqual(str(raised.exception), f"rollout exchange: refused fleets/fleet-a.json: {field}")
+
+    def test_a_status_is_committed_as_its_projection_alone(self):
+        a = self.exchange("fleet-a")
+        verification = {"at": 5, "healthy": False, "revisions": {"api": "d" * 40}, "driftAt": 5,
+                        "checks": [{"name": "api", "ok": False, "observed": "502 from the upstream"}],
+                        "detail": "the health survey's own words"}
+        raw = {"fleet": "fleet-a", "at": 6, "rollout": "r" * 64, "paused": True, "notes": "operator text",
+               "health": {"at": 6, "ok": False, "failing": ["api: connection refused"], "summary": "degraded"},
+               "components": {"api": {"running": "d" * 40, "path": "/opt/subspace/api", "unit": "api.service",
+                                      "health": "failing"}},
+               "targets": {"fleet-a": {"state": "failed", "key": "k" * 64, "reason": "drift", "run": {
+                   "key": "k" * 64, "state": "held", "attempts": 2, "verification": verification,
+                   "decision": {"key": "fixture", "identifier": "D-1", "text": "hold for the operator"},
+                   "log": "/var/log/engineer.log"}}},
+               "checkRun": 3, "checkNow": {"at": 6, "healthy": True, "observed": "fine"}}
+        self.assertTrue(a.write_status("fleet-a", raw, None))
+        committed = json.loads(git("show", f"{self.remote.branch().split()[0]}:fleets/fleet-a.json",
+                                   cwd=self.remote.path))
+        self.assertEqual(committed, {
+            "fleet": "fleet-a", "at": 6, "rollout": "r" * 64, "health": {"at": 6, "ok": False},
+            "components": {"api": {"running": "d" * 40}},
+            "targets": {"fleet-a": {"state": "failed", "key": "k" * 64, "run": {
+                "key": "k" * 64, "state": "held", "attempts": 2, "decision": True,
+                "verification": {"at": 5, "healthy": False, "revisions": {"api": "d" * 40}, "driftAt": 5,
+                                 "checks": [{"name": "api", "ok": False}]}}}},
+            "checkRun": 3, "checkNow": {"at": 6, "healthy": True}})
+
+    def test_failed_attempts_keep_drift_through_a_round_trip_and_are_bounded(self):
+        a = self.exchange("fleet-a")
+        document = {"key": "k", "state": "halted", "targets": {"fleet-a": "failed"},
+                    "failedAttempts": {"fleet-a": {"key": "e" * 64, "attempt": 1, "driftAt": 40}}}
+        self.assertTrue(a.write_rollout(SCOPE, document, None))
+        self.assertEqual(a.read_rollout(SCOPE).document, document)
+        entry = {"key": "e" * 64, "attempt": 1}
+        for failures in ([], {"fleet-a": {**entry, "attempt": -1}}, {"fleet-a": {**entry, "attempt": True}},
+                         {"fleet-a": {**entry, "key": 7}}, {"fleet-a": {"key": "e" * 64}},
+                         {"x" * 201: entry}, {"fleet-a": {**entry, "extra": 1}}, {"fleet-a": {**entry, "driftAt": -1}},
+                         {"fleet-a": {**entry, "driftAt": "40"}}, {"fleet-a": {**entry, "driftAt": False}},
+                         {"fleet-a": {**entry, "attempt": 0}}, {"fleet-a": {**entry, "attempt": 2**63}}):
+            with self.subTest(failures=failures):
+                with self.assertRaisesRegex(Unavailable, r": document\.failedAttempts.* is not publishable$"):
+                    a.write_rollout(SCOPE, {**document, "failedAttempts": failures}, None)
+                self.remote.commit("engineer/rollouts", {f"rollouts/{SCOPE}.json": json.dumps(
+                    {**document, "failedAttempts": failures})}, orphan=True)
+                self.assertIs(a.read_rollout(SCOPE).document, INVALID)
+
+    def test_shared_targets_name_a_shared_component_and_pipeline_keys_are_pull_request_records(self):
+        a = self.exchange("fleet-a")
+        pull = json.dumps({"repository": "example-org/fleet-deployment", "number": 1,
+                           "branch": "engineer/rollout-0123456789ab"}, sort_keys=True)
+        document = {"key": "k", "state": "halted", "shared": [{"component": "api", "kind": "pipeline"},
+                                                              {"component": "db", "kind": "vm", "host": "fleet-a"}],
+                    "targets": {"fleet-a": "healthy", "shared:api": "failed", "shared:db": "failed"},
+                    "failedAttempts": {"shared:api": {"key": pull, "attempt": 1},
+                                       "shared:db": {"key": "e" * 64, "attempt": 1}}}
+        self.assertTrue(a.write_rollout(SCOPE, document, None))
+        self.assertEqual(a.read_rollout(SCOPE).document, document)
+        record = json.loads(pull)
+        for forged, field in (
+                ("e" * 64, "failedAttempts.shared:api.key"),
+                (json.dumps({**record, "number": "1"}, sort_keys=True), "failedAttempts.shared:api.key"),
+                (json.dumps({**record, "number": 0}, sort_keys=True), "failedAttempts.shared:api.key"),
+                (json.dumps({**record, "head": "f" * 40}, sort_keys=True), "failedAttempts.shared:api.key"),
+                (json.dumps({**record, "repository": "example-org"}, sort_keys=True), "failedAttempts.shared:api.key"),
+                (json.dumps(record, sort_keys=True, separators=(",", ":")), "failedAttempts.shared:api.key"),
+                (None, "targets.shared:web")):
+            forgery = {**document, "failedAttempts": {**document["failedAttempts"],
+                                                      "shared:api": {"key": forged, "attempt": 1}}}
+            if forged is None:
+                forgery = {**document, "targets": {**document["targets"], "shared:web": "pending"}}
+            with self.subTest(field=field, forged=forged):
+                with self.assertRaisesRegex(Unavailable, f": document\\.{field} is not publishable$"):
+                    a.write_rollout(SCOPE, forgery, None)
+                self.remote.commit("engineer/rollouts", {f"rollouts/{SCOPE}.json": json.dumps(forgery)}, orphan=True)
+                self.assertIs(a.read_rollout(SCOPE).document, INVALID)
+
+    def test_a_lease_keeps_adopting_through_a_round_trip_and_is_bounded(self):
+        a = self.exchange("fleet-a")
+        document = {"key": "k", "state": "halted", "lease": {"holder": "fleet-b", "adopting": True, "expires": 10}}
+        self.assertTrue(a.write_rollout(SCOPE, document, None))
+        self.assertEqual(a.read_rollout(SCOPE).document, document)
+        for lease in ({"holder": "fleet-b", "adopting": "yes", "expires": 10}, {"holder": "fleet-b", "expires": -1},
+                      {"holder": "fleet-b", "expires": True}, {"holder": "", "expires": 10}, {"expires": 10},
+                      {"holder": "fleet-b", "expires": 10, "extra": 1}, ["fleet-b"]):
+            with self.subTest(lease=lease):
+                with self.assertRaisesRegex(Unavailable, r": document\.lease[^ ]* is not publishable$"):
+                    a.write_rollout(SCOPE, {**document, "lease": lease}, None)
+                self.remote.commit("engineer/rollouts", {f"rollouts/{SCOPE}.json": json.dumps(
+                    {**document, "lease": lease})}, orphan=True)
+                self.assertIs(a.read_rollout(SCOPE).document, INVALID)
+
+    def test_controls_are_published_as_defer_alone(self):
+        a = self.exchange("fleet-a")
+        self.assertTrue(a.write_controls(SCOPE, {"defer": True, "by": "operator@example.com"}, None))
+        self.assertEqual(a.read_controls(SCOPE).document, {"defer": True})
+        with self.assertRaisesRegex(Unavailable, r"document\.defer is not publishable$"):
+            a.write_controls(SCOPE, {"defer": "yes"}, a.read_controls(SCOPE).version)
+        self.remote.commit("engineer/rollouts", {f"controls/{SCOPE}.json": '{"defer": "yes"}'}, orphan=True)
+        self.assertIs(a.read_controls(SCOPE).document, INVALID)
+
+    def test_a_malformed_status_is_no_document_but_malformed_coordination_state_stops_the_tick(self):
+        files = {"fleets/fleet-a.json": "x" * (16 * 1024 + 1), "fleets/fleet-b.json": "[1, 2]",
+                 "fleets/fleet-c.json": "{not json", f"controls/{SCOPE}.json": '["defer"]',
+                 f"rollouts/{SCOPE}.json": "{not json"}
+        self.remote.commit("engineer/rollouts", files, orphan=True)
+        a = self.exchange("fleet-a")
+        for fleet in ("fleet-a", "fleet-b", "fleet-c", "fleet-d"):
+            with self.subTest(fleet=fleet):
+                read = a.read_status(fleet)
+                self.assertIsNone(read.document)
+                self.assertEqual(read.version, self.remote.branch().split()[0])
+        for read in (a.read_controls, a.read_rollout):
+            with self.subTest(read=read.__name__):
+                self.assertEqual(read(SCOPE), (INVALID, self.remote.branch().split()[0]))
+
+    def test_the_file_limit_includes_the_final_newline(self):
+        a = self.exchange("fleet-a")
+
+        def status(size):
+            """A status whose file, its newline included, is size bytes."""
+            document = {"fleet": "fleet-a", "rollout": "r", "components": {}}
+            while len(canonical(document).encode()) < size - 150:
+                document["components"][f"c{len(document['components']):03d}" + "x" * 96] = {"running": "a" * 40}
+            return {**document, "rollout": "r" * (1 + size - len((canonical(document) + "\n").encode()))}
+
+        with self.assertRaisesRegex(Unavailable, "exceeds the file limit"):
+            a.write_status("fleet-a", status(16 * 1024 + 1), None)
+        self.assertTrue(a.write_status("fleet-a", status(16 * 1024), None))
+        text = git("show", f"{self.remote.branch().split()[0]}:fleets/fleet-a.json", cwd=self.remote.path)
+        self.assertEqual(len(text.encode()) + 1, 16 * 1024)
+
+    def test_a_failed_object_read_is_unavailable_not_absent(self):
+        a = self.exchange("fleet-a")
+        self.assertTrue(a.write_status("fleet-a", {"at": 1}, None))
+        run = a.run
+
+        def failing(dest, *args, **kwargs):
+            if args[:2] in (("cat-file", "blob"), ("ls-tree", "-r")):
+                return Result(128, "", "")
+            return run(dest, *args, **kwargs)
+
+        with patch.object(a.cache, "local_objects", lambda dest: lambda *args, binary=False: failing(dest, *args)):
+            with self.assertRaisesRegex(Unavailable, "could not (list|read)"):
+                a.read_status("fleet-a")
+        self.assertEqual(a.read_status("fleet-a").document, {"at": 1})
+
+
+class TurnTest(Exchange):
+    TURN = {"key": "k", "scope": SCOPE, "state": "canary", "wave": 0, "haltedIn": None, "deferredFrom": None,
+            "sharedAt": None, "targets": {"fleet-a": "pending", "fleet-b": "pending"}, "failedAttempts": {},
+            "lease": {"holder": "fleet-b", "expires": 200}}
+
+    def setUp(self):
+        super().setUp()
+        self.now = 100
+        self.a, self.b = self.exchange("fleet-a"), self.exchange("fleet-b")
+        self.a.wall = lambda: self.now
+        self.assertTrue(self.b.write_rollout(SCOPE, self.TURN, None))
+        self.turn = self.a.read_rollout(SCOPE).document
+
+    def rewrite(self, document):
+        self.assertTrue(self.b.write_rollout(SCOPE, document, self.b.read_rollout(SCOPE).version))
+
+    def test_a_turn_stands_while_its_rollout_is_unchanged_under_a_live_lease_and_no_defer(self):
+        self.assertTrue(self.a.authorise_turn(SCOPE, self.turn), "a member that does not hold the lease")
+        self.assertTrue(self.b.write_status("fleet-b", {"at": 1}, None))
+        self.rewrite({**self.TURN, "lease": {"holder": "fleet-b", "expires": 300}})
+        self.assertTrue(self.b.write_controls(SCOPE, {"defer": False}, self.b.read_controls(SCOPE).version))
+        self.assertTrue(self.a.authorise_turn(SCOPE, self.turn), "other files, a renewal and no defer keep it")
+        self.now = 300
+        self.assertFalse(self.a.authorise_turn(SCOPE, self.turn), "an expired lease")
+
+    def test_a_moved_rollout_a_new_holder_or_a_defer_revokes_the_turn(self):
+        for field, value in (("key", "k2"), ("state", "halted"), ("wave", 1), ("haltedIn", "canary"),
+                             ("deferredFrom", "canary"), ("sharedAt", 5), ("targets", {"fleet-a": "started"}),
+                             ("failedAttempts", {"fleet-a": {"key": "e" * 64, "attempt": 1}}),
+                             ("lease", {"holder": "fleet-c", "expires": 200}), ("lease", None)):
+            with self.subTest(field=field, value=value):
+                self.rewrite({**self.TURN, field: value})
+                self.assertFalse(self.a.authorise_turn(SCOPE, self.turn))
+                self.rewrite(self.TURN)
+                self.assertTrue(self.a.authorise_turn(SCOPE, self.turn))
+        self.assertTrue(self.b.write_controls(SCOPE, {"defer": True}, self.b.read_controls(SCOPE).version))
+        self.assertFalse(self.a.authorise_turn(SCOPE, self.turn))
+
+    def test_a_missing_or_invalid_document_revokes_the_turn_and_a_lost_remote_is_unavailable(self):
+        tip = self.b.read_controls(SCOPE).version
+        self.assertTrue(self.b.publish(f"controls/{SCOPE}.json", '["defer"]\n', tip))
+        self.assertFalse(self.a.authorise_turn(SCOPE, self.turn), "INVALID controls")
+        self.remote.commit("engineer/rollouts", {f"rollouts/{SCOPE}.json": "{not json"}, orphan=True)
+        self.assertFalse(self.a.authorise_turn(SCOPE, self.turn), "an INVALID rollout")
+        self.remote.commit("engineer/rollouts", {"fleets/fleet-b.json": "{}"}, orphan=True)
+        self.assertFalse(self.a.authorise_turn(SCOPE, self.turn), "no rollout")
+        self.remote.path.rename(self.root / "away.git")
+        with self.assertRaises(Unavailable):
+            self.a.authorise_turn(SCOPE, self.turn)
+
+    def test_authorisation_lists_afresh_even_right_after_a_cached_status_read(self):
+        self.a.clock = lambda: 0  # every listing would otherwise be reused
+        listings, run = [], self.a.run
+
+        def counted(dest, *args, **kwargs):
+            listings.extend(args[:1] == ("ls-remote",) and [1] or [])
+            return run(dest, *args, **kwargs)
+
+        with patch.object(self.a, "run", counted):
+            version = self.a.read_status("fleet-a").version
+            self.assertTrue(self.b.write_controls(SCOPE, {"defer": True}, version))
+            self.assertEqual(self.a.read_status("fleet-b").version, version, "the status read is served cached")
+            self.assertEqual(len(listings), 1)
+            self.assertFalse(self.a.authorise_turn(SCOPE, self.turn))
+            self.assertEqual(len(listings), 2)
+
+
+    def test_a_rollout_moved_after_the_last_listing_cannot_pass_and_both_reads_share_one_tip(self):
+        self.a.clock = lambda: 0  # the status listing would otherwise be reused for ever
+        listed = self.a.read_status("fleet-a").version
+        self.rewrite({**self.TURN, "state": "halted", "haltedIn": "canary"})
+        moved = self.remote.branch().split()[0]
+        reads, file = [], self.a.file
+
+        def recording(dest, commit, path):
+            reads.append((commit, path))
+            return file(dest, commit, path)
+
+        with patch.object(self.a, "file", recording):
+            self.assertFalse(self.a.authorise_turn(SCOPE, self.turn))
+        self.assertNotEqual(listed, moved)
+        self.assertEqual(reads, [(moved, f"rollouts/{SCOPE}.json"), (moved, f"controls/{SCOPE}.json")])
+
+
+class OutageTest(Exchange):
+    def test_an_unreachable_remote_makes_the_exchange_unavailable_and_the_tick_stop(self):
+        gone = self.exchange("fleet-a", (self.root / "missing.git").as_uri())
+        with self.assertRaises(Unavailable):
+            gone.read_rollout(SCOPE)
+        with self.assertRaises(Unavailable):
+            gone.write_status("fleet-a", {"at": 1}, None)
+
+
+class DesignationTest(Exchange):
+    def cache(self):
+        cache = SourceCache(self.root / "cache", run, schemes=("file",))
+        (self.root / "cache").mkdir(mode=0o700, exist_ok=True)
+        cache.refresh_deployment(self.remote.url)
+        return cache
+
+    def test_the_designation_is_read_into_settings(self):
+        designated = {"coordinator": {"*": "fleet-a"}, "standby": "fleet-b",
+                      "waves": [["fleet-a"], ["fleet-b", "fleet-c"]],
+                      "shared": [{"component": "api", "kind": "pipeline"},
+                                 {"component": "irc", "kind": "vm", "host": "fleet-b"}]}
+        self.remote.commit("main", {"fleet/rollout.json": json.dumps(designated)})
+        settings = designation(self.cache(), self.remote.url, "fleet-c", SCOPE, channel="#fixture")
+        self.assertEqual(settings, Settings("fleet-c", SCOPE, (("fleet-a",), ("fleet-b", "fleet-c")),
+                                            tuple(designated["shared"]), "fleet-a", "fleet-b", "#fixture"))
+
+    def test_the_designation_is_bound_to_the_configured_repository(self):
+        designated = {"coordinator": {"*": "fleet-a"}, "waves": [["fleet-a"], ["fleet-b"]]}
+        self.remote.commit("main", {"fleet/rollout.json": json.dumps(designated)})
+        empty = SourceCache(self.root / "empty", run, schemes=("file",))
+        self.assertIsNone(designation(empty, self.remote.url, "fleet-a", SCOPE), "an uninitialised store")
+        cache = self.cache()
+        other = Remote(self.root / "other")
+        other.commit("main", {"fleet/rollout.json": json.dumps({**designated, "coordinator": {"*": "fleet-b"}})})
+        with self.assertRaisesRegex(Unavailable, "not proven"):
+            designation(cache, other.url, "fleet-a", SCOPE)
+        store = cache.store_path(self.remote.url, Store.DEPLOYMENT)
+        git("--git-dir", str(store), "config", "--unset", DEPLOYMENT_SOURCE)
+        with self.assertRaisesRegex(Unavailable, "not proven"):
+            designation(cache, self.remote.url, "fleet-a", SCOPE)
+
+    def test_a_topology_the_exchange_cannot_carry_is_refused(self):
+        many = [[f"fleet-{n:03}"] for n in range(300)]
+        for bad, scope in (({"coordinator": {"*": "fleet a"}, "waves": [["fleet a"]]}, SCOPE),
+                           ({"coordinator": {"*": "fleet-000"}, "waves": many}, SCOPE),
+                           ({"coordinator": {"*": "fleet-a"}, "waves": [["fleet-a"]]}, "scope/../x")):
+            with self.subTest(scope=scope, fleets=len(bad["waves"])):
+                self.remote.commit("main", {"fleet/rollout.json": json.dumps(bad)})
+                with self.assertRaises(ValueError):
+                    designation(self.cache(), self.remote.url, bad["coordinator"]["*"], scope)
+
+    def test_no_file_is_no_designation_and_a_bad_one_is_refused(self):
+        self.remote.commit("main", {"pins.json": "{}"})
+        self.assertIsNone(designation(self.cache(), self.remote.url, "fleet-a", SCOPE))
+        good = {"coordinator": {"*": "fleet-a"}, "waves": [["fleet-a"], ["fleet-b"]]}
+        for bad in ({**good, "coordinator": "fleet-a"}, {**good, "coordinator": {"*": "fleet-z"}},
+                    {**good, "standby": "fleet-a"}, {**good, "waves": [["fleet-a", "fleet-b"]]},
+                    {**good, "coordinator": {"*": "fleet-a", "api": "fleet-b"}},
+                    {**good, "coordinator": {"*": "fleet-a", "fleet-b": "fleet-b"}},
+                    {**good, "extra": 1}, ["not", "an", "object"]):
+            with self.subTest(bad=bad):
+                self.remote.commit("main", {"fleet/rollout.json": json.dumps(bad)})
+                with self.assertRaises(ValueError):
+                    designation(self.cache(), self.remote.url, "fleet-a", SCOPE)
+
+
+class Watched(dict):
+    """A document read from the exchange that records the path of every field read from it."""
+
+    def __init__(self, value, path, seen):
+        super().__init__(value)
+        self.path, self.seen = path, seen
+
+    def __getitem__(self, key):
+        self.seen.add((*self.path, key))
+        return watched(super().__getitem__(key), (*self.path, key), self.seen)
+
+    def get(self, key, default=None):
+        if key in self:
+            return self[key]
+        self.seen.add((*self.path, key))
+        return default
+
+
+def watched(value, path, seen):
+    if isinstance(value, dict):
+        return Watched(value, path, seen)
+    if isinstance(value, list):
+        return [watched(item, (*path, index), seen) for index, item in enumerate(value)]
+    return value
+
+
+def watching(read, kind, seen):
+    def reading(name):
+        document, version = read(name)
+        return Read(watched(document, (kind,), seen), version)
+    return reading
+
+
+def published(check, path):
+    """Whether the projection check keeps the field at path: a record's listed field, or any entry of a map or list."""
+    for segment in path:
+        check = getattr(check, "inner", check)
+        if hasattr(check, "fields") and segment in check.fields:
+            check = check.fields[segment]
+        elif hasattr(check, "item"):
+            check = check.item
+        else:
+            return False
+    return True
+
+
+class GitRollout(Rollout):
+    """The coordinator tests' harness with each fleet on its own clone of one bare repository."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = Path(self.folder.name)
+        self.remote = Remote(self.root)
+        self.pins = DeployedPins()
+
+    def fleets(self, waves=(("fleet-a",), ("fleet-b",), ("fleet-c",)), shared=API, **options):
+        names = [name for wave in waves for name in wave]
+        exchanges = {name: self.git_exchange(name) for name in names}
+        self.fleet = {}
+        for name in names:
+            self.exchange = exchanges[name]
+            self.fleet[name] = Fleet(self, name, waves, shared, "fleet-a", "fleet-b",
+                                     options.get("outcomes", {}).get(name, ()))
+        self.exchange = self.git_exchange("observer")
+        self.exchange.clock = Exchange.tick.__get__(self)  # the test's own reads never reuse a listing
+        return self.fleet
+
+    def quiet(self, rounds=10):
+        """As the harness's, but by document: every status write moves the branch's commit."""
+        def seen():
+            return (self.exchange.read_rollout(SCOPE).document,
+                    {name: list(fleet.deploy.calls) for name, fleet in self.fleet.items()},
+                    self.pins.opened, sum(fleet.reports() for fleet in self.fleet.values()))
+        before = seen()
+        for _ in range(rounds):
+            self.round()
+        self.assertEqual(seen(), before)
+
+    def git_exchange(self, fleet):
+        root = self.root / f"{fleet}-cache"
+        root.mkdir(mode=0o700, exist_ok=True)
+        return GitExchange(SourceCache(root, run, schemes=("file",)), self.remote.url, fleet, clock=self.clock,
+                           wall=self.clock)
+
+
+class GitAcceptanceTest(GitRollout):
+    def test_acceptance_check_3_over_git(self):
+        fleet = self.fleets(outcomes={"fleet-a": ["restored", "done"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.assertEqual((fleet["fleet-b"].deploy.calls, fleet["fleet-c"].deploy.calls, self.pins.opened), ([], [], 0))
+        a = fleet["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST, retry=True)
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        for _ in range(4):
+            self.round()
+        self.assertEqual(self.state(), S.SHARED.value, "merged is not deployed")
+        self.pins.health[1] = True
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.pins.opened, 1)
+        self.assertEqual([len(f.deploy.deploys()) for f in fleet.values()], [1, 1, 1])
+        self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")), ([("submit", False)], [("submit", False)]))
+        self.quiet(3)
+
+    def test_a_merged_pull_request_releases_no_wave_until_its_deployment_is_verified(self):
+        fleet = self.fleets()
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        for _ in range(4):
+            self.round()
+        self.assertEqual(self.state(), S.SHARED.value)
+        self.pins.health[1] = False
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.assertEqual(self.document()["haltedIn"], S.SHARED.value)
+        self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")), ([], []))
+        self.assertEqual([len(f.deploy.deploys()) for f in fleet.values()], [1, 0, 0])
+
+    def test_a_failed_target_survives_a_standby_takeover_over_git(self):
+        fleet = self.fleets(shared=(), outcomes={"fleet-a": ["restored", "done"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        key = fleet["fleet-a"].store.target(fleet["fleet-a"].local().id, "fleet-a").deploy_key
+        self.assertEqual(self.document()["failedAttempts"], {"fleet-a": {"key": key, "attempt": 1}})
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        self.run_until(lambda: self.document()["lease"]["holder"] == "fleet-b")
+        b = fleet["fleet-b"]
+        target = b.store.target(b.local().id, "fleet-a")
+        self.assertEqual((target.state.value, target.deploy_key, target.verification), ("failed", key, {"attempt": 1}))
+        self.assertEqual((self.state(), self.document()["failedAttempts"]),
+                         (S.HALTED.value, {"fleet-a": {"key": key, "attempt": 1}}))
+        self.offline.discard("fleet-a")
+        a = fleet["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST, retry=True)
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
+        self.assertEqual([len(f.deploy.submitted()) for f in fleet.values()], [2, 1, 1])
+
+    def test_a_handover_interrupted_while_adopting_recovers_on_the_next_tick(self):
+        fleet = self.fleets(shared=(), outcomes={"fleet-a": ["failed"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        b = fleet["fleet-b"]
+        with patch.object(b.rollouts, "rollout_for", side_effect=RuntimeError("crash")):
+            with self.assertRaisesRegex(RuntimeError, "crash"):
+                b.rollouts.coordinate()
+        self.assertEqual(self.document()["lease"]["adopting"], True, "the claim reached Git before the crash")
+        self.assertEqual(b.local().state, S.PLANNED, "nothing was imported yet")
+        b.rollouts.tick()
+        self.assertNotIn("adopting", self.document()["lease"])
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
+        self.assertEqual(b.local().state, S.HALTED)
+        self.assertEqual(b.store.target(b.local().id, "fleet-a").state.value, "failed")
+
+    def test_a_failed_object_read_under_a_defer_control_lets_nothing_proceed(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        self.round()
+        tip = self.exchange.read_status("fleet-a").version
+        self.assertTrue(self.exchange.write_controls(SCOPE, {"defer": True}, tip))
+        self.run_until(lambda: self.state() == S.DEFERRED.value)
+        branch = self.remote.branch().split()[0]
+        blob = git("rev-parse", f"{branch}:controls/{SCOPE}.json", cwd=self.remote.path)
+        a = fleet["fleet-a"]
+        objects = a.rollouts.exchange.cache.local_objects
+
+        def unreadable_control(dest):
+            read = objects(dest)
+            return lambda *args, binary=False: Result(128, b"", "") if args == ("cat-file", "blob", blob) else \
+                read(*args, binary=binary)
+
+        with patch.object(a.rollouts.exchange.cache, "local_objects", unreadable_control):
+            self.assertEqual([a.rollouts.tick() for _ in range(3)], [False, False, False])
+        self.assertEqual((self.state(), a.deploy.calls), (S.DEFERRED.value, []))
+
+    def test_a_lease_claimed_before_the_pins_write_opens_no_pull_request(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)))
+        real, raced, found = self.pins.open_or_find, [], []
+
+        def contested(key, components, selected, authorised):
+            if raced:
+                return real(key, components, selected, authorised)
+            standby = fleet["fleet-b"].rollouts.exchange
+            read = standby.read_rollout(SCOPE)
+            claimed = {"holder": "fleet-b", "expires": self.time + LEASE}
+            raced.append(standby.write_rollout(SCOPE, {**read.document, "lease": claimed}, read.version))
+            found.append(real(key, components, selected, authorised))
+            return found[-1]
+
+        self.pins.open_or_find = contested
+        self.run_until(lambda: raced)
+        self.assertEqual((raced, found), ([True], [None]), "the displaced holder's pins write opened nothing")
+        self.assertLessEqual(self.pins.opened, 1, "only the new holder may open it")
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
+
+    def test_invalid_coordination_state_stops_every_tick_until_it_is_repaired(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        self.round()
+        state = self.state()
+        tip = self.exchange.read_status("fleet-a").version
+        self.assertTrue(self.exchange.publish(f"controls/{SCOPE}.json", '["defer"]\n', tip))
+        self.assertEqual([f.rollouts.tick() for f in fleet.values()], [False, False])
+        self.assertEqual((self.state(), [f.deploy.calls for f in fleet.values()]), (state, [[], []]))
+        tip = self.exchange.read_controls(SCOPE).version
+        self.assertTrue(self.exchange.write_controls(SCOPE, {"defer": False}, tip))
+        self.run_until(lambda: self.state() == S.DONE.value)
+
+    def admit_with(self, member, before):
+        """Run member's part with before() called inside its deploy admission, and every exchange file read
+        authorise_turn made: [(allowed, [(commit, path)])]."""
+        exchange, checks, reads = member.rollouts.exchange, [], []
+        submit, authorise, file = member.deploy.submit, exchange.authorise_turn, exchange.file
+
+        def admitting(*args, **kwargs):
+            before()
+            return submit(*args, **kwargs)
+
+        def recording(dest, commit, path):
+            reads.append((commit, path))
+            return file(dest, commit, path)
+
+        def checking(scope, document):
+            reads.clear()
+            checks.append(authorise(scope, document))
+            checks.append(list(reads))
+            return checks[-2]
+
+        with patch.object(member.deploy, "submit", admitting), patch.object(exchange, "file", recording), \
+                patch.object(exchange, "authorise_turn", checking):
+            member.rollouts.take_part()
+        return checks
+
+    def test_a_turn_revoked_before_admission_admits_nothing(self):
+        fleet = self.fleets(shared=())
+        a = fleet["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY.value)
+
+        def halt():
+            read = self.exchange.read_rollout(SCOPE)
+            self.assertTrue(self.exchange.write_rollout(SCOPE, {**read.document, "state": S.HALTED.value,
+                                                                "haltedIn": S.CANARY.value}, read.version))
+
+        def defer():
+            self.assertTrue(self.exchange.write_controls(SCOPE, {"defer": True}, None))
+
+        for revoke in (halt, defer):
+            with self.subTest(revoke=revoke.__name__):
+                self.assertEqual(self.admit_with(a, revoke)[0], False)
+                self.assertEqual((self.submits("fleet-a"), a.store.target(a.local().id, "fleet-a").state.value),
+                                 ([], "pending"))
+                if revoke is halt:
+                    read = self.exchange.read_rollout(SCOPE)
+                    self.assertTrue(self.exchange.write_rollout(SCOPE, {**read.document, "state": S.CANARY.value,
+                                                                        "haltedIn": None}, read.version))
+
+    def test_a_turn_confirmed_at_one_tip_is_admitted(self):
+        fleet = self.fleets(shared=())
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        self.run_until(lambda: self.state() == S.CANARY.value)
+        tips = []
+
+        def elsewhere():
+            status = b.rollouts.exchange.read_status("fleet-b")
+            self.assertTrue(b.rollouts.exchange.write_status("fleet-b", {**status.document, "at": self.time},
+                                                             status.version))
+            tips.append(self.remote.branch().split()[0])
+
+        checks = self.admit_with(a, elsewhere)
+        self.assertEqual(checks, [True, [(tips[0], f"rollouts/{SCOPE}.json"), (tips[0], f"controls/{SCOPE}.json")]])
+        self.assertEqual(self.submits("fleet-a"), [("submit", False)])
+        self.run_until(lambda: self.state() == S.DONE.value)
+
+    def test_a_forged_pipeline_key_stops_every_tick_and_a_pull_request_record_does_not(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)))
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        read = self.exchange.read_rollout(SCOPE)
+        pull = json.dumps(self.pins.open_or_find(read.document["key"], ["api"], {}, lambda: False), sort_keys=True)
+        recorded = {**read.document, "failedAttempts": {"shared:api": {"key": pull, "attempt": 1}}}
+        self.assertTrue(self.exchange.write_rollout(SCOPE, recorded, read.version))
+        self.assertEqual([f.rollouts.tick() for f in fleet.values()], [True, True])
+        read = self.exchange.read_rollout(SCOPE)
+        forged = {**read.document, "failedAttempts": {"shared:api": {"key": '{"number": 1}', "attempt": 1}}}
+        self.assertTrue(self.exchange.publish(f"rollouts/{SCOPE}.json", canonical(forged) + "\n", read.version))
+        calls = [list(f.deploy.calls) for f in fleet.values()]
+        self.assertEqual([f.rollouts.tick() for f in fleet.values()], [False, False])
+        self.assertEqual([f.deploy.calls for f in fleet.values()], calls)
+        read = self.exchange.read_rollout(SCOPE)
+        self.assertIs(read.document, INVALID)
+        self.assertTrue(self.exchange.write_rollout(SCOPE, {**forged, "failedAttempts": {}}, read.version))
+        self.pins.merge(1)
+        self.pins.health[1] = True
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.pins.opened, 1)
+
+    def test_a_drift_failure_keeps_its_time_through_a_standby_takeover(self):
+        fleet = self.fleets(shared=())
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST)
+        a.deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        failed = self.document()["failedAttempts"]["fleet-a"]
+        self.assertEqual(sorted(failed), ["attempt", "driftAt", "key"])
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        self.run_until(lambda: self.document()["lease"]["holder"] == "fleet-b")
+        target = b.store.target(b.local().id, "fleet-a")
+        self.assertEqual((target.state.value, target.deploy_key, target.verification),
+                         ("failed", failed["key"], {"attempt": failed["attempt"], "driftAt": failed["driftAt"]}))
+        self.assertEqual((self.state(), self.document()["failedAttempts"]), (S.HALTED.value, {"fleet-a": failed}))
+        self.offline.discard("fleet-a")
+        a.deploy.running = dict(TARGET)
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
+
+    def test_the_coordinator_reads_only_published_fields(self):
+        fleet = self.fleets(outcomes={"fleet-a": ["restored", "done"]})
+        self.assertTrue(self.exchange.write_controls(SCOPE, {"defer": False}, None))
+        seen = set()
+        with ExitStack() as stack:
+            for member in fleet.values():
+                exchange = member.rollouts.exchange
+                for method, kind in (("read_status", "status"), ("read_rollout", "rollout"),
+                                     ("read_controls", "controls")):
+                    stack.enter_context(patch.object(exchange, method, watching(getattr(exchange, method),
+                                                                                kind, seen)))
+            self.run_until(lambda: self.state() == S.HALTED.value)
+            self.offline.add("fleet-a")
+            self.time += LEASE
+            self.run_until(lambda: self.document()["lease"]["holder"] == "fleet-b")
+            self.offline.discard("fleet-a")
+            a = fleet["fleet-a"]
+            a.deploy.submit(a.db, a.plan.id, DIGEST, retry=True)
+            self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+            self.pins.merge(1)
+            self.pins.health[1] = True
+            self.run_until(lambda: self.state() == S.DONE.value)
+        schemas = {"status": STATUS, "rollout": ROLLOUT, "controls": CONTROLS}
+        self.assertEqual(sorted(path for path in seen if not published(schemas[path[0]], path[1:])), [])
+        for path in (("status", "components"), ("status", "health", "ok"), ("status", "checkNow"),
+                     ("rollout", "failedAttempts"), ("rollout", "lease", "holder"), ("controls", "defer")):
+            self.assertIn(path, seen)
+
+    def test_a_standby_rediscovers_a_halted_pipeline_pull_request_without_opening_another(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)))
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.pins.health[1] = False
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        self.run_until(lambda: self.document()["lease"]["holder"] == "fleet-b" and
+                       fleet["fleet-b"].store.target(fleet["fleet-b"].local().id, "shared:api").deploy_key)
+        self.assertEqual((self.state(), self.pins.opened), (S.HALTED.value, 1))
+        self.offline.discard("fleet-a")  # the canary's post-shared health gates the compatibility step
+        self.pins.health[1] = True
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual((self.pins.opened, self.document()["lease"]["holder"]), (1, "fleet-b"))
+
+    def test_a_remote_lost_after_working_stops_ticks_without_progress(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        self.round()
+        before = self.exchange.read_rollout(SCOPE)
+        away = self.root / "away.git"
+        self.remote.path.rename(away)
+        self.assertEqual([f.rollouts.tick() for f in fleet.values()], [False, False])
+        self.assertEqual([f.deploy.calls for f in fleet.values()], [[], []])
+        away.rename(self.remote.path)
+        self.assertEqual(self.exchange.read_rollout(SCOPE), before)
+        self.assertEqual([f.rollouts.tick() for f in fleet.values()], [True, True])
+
+    def test_a_final_write_lost_to_a_push_race_still_reaches_the_exchange(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        coordinator, member = fleet["fleet-a"].rollouts.exchange, fleet["fleet-b"].rollouts.exchange
+        write, raced = coordinator.write_rollout, []
+
+        def racing(scope, document, version):
+            if document["state"] == S.DONE.value and not raced:
+                # Another writer of this file, a status write too: the final write loses its compare-and-swap.
+                status = member.read_status("fleet-b")
+                raced.append(member.write_status("fleet-b", {**status.document, "at": self.time}, status.version))
+                read = coordinator.read_rollout(scope)
+                renewed = {**read.document, "lease": {**read.document["lease"], "expires": self.time + LEASE + 1}}
+                raced.append(write(scope, renewed, read.version))
+            return write(scope, document, version)
+
+        coordinator.write_rollout = racing
+        self.run_until(lambda: raced)
+        self.assertEqual(raced, [True, True], "the race moved the file under the final write")
+        self.assertEqual(fleet["fleet-a"].local().state, S.DONE)
+        self.assertNotEqual(self.state(), S.DONE.value)
+        self.run_until(lambda: self.state() == S.DONE.value, limit=3)
+        self.quiet(3)
+
+
+if __name__ == "__main__":
+    unittest.main()

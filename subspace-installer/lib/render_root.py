@@ -21,15 +21,19 @@ Host state is replaced, never read:
 - Repository readability, a network check in validate, is not checked.
 
 The staging path is removed where it names a path (unprefixed). A file that is not world-readable is written only
-as `hmac-sha256:<HMAC of its contents, keyed from the seed>`, which, unlike a plain digest, cannot be used to guess a
-short secret without the inputs. DIR/.render.json lists each path's SHA-256 (world-readable) or HMAC (private), mode
+as `hmac-sha256:<HMAC of its contents>`, keyed by private_key from the seed and every secret input (--secrets and
+--extra), so a known seed alone, --seed's included, cannot be used to guess a short secret. Residual risk: when every
+secret input is low-entropy, someone holding the manifest and the config can still guess them all together; any
+deterministic key has this limit. DIR/.render.json lists each path's SHA-256 (world-readable) or HMAC (private), mode
 and owner, recorded by inode so that a file chowned or chmodded before its rename keeps them, and the actions not
-taken. SIGTERM and SIGINT remove the stage; SIGKILL leaves it, mode 0700, beside DIR."""
+taken. SIGINT, SIGTERM, SIGHUP and SIGQUIT (SIGNALS) remove the stage, and are held back while the render publishes
+or cleans up, so DIR ends complete or as it was; SIGKILL leaves the stage, mode 0700, beside DIR."""
 
 import argparse
 from contextlib import suppress
 import builtins
 import errno
+import fcntl
 import grp
 import hashlib
 import hmac
@@ -49,6 +53,8 @@ import tempfile
 from engineer_trust import DIRECTORY, trusted_uids, walk
 
 MANIFEST = ".render.json"
+HMAC_LABEL = b"subspace render --root private file"  # private_key's domain
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 # The host's own state: a preview root must be outside all of these.
 LIVE = tuple(Path(path) for path in ("/etc", "/opt", "/usr", "/boot", "/proc", "/sys", "/dev", "/run",
                                      "/var/lib/subspace-fleet", "/var/lib/systemd", "/root", "/bin", "/sbin", "/lib"))
@@ -70,7 +76,9 @@ class Refused(Exception):
 
 def checked_root(path):
     """(DIR, its parent's descriptor, DIR's, whether the preview made DIR). Refused inside a live system path, below a
-    link or a directory another account could change (walk), or if DIR is a link or not an empty directory of ours."""
+    link or a directory another account could change (walk), if DIR is a link or not an empty directory of ours, or
+    while another preview holds DIR's lock: an exclusive flock on DIR, held until its descriptor closes, after
+    publishing and cleanup."""
     path = Path(os.path.abspath(path))
     resolved = path.resolve()
     if resolved == Path("/") or any(resolved == live or resolved.is_relative_to(live) for live in LIVE):
@@ -86,6 +94,11 @@ def checked_root(path):
     except OSError as error:
         os.close(parent)
         raise Refused(f"{path} is a symbolic link or not a directory: {error.strerror}.") from None
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(directory), os.close(parent)
+        raise Refused(f"Another render --root is publishing into {path}.") from None
     info = os.fstat(directory)
     if os.listdir(directory) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
         os.close(directory), os.close(parent)
@@ -300,10 +313,15 @@ def unprefixed(data, root):
     return re.sub(boundary + re.escape(bytes(root)) + rb"(/|(?![\w.-]))", b"/", data)
 
 
-def finish(root, owners, modes, identities, actions, seed):
-    """Remove root's prefix from contents, replace each private file by its HMAC keyed by the seed (unlike a plain
-    digest, useless for guessing a short secret without the inputs), and write the manifest."""
-    key = hmac.new(seed, b"subspace render --root private file", "sha256").digest()
+def private_key(seed, secrets, extra):
+    """The private files' HMAC key: the seed, domain-separated, bound to every secret input (the module docstring)."""
+    inputs = hashlib.sha256(json.dumps([secrets, extra], sort_keys=True).encode()).digest()
+    return hmac.new(seed, HMAC_LABEL + inputs, "sha256").digest()
+
+
+def finish(root, owners, modes, identities, actions, key):
+    """Remove root's prefix from contents, replace each private file by its HMAC under key (private_key), and write
+    the manifest."""
     names = {uid: name for name, uid in identities.users.items()}
     groups = {gid: name for name, gid in identities.groups.items()}
     mine = (os.getuid(), os.getgid())
@@ -370,22 +388,29 @@ def render_root(options):
     os.umask(0o077)  # install.sh's.
     import runtime
     root, parent, directory, made = checked_root(options.root)
-    stage = Path(tempfile.mkdtemp(prefix=".render-", dir=root.parent))  # 0700, with an unguessable name.
-    staged, published = os.open(stage.name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent), []
+    stage = staged = None
+    published = []
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)  # Held back until the stage is known to cleanup.
     try:
+        stage = Path(tempfile.mkdtemp(prefix=".render-", dir=root.parent))  # 0700, with an unguessable name.
+        staged = os.open(stage.name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         render_stage(stage, options, runtime)
         [UNDO.pop()() for _ in tuple(UNDO)]
+        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)  # Held back until DIR is complete, or as it was.
         for name in sorted(os.listdir(stage), key=lambda name: (name == MANIFEST, name)):  # The manifest last.
             move(name, staged, directory)
-            published.append(name)
+            published.append(name)  # Only once moved (signals are held back): cleanup removes only this render's.
         os.rmdir(stage.name, dir_fd=parent)
     except BaseException as error:
-        # Each step of the cleanup is attempted, and none replaces the error that ended the render.
+        # Each step of the cleanup is attempted, none replaces the error that ended the render, and no signal stops it.
+        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         [UNDO.pop()() for _ in tuple(UNDO)]
         for name in published:  # Directories (make), and the manifest.
             with suppress(OSError):
                 os.unlink(name, dir_fd=directory) if name == MANIFEST else shutil.rmtree(name, dir_fd=directory)
-        shutil.rmtree(stage.name, dir_fd=parent, ignore_errors=True)
+        if stage is not None:
+            shutil.rmtree(stage.name, dir_fd=parent, ignore_errors=True)
         if made:
             with suppress(OSError):
                 os.rmdir(root.name, dir_fd=parent)
@@ -394,7 +419,9 @@ def render_root(options):
         raise
     finally:
         for descriptor in (staged, directory, parent):
-            os.close(descriptor)
+            if descriptor is not None:
+                os.close(descriptor)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)  # A signal held back is handled now: its exit code stays.
 
 
 def render_stage(root, options, runtime):
@@ -503,7 +530,7 @@ def render_stage(root, options, runtime):
         runtime.irc_fingerprint = lambda bundle, _: hashlib.sha256(bundle.encode("ascii")).hexdigest()
     runtime.render(cfg, extra, features, bundles=bundles)
     shutil.rmtree(root / ".tmp")
-    finish(root, owners, modes, identities, actions, seed)
+    finish(root, owners, modes, identities, actions, private_key(seed, secrets, extra))
 
 
 def main(argv):
@@ -512,17 +539,17 @@ def main(argv):
         parser.add_argument(name, required=True)
     parser.add_argument("--extra", help="extra-secrets.json: the fleet's management tokens (default: none)")
     parser.add_argument("--memory-mib", type=int, default=64154)
-    parser.add_argument("--seed", help="hex: the generator's key (default: the SHA-256 of the inputs)")
+    parser.add_argument("--seed", help="hex: the generator's key (default: the SHA-256 of the inputs and the commit)")
     options = parser.parse_args(argv)
 
     def stop(number, _frame):
-        """SIGTERM or SIGINT: one SystemExit, which removes the stage (render_root); repeats are ignored. SIGKILL
+        """One of SIGNALS: one SystemExit, which removes the stage (render_root); repeats are ignored. SIGKILL
         cannot be caught: it leaves the 0700 stage beside DIR."""
-        for signum in (signal.SIGINT, signal.SIGTERM):
+        for signum in SIGNALS:
             signal.signal(signum, signal.SIG_IGN)
         sys.exit(128 + number)
 
-    for signum in (signal.SIGINT, signal.SIGTERM):
+    for signum in SIGNALS:
         signal.signal(signum, stop)
     try:
         render_root(options)

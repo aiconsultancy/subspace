@@ -20,6 +20,7 @@ from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 from engineer_report import rollout_line  # noqa: E402
 from engineer_rollout_model import FINAL, RolloutState, TargetState  # noqa: E402
 from engineer_rollouts import Resume, Role, RolloutStore, rollout_key  # noqa: E402
+from engineer_rollout_fakes import FakeDeploy  # noqa: E402
 from irc_client import LINE_LIMIT  # noqa: E402
 
 S = RolloutState
@@ -44,70 +45,6 @@ def published(subspace="a" * 40, stargate="b" * 40, ok=True):
 
 def tables(db):
     return {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-
-
-class FakeDeploy:
-    """Stream A's in-process API (SUB-DOC-10 rev 2 §5) for one fleet. A makes the key, sha256(fleet, scope, target
-    digest); a submit of an existing target returns its row, and only retry reopens a restored or failed one, the same
-    row, which a back-off can hold in deferred until advance()."""
-
-    ENDING = ("done", "restored", "failed", "superseded")
-
-    def __init__(self, fleet, outcomes=(), backoff=False):
-        self.fleet, self.outcomes, self.backoff = fleet, list(outcomes), backoff
-        self.rows, self.calls, self.held = {}, [], {}
-
-    def settled(self, row):
-        state = self.outcomes.pop(0) if self.outcomes else "done"
-        healthy = state == "done"
-        row.update(state=state, verification={"at": 2000, "healthy": healthy, "revisions": {"subspace": "a" * 40},
-                                              "checks": [{"name": "api", "ok": healthy}]})
-
-    def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False):
-        self.calls.append(("submit", retry))
-        key = digest({"fleet": self.fleet, "scope": SCOPE, "target": target_digest})
-        row = self.rows.get(key)
-        if row is None:
-            row = self.rows[key] = {"id": len(self.rows) + 1, "key": key, "plan": plan, "rollout": rollout,
-                                    "attempts": 1}
-            self.settled(row)
-            return row["id"], key, False
-        if retry and row["state"] in ("restored", "failed"):
-            row["attempts"] += 1
-            if self.backoff:
-                row["state"] = "deferred"
-            else:
-                self.settled(row)
-        return row["id"], key, True
-
-    def advance(self):
-        """The back-off ends: deferred rows resume and settle."""
-        for row in self.rows.values():
-            if row["state"] == "deferred":
-                self.settled(row)
-
-    def get(self, db, key=None, id=None):
-        return next((row for row in self.rows.values() if row["key"] == key or row["id"] == id), None)
-
-    def runs_for_rollout(self, db, rollout):
-        return [row for row in self.rows.values() if row["rollout"] == rollout]
-
-    def check_now(self, db):
-        self.calls.append(("check-now", False))
-        return {"at": 3000, "healthy": True, "revisions": {"subspace": "0" * 40},
-                "checks": [{"name": "api", "ok": True}]}
-
-    def hold(self, db, key=None, until=None, reason=""):
-        self.held[key] = (until, reason)
-
-    def release(self, db, key=None):
-        self.held.pop(key, None)
-
-    def snapshot(self, db):
-        return {"fleet": self.fleet, "activeRun": None, "paused": bool(self.held)}
-
-    def submitted(self):
-        return [call for call in self.calls if call[0] == "submit"]
 
 
 class Store(unittest.TestCase):
@@ -321,6 +258,30 @@ class CreateTest(Store):
         self.assertEqual(errors, [])
         self.assertEqual(len(set(results)), 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM rollout_targets").fetchone(), (4,))
+
+
+class FollowTest(Store):
+    def test_role_and_shared_order_stay_as_created_for_a_key(self):
+        two = [{"component": "api", "kind": "pipeline"}, {"component": "irc", "kind": "vm", "host": "fleet-b"}]
+        first = self.create(shared=two, role=Role.COORDINATOR)
+        self.assertEqual(self.create(shared=two, role=Role.MEMBER), first)
+        self.assertNotEqual(self.create(shared=list(reversed(two))).key, first.key, "another order is another key")
+
+    def test_following_the_shared_copy_moves_targets_only_forward_and_keeps_the_role(self):
+        rollout = self.create()
+        self.store.set_target(rollout.id, "fleet-b", TargetState.STARTED, TargetState.PENDING, deploy_key="k")
+        self.assertTrue(self.store.follow(rollout, S.COMPAT, 0, None, None, 1500,
+                                          {"fleet-a": "healthy", "shared:api": "healthy"}))
+        followed = self.store.get(rollout.id)
+        self.assertEqual((followed.state, followed.shared_at, followed.role), (S.COMPAT, 1500, Role.MEMBER))
+        self.assertEqual([(t.name, t.state) for t in self.store.targets(rollout.id)],
+                         [("fleet-a", TargetState.HEALTHY), ("fleet-b", TargetState.STARTED),
+                          ("fleet-c", TargetState.PENDING), ("shared:api", TargetState.HEALTHY)])
+        self.assertFalse(self.store.follow(rollout, S.ROLLING, 1, None, None, 1500, {}), "read before the change")
+        self.assertFalse(self.store.follow(followed, S.ROLLING, 1, None, None, 1500, {"fleet-b": "failed"}))
+        self.assertTrue(self.store.transition(followed, S.ABANDONED))
+        self.assertFalse(self.store.follow(self.store.get(rollout.id), S.CANARY, 0, None, None, None, {}),
+                         "a final rollout is not reopened")
 
 
 class TransitionTest(Store):
@@ -583,7 +544,9 @@ class CanaryTest(Store):
                                               TargetState.STARTED))
         self.assertTrue(self.store.confirm_shared(self.store.get(self.rollout.id), 1500))
         self.move(S.COMPAT)
-        self.assertTrue(all(api.check_now(None)["healthy"] for name, api in self.fleets.items() if name != "fleet-a"))
+        checks = {name: api.check_now(None)[0] for name, api in self.fleets.items() if name != "fleet-a"}
+        self.assertTrue(all(self.fleets[name].get(None, id=run)["verification"]["healthy"]
+                            for name, run in checks.items()))
         self.move(S.ROLLING)
         self.assertEqual(self.deploy("fleet-b"), TargetState.HEALTHY)
         self.move(S.ROLLING)
@@ -624,6 +587,13 @@ class ReportLineTest(unittest.TestCase):
         line = rollout_line(8, SCOPE, "planned", CHANNEL, "start the canary")
         self.assertEqual(line, f"Engineer #8: {SCOPE} planned; passed: no checks; impact: not checked; "
                                "next: start the canary.")
+
+    def test_many_revisions_never_push_out_the_impact_or_next_step(self):
+        verification = {"revisions": {f"component-{n}": "f" * 40 for n in range(30)}, "checks": []}
+        line = rollout_line(9, SCOPE, "canary halted", CHANNEL, "repair fleet-a, then resume",
+                            verification=verification, impact="fleet-b, fleet-c untouched")
+        self.assertIn("+", line.split("observed ")[1].split(";")[0])
+        self.assertTrue(line.endswith("impact: fleet-b, fleet-c untouched; next: repair fleet-a, then resume."))
 
     def test_a_rollout_line_fits_one_irc_line_in_bytes_and_keeps_its_next_step(self):
         channel = "#" + "c" * 49
