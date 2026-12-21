@@ -147,6 +147,22 @@ class ForgePublication:
         self.forge.push(self.mirror.path, self.runner, branch, commit, base=self.pull.base)
         return self.pull.find_or_create(commit, title, body)
 
+    def advance(self, published: Pull, commit: str) -> Pull:
+        """Advance the same open PR from its recorded tip to a separately checked commit.
+
+        This only changes the forge ref. A future caller must obtain fresh checks and review for the
+        new head and record its own plan evidence; prepare, publish and follow never call this method.
+        """
+        previous, commit = commit_sha(published.commit), commit_sha(commit)
+        current = self.pull.status(published.number)
+        if published.state != "open" or current.state != "open" or current.commit not in {previous, commit}:
+            raise IntegrationError("The open pull request no longer names the recorded publication")
+        self.forge.push(self.mirror.path, self.runner, self.pull.branch, commit, base=self.pull.base, previous=previous)
+        updated = self.pull.status(published.number)
+        if updated.state != "open" or updated.commit != commit:
+            raise IntegrationError("The pull request did not confirm the advanced head")
+        return updated
+
     def status(self, number):
         return self.pull.status(number)
 

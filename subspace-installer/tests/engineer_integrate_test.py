@@ -152,6 +152,11 @@ class IntegrationTests(unittest.TestCase):
     def fork(self, candidate):
         return Fork("subspace", self.fixture.fork.as_uri(), "main", self.fixture.private, self.fixture.base, candidate)
 
+    def publication(self, fork, integration):
+        transport = LocalTransport(self.forge, fork.repository)
+        fixture_fork = replace(fork, repository=f"https://github.com/{transport.repository}.git")
+        return ForgePublication(transport, integration.mirror, fixture_fork, runner=transport.runner)
+
     @contextmanager
     def integration(self, fork, repair, *, check_runner=run_check):
         # A fake verifies the fixture scratch; no mounts or supervisor permissions are changed.
@@ -187,9 +192,8 @@ class IntegrationTests(unittest.TestCase):
         plan = fork.plan(self.plans, "example-fork")
         repair = self.repair(PORT)
         with self.integration(fork, repair) as integration:
-            transport = LocalTransport(self.forge, fork.repository)
-            fixture_fork = replace(fork, repository=f"https://github.com/{transport.repository}.git")
-            publication = ForgePublication(transport, integration.mirror, fixture_fork, runner=transport.runner)
+            publication = self.publication(fork, integration)
+            transport = publication.forge
             prepared = integration.prepare(plan, fork)
             self.assertEqual(prepared.get("repairs"), 1, prepared)
             self.assertEqual([batch["failed"] for batch in prepared["checks"]], [1, 0])
@@ -268,6 +272,37 @@ class IntegrationTests(unittest.TestCase):
                            check_workspace=check_workspace, repair=self.fail)
         self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertEqual(self.forge.pulls(), [])
+
+    def test_explicit_advance_leases_the_published_tip_without_reusing_plan_evidence(self):
+        fork = self.fork(self.fixture.newer_release())
+        plan = fork.plan(self.plans, "example-fork")
+        with self.integration(fork, self.fail) as integration:
+            publication = self.publication(fork, integration)
+            integration.prepare(plan, fork)
+            published = integration.publish(plan, fork, publication)
+            previous = publication.status(published["number"])
+            mirror = integration.mirror.path
+            ref = f"refs/heads/{fork.integration_branch}"
+
+            git("update-ref", ref, fork.head, previous.commit, cwd=mirror)
+            with self.assertRaises(ForgeError):
+                publication.advance(previous, fork.head)
+            self.assertEqual(publication.status(previous.number), previous)
+
+            tree = git("rev-parse", f"{previous.commit}^{{tree}}", cwd=mirror)
+            candidate = git("commit-tree", tree, "-p", previous.commit, "-m", "Fixture follow-up", cwd=mirror)
+            git("update-ref", ref, candidate, fork.head, cwd=mirror)
+            with self.assertRaisesRegex(IntegrationError, "recorded publication"):
+                publication.advance(replace(previous, commit=fork.head), candidate)
+            advanced = publication.advance(previous, candidate)
+            self.assertEqual((advanced.number, advanced.commit), (previous.number, candidate))
+            self.assertEqual(publication.advance(previous, candidate), advanced)
+
+            self.assertEqual(len(self.forge.pulls()), 1)
+            self.assertEqual(integration.publish(plan, fork, publication), published)
+            self.assertEqual(integration.follow(plan, fork, publication),
+                             {"reason": "The pull request head changed after testing"})
+            self.assertFalse(self.plans.selection(plan.id))
 
     def test_failed_retest_does_not_repeat_the_same_repair(self):
         fork = self.fork(self.fixture.breaking_release())
