@@ -233,6 +233,7 @@ class Run:
                     return Outcome(StepState.FAILED, {"branch": prepared.branch, "commit": prepared.commit,
                                                       "failed": list(failures)})
                 repairs += 1
+                self.record(replace(checkpoint, repairs=repairs))
                 with store.scratch(step.scratch) as workdir:
                     prepared = store.add_fix(prepared, workdir, *change)
                 failures = tuple(map(brief, failed_receipts(prepared.receipts)))
