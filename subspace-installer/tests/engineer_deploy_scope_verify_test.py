@@ -25,12 +25,12 @@ ADMITTED = Request(check=1, run=9, requested=REQUESTED)  # check_now's pair and 
 UNSET = object()  # a fixture default, so an explicit None reaches prove()
 
 
-def pin(name):
-    return {"repository": f"https://github.com/example-oss/{name}", "commit": A}
+def pin(name, commit=A):
+    return {"repository": f"https://github.com/example-oss/{name}", "commit": commit}
 
 
-def selection(*names, deployment=False, settings=None):
-    selected = {"components": {name: pin(name) for name in names}}
+def selection(*names, deployment=False, settings=None, commit=A):
+    selected = {"components": {name: pin(name, commit) for name in names}}
     if deployment:
         selected["deployment"] = pin("deployment")
     if settings is not None:
@@ -61,10 +61,12 @@ class Prove(unittest.TestCase):
     def use(self, selected, configured=None, shared=None, local=None, **frozen):
         """A done deploy of selected, admitted under settings configuring configured and sharing shared; its frozen
         write set holds local (by default what admission gives) and the frozen flags."""
-        configured = sorted(selected["components"]) if configured is None else configured
+        configured = {"subspace", *(selected["components"] if configured is None else configured)}
         shared = shared or {}
-        self.local = tuple(sorted(name for name in configured if name not in shared)) if local is None else local
-        self.config = {"fleet": "fleet-a", "shared": shared, "components": {name: {} for name in configured}}
+        self.config = {"stateDir": "/var/lib/example/engineer", "fleetConfig": "/etc/example/fleet.json",
+                       "fleet": "fleet-a", "shared": shared, "components": {name: {} for name in sorted(configured)}}
+        self.local = tuple(sorted(name for name in selected["components"] if name in configured
+                                  and name not in shared)) if local is None else local
         self.plan = Plan(id=7, state="ready", selected=selected, digest=digest(selected))
         self.receipt = {"id": 3, "key": deploy_key("fleet-a", "fleet", digest(selected)), "plan": 7, "scope": "fleet",
                         "state": "done", "target": deepcopy(selected), "phase_inputs": inputs(self.local, **frozen),
@@ -134,19 +136,61 @@ class Prove(unittest.TestCase):
             with self.subTest(phase_inputs=phase_inputs):
                 self.receipt["phase_inputs"] = phase_inputs
                 self.assertIs(self.prove(verification), Reason.SCOPE)
-        selected = selection("api", "irc", "subspace")
-        cases = [({"local": ("api",)}, "a narrower set that drops an admitted local pin"),
-                 ({"local": ("api", "irc", "subspace")}, "a hosted shared component written"),
-                 ({"configured": ("api",), "local": ("api",)}, "subspace neither configured nor shared"),
-                 ({"local": ("subspace", "api")}, "unsorted")]
-        for changes, why in cases:
+        shared = {"irc": "fleet-a"}  # hosted here, still verify-only
+        cases = [(selection("api", "irc", "subspace"), ("api",), "a narrower set that drops an admitted local pin"),
+                 (selection("api", "irc", "subspace"), ("api", "irc", "subspace"), "a hosted shared component written"),
+                 (selection("api", "irc", "web"), ("api",), "web neither configured nor shared"),
+                 (selection("api", "irc", "subspace"), ("subspace", "api"), "unsorted")]
+        for selected, local, why in cases:
             with self.subTest(why):
-                self.use(selected, **{"configured": ("api", "irc", "subspace"), "shared": {"irc": "fleet-a"},
-                                      **changes})
+                self.use(selected, configured=("api", "irc"), shared=shared, local=local)
                 self.assertIs(self.prove(self.verification(target=None)), Reason.SCOPE)
+        self.use(selection("api", "irc", "subspace"), configured=("api", "irc"), shared=shared)
+        self.assertEqual(self.prove().pins, (("api", A), ("subspace", A)), "the same deploy, frozen as admitted")
+        self.use(selection("subspace", commit="c" * 64))
+        self.assertIs(self.prove(self.verification(target=None)), Reason.SCOPE,
+                      "a 64-hex commit is no pin the admission accepts")
         self.use(selection("subspace"))
         self.config = {**self.config, "fleet": "fleet-b"}
         self.assertIs(self.prove(verification), Reason.SCOPE, "the key is not this fleet's under the admission")
+
+    def test_malformed_stored_target_selection_or_row_time_is_a_reason(self):
+        cyclic = {"components": {}}
+        cyclic["components"]["self"] = cyclic
+        deep = {}
+        for _ in range(100000):
+            deep = {"d": deep}
+        for target in (None, [], "x", {"components": {"subspace"}}, {1: "x", "a": "y"}, cyclic, deep):
+            with self.subTest(target=type(target)):
+                receipt = {**self.receipt, "target": target}
+                self.assertIs(self.prove(receipt=receipt), Reason.RECEIPT)
+                self.assertIs(self.prove(plan=self.plan._replace(selected=target)), Reason.PLAN)
+        for value in ([], "x", None):  # the same non-object stored on both sides still names no target
+            with self.subTest(value=value):
+                plan = self.plan._replace(selected=value, digest=digest(value))
+                self.assertIs(self.prove(receipt={**self.receipt, "target": value}, plan=plan), Reason.RECEIPT)
+        receipt = dict(self.receipt)
+        del receipt["target"]
+        self.assertIs(self.prove(receipt=receipt), Reason.RECEIPT)
+        verification = self.verification()
+        self.assertIs(self.prove(found=Row(request=ADMITTED, at=float(AT), verification=verification)), Reason.STALE)
+
+    def test_empty_settings_prove_and_a_cut_down_revision_map_never_does(self):
+        self.use(selection("subspace", settings={}))
+        self.assertIsInstance(self.prove(), Proof, "no setting written")
+        self.use(selection(*(f"component-{index:03d}" for index in range(120))))
+        verification = self.verification()
+        self.assertTrue(verification["truncated"], "the revision map crossed the byte limit")
+        self.assertIs(self.prove(verification), Reason.UNKNOWN)
+
+    def test_a_check_coalesced_onto_an_earlier_request_never_proves(self):
+        for requested in (DONE - 10, DRIFT - 10):  # check_now returned a pending check asked earlier
+            early = ADMITTED._replace(requested=requested)
+            for verification in (None, self.verification()):
+                with self.subTest(requested=requested, pending=verification is None):
+                    found = Row(request=early, at=None if verification is None else AT, verification=verification)
+                    self.assertIs(self.prove(request=early, found=found, gathered=self.gathered(early)),
+                                  Reason.REUSED)
 
     def test_repository_or_settings_writes_never_prove(self):
         verification = self.verification()
@@ -270,6 +314,8 @@ class Prove(unittest.TestCase):
         cases = [{"max_age": None}, {"now": 1.5}, {"drift": -1}, {"expected": {"api"}},
                  {"plan": (7, "ready", {}, "d" * 64)}, {"plan": self.plan._replace(digest="d" * 12)},
                  {"plan": self.plan._replace(id=True)}, {"config": None}, {"config": {"fleet": "fleet-a"}},
+                 {"config": {**self.config, "stateDir": "relative"}}, {"config": {**self.config, "fleet": None}},
+                 {"config": {**self.config, "shared": ["irc"]}},
                  {"request": tuple(ADMITTED)}, {"request": ADMITTED._replace(run=True)},
                  {"found": {"id": 1, "run": 9, "requested": REQUESTED}}, {"gathered": (ADMITTED, {}, {})}]
         for changes in cases:

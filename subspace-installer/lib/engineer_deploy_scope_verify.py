@@ -10,8 +10,8 @@ The caller's own inputs, never read back from what the verifier reported; a malf
 raises ValueError:
 - plan: Plan(id, state, selected, digest), the id and full target digest the caller holds, with the plan row's state
   and selection as read now (stored data, judged below).
-- config: the Engineer settings the deploy was admitted under (not the live ones), for
-  engineer_deploy_executor.write_set, the admission's own rules.
+- config: the Engineer settings the deploy was admitted under (not the live ones), checked as the executor checks
+  them (check_inventory, engineer_deploys.settings), for engineer_deploy_executor.write_set, the admission's rules.
 - request: Request(check, run, requested), the re-proof's identity: the pair check_now gave and the caller's own
   record of its requested time, not a copy from the row.
 - expected: the check names a complete result holds (engineer_deploy_check.expected_checks).
@@ -35,17 +35,21 @@ Stored and gathered data, judged: anything malformed in it is a Reason, never an
 - The result itself is judged by engineer_deploy_check.checked, the settlement's own validation.
 
 It proves (Proof) only when all of these hold, else it names the first failure as a Reason, failing closed:
-- RECEIPT: the receipt is a done fleet-scope deploy of this plan and digest, with a valid phase["done"] time.
-- PLAN: the plan is still READY, and its selection still has the digest.
+- RECEIPT: the receipt is a done fleet-scope deploy of this plan, its target a JSON object with the digest, with a
+  valid phase["done"] time.
+- PLAN: the plan is still READY, and its selection is still a JSON object with the digest.
 - SCOPE: the frozen write set and its entry decode, and the write set is exactly what the admission rules give the
   receipt under config (an unclassified component gives none).
 - UNCOVERED: it writes the deployment repository or settings, which a §3 result has no evidence for (a gap, not a
   pass).
-- REQUEST: found is a row whose request is exactly this one; PENDING: it has no result yet.
+- REQUEST: found is a row whose request is exactly this one.
 - REUSED: requested is not strictly after the receipt's done time and after drift: a check asked before the deploy
-  completed, or before the drift, cannot answer it. This is a re-proof after done only; the deploy's own
-  verification in the receipt is neither used nor changed.
-- INVALID or STALE: the result fails engineer_deploy_check's rules for this request, or its at is not found's.
+  completed, or before the drift, cannot answer it, settled or still pending (check_now coalesces onto a pending
+  check). This is a re-proof after done only; the deploy's own verification in the receipt is neither used nor
+  changed.
+- PENDING: it has no result yet.
+- INVALID or STALE: the result fails engineer_deploy_check's rules for this request, or its at is not found's
+  (an exact integer).
 - UNKNOWN: it is not complete (cut down, or a check unknown); UNHEALTHY: a check failed.
 - PIN_MISSING or PIN_MISMATCH: a pinned component's observed commit is absent or differs.
 - EVIDENCE_MISSING or EVIDENCE_STALE: gathered is not for this request, an expected check or pin has no gather
@@ -71,9 +75,11 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import NamedTuple
 
+from engineer_config import check_inventory
 from engineer_deploy_check import BASELINE, Outcome, checked, stamp
 from engineer_deploy_executor import DIGEST, frozen, plain, write_set
 from engineer_deploy_model import DeployState
+import engineer_deploys as deploys
 from engineer_plan_model import PlanState
 from engineer_plans import digest
 
@@ -135,6 +141,16 @@ class Proof:
     pins: tuple  # ((component, commit), ...), sorted
 
 
+def object_digest(value):
+    """The canonical digest of value if it is a JSON object that serializes, else None."""
+    if type(value) is not dict:
+        return None
+    try:
+        return digest(value)
+    except (TypeError, ValueError, RecursionError):  # Not JSON: a key or value of another type, a cycle, too deep.
+        return None
+
+
 def identity(value):
     """Whether value is a Request of exact non-negative integers."""
     return type(value) is Request and all(stamp(field) is not None for field in value)
@@ -148,8 +164,8 @@ def prove(*, receipt, plan, config, request, found, expected, gathered, drift, m
         raise ValueError("expected must be the trusted check names, BASELINE included (expected_checks)")
     if type(plan) is not Plan or stamp(plan.id) is None or not plain(plan.digest, DIGEST):
         raise ValueError("plan must be a Plan with an id and a full target digest")
-    if not isinstance(config, Mapping) or not isinstance(config.get("components"), Mapping):
-        raise ValueError("config must be the Engineer settings the deploy was admitted under")
+    check_inventory(config)  # Invalid, a ValueError: the same checks the executor's settings pass.
+    deploys.settings(config)  # DeployRefused, a ValueError: no fleet name or a malformed shared map.
     if not identity(request):
         raise ValueError("request must be a Request of the check, its run and its requested time")
     if found is not None and type(found) is not Row or gathered is not None and type(gathered) is not Gathered:
@@ -157,10 +173,10 @@ def prove(*, receipt, plan, config, request, found, expected, gathered, drift, m
     if (not isinstance(receipt, Mapping) or receipt.get("state") != DeployState.DONE.value
             or receipt.get("scope") != "fleet" or stamp(receipt.get("id")) is None
             or not plain(receipt.get("key"), DIGEST) or stamp(receipt.get("plan")) != plan.id
-            or digest(receipt.get("target")) != plan.digest or not isinstance(receipt.get("phase"), Mapping)
+            or object_digest(receipt.get("target")) != plan.digest or not isinstance(receipt.get("phase"), Mapping)
             or stamp(receipt["phase"].get("done")) is None):
         return Reason.RECEIPT
-    if plan.state != PlanState.READY.value or digest(plan.selected) != plan.digest:
+    if plan.state != PlanState.READY.value or object_digest(plan.selected) != plan.digest:
         return Reason.PLAN
     entry, writes = frozen(receipt.get("phase_inputs"))
     if entry is None or writes is None or writes != write_set(receipt, config):
@@ -170,14 +186,14 @@ def prove(*, receipt, plan, config, request, found, expected, gathered, drift, m
     pins = {name: receipt["target"]["components"][name]["commit"] for name in writes.components}
     if found is None or found.request != request or not identity(found.request):
         return Reason.REQUEST
+    if not request.requested > receipt["phase"]["done"] or drift is not None and not request.requested > drift:
+        return Reason.REUSED  # Pending or not: a check coalesced onto an earlier request never answers this one.
     if found.verification is None:
         return Reason.PENDING
-    if not request.requested > receipt["phase"]["done"] or drift is not None and not request.requested > drift:
-        return Reason.REUSED
     record = checked(found.verification, request.requested, now, expected)
     if isinstance(record, Outcome):
         return Reason.STALE if record is Outcome.STALE else Reason.INVALID
-    if found.at != record["at"]:
+    if stamp(found.at) != record["at"]:
         return Reason.STALE
     if record["healthy"] is False:
         return Reason.UNHEALTHY
