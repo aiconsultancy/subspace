@@ -374,4 +374,32 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     await release();
     expect(await finished(disabling)).toEqual({ available: true, deactivated: 0, revoked: 1 });
   });
+
+  test("an assignee change in flight commits, and disable then retires the identity", async () => {
+    const { agentId } = await enrolled("Engineer-reassigning");
+    const [{ version }] = (await sql("SELECT version FROM users WHERE id = $1", [agentId])).rows;
+    // The route takes the organisation alone, as any agent change does; it never reads the switch.
+    await hold("update");
+    const reassigning = api.call(`/api/v1/service-identities/${agentId}/assignee`, admin, "PUT", {
+      assigneeId: adminId,
+    });
+    await waitingOnLocks(1, 0);
+    const disabling = spawnDisable();
+    await waitingOnLocks(2, 1);
+    await release();
+    const response = await reassigning;
+    expect([response.status, response.status === 200 ? "" : await response.text()]).toEqual([
+      200,
+      "",
+    ]);
+    expect(await finished(disabling)).toMatchObject({ deactivated: 1 });
+    const [row] = (
+      await sql(
+        `SELECT u.version, u.active, s.assignee_id FROM users u
+         JOIN service_agents s ON s.user_id = u.id WHERE u.id = $1`,
+        [agentId],
+      )
+    ).rows;
+    expect(row).toEqual({ version: version + 2, active: false, assignee_id: adminId });
+  });
 });
