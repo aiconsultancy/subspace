@@ -248,18 +248,16 @@ export async function sqliteServiceStack() {
     await fixture.drop();
   };
   const env = { DATABASE_BACKEND: "sqlite", SQLITE_DATABASE_PATH: fixture.path };
-  /** Another active member of the owner's organisation, copied from the owner's row; its ID. */
+  /** Another active member of the owner's organisation, a person with only the columns it needs; its ID. */
   const member = (username: string) => {
     const file = new SqliteFile(fixture.path);
     try {
       const id = crypto.randomUUID();
-      file.run("CREATE TEMP TABLE person AS SELECT * FROM users WHERE id = ?", [owner.id]);
       file.run(
-        "UPDATE person SET id = ?, subject = ?, username = ?, display_name = ?, role = 'member'",
-        [id, `member-${id}`, username, username],
+        `INSERT INTO users (id, organisation_id, subject, display_name, username, role, active)
+         SELECT ?, organisation_id, ?, ?, ?, 'member', 1 FROM users WHERE id = ?`,
+        [id, `member-${id}`, username, username, owner.id],
       );
-      file.run("INSERT INTO users SELECT * FROM person");
-      file.run("DROP TABLE person");
       return id;
     } finally {
       file.close();

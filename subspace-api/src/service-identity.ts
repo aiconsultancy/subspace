@@ -59,7 +59,10 @@ export const serviceIdentityGroup = HttpApiGroup.make("serviceIdentities")
     HttpApiEndpoint.post("enrolServiceIdentity", "/service-identities", {
       error: [Conflict, Forbidden],
     })
-      .annotate(OpenApi.Description, "Service identity enrolment is unavailable in this release. Returns 409 for an organisation administrator and 403 for anyone else.")
+      .annotate(
+        OpenApi.Description,
+        "Service identity enrolment is unavailable in this release. Returns 409 for an organisation administrator and 403 for anyone else.",
+      )
       .annotate(OpenApi.Transform, (operation) => {
         // Effect defaults omitted success to 204, but this operation cannot succeed.
         const responses = { ...operation.responses };
@@ -71,10 +74,12 @@ export const serviceIdentityGroup = HttpApiGroup.make("serviceIdentities")
       payload: ServiceReassignmentPayload,
       success: ServiceAssigned,
       error: endpointErrors,
-    }).annotate(
-      OpenApi.Description,
-      "An organisation administrator replaces the person a service identity's proposals are assigned to. Its project never changes. 403 for anyone but a person who administers the organisation; 400 for an assignee who cannot answer in its project; 404 for an agent that is not a service identity; 409 when version is not the agent's current version.",
-    ).middleware(ValidationErrors),
+    })
+      .annotate(
+        OpenApi.Description,
+        "An organisation administrator replaces the person a service identity's proposals are assigned to. Its project never changes. 403 for anyone but a person who administers the organisation; 400 for an assignee who cannot answer in its project; 404 for an agent that is not a service identity; 409 when version is not the agent's current version.",
+      )
+      .middleware(ValidationErrors),
   )
   .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
   .prefix(versionedApi)
@@ -85,15 +90,16 @@ export const serviceIdentityHandlers = (
     typeof serviceIdentityGroup
   >,
 ) =>
-  handlers.handle("enrolServiceIdentity", () =>
-    Effect.flatMap(CurrentMember, (member) =>
-      Effect.fail(
-        isAdministrator(member)
-          ? serviceIdentitiesDisabled()
-          : problem(403, "Service identities are enrolled by an organisation administrator."),
+  handlers
+    .handle("enrolServiceIdentity", () =>
+      Effect.flatMap(CurrentMember, (member) =>
+        Effect.fail(
+          isAdministrator(member)
+            ? serviceIdentitiesDisabled()
+            : problem(403, "Service identities are enrolled by an organisation administrator."),
+        ),
       ),
-    ),
-  )
+    )
     .handle("reassignServiceIdentity", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>

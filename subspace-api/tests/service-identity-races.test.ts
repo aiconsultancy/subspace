@@ -9,7 +9,13 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import pg from "pg";
 import { agentKey, agentToken, type AgentKey } from "./certificates";
-import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
+import {
+  entraTenant,
+  isolatedDatabase,
+  signedInPerson,
+  startApi,
+  testDatabase,
+} from "./entra-stack";
 import {
   enableServiceIdentitiesForTest,
   seedServiceIdentityForTest,
@@ -377,10 +383,7 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
   });
 
   /** Another active member of the organisation, who can answer in its projects; their ID. */
-  const person = async (given_name: string) => {
-    const token = await tenant.sign(crypto.randomUUID(), { given_name });
-    return ((await (await api.call("/api/v1/me", token)).json()) as { userId: string }).userId;
-  };
+  const person = async (given_name: string) => (await signedInPerson(tenant, api, given_name)).id;
 
   test("an assignee change in flight commits, and disable then retires the identity", async () => {
     const { agentId } = await enrolled("Engineer-reassigning");
@@ -394,6 +397,14 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     await waitingOnLocks(1, 0);
     const disabling = spawnDisable();
     await waitingOnLocks(2, 1);
+    // disable waits at the organisations, behind the held lock and the queued route, not at a
+    // switch the route would hold.
+    const [{ query }] = (
+      await sql("SELECT query FROM pg_stat_activity WHERE application_name = $1", [
+        disableApplication,
+      ])
+    ).rows;
+    expect(query).toContain('"organisations"');
     await release();
     const response = await reassigning;
     expect([response.status, response.status === 200 ? "" : await response.text()]).toEqual([
@@ -409,6 +420,28 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
       )
     ).rows;
     expect(row).toEqual({ version: version + 2, active: false, assignee_id: next });
+  });
+
+  test("an assignee change never reads the switch", async () => {
+    const { agentId } = await enrolled("Engineer-switchless");
+    const next = await person("Lowena");
+    // The switch table held in EXCLUSIVE mode, which refuses any locking read of it (FOR SHARE or
+    // FOR UPDATE) but not the plain reads sign-in makes; the organisation free. The route completes.
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE service_identity_switch IN EXCLUSIVE MODE");
+    try {
+      const timeout = AbortSignal.timeout(5000);
+      const response = await api.call(
+        `/api/v1/service-identities/${agentId}/assignee`,
+        admin,
+        "PUT",
+        { assigneeId: next },
+      );
+      expect(timeout.aborted).toBe(false);
+      expect(response.status).toBe(200);
+    } finally {
+      await release();
+    }
   });
 
   test("a proposal in flight goes to the assignee that stands when it is written", async () => {

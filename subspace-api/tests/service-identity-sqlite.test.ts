@@ -115,17 +115,13 @@ test("a service identity is confined on SQLite", async () => {
     });
     const approvalsId = ((await approvals.json()) as { id: string }).id;
     const reader = agentKey();
-    expect(
-      (
-        await asOwner("/service-identities", {
-          name: "Engineer-approvals",
-          model: "example-model",
-          fleet: "example",
-          projectId: approvalsId,
-          certificate: reader.certificate,
-        })
-      ).status,
-    ).toBe(201);
+    await seedServiceIdentityForTest(env, {
+      name: "Engineer-approvals",
+      fleet: "example",
+      projectId: approvalsId,
+      createdById: owner.id,
+      key: reader,
+    });
     const issued = await asOwner("/fleets/example/enrolment-tokens", {});
     const writer = agentKey();
     const officer = await request(
@@ -178,26 +174,63 @@ test("a service identity is confined on SQLite", async () => {
       expect((await asReader(`/decisions/${id}/comments`)).status).toBe(404);
       expect((await asReader(`/decisions/${id}/comments`, { body: "Seen." })).status).toBe(404);
     }
+    expect((await (await asReader("/decisions?q=Approve")).json()).items).toEqual([]);
+
+    // A decision it can read that supersedes an approval names neither the approval's ID nor its
+    // summary to it; the owner sees both. Only an accepted decision is superseded: the approval is
+    // marked so directly, as its approvers would.
+    const accept = new SqliteFile(fixture.path);
+    accept
+      .query("UPDATE project_decisions SET status = 'accepted' WHERE id = ?")
+      .run(queued[0]!.id);
+    accept.close();
+    const successor = await asOwner("/decisions", {
+      projectId: approvalsId,
+      title: "Replaces the spec approval",
+      decidedOn: "2026-12-21",
+      decision: "Superseded by a later choice.",
+      supersedesId: queued[0]!.id,
+    });
+    expect(successor.status).toBe(201);
+    const successorId = ((await successor.json()) as { id: string }).id;
+    expect(await (await asOwner(`/decisions/${successorId}`)).json()).toMatchObject({
+      supersedesId: queued[0]!.id,
+    });
+    const seen = await (await asReader(`/decisions/${successorId}`)).json();
+    expect([seen.supersedesId, seen.supersedes]).toEqual([null, null]);
+    const item = (await (await asReader(`/decisions?project=${approvalsId}`)).json()).items.find(
+      (decision: { id: string }) => decision.id === successorId,
+    );
+    expect([item.supersedesId, item.supersedes ?? null]).toEqual([null, null]);
   } finally {
     await close();
   }
 });
 
 test("only an administrator replaces a service identity's assignee, on SQLite", async () => {
-  const { fixture, audience, request, put, asOwner, putAsOwner, owner, own, key, member, close } =
-    await sqliteServiceStack();
+  const {
+    fixture,
+    env,
+    audience,
+    request,
+    put,
+    asOwner,
+    putAsOwner,
+    owner,
+    own,
+    key,
+    member,
+    close,
+  } = await sqliteServiceStack();
   try {
-    const switchFile = new SqliteFile(fixture.path);
-    switchFile.query("UPDATE service_identity_switch SET enabled = 1").run();
-    switchFile.close();
-    const enrolled = await asOwner("/service-identities", {
+    await enableServiceIdentitiesForTest(env);
+    const { agentId } = await seedServiceIdentityForTest(env, {
       name: "Engineer",
-      model: "example-model",
       fleet: "example",
       projectId: own,
-      certificate: key.certificate,
+      createdById: owner.id,
+      key,
     });
-    const { agentId } = (await enrolled.json()) as { agentId: string };
     const next = member("demelza");
     const path = `/service-identities/${agentId.toUpperCase()}/assignee`;
     const { version } = await (await asOwner(`/agents/${agentId}`)).json();

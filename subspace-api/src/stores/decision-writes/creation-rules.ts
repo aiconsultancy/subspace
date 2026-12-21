@@ -75,16 +75,32 @@ const refusedFields = (Object.keys(serviceFields) as (keyof NewDecisionInput)[])
 const given = (value: unknown) =>
   value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0);
 
+type RulesStore = Pick<DecisionWriteStore, "recheck" | "approvals" | "authorisation">;
+
 /**
- * A service identity's rules (`service-identity.ts`): it proposes decisions of its own in its own
- * project, assigned to its configured assignee, and nothing else. It cannot accept or reject a
- * decision, supersede one, request a document or design approval, link issues, open a chat answer
- * window or name anyone else as the maker. Its standing and its confinement are read again under the
- * write lock, so a revocation or deactivation that committed first refuses the write, and an
- * assignee an administrator replaced since sign-in is the one the proposal routes to.
+ * A service identity's rules as it stands under the write lock: run after the lock is taken, it
+ * reads the caller's standing and its confinement again, so a revocation or deactivation that
+ * committed first refuses the write (403), and an assignee an administrator replaced since sign-in
+ * is the one the proposal routes to. The grant read at sign-in is never used by a write.
+ */
+export const serviceRulesUnderLock = (store: RulesStore, member: Member) =>
+  Effect.gen(function* () {
+    yield* confirmStanding(store.recheck, member);
+    const grant = yield* store.recheck.serviceGrant(member.organisationId, member.id);
+    if (!grant)
+      return yield* Effect.fail(problem(403, "This service identity is no longer enrolled."));
+    return serviceProposalRules(store, member, grant);
+  });
+
+/**
+ * A service identity's rules (`service-identity.ts`), for its grant as read under the write lock
+ * (`serviceRulesUnderLock`): it proposes decisions of its own in its own project, assigned to its
+ * configured assignee, and nothing else. It cannot accept or reject a decision, supersede one,
+ * request a document or design approval, link issues, open a chat answer window or name anyone else
+ * as the maker.
  */
 export function serviceProposalRules(
-  store: Pick<DecisionWriteStore, "recheck" | "approvals" | "authorisation">,
+  store: RulesStore,
   member: Member,
   service: ServiceGrant,
 ): CreationRules {
@@ -94,17 +110,10 @@ export function serviceProposalRules(
       Effect.as(true),
       Effect.catchIf(isProblem, () => Effect.succeed(false)),
     );
-  // The grant as it stands under the write lock, read by admit before the assignee is chosen.
-  let current = service;
   return {
     admit: (input) =>
       Effect.gen(function* () {
-        yield* confirmStanding(store.recheck, member);
-        const grant = yield* store.recheck.serviceGrant(member.organisationId, member.id);
-        if (!grant)
-          return yield* Effect.fail(problem(403, "This service identity is no longer enrolled."));
-        current = grant;
-        if (input.projectId.toLowerCase() !== current.projectId.toLowerCase())
+        if (input.projectId.toLowerCase() !== service.projectId.toLowerCase())
           return yield* Effect.fail(problem(404, "Project not found."));
         if ((input.status ?? "proposed") !== "proposed")
           return yield* Effect.fail(problem(403, "A service identity may only propose decisions."));
@@ -141,11 +150,11 @@ export function serviceProposalRules(
     // who enrolled it; it may name its configured assignee and no one else.
     assignee: (requested, project) =>
       Effect.gen(function* () {
-        if (requested && requested.toLowerCase() !== current.assigneeId.toLowerCase())
+        if (requested && requested.toLowerCase() !== service.assigneeId.toLowerCase())
           return yield* Effect.fail(
             problem(400, "A service identity's decisions are assigned to its configured assignee."),
           );
-        for (const person of [current.assigneeId, current.enrolledById])
+        for (const person of [service.assigneeId, service.enrolledById])
           if (yield* eligible(project, person)) return { requested: undefined, fallback: person };
         return yield* Effect.fail(
           problem(

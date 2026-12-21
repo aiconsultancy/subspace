@@ -5,7 +5,7 @@ import { signsApiRequests } from "../src/agent-keys";
 import { documentedApi } from "../src/api";
 import type { Member, ServiceGrant } from "../src/identity";
 import { serviceMayCall } from "../src/service-access";
-import { serviceProposalRules } from "../src/stores/decision-writes/creation-rules";
+import { serviceRulesUnderLock } from "../src/stores/decision-writes/creation-rules";
 
 describe("service identity rules", () => {
   test("the published enrolment operation has only refusal responses", () => {
@@ -42,21 +42,16 @@ describe("service identity rules", () => {
   });
 
   const organisationId = crypto.randomUUID();
-  const recheck = (
-    standing: {
-      active: boolean;
-      role: "admin" | "member";
-      credential: boolean;
-    },
-    grant?: ServiceGrant,
-  ) => ({
+  type Standing = { active: boolean; role: "admin" | "member"; credential: boolean };
+  /** The caller as it stands under the lock: its membership, its key and its service grant. */
+  const recheck = ({ standing, grant }: { standing: Standing; grant?: ServiceGrant }) => ({
     membership: () =>
       Effect.succeed({ active: standing.active, role: standing.role, tokenRole: null }),
     credentialActive: () => Effect.succeed(standing.credential),
     serviceGrant: () => Effect.succeed(grant),
   });
 
-  test("a service write is refused once its credential is revoked or it is deactivated", async () => {
+  test("a service write is refused unless it still stands, and uses its grant as it stands", async () => {
     const projectId = crypto.randomUUID();
     const member = {
       id: crypto.randomUUID(),
@@ -66,45 +61,36 @@ describe("service identity rules", () => {
       agentModel: "example-model",
       keyCredential: { id: crypto.randomUUID(), scopes: ["decisions"] },
     } as unknown as Member;
-    const service = {
+    const signedIn = {
       projectId,
       assigneeId: crypto.randomUUID(),
       enrolledById: crypto.randomUUID(),
     };
-    member.service = service;
-    const rulesFor = (
-      standing: Parameters<typeof recheck>[0],
-      grant: ServiceGrant | null = service,
-    ) =>
-      serviceProposalRules(
-        { recheck: recheck(standing, grant ?? undefined) } as unknown as Parameters<
-          typeof serviceProposalRules
-        >[0],
+    member.service = signedIn;
+    const rulesUnder = (under: Parameters<typeof recheck>[0]) =>
+      serviceRulesUnderLock(
+        { recheck: recheck(under) } as unknown as Parameters<typeof serviceRulesUnderLock>[0],
         member,
-        service,
       );
-    const input = {
-      projectId,
-      title: "Update?",
-      decidedOn: "2026-12-21",
-      decision: "Choose.",
-    };
-    for (const [standing, detail] of [
-      [{ active: true, role: "member", credential: false }, "revoked"],
-      [{ active: false, role: "member", credential: true }, "active organisation membership"],
+    const standing = { active: true, role: "member", credential: true } as const;
+    for (const [refusedStanding, detail] of [
+      [{ ...standing, credential: false }, "revoked"],
+      [{ ...standing, active: false }, "active organisation membership"],
     ] as const) {
-      const rules = rulesFor(standing);
-      const refused = await Effect.runPromise(Effect.flip(rules.admit(input)));
-      expect(refused).toMatchObject({ status: 403 });
-      expect(refused).toMatchObject({ detail: expect.stringContaining(detail) });
+      const refused = await Effect.runPromise(
+        Effect.flip(rulesUnder({ standing: refusedStanding, grant: signedIn })),
+      );
+      expect(refused).toMatchObject({ status: 403, detail: expect.stringContaining(detail) });
     }
-    await Effect.runPromise(
-      rulesFor({ active: true, role: "member", credential: true }).admit(input),
-    );
     // A grant that no longer stands under the lock refuses the write too.
-    const unenrolled = await Effect.runPromise(
-      Effect.flip(rulesFor({ active: true, role: "member", credential: true }, null).admit(input)),
-    );
+    const unenrolled = await Effect.runPromise(Effect.flip(rulesUnder({ standing })));
     expect(unenrolled).toMatchObject({ status: 403, detail: expect.stringContaining("enrolled") });
+    // The grant read under the lock, not the one from sign-in, decides who may be named.
+    const replaced = { ...signedIn, assigneeId: crypto.randomUUID() };
+    const rules = await Effect.runPromise(rulesUnder({ standing, grant: replaced }));
+    const named = await Effect.runPromise(
+      Effect.flip(rules.assignee(signedIn.assigneeId, { id: projectId, initiativeId: null })),
+    );
+    expect(named).toMatchObject({ status: 400 });
   });
 });

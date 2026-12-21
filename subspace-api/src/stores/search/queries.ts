@@ -43,7 +43,8 @@ export function searchQueries(
           )})`),
       );
   const joins = issueJoins(tables, organisationId);
-  const decision = decisionQueries(tables, organisationId);
+  // Global search is not a service identity's (`ServiceAccess`), so its reader is unconfined.
+  const decision = decisionQueries(tables, { organisationId });
   const decisionExact = eq(decisions.identifier, first);
   const projectExact = eq(projects.key, first);
 

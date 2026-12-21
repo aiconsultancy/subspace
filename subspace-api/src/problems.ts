@@ -71,10 +71,6 @@ export function problem<Status extends ProblemStatus>(
   return { type: "about:blank", title: titles[status], status, detail, currentVersion, errors: {} };
 }
 
-/**
- * Stable problem types a client may branch on, in a problem's `type`. Every other problem is
- * `about:blank`, and its title and status are all it promises.
- */
 /** A change made against an older version of a resource (409), naming the current one. */
 export const staleVersion = (resource: string, version: number) =>
   problem(
@@ -82,6 +78,11 @@ export const staleVersion = (resource: string, version: number) =>
     `The ${resource} changed. Reload it and retry. Current version is ${version}.`,
     version,
   );
+
+/**
+ * Stable problem types a client may branch on, in a problem's `type`. Every other problem is
+ * `about:blank`, and its title and status are all it promises.
+ */
 
 export const problemTypes = {
   /** The request's body or fields are malformed (400). */

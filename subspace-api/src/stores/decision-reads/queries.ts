@@ -3,7 +3,7 @@ import { approvalDecision } from "../decision-access/query";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
 import { isUuid } from "../../validation";
-import type { DecisionFilterPlan } from "./contract";
+import type { DecisionFilterPlan, DecisionScope } from "./contract";
 
 type Tables = Pick<
   typeof postgres | typeof sqlite,
@@ -15,12 +15,16 @@ type Tables = Pick<
  * reads see its project's decisions only, never an approval decision, whose title, text and target
  * name issues and documents, and no issues.
  */
-export function decisionQueries(tables: Tables, organisationId: string, serviceProject?: string) {
+export function decisionQueries(
+  tables: Tables,
+  reader: Pick<DecisionScope, "organisationId" | "service">,
+) {
   const { decisions, decisionRevisions, projects, users, issues, decisionIssues } = tables;
-  const confined = serviceProject
-    ? and(eq(decisions.projectId, serviceProject), not(approvalDecision(decisions.choices)))
+  const { organisationId, service } = reader;
+  const confined = service
+    ? and(eq(decisions.projectId, service.projectId), not(approvalDecision(decisions.choices)))
     : undefined;
-  const issuesHidden = serviceProject ? sql`false` : undefined;
+  const issuesHidden = service ? sql`false` : undefined;
   const issueJoin = and(
     eq(issues.organisationId, organisationId),
     eq(issues.id, decisionIssues.issueId),

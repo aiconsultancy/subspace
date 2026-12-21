@@ -8,7 +8,13 @@ import { type AgentListener, agentLookup } from "../src/agent-listener";
 import { Database, databaseLayer } from "../src/db";
 import { serviceRouteRefusal } from "../src/service-access";
 import { agentKey, agentToken, type AgentKey } from "./certificates";
-import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
+import {
+  entraTenant,
+  isolatedDatabase,
+  signedInPerson,
+  startApi,
+  testDatabase,
+} from "./entra-stack";
 import {
   enableServiceIdentitiesForTest,
   seedServiceIdentityForTest,
@@ -564,11 +570,8 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
   });
 
   test("its proposals fall back to the enrolling administrator, or are refused clearly", async () => {
-    const person = async (given_name: string, roles: string[] = []) => {
-      const token = await tenant.sign(crypto.randomUUID(), { given_name, roles });
-      const me = await api.call("/api/v1/me", token);
-      return { token, id: ((await me.json()) as { userId: string }).userId };
-    };
+    const person = (given_name: string, roles: string[] = []) =>
+      signedInPerson(tenant, api, given_name, roles);
     const deactivate = (id: string) =>
       database.client.query("UPDATE users SET active = false WHERE id = $1", [id]);
 
@@ -626,9 +629,16 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     expect(approvals.status).toBe(201);
     const projectId = ((await approvals.json()) as { id: string }).id;
     const key = agentKey();
-    await seedServiceIdentityForTest({ DATABASE_URL: database.url }, {
-      name: "Engineer-approvals", fleet: "alpha", key, projectId, createdById: adminId,
-    });
+    await seedServiceIdentityForTest(
+      { DATABASE_URL: database.url },
+      {
+        name: "Engineer-approvals",
+        fleet: "alpha",
+        key,
+        projectId,
+        createdById: adminId,
+      },
+    );
     const issue = await api.call("/api/v1/issues", admin, "POST", {
       projectId,
       title: "Design the release dialog",
@@ -703,15 +713,40 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
       }
       expect((await api.call(`/api/v1/decisions/${id}`, admin)).status).toBe(200);
     }
+
+    // A decision it can read that supersedes an approval names neither the approval's ID nor its
+    // summary to it; the administrator sees both. Only an accepted decision is superseded: the
+    // approval is marked so directly, as its approvers would.
+    await database.client.query("UPDATE project_decisions SET status = 'accepted' WHERE id = $1", [
+      approvalIds[0],
+    ]);
+    const successor = await api.call("/api/v1/decisions", admin, "POST", {
+      projectId,
+      title: "Replaces the spec approval",
+      decidedOn: "2026-12-21",
+      decision: "Superseded by a later choice.",
+      supersedesId: approvalIds[0],
+    });
+    expect([successor.status, successor.status === 201 ? "" : await successor.text()]).toEqual([
+      201,
+      "",
+    ]);
+    const successorId = ((await successor.json()) as { id: string }).id;
+    expect(await (await api.call(`/api/v1/decisions/${successorId}`, admin)).json()).toMatchObject({
+      supersedesId: approvalIds[0],
+      supersedes: { id: approvalIds[0] },
+    });
+    const seen = await (await api.call(`/api/v1/decisions/${successorId}`, await as(key))).json();
+    expect([seen.supersedesId, seen.supersedes]).toEqual([null, null]);
+    const item = (
+      await (await api.call(`/api/v1/decisions?project=${projectId}`, await as(key))).json()
+    ).items.find((decision: { id: string }) => decision.id === successorId);
+    expect([item.supersedesId, item.supersedes ?? null]).toEqual([null, null]);
   });
 
   test("an administrator replaces a service identity's assignee, and no one else can", async () => {
     const { key, agentId } = await enrolled("Engineer-reassigned");
-    const person = async (given_name: string) => {
-      const token = await tenant.sign(crypto.randomUUID(), { given_name });
-      return ((await (await api.call("/api/v1/me", token)).json()) as { userId: string }).userId;
-    };
-    const next = await person("Demelza");
+    const { id: next } = await signedInPerson(tenant, api, "Demelza");
     // An upper-case ID in the path: the response and audit row still use the stored one.
     const path = `/api/v1/service-identities/${agentId.toUpperCase()}/assignee`;
     const before = (await (await api.call(`/api/v1/agents/${agentId}`, admin)).json()).version;
