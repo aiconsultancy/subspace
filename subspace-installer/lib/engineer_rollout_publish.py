@@ -133,11 +133,11 @@ def record(fields, required=(), strict=False):
 
 TARGET_STATE = one_of({state.value for state in TargetState})
 ROLLOUT_STATE = one_of({state.value for state in RolloutState})
-VERIFICATION = record({"at": count, "healthy": flag, "revisions": keyed(commit), "driftAt": count,
-                       "checks": listed(record({"name": text, "ok": flag}, required=("name",)))})
+VERIFICATION = record({"at": count, "healthy": maybe(flag), "revisions": keyed(commit), "driftAt": count,
+                       "checks": listed(record({"name": text, "ok": maybe(flag)}, required=("name",)))})
 RUN = record({"key": maybe(text), "state": maybe(text), "attempts": maybe(count), "verification": maybe(VERIFICATION),
               "decision": decided})
-STATUS = record({"fleet": text, "at": count, "rollout": text, "health": maybe(record({"at": count, "ok": flag})),
+STATUS = record({"fleet": text, "at": count, "rollout": text, "health": maybe(record({"at": count, "ok": maybe(flag)})),
                  "components": keyed(record({"running": maybe(commit)})),
                  "targets": keyed(record({"state": TARGET_STATE, "key": maybe(text), "run": maybe(RUN)})),
                  "checkRun": maybe(identifier), "checkNow": maybe(VERIFICATION)})

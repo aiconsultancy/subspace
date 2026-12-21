@@ -293,6 +293,26 @@ class DocumentTest(Exchange):
                 a.write_status("fleet-a", status, None)
             self.assertEqual(str(raised.exception), f"rollout exchange: refused fleets/fleet-a.json: {field}")
 
+    def test_unknown_health_survives_a_git_round_trip_without_clearing_a_canary(self):
+        from engineer_rollout_coordinator import gate
+        from engineer_rollout_model import TargetState
+        from engineer_verify import verify
+
+        a = self.exchange("fleet-a")
+        check = verify(scan=None, inventory=None, clock=lambda: 7)
+        run = {"state": "done", "verification": check}
+        status = {"fleet": "fleet-a", "at": 7, "health": {"at": 7, "ok": None},
+                  "checkNow": check, "targets": {"fleet-a": {"run": run}}}
+        self.assertTrue(a.write_status("fleet-a", status, None))
+        read = a.read_status("fleet-a").document
+        self.assertIsNone(read["health"]["ok"])
+        self.assertIsNone(read["checkNow"]["healthy"])
+        self.assertTrue(read["checkNow"]["checks"])
+        for entry in read["checkNow"]["checks"]:
+            self.assertIsNone(entry["ok"])
+            self.assertNotIn("observed", entry)
+        self.assertEqual(gate(read["targets"]["fleet-a"]["run"]), TargetState.FAILED)
+
     def test_a_status_is_committed_as_its_projection_alone(self):
         a = self.exchange("fleet-a")
         verification = {"at": 5, "healthy": False, "revisions": {"api": "d" * 40}, "driftAt": 5,
