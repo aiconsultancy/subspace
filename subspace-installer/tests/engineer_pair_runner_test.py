@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_pair as pair  # noqa: E402
@@ -45,6 +45,7 @@ class FleetVM:
         self.checked = []
         self.wrote = []
         self.stops = []
+        self.children = []
 
     def stop(self, *argv, timeout):
         self.stops.append((argv, timeout))
@@ -67,7 +68,7 @@ class FleetVM:
                     config.mkdir(parents=True)
                     (config / "engineer-checks.json").write_text(json.dumps({"checks": [
                         {"name": "fixture", "run": ["test", "-f", "fixture"], "timeoutSeconds": 12}]}))
-                (app / "payload.sha256").write_text("Fixture manifest")
+                (app / stage.PAYLOAD_MANIFEST).write_text("Fixture manifest")
         elif exec_argv[3:4] == ("plan",):
             phase = "installer-plan"
             self.config = json.loads((app / "inputs/fleet.json").read_text())
@@ -80,11 +81,18 @@ class FleetVM:
             self.sudoers_mode = (etc / "sudoers").stat().st_mode & 0o777
         elif exec_argv[2:5] == ("-B", "/engineer-lib/engineer_pair_stage.py", "install-deps"):
             phase = "stargate-dependencies"
-            self.cache_available = (app / "bun-cache/fixture").exists()
+            self.cache_available = (app / stage.BUN_CACHE / "fixture").exists()
         else:
             raise AssertionError(exec_argv)
         self.wrote.append(app)
-        return subprocess.CompletedProcess(argv, self.results.get(phase, 0))
+        child = MagicMock(spec=subprocess.Popen)
+        value = self.results.get(phase, 0)
+        if isinstance(value, Exception):
+            child.wait.side_effect = value
+        else:
+            child.wait.return_value = value
+        self.children.append(child)
+        return child
 
     @contextmanager
     def projection(self, source, scratch):
@@ -116,7 +124,7 @@ class PairTests(unittest.TestCase):
     def run_pair(self, **overrides):
         return pair.run_pair(overrides.pop("sources", self.sources), self.inputs, self.root,
                              check_workspace=overrides.pop("check_workspace", self.vm.projection),
-                             execute=self.vm.launch, check_runner=self.vm.check, run=self.vm.stop, **overrides)
+                             spawn=self.vm.launch, check_runner=self.vm.check, run=self.vm.stop, **overrides)
 
     def test_pins_plan_isolation_check_order_and_disposal(self):
         with patch.object(pair.shutil, "which", return_value="/usr/bin/shellcheck"):
@@ -133,7 +141,7 @@ class PairTests(unittest.TestCase):
         self.assertNotIn(str(self.sources.subspace_mirror), plan)
         self.assertNotIn("/inputs/fleet.json", deps)
         self.assertNotEqual(self.vm.wrote[0], self.vm.wrote[1])
-        for (argv, options), seconds in zip(self.vm.launches, (300, 180, 300), strict=True):
+        for (argv, options), child, seconds in zip(self.vm.launches, self.vm.children, (300, 180, 300), strict=True):
             self.assertIn("--unshare-all", argv)
             self.assertIn("--clearenv", argv)
             for setting in ("MemoryMax=2G", "MemorySwapMax=0", "TasksMax=256", f"RuntimeMaxSec={seconds}s",
@@ -142,11 +150,14 @@ class PairTests(unittest.TestCase):
             for location, size in (("/tmp", 256 << 20), ("/dev/shm", 64 << 20)):
                 index = argv.index(location)
                 self.assertEqual(argv[index - 3:index], ("--size", str(size), "--tmpfs"))
-            self.assertEqual(options["timeout"], seconds + 15)
+            deadline = child.wait.call_args.kwargs["timeout"]
+            self.assertGreater(deadline, seconds)
+            self.assertLessEqual(deadline, seconds + 15)
             self.assertNotIn("/etc/subspace-fleet", argv)
             self.assertNotIn("/var/lib/subspace-fleet", [argv[index + 1] for index, value in enumerate(argv)
                                                        if value in {"--bind", "--ro-bind"}])
             self.assertEqual(options["stdout"], subprocess.DEVNULL)
+            self.assertEqual(options["stderr"], subprocess.DEVNULL)
         expected = (*pair.default_checks(shellcheck=True),
                     pair.Check("fixture", ("test", "-f", "fixture"), 12),
                     pair.Check("fixture", ("test", "-f", "fixture"), 12))
@@ -201,15 +212,18 @@ class PairTests(unittest.TestCase):
         self.assertFalse(any(c.network for c, _ in self.vm.checked))
 
     def test_missing_isolation_launcher_or_timeout_never_falls_back_to_the_host(self):
-        for error, outcome in ((FileNotFoundError(), "launchFailed"), (subprocess.TimeoutExpired([], 1), "timedOut")):
-            with self.subTest(outcome=outcome), patch.object(self.vm, "launch", side_effect=error) as launch:
-                [receipt] = self.run_pair()
-                self.assertEqual((receipt["name"], receipt["outcome"], receipt["exitCode"]), ("stage-pins", outcome, None))
-                launch.assert_called_once()
-                if outcome == "timedOut":
-                    argv = launch.call_args.args[0]
-                    unit = next(arg.removeprefix("--unit=") for arg in argv if arg.startswith("--unit="))
-                    self.assertEqual(self.vm.stops, [(("/usr/bin/systemctl", "stop", "--", unit), 10)])
+        with patch.object(self.vm, "launch", side_effect=FileNotFoundError()) as launch:
+            [receipt] = self.run_pair()
+            self.assertEqual((receipt["name"], receipt["outcome"], receipt["exitCode"]), ("stage-pins", "launchFailed", None))
+            launch.assert_called_once()
+
+        self.vm.results["stage-pins"] = subprocess.TimeoutExpired([], 1)
+        [receipt] = self.run_pair()
+        self.assertEqual((receipt["name"], receipt["outcome"], receipt["exitCode"]), ("stage-pins", "timedOut", None))
+        [(argv, _)] = self.vm.launches
+        unit = next(arg.removeprefix("--unit=") for arg in argv if arg.startswith("--unit="))
+        self.vm.children[0].kill.assert_called_once_with()
+        self.assertEqual(self.vm.stops, [(("/usr/bin/systemctl", "stop", "--", unit), 10)])
         self.assertEqual(self.vm.checked, [])
 
     def test_real_local_mirror_staging_keeps_exact_commits_and_tag(self):
@@ -232,7 +246,8 @@ class PairTests(unittest.TestCase):
         stargate_source.git(self.sources.stargate_mirror, "tag", "v1.2.3", stargate)
         app = self.root / "app"
         app.mkdir(mode=0o700)
-        with (patch.object(stage, "APP", app), patch.object(stage, "MIRRORS", self.root),
+        with (patch.object(stage, "APP", app), patch.object(stage, "SUBSPACE_MIRROR", self.sources.subspace_mirror),
+              patch.object(stage, "STARGATE_MIRROR", self.sources.stargate_mirror),
               patch.object(stargate_source, "require_remote_trust", side_effect=AssertionError("must stay offline"))):
             stage.stage_pins(subspace, REPO, stargate, "v1.2.3")
         self.assertEqual(stargate_source.git(app / "subspace", "rev-parse", "HEAD"), subspace)
@@ -245,7 +260,7 @@ class PairTests(unittest.TestCase):
         checkout.mkdir(parents=True)
         lock = checkout / "bun.lock"
         lock.write_text("original")
-        with (patch.object(stage, "APP", app), patch.object(stage, "MIRRORS", self.root),
+        with (patch.object(stage, "APP", app), patch.object(stage, "BUN_INPUT", self.sources.bun),
               patch.object(stargate_source, "install_dependencies", side_effect=lambda *_: lock.write_text("changed")),
               self.assertRaisesRegex(stargate_source.Invalid, "lockfile changed")):
             stage.install_deps()
@@ -269,8 +284,8 @@ class PairTests(unittest.TestCase):
         stargate_source.fetch_selection(pin, stargate, origin=mirror.as_uri(), tag_origin=mirror.as_uri(), hint="fixture")
         pair._write_inputs(app, engineer_fixture(), pin)
         (app / "payload.sha256").write_text(manifest_text(read_payload(bootstrap / "subspace-installer", optional=True)))
-        argv = pair._sandbox(app=app, bootstrap=bootstrap, mounts=((stargate, "/inputs/stargate"), (etc, "/etc")),
-                             command=pair._plan_command())
+        mounts = ((bootstrap, stage.BOOTSTRAP), (stargate, stage.STARGATE_INPUT), (etc, "/etc"))
+        argv = pair._sandbox(app, mounts, pair._plan_command())
         result = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn("Chief Engineer: on", result.stdout)

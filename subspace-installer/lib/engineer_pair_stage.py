@@ -13,30 +13,41 @@ import stargate_source
 
 
 APP = Path("/opt/subspace-fleet")
-MIRRORS = Path("/inputs")
+BOOTSTRAP = Path("/opt/subspace/bootstrap")
+PAIR_MARKER = Path("/run/engineer-pair")
+HELPER_LIB = Path("/engineer-lib")
+HELPER_PROGRAM = HELPER_LIB / "engineer_pair_stage.py"
+SUBSPACE_MIRROR = Path("/inputs/subspace.git")
+STARGATE_MIRROR = Path("/inputs/stargate.git")
+STARGATE_INPUT = Path("/inputs/stargate")
+BUN_INPUT = Path("/inputs/bun")
+SUBSPACE_TREE = "subspace"
+STARGATE_TREE = "stargate"
+BUN_CACHE = "bun-cache"
+PAYLOAD_MANIFEST = "payload.sha256"
 
 
 def stage_pins(subspace, repo, ref, release):
-    source = APP / "subspace"
+    source = APP / SUBSPACE_TREE
     stargate_source.require_git()
-    stargate_source.fetch_exact(source, (MIRRORS / "subspace.git").as_uri(), subspace)
-    mirror = (MIRRORS / "stargate.git").as_uri()
+    stargate_source.fetch_exact(source, SUBSPACE_MIRROR.as_uri(), subspace)
+    mirror = STARGATE_MIRROR.as_uri()
     selected = stargate_source.fetch_selection(
-        stargate_source.StargateSelection(repo, ref, release), APP / "stargate",
+        stargate_source.StargateSelection(repo, ref, release), APP / STARGATE_TREE,
         origin=mirror, tag_origin=mirror, hint="Supply a complete local mirror of the pinned Stargate source.")
     stargate_source.inspect_generation(source)
     stargate_source.inspect_generation(selected.path)
-    (APP / "payload.sha256").write_text(manifest_text(read_payload(source / "subspace-installer", optional=True)))
+    (APP / PAYLOAD_MANIFEST).write_text(manifest_text(read_payload(source / "subspace-installer", optional=True)))
 
 
 def install_deps():
-    checkout = APP / "stargate"
-    stargate_source.frozen_install(MIRRORS / "bun", checkout, APP / "bun-cache")
+    checkout = APP / STARGATE_TREE
+    stargate_source.frozen_install(BUN_INPUT, checkout, APP / BUN_CACHE)
     stargate_source.inspect_generation(checkout)
 
 
 def main(argv=None):
-    if not Path("/run/engineer-pair").is_dir():
+    if not PAIR_MARKER.is_dir():
         raise SystemExit("The pair staging helper needs its isolated namespace.")
     parser = argparse.ArgumentParser(allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)

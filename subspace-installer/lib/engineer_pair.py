@@ -9,20 +9,19 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import time
-from uuid import uuid4
 
 from engineer_checks import Check, read_checks, run_check
 from engineer_model import ENGINEER_PATH
-from engineer_systemd import SYSTEMCTL, command as systemd_command
+from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LIB, HELPER_PROGRAM, PAIR_MARKER,
+                                 PAYLOAD_MANIFEST, STARGATE_INPUT, STARGATE_MIRROR, STARGATE_TREE,
+                                 SUBSPACE_MIRROR, SUBSPACE_TREE)
+from engineer_systemd import command as systemd_command, run_transient
 from fleet_validate import HTTPS_GIT_URL
 import stargate_source
 
 
-APP = Path("/opt/subspace-fleet")  # Inside the isolated root only.
-BOOTSTRAP = Path("/opt/subspace/bootstrap")
 LIVE_ROOTS = (APP, Path("/opt/subspace"), Path("/etc"), Path("/run"), Path("/var/lib/subspace-fleet"))
 LIB = Path(__file__).resolve().parent
-PIN = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 DEFAULT_TESTS = (
     "policy", "agentsview", "headscale", "private_network", "sessions", "crew_mapping",
@@ -87,7 +86,7 @@ def _plan_etc(directory):
     (directory / "sudoers").chmod(0o440)
 
 
-def _sandbox(*, app, command, bootstrap=None, mounts=(), helper=False):
+def _sandbox(app, mounts, command):
     # No host /etc, /run, homes, sockets, or fleet state. A fresh namespace is
     # mandatory; absence of bubblewrap or user namespaces is not a fallback.
     argv = ["/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns",
@@ -96,7 +95,7 @@ def _sandbox(*, app, command, bootstrap=None, mounts=(), helper=False):
             "--size", str(1 << 20), "--tmpfs", "/usr/local", "--remount-ro", "/usr/local",
             "--proc", "/proc", "--dev", "/dev",
             "--size", str(256 << 20), "--tmpfs", "/tmp", "--size", str(64 << 20), "--tmpfs", "/dev/shm",
-            "--dir", "/etc", "--dir", "/run/engineer-pair", "--dir", "/var/lib/subspace-fleet",
+            "--dir", "/etc", "--dir", str(PAIR_MARKER), "--dir", "/var/lib/subspace-fleet",
             "--bind", str(app), str(APP), "--chdir", str(APP),
             "--setenv", "PATH", ENGINEER_PATH, "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8",
             "--setenv", "GIT_CONFIG_NOSYSTEM", "1", "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null",
@@ -105,59 +104,35 @@ def _sandbox(*, app, command, bootstrap=None, mounts=(), helper=False):
         # Supported installer distributions are usr-merged; lib64 is absent on some architectures.
         if (Path("/usr") / path).is_dir():
             argv.extend(("--symlink", f"usr/{path}", f"/{path}"))
-    if bootstrap is not None:
-        argv.extend(("--ro-bind", str(bootstrap), str(BOOTSTRAP)))
-    if helper:
-        argv.extend(("--ro-bind", str(LIB), "/engineer-lib"))
     for path, target in mounts:
-        argv.extend(("--ro-bind", str(path), target))
+        argv.extend(("--ro-bind", str(path), str(target)))
     return (*argv, "--remount-ro", "/dev", "--remount-ro", "/", "--", *map(str, command))
 
 
-def _phase(name, argv, timeout, execute, run):
+def _phase(name, app, mounts, command, timeout, spawn, run):
     start = time.monotonic()
-    unit = f"subspace-engineer-pair-{uuid4().hex}.service"
     # Keep the supervisor identity so bubblewrap can access its private inputs.
     # Give each process tree explicit cgroup limits before it enters the namespace.
     properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", "MemoryMax=2G", "MemorySwapMax=0",
-                  "TasksMax=256", f"RuntimeMaxSec={timeout}s", "TimeoutStopSec=5s", "KillMode=control-group",
+                  "TasksMax=256", "TimeoutStopSec=5s", "KillMode=control-group",
                   "NoNewPrivileges=yes", "PrivateNetwork=yes")
-    launch = ("/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={unit}",
-              *(f"--property={prop}" for prop in properties), "--", *(arg.replace("$", "$$") for arg in argv))
-    try:
-        # Do not keep validation diagnostics or dependency transport logs; they
-        # may quote supplied values or untrusted repository content.
-        result = execute(launch, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, env={"PATH": ENGINEER_PATH}, timeout=timeout + 15, check=False)
-        outcome, code = "exited", result.returncode
-    except OSError:
-        outcome, code = "launchFailed", None
-    except subprocess.TimeoutExpired:
-        outcome, code = "timedOut", None
-        run(SYSTEMCTL, "stop", "--", unit, timeout=10)
-    return {"name": name, "outcome": outcome, "exitCode": code, "durationSeconds": round(time.monotonic() - start, 3)}
+    # Discard validation diagnostics and transport logs: these can quote inputs.
+    outcome = run_transient("subspace-engineer-pair", properties, _sandbox(app, mounts, command), timeout,
+                            spawn=spawn, run=run)
+    return {"name": name, "outcome": outcome.status, "exitCode": outcome.exit_code,
+            "durationSeconds": round(time.monotonic() - start, 3)}
 
 
 def _isolated_helper(function, *args):
     # Execute only a fixed helper from our own code, never a repository-provided wrapper.
-    return ("/usr/bin/python3", "-I", "-B", "/engineer-lib/engineer_pair_stage.py", function, *args)
+    return ("/usr/bin/python3", "-I", "-B", HELPER_PROGRAM, function, *args)
 
 
 def _plan_command():
     return ("/usr/bin/python3", "-B", BOOTSTRAP / "subspace-installer/lib/runtime.py", "plan",
-            "--no-systemd", "--stage", APP / "plan", "--stargate-checkout", "/inputs/stargate",
-            "--bootstrap-preview", BOOTSTRAP, "--payload-manifest", APP / "payload.sha256",
+            "--no-systemd", "--stage", APP / "plan", "--stargate-checkout", STARGATE_INPUT,
+            "--bootstrap-preview", BOOTSTRAP, "--payload-manifest", APP / PAYLOAD_MANIFEST,
             APP / "inputs/fleet.json", APP / "inputs/secrets.json", "false")
-
-
-def _prepare(app, sources, execute, run):
-    selected = sources.stargate
-    stage = _sandbox(app=app, helper=True,
-                     mounts=((sources.subspace_mirror, "/inputs/subspace.git"),
-                             (sources.stargate_mirror, "/inputs/stargate.git")),
-                     command=_isolated_helper("stage-pins", sources.subspace, selected.repo,
-                                              selected.ref, selected.release))
-    return _phase("stage-pins", stage, STAGING_TIMEOUT, execute, run)
 
 
 def _scratch(path):
@@ -192,7 +167,7 @@ def _run_group(checks, source, scratch_parent, check_workspace, check_runner):
 
 
 def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, check_workspace,
-             execute=subprocess.run, check_runner=run_check, run=systemd_command):
+             spawn=subprocess.Popen, check_runner=run_check, run=systemd_command):
     """Prepare two exact commits, run the dry plan, and collect ordered check receipts.
 
     check_workspace is a trusted context manager factory for credential-free
@@ -202,9 +177,10 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
     The supervisor must also bound the entire scratch_parent for source,
     dependency and plan writes; the units' tmpfs and cgroup limits do not.
     """
-    if (not PIN.fullmatch(sources.subspace) or not PIN.fullmatch(sources.stargate.ref)
-            or not HTTPS_GIT_URL.fullmatch(sources.stargate.repo)
-            or sources.stargate.release and not stargate_source.RELEASE.fullmatch(sources.stargate.release)):
+    selected = sources.stargate
+    if (not stargate_source.COMMIT_SHA.fullmatch(sources.subspace) or not stargate_source.COMMIT_SHA.fullmatch(selected.ref)
+            or not HTTPS_GIT_URL.fullmatch(selected.repo)
+            or selected.release and not stargate_source.RELEASE.fullmatch(selected.release)):
         raise ValueError("Pair checks need exact commit pins and a resolved Stargate release.")
     scratch_parent = _scratch(scratch_parent)
     for path in (sources.subspace_mirror, sources.stargate_mirror, sources.bun, sources.bun_cache):
@@ -217,32 +193,34 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         root = Path(scratch)
         app = root / "sources"
         app.mkdir(mode=0o700)
-        receipts = [_prepare(app, sources, execute, run)]
-        if receipts[-1]["exitCode"] != 0:
-            return receipts
-        subspace, stargate = app / "subspace", app / "stargate"
+        helper = (LIB, HELPER_LIB)
+        stage_mounts = (helper, (sources.subspace_mirror, SUBSPACE_MIRROR), (sources.stargate_mirror, STARGATE_MIRROR))
+        stage_command = _isolated_helper("stage-pins", sources.subspace, selected.repo, selected.ref, selected.release)
+        staged = _phase("stage-pins", app, stage_mounts, stage_command, STAGING_TIMEOUT, spawn, run)
+        if staged["exitCode"] != 0:
+            return [staged]
+        subspace, stargate = app / SUBSPACE_TREE, app / STARGATE_TREE
         repository = read_checks(subspace)
         gateway = read_checks(stargate)
         plan_app = root / "plan-app"
         (plan_app / "plan").mkdir(mode=0o700, parents=True)
-        _write_inputs(plan_app, inputs, sources.stargate)
-        shutil.copyfile(app / "payload.sha256", plan_app / "payload.sha256")
+        _write_inputs(plan_app, inputs, selected)
+        shutil.copyfile(app / PAYLOAD_MANIFEST, plan_app / PAYLOAD_MANIFEST)
         accounts = root / "plan-etc"
         _plan_etc(accounts)
-        plan = _sandbox(app=plan_app, bootstrap=subspace, mounts=((stargate, "/inputs/stargate"), (accounts, "/etc")),
-                        command=_plan_command())
-        receipts.append(_phase("installer-plan", plan, PLAN_TIMEOUT, execute, run))
+        plan_mounts = ((subspace, BOOTSTRAP), (stargate, STARGATE_INPUT), (accounts, "/etc"))
+        plan = _phase("installer-plan", plan_app, plan_mounts, _plan_command(), PLAN_TIMEOUT, spawn, run)
         # The dry plan imports the clean staged checkout and therefore runs
         # before dependencies make it dirty. A failed plan does not hide test results.
-        shutil.copytree(sources.bun_cache, app / "bun-cache", symlinks=True)
-        deps = _sandbox(app=app, helper=True, mounts=((sources.bun, "/inputs/bun"),),
-                        command=_isolated_helper("install-deps"))
-        receipts.append(_phase("stargate-dependencies", deps, STAGING_TIMEOUT, execute, run))
+        shutil.copytree(sources.bun_cache, app / BUN_CACHE, symlinks=True)
+        deps = _phase("stargate-dependencies", app, (helper, (sources.bun, BUN_INPUT)),
+                      _isolated_helper("install-deps"), STAGING_TIMEOUT, spawn, run)
+        receipts = [staged, plan, deps]
         defaults = default_checks(shellcheck=shutil.which("shellcheck", path=ENGINEER_PATH) is not None)
         receipts.extend(_run_group((*_named("installer", defaults), *_named("repository", repository)),
                                    subspace, scratch_parent,
                                    check_workspace, check_runner))
-        if receipts[2]["exitCode"] == 0:
+        if deps["exitCode"] == 0:
             receipts.extend(_run_group(_named("stargate", gateway), stargate, scratch_parent,
                                        check_workspace, check_runner))
         return receipts
