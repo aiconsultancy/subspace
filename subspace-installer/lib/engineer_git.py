@@ -26,7 +26,7 @@ import threading
 import time
 from types import MappingProxyType
 
-from engineer_paths import PINNED, Parent, parent
+from engineer_paths import Parent, parent, path_only
 from engineer_trust import (DIRECTORY, FILE, MAX_JSON, MAX_LINE_FILE, read_trusted, refusal, untrusted_directory,
                             untrusted_path)
 from fleet_validate import COMMIT_SHA
@@ -48,6 +48,7 @@ REF_PART = re.compile("[A-Za-z0-9_-][A-Za-z0-9._-]*")
 MAX_BLOB = MAX_JSON
 # The tree modes of a regular file, plain or executable.
 REGULAR = ("100644", "100755")
+FILE_MODES = {"100644": 0o644, "100755": 0o755}  # a regular file's Git mode, and the permissions it is written with
 
 # A checkout's HEAD and its local changes: local_changes is None when unknown; why explains unknowns.
 Head = namedtuple("Head", "commit local_changes why")
@@ -381,6 +382,11 @@ def blob(snapshot, run_git, path, max_bytes=MAX_BLOB):
     return (None, None) if entry is None else read_entry(run_git, entry, snapshot.head.commit, max_bytes)
 
 
+def git_mode(st_mode):
+    """The Git mode of a regular file with st_mode: executable when its owner may execute it."""
+    return "100755" if st_mode & stat.S_IXUSR else "100644"
+
+
 def git_output(objects, *args, error, what, **options):
     """The output of Git run through an objects reader, or error naming what it could not do."""
     result = objects(*args, **options)
@@ -568,11 +574,10 @@ def worktree_blob(tree, path, mode, trusted, certify, *, expected_size=None):
     found = parent(tree, path, check=check)
     if not isinstance(found, Parent):
         return WorktreeBlob()
-    where = Path(tree, *path.split("/")[:-1])
     with found:
-        directory, name = found
+        directory, name, where = found
         try:
-            entry = os.open(name, PINNED, dir_fd=directory)
+            entry = os.open(name, path_only(), dir_fd=directory)
         except FileNotFoundError:
             return WorktreeBlob()
         try:
@@ -587,14 +592,14 @@ def worktree_blob(tree, path, mode, trusted, certify, *, expected_size=None):
                 return WorktreeBlob("120000", hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest(), target)
             if not stat.S_ISREG(info.st_mode):
                 return WorktreeBlob()
-            actual = "100755" if info.st_mode & stat.S_IXUSR else "100644"
+            actual = git_mode(info.st_mode)
             if differs(actual, info.st_size):
                 return WorktreeBlob(actual)
             # Reopen the pinned inode for bytes, not its name, which may now refer to something else.
             with open(f"/proc/self/fd/{entry}", "rb") as stream:
                 info = os.fstat(stream.fileno())
                 check(where / name, info)
-                actual = "100755" if info.st_mode & stat.S_IXUSR else "100644"
+                actual = git_mode(info.st_mode)
                 if differs(actual, info.st_size):
                     return WorktreeBlob(actual)
                 digest, size = hashlib.sha1(b"blob %d\0" % info.st_size), 0

@@ -9,11 +9,18 @@ from pathlib import Path, PurePosixPath
 import stat
 from typing import NamedTuple
 
-PINNED = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
-
-
 class UnsafePath(OSError):
     """The path cannot be used without following a link or opening something but a regular file."""
+
+
+def path_only():
+    """The flags that pin an entry without opening it: O_PATH|O_NOFOLLOW|O_CLOEXEC. O_PATH is Linux only, so it is
+    looked up when a walk starts: importing works everywhere (install.sh --help on macOS), and a walk refuses to run
+    without it."""
+    flag = getattr(os, "O_PATH", None)
+    if flag is None:
+        raise UnsafePath("walking a path safely needs O_PATH, which this system does not have")
+    return flag | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 class Absent(NamedTuple):
@@ -28,9 +35,11 @@ class Obstructed(NamedTuple):
 
 
 class Parent(NamedTuple):
-    """The held directory above the path's final name; close it by leaving the with block."""
+    """The held directory above the path's final name, and that directory's path; close it by leaving the with
+    block."""
     fd: int
     name: str
+    path: Path
 
     def __enter__(self):
         return self
@@ -46,8 +55,9 @@ def parent(root, relative, *, check=None, make=None):
     parts = PurePosixPath(relative).parts if isinstance(relative, (str, PurePosixPath)) else ()
     if not parts or PurePosixPath(relative).is_absolute() or any(part in (".", "..") for part in parts):
         raise UnsafePath(f"{relative} is not a path inside {Path(root).name}")
+    pinned = path_only()
     try:
-        directory = os.open(root, PINNED | os.O_DIRECTORY)
+        directory = os.open(root, pinned | os.O_DIRECTORY)
     except OSError:
         if os.path.islink(root):
             raise UnsafePath(f"{relative} passes through a link at {Path(root).name}") from None
@@ -57,19 +67,19 @@ def parent(root, relative, *, check=None, make=None):
             check(Path(root), os.fstat(directory))
         for depth, part in enumerate(parts[:-1], 1):
             try:
-                following = os.open(part, PINNED, dir_fd=directory)
+                following = os.open(part, pinned, dir_fd=directory)
             except FileNotFoundError:
                 if make is None:
                     return Absent()
                 os.mkdir(part, make, dir_fd=directory)
-                following = os.open(part, PINNED, dir_fd=directory)
+                following = os.open(part, pinned, dir_fd=directory)
             os.close(directory)
             directory, info = following, os.fstat(following)
             if check:
                 check(Path(root, *parts[:depth]), info)
             if not stat.S_ISDIR(info.st_mode):
                 return Obstructed("/".join(parts[:depth]), stat.S_ISLNK(info.st_mode))
-        held, directory = Parent(directory, parts[-1]), None
+        held, directory = Parent(directory, parts[-1], Path(root, *parts[:-1])), None
         return held
     finally:
         if directory is not None:
@@ -91,7 +101,7 @@ def open_existing(root, relative, flags):
         return found
     with found:
         try:
-            entry = os.open(found.name, PINNED, dir_fd=found.fd)
+            entry = os.open(found.name, path_only(), dir_fd=found.fd)
         except FileNotFoundError:
             return Absent()
     try:

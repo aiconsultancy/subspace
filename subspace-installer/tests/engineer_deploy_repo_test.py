@@ -13,11 +13,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_checks import CheckReceipt  # noqa: E402
-from engineer_deploy_repo import (Blocked, Delete, DeploymentStore, DeployRepoError, Keep, Missing,  # noqa: E402
-                                  Move, Pin, Present, Text, Unchanged, Unusable, Write, deployed, pins_url_variable,
-                                  template_action)
+from engineer_deploy_repo import (Absent, Blocked, Delete, DeploymentStore, DeployRepoError, Keep,  # noqa: E402
+                                  Missing, Move, Pin, Present, Text, Unchanged, Unusable, Write, deployed,
+                                  pins_url_variable, template_action)
 from engineer_git import object_id, run  # noqa: E402
-from engineer_paths import Absent  # noqa: E402
 from engineer_update_fixture import (CHECKS, KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
                                      git, load_runtime, tag)
 from engineer_update_policy import preserve_defaults  # noqa: E402
@@ -35,7 +34,7 @@ def run_locally(check, worktree):
 
 
 def move(subspace, stargate, subspace_release="", stargate_release=""):
-    return Move({"subspace": Pin(subspace, subspace_release), "stargate": Pin(stargate, stargate_release)})
+    return Move.of(Pin(subspace, subspace_release), Pin(stargate, stargate_release))
 
 
 def publish(deployment, forge, prepared):
@@ -254,9 +253,8 @@ class DeploymentUpdateTest(Fixture):
         (tree / "scripts").symlink_to(tree / "real")
         self.assertEqual(deployed(tree, "real/plain"), Present("100644", object_id("blob", b"text")))
         self.assertEqual(deployed(tree, "real/absent"), Absent())
-        self.assertEqual(deployed(tree, "real/plain/helper.sh"),
-                         Blocked("real/plain is a file where the template needs a directory"))
-        self.assertEqual(deployed(tree, "real"), Blocked("a directory is where the template file goes"))
+        self.assertEqual(deployed(tree, "real/plain/helper.sh"), Blocked("real/plain", False))
+        self.assertEqual(deployed(tree, "real"), Blocked("real", True))
         with self.assertRaisesRegex(DeployRepoError, "passes through a link"):
             deployed(tree, HELPER)
 
@@ -405,6 +403,13 @@ class DeploymentUpdateTest(Fixture):
                     deployment.prepare(base, update, workdir)
                 self.assertEqual(list(workdir.iterdir()), [], "refused before any script or mirror")
 
+    def test_a_pin_script_that_removes_pins_json_is_named(self):
+        gone = "import os\nos.remove('deployment/pins.json')\n"
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": gone}, "chore: a pin script that removes the pins")
+        deployment, base = self.store(self.remote)
+        with self.assertRaisesRegex(DeployRepoError, "pins.json is missing"):
+            deployment.prepare(base, self.move, self.workdir())
+
     def test_a_nested_repository_is_never_staged(self):
         nested = ("import os, subprocess\nif not os.path.isdir('deployment/nested'):\n"
                   "    os.makedirs('deployment/nested')\n"
@@ -431,14 +436,15 @@ class TemplateActionTest(unittest.TestCase):
         old, new = Text("old", "100644", "1" * 40), Text("text", "100644", "2" * 40)
         same, modified = Present("100644", "1" * 40), "locally modified since it was scaffolded"
         for old_source, new_source, current, expected in (
-            (old, new, same, Write(b"text", False)),
+            (old, new, same, Write(b"text", "100644")),
             (old, Missing(), same, Delete()),
-            (Missing(), new, Absent(), Write(b"text", False)),
+            (Missing(), new, Absent(), Write(b"text", "100644")),
             (old, new, Present("100644", "9" * 40), Keep(modified)),
             (old, new, Present("100755", "1" * 40), Keep(modified)),
             (Missing(), new, same, Keep(modified)),
             (old, new, Absent(), Keep(modified)),
-            (old, new, Blocked("in the way"), Keep("in the way")),
+            (old, new, Blocked("f", True), Keep("a directory is where the template file goes")),
+            (old, new, Blocked("scripts", False), Keep("scripts is a file where the template needs a directory")),
             (old, new._replace(text="x @@API_URL@@"), same, Keep("the template file has placeholders to fill")),
             (old, Unusable("f is not UTF-8 text"), same, Keep("f is not UTF-8 text")),
             (Unusable("the template file is not a regular file"), new, same,

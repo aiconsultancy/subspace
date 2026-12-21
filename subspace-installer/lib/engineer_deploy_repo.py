@@ -13,7 +13,7 @@ request is found again, never made twice.
 
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from functools import partial
 import json
 import os
@@ -25,13 +25,14 @@ from typing import NamedTuple
 
 from engineer_checks import Check, CheckReceipt, read_checks
 from engineer_compare import TEMPLATE
-from engineer_git import (MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, git_output, object_id,
-                          read_entry, require_commit)
-from engineer_paths import Absent, Obstructed, check_regular_tree, create_new, open_existing, remove
+from engineer_git import (FILE_MODES, MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, git_mode, git_output,
+                          object_id, read_entry, require_commit)
+from engineer_paths import Absent, Obstructed, UnsafePath, check_regular_tree, create_new, open_existing, remove
 from engineer_plans import digest
+from engineer_update_policy import set_default_at
 from fleet_validate import COMMIT_SHA
 
-PINNED = ("subspace", "stargate")
+COMPONENTS = ("subspace", "stargate")
 PINS = "pins.json"
 FLEET_INPUTS = "fleet/fleet.json"
 SCRIPT_SECONDS = 300
@@ -71,15 +72,14 @@ class Pinned(NamedTuple):
     pin: Pin
 
 
-@dataclass(frozen=True)
-class Move:
-    """The pin each component moves to: {"subspace": Pin, "stargate": Pin}."""
-    pins: Mapping[str, Pin]
+class Move(NamedTuple):
+    """The pin each component moves to; Move.of checks both."""
+    subspace: Pin
+    stargate: Pin
 
-    def __post_init__(self):
-        if set(self.pins) != set(PINNED):
-            raise DeployRepoError("a move names a pin for exactly subspace and stargate")
-        object.__setattr__(self, "pins", {name: Pin.of(*self.pins[name]) for name in PINNED})
+    @classmethod
+    def of(cls, subspace, stargate):
+        return cls(Pin.of(*subspace), Pin.of(*stargate))
 
 
 @dataclass(frozen=True)
@@ -104,8 +104,8 @@ class Unchanged:
     left for review and the scripts' receipts."""
     branch: str
     base: str
-    kept: Mapping[str, str] = field(default_factory=dict)
-    receipts: tuple[CheckReceipt, ...] = ()
+    kept: Mapping[str, str]
+    receipts: tuple[CheckReceipt, ...]
 
 
 class Keep(NamedTuple):
@@ -115,7 +115,7 @@ class Keep(NamedTuple):
 
 class Write(NamedTuple):
     data: bytes
-    executable: bool
+    mode: str  # the template file's Git mode
 
 
 class Delete(NamedTuple):
@@ -129,8 +129,10 @@ class Present(NamedTuple):
 
 
 class Blocked(NamedTuple):
-    """A directory is where the file goes, or a file is where one of its directories goes."""
-    reason: str
+    """Something is in the way of the file: a directory at the path itself (at_path), or a file at where, a
+    directory the path needs."""
+    where: str
+    at_path: bool
 
 
 class Missing(NamedTuple):
@@ -163,7 +165,7 @@ def read_pins(text):
     try:
         pins = json.loads(text)
         found = {name: (pins[name]["repository"], pins[name]["commit"], pins[name].get("release", "") or "")
-                 for name in PINNED}
+                 for name in COMPONENTS}
     except (TypeError, ValueError, KeyError, AttributeError):
         raise DeployRepoError("the deployment's pins.json does not name both repositories and commits") from None
     return {name: Pinned(repository, Pin.of(commit, release)) for name, (repository, commit, release) in found.items()}
@@ -174,25 +176,20 @@ def safely(relative):
     """Report a path engineer_paths refuses, or any other OS error on it, as a DeployRepoError."""
     try:
         yield
-    except OSError as error:
-        raise DeployRepoError(str(error) if error.strerror is None else f"{relative} cannot be used safely") from None
-
-
-def blocked(relative, found):
-    """The Blocked reason for an Obstructed path."""
-    if found.where == relative:
-        return Blocked("a directory is where the template file goes")
-    return Blocked(f"{found.where} is a file where the template needs a directory")
+    except UnsafePath as error:
+        raise DeployRepoError(str(error)) from None
+    except OSError:
+        raise DeployRepoError(f"{relative} cannot be used safely") from None
 
 
 def read_opened(fd, limit=MAX_BLOB):
     """The bytes of the regular file open at fd (open_existing), refused above limit, and its mode; fd is closed."""
     with os.fdopen(fd, "rb") as stream:
-        executable = os.fstat(stream.fileno()).st_mode & stat.S_IXUSR
+        mode = git_mode(os.fstat(stream.fileno()).st_mode)
         data = stream.read(limit + 1)
     if len(data) > limit:
         raise DeployRepoError(f"a file is larger than {limit} bytes")
-    return data, "100755" if executable else "100644"
+    return data, mode
 
 
 def deployed(root, relative):
@@ -202,7 +199,7 @@ def deployed(root, relative):
     if isinstance(found, Absent):
         return found
     if isinstance(found, Obstructed):
-        return blocked(relative, found)
+        return Blocked(found.where, found.where == relative)
     data, mode = read_opened(found)
     return Present(mode, object_id("blob", data))
 
@@ -214,6 +211,14 @@ def read_regular(root, relative, limit=MAX_BLOB):
     if isinstance(found, Obstructed):
         raise DeployRepoError(f"{relative} is not a regular file")
     return None if isinstance(found, Absent) else read_opened(found, limit)[0]
+
+
+def read_required(root, relative, limit=MAX_BLOB):
+    """read_regular, refusing a missing file."""
+    data = read_regular(root, relative, limit)
+    if data is None:
+        raise DeployRepoError(f"{relative} is missing")
+    return data
 
 
 def write_regular(root, relative, data, mode, *, create):
@@ -229,23 +234,15 @@ def write_regular(root, relative, data, mode, *, create):
         os.fchmod(stream.fileno(), mode)
 
 
-def sorted_keys(value):
-    """value with every object's keys in sorted order, so equal settings write equal bytes."""
-    return json.loads(json.dumps(value, sort_keys=True))
-
-
 def merge_settings(data, settings):
     """Set each {path: value} that data does not already set, in canonical order; the dotted paths added. A path
     data cannot hold refuses the whole update, naming every such path."""
     added, missed = [], []
     for path, value in sorted(settings.items()):
-        into = data
-        for key in path[:-1]:
-            into = into.setdefault(key, {}) if isinstance(into, dict) else None
-        if not isinstance(into, dict):
+        placed = set_default_at(data, path, value)
+        if placed is None:
             missed.append(".".join(path))
-        elif path[-1] not in into:
-            into[path[-1]] = sorted_keys(value)
+        elif placed:
             added.append(".".join(path))
     if missed:
         raise DeployRepoError(f"{FLEET_INPUTS} cannot hold " + ", ".join(missed))
@@ -262,7 +259,7 @@ def json_like(text, data):
 def require_pins(tree, expected, by, receipt=None):
     """Refuse a scratch copy whose pins.json does not record exactly expected ({name: Pin}, some or all of the pins)
     after by ran; the error carries by's receipt, when there is one."""
-    moved = read_pins(read_regular(tree, PINS) or b"")
+    moved = read_pins(read_required(tree, PINS))
     wrong = [name for name, pin in expected.items() if moved[name].pin != pin]
     if wrong:
         raise DeployRepoError(f"{PINS} does not record the requested pins for {', '.join(wrong)} after {by}", receipt)
@@ -291,7 +288,8 @@ def template_action(old, new, current):
         if isinstance(source, Unusable):
             return Keep(source.reason)
     if isinstance(current, Blocked):
-        return Keep(current.reason)
+        return Keep("a directory is where the template file goes" if current.at_path
+                    else f"{current.where} is a file where the template needs a directory")
     if isinstance(new, Text) and "@@" in new.text:
         return Keep("the template file has placeholders to fill")
     scaffolded = (old.mode, old.oid) if isinstance(old, Text) else None
@@ -299,12 +297,12 @@ def template_action(old, new, current):
         return Keep("locally modified since it was scaffolded")
     if isinstance(new, Missing):
         return Delete()
-    return Write(new.text.encode("utf-8"), new.mode == "100755")
+    return Write(new.text.encode("utf-8"), new.mode)
 
 
 def message(move, kept, settings):
     """(title, body) of the update's commit and pull request, every list in canonical order."""
-    subspace, stargate = (move.pins[name].commit[:12] for name in PINNED)
+    subspace, stargate = (pin.commit[:12] for pin in move)
     title = f"chore(pins): move Subspace to {subspace} and Stargate to {stargate}"
     lines = ["Prepared by the Chief Engineer with this repository's own update-pins.py and agent kit."]
     lines += [f"Made explicit: {key}." for key in sorted(settings)]
@@ -368,7 +366,7 @@ class DeploymentStore:
         """The deterministic Engineer branch for an update of base: the same inputs always name the same branch. The
         template baseline comes from the base's pins.json, so base binds it."""
         explicit = sorted([list(path), value] for path, value in settings.items())
-        pins = {name: list(pin) for name, pin in move.pins.items()}
+        pins = {name: list(pin) for name, pin in move._asdict().items()}
         return f"engineer/pins-{digest([base, pins, explicit, list(self.identity)])[:12]}"
 
     def script(self, copy, name, path, *args, env=()):
@@ -399,7 +397,7 @@ class DeploymentStore:
         mirror (mirrors), so pins.json keeps the release label; an untagged one by its commit. Then check pins.json
         records exactly the move."""
         receipts, moved = [], {}
-        for name, pin in move.pins.items():
+        for name, pin in move._asdict().items():
             receipts.append(self.script(copy, f"update-pins-{name}", "deployment/scripts/update-pins.py",
                                         f"--{name}", pin.release or pin.commit, env=mirrors.get(name, ())))
             moved[name] = pin
@@ -411,11 +409,11 @@ class DeploymentStore:
         holds it as scaffolded (template_action); the files kept for review, with why."""
         objects = self.objects(self.sources["subspace"])
         listed = checked_git(objects, "diff", "--no-ext-diff", "--name-only", "--no-renames", "-z", previous,
-                             move.pins["subspace"].commit, "--", TEMPLATE, what="list the template changes")
+                             move.subspace.commit, "--", TEMPLATE, what="list the template changes")
         kept = {}
         for path in sorted(filter(None, listed.split("\0"))):
             relative = path.removeprefix(TEMPLATE)
-            old, new = (template_source(objects, commit, path) for commit in (previous, move.pins["subspace"].commit))
+            old, new = (template_source(objects, commit, path) for commit in (previous, move.subspace.commit))
             current = deployed(tree, relative)
             match template_action(old, new, current):
                 case Keep(reason):
@@ -423,14 +421,14 @@ class DeploymentStore:
                 case Delete():
                     with safely(relative):
                         remove(tree, relative)
-                case Write(data, executable):
-                    write_regular(tree, relative, data, 0o755 if executable else 0o644,
+                case Write(data, mode):
+                    write_regular(tree, relative, data, FILE_MODES[mode],
                                   create=isinstance(current, Absent))
         return kept
 
     def subspace_checkout(self, workdir, move):
         """A checkout of the new Subspace pin in workdir for the agent kit to read."""
-        source, commit = workdir / "subspace", move.pins["subspace"].commit
+        source, commit = workdir / "subspace", move.subspace.commit
         source.mkdir(mode=0o755)
         objects = self.objects(source / ".git", work_tree=source)
         checked_git(objects, "init", "--quiet", what="start the Subspace checkout")
@@ -452,8 +450,9 @@ class DeploymentStore:
         if not settings:
             return ()
         try:
-            text = (read_regular(tree, FLEET_INPUTS) or b"").decode("utf-8")
-            data = json.loads(text)
+            raw = read_regular(tree, FLEET_INPUTS)
+            text = raw.decode("utf-8") if raw is not None else ""
+            data = json.loads(text) if raw is not None else None
         except (UnicodeDecodeError, ValueError):
             data = None
         if not isinstance(data, dict):
@@ -545,19 +544,19 @@ class DeploymentStore:
         engineer_forge.Forge.push; Unchanged when the update changes nothing."""
         branch = self.branch_for(base, move, settings)
         pins = self.baseline(base)
-        for name, pin in move.pins.items():
+        for name, pin in move._asdict().items():
             require_commit(self.objects(self.sources[name]), pin.commit, error=DeployRepoError,
                            message=f"the {name} pin {pin.commit[:12]} is not a commit the {name} store holds")
         copy = self.export(base, workdir, "deployment")
         # The Engineer's Git writes in workdir only before any of the repository's code runs there.
         mirrors = {name: (f"{pins_url_variable(pins[name].repository)}={self.tag_mirror(workdir, name, pin)}",)
-                   for name, pin in move.pins.items() if pin.release}
+                   for name, pin in move._asdict().items() if pin.release}
         source = self.subspace_checkout(workdir, move)
         receipts = self.move_pins(copy, move, mirrors)
         kept = self.refresh_templates(pins["subspace"].pin.commit, move, copy.tree)
         if isinstance(deployed(copy.tree, "scripts/agent-kit.py"), Present):
             receipts.append(self.sync_kit(copy, source))
-            require_pins(copy.tree, move.pins, "agent-kit.py", receipts[-1])
+            require_pins(copy.tree, move._asdict(), "agent-kit.py", receipts[-1])
         added = self.make_explicit(copy.tree, settings)
         title, body = message(move, kept, added)
         commit = self.commit_tree(copy, base, title, body)
@@ -573,7 +572,7 @@ class DeploymentStore:
         checks again: a failed check is repaired forward, never by rewriting the branch. Returns the Prepared for the
         new head, or the same one when change altered nothing."""
         copy = self.export(prepared.commit, workdir, "fix")
-        pins = read_pins(read_regular(copy.tree, PINS) or b"")
+        pins = read_pins(read_required(copy.tree, PINS))
         change(copy.tree)
         require_pins(copy.tree, {name: pinned.pin for name, pinned in pins.items()}, "the repair")
         commit = self.commit_tree(copy, prepared.commit, summary, "")

@@ -7,10 +7,18 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_update_policy import (DECISION_ROOTS, Change, Override, Reason, Situation, TestedOption,  # noqa: E402
-                                    decision_reason, preserve_defaults, settings_diff)
+                                    decision_reason, preserve_defaults, set_default_at, settings_diff)
 
 
 class PolicyTests(unittest.TestCase):
+    def test_a_default_is_set_only_where_nothing_is_and_the_path_can_hold_it(self):
+        data = {"irc": {"auth": None}, "scalar": 1}
+        self.assertIs(set_default_at(data, ("stargate", "limits"), {"b": 1, "a": 2}), True)
+        self.assertEqual(list(data["stargate"]["limits"]), ["a", "b"], "objects are written with sorted keys")
+        self.assertIs(set_default_at(data, ("irc", "auth"), "password"), False, "an explicit null is kept")
+        self.assertIsNone(set_default_at(data, ("scalar", "inner"), 2))
+        self.assertEqual(data["irc"], {"auth": None})
+
     def test_reports_added_removed_implicit_and_explicit_with_typed_values(self):
         before = {"gone": True, "implicit": 1, "nested": {"explicit": 1}}
         after = {"added": True, "implicit": True, "nested": {"explicit": False}}

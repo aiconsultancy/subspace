@@ -6,6 +6,7 @@ Standard library only."""
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
+import json
 
 MISSING = object()
 REDACTED = "[redacted]"  # how effective-config reports a credential: such a value is never written back
@@ -37,6 +38,26 @@ def _at(value, path):
             return MISSING
         value = value[key]
     return value
+
+
+def sorted_keys(value):
+    """value with every object's keys in sorted order, so equal settings write equal bytes."""
+    return json.loads(json.dumps(value, sort_keys=True))
+
+
+def set_default_at(data, path, value):
+    """Set value (sorted_keys) at path in data unless data already sets it, making objects on the way: True when
+    set, False when data already sets it (an explicit null included), None when data cannot hold path (something
+    other than an object is on the way)."""
+    into = data
+    for key in path[:-1]:
+        into = into.setdefault(key, {}) if isinstance(into, dict) else None
+    if not isinstance(into, dict):
+        return None
+    if path[-1] in into:
+        return False
+    into[path[-1]] = sorted_keys(value)
+    return True
 
 
 def _same(left, right):
@@ -88,12 +109,8 @@ def preserve_defaults(before, candidate, inputs, validate_candidate):
                 or _has_redacted(change.before) or _has_redacted(change.after)):
             continue
         trial = deepcopy(configured)
-        parent = trial
-        for key in path[:-1]:
-            parent = parent.setdefault(key, {}) if isinstance(parent, dict) else None
-        if not isinstance(parent, dict):
+        if not set_default_at(trial, path, change.before):
             continue
-        parent[path[-1]] = deepcopy(change.before)
         effective = validate_candidate(deepcopy(trial))
         if effective is None or not _same(_at(effective, path), change.before):
             continue

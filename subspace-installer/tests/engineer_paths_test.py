@@ -3,6 +3,7 @@
 
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -113,6 +114,20 @@ class WalkerTest(unittest.TestCase):
         (self.root / "real" / "link").symlink_to("plain")
         with self.assertRaisesRegex(UnsafePath, "real/link is not a regular file"):
             check_regular_tree(self.root)
+
+    def test_importing_works_without_o_path_and_a_walk_refuses(self):
+        # install.sh --help runs the installer's Python on macOS, which has no O_PATH; only a walk needs it.
+        probe = ("import os, sys\n"
+                 "del os.O_PATH\n"
+                 f"sys.path.insert(0, {str(Path(__file__).resolve().parents[1] / 'lib')!r})\n"
+                 "import runtime, engineer_git, engineer_paths\n"
+                 "try:\n"
+                 f"    engineer_paths.parent({str(self.root)!r}, 'real/plain')\n"
+                 "except engineer_paths.UnsafePath as error:\n"
+                 "    print(error)\n")
+        done = subprocess.run((sys.executable, "-B", "-c", probe), capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertIn("needs O_PATH", done.stdout)
 
 
 if __name__ == "__main__":
