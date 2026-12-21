@@ -843,7 +843,7 @@ sys.exit(status)
         supervisor = fleet_job.Supervisor({
             "root": str(self.fleet.root), "timeout": None, "remote": "origin", "cwd": str(self.work), "env": {},
             "record": {"officer": "alpha", "branch": "feature", "head": "a" * 40, "repository": "demo",
-                       "log": str(self.base / "job.log")}})
+                       "job": "20261221T000000Z-0000abcd", "log": str(self.base / "job.log")}})
         supervisor.destination = destination
         return supervisor
 
@@ -879,23 +879,47 @@ sys.exit(status)
         self.assertFalse((self.base / "ran").exists())
 
     def test_every_git_command_refuses_redirects_for_the_checked_url_too(self):
-        url = "https://github.com/example/demo.git"
-        # A URL-specific setting beats a general one, so the checked URL gets its own, which nothing outranks.
-        self.git(self.work, "config", "http.https://github.com/.followRedirects", "true")
+        # A URL that holds `=`, which a -c option would split there, with a URL-specific setting that would beat
+        # a general one: the checked URL's own setting, an environment entry, outranks it.
+        url = "https://example.com/path.git=1"
+        self.git(self.work, "config", f"http.{url}.followRedirects", "true")
+        self.git(self.work, "config", "http.https://example.com/.followRedirects", "true")
         supervisor = self.supervisor(url)
-        effective = supervisor.git("config", "--get-urlmatch", "http.followRedirects", url).stdout
-        self.assertEqual(effective, b"false\n")
+        self.assertEqual(supervisor.git("config", "--get-urlmatch", "http.followRedirects", url).stdout, b"false\n")
         with mock.patch.object(fleet_job.subprocess, "run",
                                return_value=subprocess.CompletedProcess([], 0, b"", b"")) as run:
             supervisor.remote_sha()
-            supervisor.git("fetch", "--quiet", url)
-        for call in run.call_args_list:
-            argv = call.args[0]
+            supervisor.git("fetch", "--quiet", "--end-of-options", url)
+        commands = [(call.args[0], call.kwargs["env"]) for call in run.call_args_list]
+        # The push itself, run as the job, with the environment execute() gives it.
+        supervisor.remote_sha = lambda: None
+        supervisor.snapshot = lambda: (None, "baseline")
+        with mock.patch.object(fleet_job.subprocess, "Popen", wraps=subprocess.Popen) as popen:
+            supervisor.execute(["true"], {"FLEET_JOB_REFUSED": str(self.base / "refused")}, "baseline")
+        commands.append((supervisor.push_command(Path("/hooks")), popen.call_args.kwargs["env"]))
+        self.assertEqual(len(commands), 3)
+        for argv, env in commands:
             self.assertIn("http.followRedirects=false", argv)
-            self.assertIn(f"http.{url}.followRedirects=false", argv)
-            self.assertEqual(call.kwargs["env"]["GIT_ALLOW_PROTOCOL"], "file:https:ssh")
-        command = supervisor.push_command(Path("/hooks"))
-        self.assertIn(f"http.{url}.followRedirects=false", command[:command.index("push")])
+            self.assertFalse([arg for arg in argv if "followRedirects" in arg and url in arg], argv)
+            count = int(env["GIT_CONFIG_COUNT"])
+            self.assertEqual((env[f"GIT_CONFIG_KEY_{count - 1}"], env[f"GIT_CONFIG_VALUE_{count - 1}"]),
+                             (f"http.{url}.followRedirects", "false"))
+            self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "file:https:ssh")
+
+    def test_inherited_git_configuration_neither_breaks_nor_outranks_the_checked_urls_setting(self):
+        url = "https://example.com/path.git=1"
+        inherited = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "fixture.kept", "GIT_CONFIG_VALUE_0": "yes",
+                     "GIT_CONFIG_KEY_1": f"http.{url}.followRedirects", "GIT_CONFIG_VALUE_1": "true",
+                     "GIT_CONFIG_PARAMETERS": f"'http.{url}.followredirects'='true'"}
+        supervisor = self.supervisor(url)
+        with mock.patch.dict(os.environ, inherited):
+            effective = supervisor.git("config", "--get-urlmatch", "http.followRedirects", url).stdout
+            kept = supervisor.git("config", "--get", "fixture.kept").stdout
+        self.assertEqual((effective, kept), (b"false\n", b"yes\n"))
+        env = supervisor.git_environment(inherited)
+        self.assertEqual((env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_2"], env["GIT_CONFIG_VALUE_2"]),
+                         ("3", f"http.{url}.followRedirects", "false"))
+        self.assertNotIn("GIT_CONFIG_PARAMETERS", env)
 
     def test_only_a_leading_helper_prefix_counts_as_a_remote_helper(self):
         for url, expected in (("ssh://[2001:db8::1]/repo.git", "ssh"), ("/srv/repos/a::b.git", "file"),
