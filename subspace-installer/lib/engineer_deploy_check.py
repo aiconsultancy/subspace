@@ -2,18 +2,27 @@
 queued is verified without deploying anything, and its §3 result saved once. Nothing calls it outside tests: it is
 unwired, and the verification is injected (engineer_verify.verify with this attempt's evidence, in a later wiring).
 
-    settle(db, check_id, verify, *, clock) -> Outcome
+    expected_checks(sites=None, active_work=False) -> frozenset   the check names a complete result must hold
+    settle(db, check_id, verify, *, expected, clock) -> Outcome
 
 The rules:
-- Only a pending check (no verification yet) is verified: a settled one is never verified again, so a retry, a
-  second caller or a reopened journal repeats nothing.
+- The trusted caller says which checks a complete result holds (expected): at least BASELINE, the §3 checks
+  engineer_verify.verify always gives, and the site checks, "site:*" when there is no site check runner, else one
+  "site:<name>" per configured site check; "active-work" only when the caller adds it (verify does not give it yet).
+  A result must hold exactly those names, each once: a missing, repeated or unexpected check is INVALID, so health
+  is never certified on partial evidence.
 - verify() runs outside any transaction and returns the §3 result. It is accepted only when it is current and well
-  formed (Settled): at is a time from the request to now, checks are a bounded list of {name, ok, observed, at}
-  with ok true, false or null and observed already clean (engineer_verify.observed leaves it unchanged), revisions
-  are {component: commit}, healthy agrees with the checks (false if any failed, true only if all passed, else null)
-  and the whole fits engineer_verify.RESULT_LIMIT. A provider outage or any unknown probe stays unknown
-  (healthy null), never unhealthy. An older or future result is STALE and a malformed one INVALID; a verify() that
-  raises is UNAVAILABLE. None of those writes anything: the check stays pending for a later attempt.
+  formed (Settled), with exact plain types (dict, list, str, int, bool or None) throughout: at is a time from the
+  request to now, each check is {name, ok, observed, at} with ok true, false or null, at from the request to the
+  result's at, and observed already clean (engineer_verify.observed leaves it unchanged, so it fits its byte limit),
+  revisions are {component: commit}, healthy agrees with the checks (false if any failed, true only if all passed,
+  else null) and the whole fits engineer_verify.RESULT_LIMIT. A provider outage or any unknown probe stays unknown
+  (healthy null), never unhealthy. An older or future result is STALE; a malformed one, including text that cannot
+  be encoded, INVALID; a verify() that raises is UNAVAILABLE. None of those raises or writes anything: the check
+  stays pending for a later attempt.
+- A check already settled is not verified again. The compare-and-set below means one result and one report write;
+  it does not stop two callers each running verify() before either settles. Wiring therefore needs a single settling
+  worker or a verify() that is safe to repeat (it is read-only here): a gate, not provided here.
 - The result is saved with an exact compare-and-set on the pending request (its id, run and requested time, and no
   verification yet), in one IMMEDIATE transaction that writes nothing else of the deploy record and records no hold
   expiry. The check keeps the run check_now gave it, so the result is found by that run.
@@ -34,6 +43,8 @@ from engineer_config import COMPONENT_NAME
 from engineer_verify import OBSERVED, RESULT_LIMIT, observed
 
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+# The checks engineer_verify.verify always gives (SUB-DOC-10 §3); the site checks depend on the configuration.
+BASELINE = frozenset({"revisions", "migrations", "api", "stargate", "irc-signin", "officer-round-trip"})
 CHECK_NAME = re.compile(r"(?:[a-z][a-z-]{0,31}|site:(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}|\*))")
 CHECKS = 64
 RESULT_KEYS = frozenset({"at", "healthy", "revisions", "checks"})
@@ -53,32 +64,49 @@ def stamp(value):
     return value if type(value) is int and value >= 0 else None
 
 
-def checked(result, requested, now):
-    """result as the record to save, Outcome.STALE or Outcome.INVALID."""
-    if not isinstance(result, dict) or not RESULT_KEYS <= set(result) <= RESULT_KEYS | {"truncated"}:
+def expected_checks(sites=None, active_work=False):
+    """The check names a complete result holds: BASELINE, "site:*" without a site check runner (sites None) or
+    "site:<name>" for each configured site check, and "active-work" when the caller checks it."""
+    names = {"site:*"} if sites is None else {f"site:{name}" for name in sites}
+    return frozenset(BASELINE | names | ({"active-work"} if active_work else set()))
+
+
+def checked(result, requested, now, expected):
+    """result as the record to save, Outcome.STALE or Outcome.INVALID; it never raises."""
+    try:
+        return projected(result, requested, now, expected)
+    except (TypeError, ValueError, UnicodeError, RecursionError, KeyError, AttributeError):
+        return Outcome.INVALID
+
+
+def projected(result, requested, now, expected):
+    if type(result) is not dict or not RESULT_KEYS <= set(result) <= RESULT_KEYS | {"truncated"}:
         return Outcome.INVALID
     at, checks, revisions = stamp(result["at"]), result["checks"], result["revisions"]
     if at is None:
         return Outcome.INVALID
     if not requested <= at <= now:
         return Outcome.STALE
-    if (not isinstance(revisions, dict) or len(revisions) > CHECKS
+    if (type(revisions) is not dict or len(revisions) > CHECKS
             or not all(type(name) is str and COMPONENT_NAME.fullmatch(name) and type(commit) is str
                        and COMMIT.fullmatch(commit) for name, commit in revisions.items())
-            or not isinstance(checks, list) or not checks or len(checks) > CHECKS
+            or type(checks) is not list or not checks or len(checks) > CHECKS
             or "truncated" in result and result["truncated"] is not True):
         return Outcome.INVALID
     for check in checks:
-        if (not isinstance(check, dict) or set(check) != {"name", "ok", "observed", "at"}
+        if (type(check) is not dict or set(check) != {"name", "ok", "observed", "at"}
                 or not (type(check["name"]) is str and CHECK_NAME.fullmatch(check["name"]))
                 or type(check["ok"]) not in (bool, type(None))
-                or type(check["observed"]) is not str or len(check["observed"].encode()) > OBSERVED
+                or type(check["observed"]) is not str or len(check["observed"].encode("utf-8")) > OBSERVED
                 or observed(check["observed"]) != check["observed"]):
             return Outcome.INVALID
         if stamp(check["at"]) is None:
             return Outcome.INVALID
         if not requested <= check["at"] <= at:
             return Outcome.STALE
+    names = [check["name"] for check in checks]
+    if len(set(names)) != len(names) or set(names) != expected:
+        return Outcome.INVALID  # A missing, repeated or unexpected check: never certified on partial evidence.
     oks = [check["ok"] for check in checks]
     healthy = False if False in oks else True if all(ok is True for ok in oks) else None
     if result.get("truncated") and healthy is True:
@@ -87,7 +115,7 @@ def checked(result, requested, now):
         return Outcome.INVALID
     record = {"at": at, "healthy": healthy, "revisions": dict(revisions),
               "checks": [dict(check) for check in checks], **({"truncated": True} if result.get("truncated") else {})}
-    if len(json.dumps(record).encode()) > RESULT_LIMIT:
+    if len(json.dumps(record).encode("utf-8")) > RESULT_LIMIT:
         return Outcome.INVALID
     return record
 
@@ -99,8 +127,12 @@ def pending(db, check_id):
     return db.execute("SELECT run, requested, verification FROM deploy_checks WHERE id=?", (check_id,)).fetchone()
 
 
-def settle(db, check_id, verify, *, clock=time.time):
-    """Verify check_id once and save its §3 result (the module docstring): where it stopped."""
+def settle(db, check_id, verify, *, expected, clock=time.time):
+    """Verify check_id and save its §3 result once (the module docstring): where it stopped. expected is the trusted
+    caller's set of check names (expected_checks)."""
+    if (type(expected) is not frozenset or not BASELINE <= expected
+            or not all(type(name) is str and CHECK_NAME.fullmatch(name) for name in expected)):
+        raise ValueError("expected must be the trusted check names, BASELINE included (expected_checks)")
     found = pending(db, check_id)
     if found is None:
         return Outcome.MISSING
@@ -111,7 +143,7 @@ def settle(db, check_id, verify, *, clock=time.time):
         result = verify()
     except Exception:  # noqa: BLE001 - an injected verification: one that raised has no result
         return Outcome.UNAVAILABLE
-    record = checked(result, requested, int(clock()))
+    record = checked(result, requested, int(clock()), expected)
     if isinstance(record, Outcome):
         return record
     text = json.dumps(record, sort_keys=True, separators=(",", ":"))

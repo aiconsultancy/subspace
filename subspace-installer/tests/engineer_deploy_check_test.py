@@ -41,14 +41,15 @@ class Settle(unittest.TestCase):
     def clock(self):
         return self.time
 
-    def verify(self, **changes):
+    def verify(self, sites=lambda: [], **changes):
         """engineer_verify.verify with synthetic, read-only evidence at the current time."""
         self.calls += 1
         probes = {**self.probes, **changes}
-        return engineer_verify.verify(scan=SCAN, inventory=INVENTORY, sites=lambda: [], clock=self.clock, **probes)
+        return engineer_verify.verify(scan=SCAN, inventory=INVENTORY, sites=sites, clock=self.clock, **probes)
 
-    def settle(self, verify=None, db=None):
-        return check.settle(db or self.db, self.check, verify or self.verify, clock=self.clock)
+    def settle(self, verify=None, db=None, expected=None):
+        return check.settle(db or self.db, self.check, verify or self.verify, clock=self.clock,
+                            expected=check.expected_checks(sites=()) if expected is None else expected)
 
     def tables(self, *names):
         return [self.db.execute(f"SELECT * FROM {name} ORDER BY 1").fetchall() for name in names]
@@ -144,11 +145,66 @@ class Settle(unittest.TestCase):
         self.assertEqual(self.report(), sent)
 
     def test_a_missing_check_or_journal_without_checks(self):
-        self.assertIs(check.settle(self.db, self.check + 1, self.verify, clock=self.clock), Outcome.MISSING)
+        self.assertIs(check.settle(self.db, self.check + 1, self.verify, clock=self.clock,
+                                   expected=check.expected_checks(sites=())), Outcome.MISSING)
         self.db.execute("DROP TABLE deploy_checks")
         self.db.commit()
         self.assertIs(self.settle(), Outcome.MISSING)
         self.assertEqual(self.calls, 0)
+
+    def test_a_result_must_hold_exactly_the_expected_checks(self):
+        def edited(change):
+            def build():
+                found = self.verify()
+                change(found["checks"])
+                return found
+            return build
+        site = SimpleNamespace(name="web", outcome="exited", exit_code=0)
+        cases = {"missing": (edited(lambda checks: checks.pop()), None),
+                 "repeated": (edited(lambda checks: checks.append(dict(checks[0]))), None),
+                 "unexpected": (edited(lambda checks: checks.append({**checks[0], "name": "site:extra"})), None),
+                 "site expected, none run": (self.verify, check.expected_checks(sites=("web",))),
+                 "no site runner, one expected": (self.verify, check.expected_checks()),
+                 "active work expected": (self.verify, check.expected_checks(sites=(), active_work=True))}
+        for name, (verify, expected) in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                before = self.tables("deploy_checks", "runs", "reports")
+                self.assertIs(self.settle(verify, expected=expected), Outcome.INVALID, "never healthy on part")
+                self.assertEqual(self.tables("deploy_checks", "runs", "reports"), before)
+        self.setUp()
+        complete = partial(self.verify, sites=lambda: [site])
+        self.assertIs(self.settle(complete, expected=check.expected_checks(sites=("web",))), Outcome.SETTLED)
+        verification = status.check_result(self.db, self.check)["verification"]
+        self.assertIs(verification["healthy"], True)
+        self.assertEqual(sorted(item["name"] for item in verification["checks"]),
+                         sorted(check.BASELINE | {"site:web"}))
+        self.setUp()
+        self.assertIs(self.settle(partial(self.verify, round_trip=self.raising)), Outcome.SETTLED)
+        self.assertIsNone(status.check_result(self.db, self.check)["verification"]["healthy"], "still unknown")
+        with self.assertRaises(ValueError):
+            self.settle(expected=frozenset({"revisions"}))  # A caller that leaves out the baseline.
+
+    def test_an_unrepresentable_or_loosely_typed_result_writes_nothing(self):
+        class Loose(dict):
+            pass
+
+        def first(**changes):
+            def build():
+                found = self.verify()
+                found["checks"][0] = {**found["checks"][0], **changes}
+                return found
+            return build
+        cases = [first(observed="\ud800 lone surrogate"), first(at=1100.0), first(name=b"api"),
+                 lambda: Loose(self.verify()), lambda: {**self.verify(), "checks": tuple(self.verify()["checks"])},
+                 lambda: {**self.verify(), "revisions": Loose(subspace="a" * 40)},
+                 lambda: {**self.verify(), "at": float("nan")}]
+        for verify in cases:
+            with self.subTest(verify=verify):
+                self.setUp()
+                before = self.tables("deploy_checks", "runs", "reports")
+                self.assertIs(self.settle(verify), Outcome.INVALID)
+                self.assertEqual(self.tables("deploy_checks", "runs", "reports"), before)
 
     def test_an_expired_hold_is_not_recorded_by_a_settlement(self):
         deploys.hold(self.db, until=1050, clock=lambda: 1000)  # The fleet hold, expired by now (1100).
