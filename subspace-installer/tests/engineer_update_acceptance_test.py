@@ -189,6 +189,18 @@ class StepTests(PlannerTestCase):
                 self.assertEqual(self.step(plan, "pair-test").attempts, attempts)
         self.assertEqual(len(self.reports()), 1)  # failed once; unchanged since
 
+    def test_fork_cannot_be_skipped(self):
+        self.fx.clean_release()
+        self.base["forks"] = {"subspace": url(self.fx.fork)}
+        self.assertEqual(self.check()["state"], "blocked")
+        self.assertFalse(any(name == "pair-test" for name, *_ in self.calls))
+
+    def test_deployment_cannot_be_skipped(self):
+        self.fx.clean_release()
+        self.base["deployment"] = {"repository": "example-org/fleet-deployment"}
+        self.assertEqual(self.check()["state"], "blocked")
+        self.assertFalse(any(name == "pair-test" for name, *_ in self.calls))
+
     def test_fork_and_deployment_seams_give_the_selected_commits(self):
         v110 = self.fx.clean_release()
         merged = "f" * 40
@@ -212,6 +224,7 @@ class StepTests(PlannerTestCase):
                                                               "commit": self.fx.private})
         self.assertEqual(selected["deployment"], {"repository": "example-org/fleet-deployment", "commit": merged})
         self.assertNotEqual(selected["components"]["subspace"]["commit"], v110)
+        self.assertEqual(sum(name == "deploy-repo" for name, *_ in self.calls), 1)
         self.assertEqual(self.calls[-1], ("pair-test", selected))
 
 

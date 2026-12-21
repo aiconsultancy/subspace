@@ -39,6 +39,7 @@ from engineer_plan_model import FINAL, UNFINISHED_SQL, PlanState, StepState
 from engineer_plans import PlanStore, digest
 from engineer_releases import recommended_pair, release_candidates
 from engineer_update_policy import Reason, preserve_defaults
+from fleet_validate import COMMIT_SHA
 
 LOCK = "updates.lock"
 BACKOFF = (3600, 6 * 3600)  # after a failed step; then it waits until what it reads changes
@@ -110,6 +111,10 @@ def question_from(record):
 
 def question_json(question):
     return {**asdict(question), "reason": Reason(question.reason).value}
+
+
+def selected_revision(entry, repository):
+    return entry.get("repository") == repository and COMMIT_SHA.fullmatch(entry.get("commit") or "")
 
 
 class Planner:
@@ -184,9 +189,7 @@ class Planner:
         wanted["effective"] = digest([plan.base, plan.target, self.answers(plan)])
         if not ok("effective"):
             return wanted
-        later = []
-        if self.steps.integrate is not None:
-            later += [f"integrate:{name}" for name in sorted(plan.base.get("forks", {})) if name in plan.target]
+        later = [f"integrate:{name}" for name in sorted(plan.base.get("forks", {})) if name in plan.target]
         question = (steps["effective"].result or {}).get("question")
         if question is not None:
             later.append(decide_step(question_from(question).key))
@@ -194,14 +197,18 @@ class Planner:
             wanted[name] = digest([plan.base, plan.target, question if name.startswith("decide:") else name])
             if not ok(name):
                 return wanted
-        partial = self.selected(plan, steps)
-        if self.steps.deploy_repo is not None and plan.base.get("deployment"):
+        partial = self.deployment_inputs(plan, steps)
+        if plan.base.get("deployment"):
             wanted["deploy-repo"] = digest(partial)
             if not ok("deploy-repo"):
                 return wanted
             partial = self.selected(plan, steps)
         wanted["pair-test"] = digest(partial)
         return wanted
+
+    def deployment_inputs(self, plan, steps):
+        """The deployment step reads upstream and integrated commits, never its own output."""
+        return self.selected(plan, {name: step for name, step in steps.items() if name != "deploy-repo"})
 
     def selected(self, plan, steps):
         """The build inputs the plan's steps give: each target component's commit, overridden by an integrated fork
@@ -249,11 +256,25 @@ class Planner:
                                   outcome.external)
             return outcome
         if stage == "integrate":
-            return self.steps.integrate(plan, qualifier)
+            if self.steps.integrate is None:
+                return Outcome(StepState.BLOCKED, {"action": "configure fork integration"})
+            outcome = self.steps.integrate(plan, qualifier)
+            if outcome.state is StepState.DONE:
+                component = (outcome.result or {}).get("selected", {}).get("components", {}).get(qualifier, {})
+                if not selected_revision(component, plan.base["forks"][qualifier]):
+                    return Outcome(StepState.BLOCKED, {"action": "verify the integrated fork revision"})
+            return outcome
         if stage == "decide":
             return self.decide(plan, question_from(steps["effective"].result["question"]))
         if stage == "deploy-repo":
-            return self.steps.deploy_repo(plan, self.selected(plan, steps))
+            if self.steps.deploy_repo is None:
+                return Outcome(StepState.BLOCKED, {"action": "configure deployment repository updates"})
+            outcome = self.steps.deploy_repo(plan, self.deployment_inputs(plan, steps))
+            if outcome.state is StepState.DONE:
+                deployment = (outcome.result or {}).get("selected", {}).get("deployment", {})
+                if not selected_revision(deployment, plan.base["deployment"]["repository"]):
+                    return Outcome(StepState.BLOCKED, {"action": "verify the merged deployment revision"})
+            return outcome
         return self.steps.pair_test(self.selected(plan, steps))
 
     def decide(self, plan, question):
