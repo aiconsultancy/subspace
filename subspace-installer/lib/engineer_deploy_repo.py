@@ -50,12 +50,13 @@ OFFLINE = "A deployment update check runs offline."
 # A deployment script's run, in its unit: the script ("$@"), then what it made in the projection (owned by the
 # unit's dynamic user, group-readable under the unit's UMask=0007) given to the check group ($0), so the Engineer
 # can take it back. Only directories and singly linked regular files are touched, so a hard link to a file outside
-# keeps that file as it was; the Engineer refuses links, and anything else, when it takes the projection back.
+# keeps that file as it was, and chgrp -h never follows a link; the Engineer refuses links, and anything else, when
+# it takes the projection back.
 GIVE_BACK = (
     '"$@"; status=$?; '
     'find deployment -user "$(id -u)" -type f -links 1 -exec chmod g+rX -- {} + || status=125; '
     'find deployment -user "$(id -u)" -type d -exec chmod g+rwx -- {} + || status=125; '
-    r'find deployment -user "$(id -u)" \( -type d -o -type f -links 1 \) -exec chgrp -- "$0" {} + || status=125; '
+    r'find deployment -user "$(id -u)" \( -type d -o -type f -links 1 \) -exec chgrp -h -- "$0" {} + || status=125; '
     'exit $status'
 )
 
