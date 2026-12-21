@@ -24,6 +24,9 @@ WORKSPACE_BYTES = 256 << 20
 WORKSPACE_INODES = 32768
 ATTEMPT_RECORD_LIMIT = 2 * VALUE_LIMIT
 MOUNT_GUARD = Path(__file__).with_name("engineer_workspace_guard.py").resolve()
+WORKSPACES = Path("/var/lib")
+STORAGE = WORKSPACES / "private"
+LANE = f"{ATTEMPT_PREFIX}-integration-"
 
 
 class IntegrationResult(str, Enum):
@@ -48,7 +51,7 @@ class Attempt:
     @property
     def name(self):
         tag = hashlib.sha256(self.step.encode()).hexdigest()[:24]
-        return f"{ATTEMPT_PREFIX}-integration-{self.plan}-{tag}"
+        return f"{LANE}{self.plan}-{tag}"
 
     @property
     def unit(self):
@@ -56,11 +59,11 @@ class Attempt:
 
     @property
     def workspace(self):
-        return Path("/var/lib") / self.name
+        return WORKSPACES / self.name
 
     @property
     def storage(self):
-        return Path("/var/lib/private") / self.name
+        return STORAGE / self.name
 
     def private(self, state_dir):
         return state_dir / "integration-attempts" / self.name
@@ -107,11 +110,14 @@ def stop_if_overdue(attempt, root, run, sleep):
     return False
 
 
-def preflight_state(attempt, state_dir):
-    workspace = attempt.workspace
-    if (not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(state_dir))
-            or workspace.is_relative_to(state_dir) or state_dir.is_relative_to(workspace)):
+def checked_state_dir(path):
+    state_dir = path.resolve()
+    if not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(state_dir)) or any(
+            root.is_relative_to(state_dir) or (
+                state_dir.is_relative_to(root) and state_dir.relative_to(root).parts[0].startswith(LANE))
+            for root in (WORKSPACES.resolve(), STORAGE.resolve())):
         raise ValueError("Integration state must be separate from the disposable workspace")
+    return state_dir
 
 
 def preflight_argv(argv):
@@ -123,8 +129,6 @@ def preflight_argv(argv):
 
 def run_attempt(attempt, state_dir, argv, root, *, run=command):
     """Execute a trusted recipe without repair credentials or host IPC; the caller confirms the stop."""
-    preflight_state(attempt, state_dir)
-    preflight_argv(argv)
     workspace = attempt.workspace
     launched = transient(root, attempt.unit,
                          ("/usr/bin/env", "-i", f"HOME={workspace}", f"TMPDIR={workspace}", f"PATH={ENGINEER_PATH}",
@@ -142,9 +146,7 @@ def run_attempt(attempt, state_dir, argv, root, *, run=command):
                          "TimeoutStopSec=5", "StandardOutput=null", stderr="null", timeout=WAIT_SECONDS)
     # systemd 255 rejects JobTimeoutSec on transient services. Bound the caller instead.
     if launched.returncode == COMMAND_TIMEOUT:
-        # The launch failed or timed out, so its outcome is lost. A timed-out launcher can leave a queued start:
-        # cancel it now, as its whole window has passed, and confirm before anything reclaims storage.
-        stop_unit(attempt.unit, root, run)
+        # The worker journals this result before it cancels any queued start or confirms the stop.
         return IntegrationResult.STOPPED
     if launched.returncode == MOUNT_REFUSED:
         return IntegrationResult.WORKSPACE_REFUSED
@@ -195,6 +197,25 @@ class AttemptRecord:
         write_durable(path, text, 0o600)
 
 
+class PreparationFailed(Exception):
+    """A known pre-launch error with a bounded diagnostic and a cleanup scope."""
+
+    def __init__(self, phase, cause, *, workspace):
+        super().__init__("Integration preparation failed")
+        self.diagnostic = {"phase": phase, "type": type(cause).__name__[:64]}
+        self.workspace = workspace
+
+
+def recipe_argv(prepare, attempt):
+    try:
+        argv = prepare(attempt)
+        preflight_argv(argv)
+        return argv
+    except Exception as error:
+        # Broken trusted recipes count too. This never wraps the systemd launch itself.
+        raise PreparationFailed("recipe", error, workspace=True) from None
+
+
 class IntegrationWorker:
     """One plan step, under the caller's exclusive updates.lock, independent of the repair queue.
 
@@ -205,7 +226,7 @@ class IntegrationWorker:
     """
 
     def __init__(self, plans, state_dir, root, *, run=command, sleep=time.sleep, launch=run_attempt):
-        self.plans, self.state_dir, self.root = plans, state_dir.resolve(), root
+        self.plans, self.state_dir, self.root = plans, checked_state_dir(state_dir), root
         self.run, self.sleep, self.launch = run, sleep, launch
 
     def retire(self, plan_id, name):
@@ -231,14 +252,21 @@ class IntegrationWorker:
             if claim is None:
                 return None
             record = AttemptRecord(claim.token, step.input_digest)
-            argv, failure = self._prepare(attempt, record, prepare)
-            if argv is None:
-                return failure
+            try:
+                argv = self._prepare(attempt, record, prepare)
+            except PreparationFailed as error:
+                return self._preparation_failed(attempt, record, error)
             status = self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
             record = replace(record, status=status)
-            record.save(record_path)
-        overdue = stop_if_overdue(attempt, self.root, self.run, self.sleep)
-        if overdue and record.handoff is None and record.status is IntegrationResult.COMPLETED:
+            try:
+                record.save(record_path)
+            except OSError:
+                if status is IntegrationResult.STOPPED:
+                    stop_unit(attempt.unit, self.root, self.run)
+                raise
+        if record.status is IntegrationResult.STOPPED:
+            stop_unit(attempt.unit, self.root, self.run)
+        elif stop_if_overdue(attempt, self.root, self.run, self.sleep) and record.status is IntegrationResult.COMPLETED:
             record = record.lost()
         if record.status is IntegrationResult.COMPLETED and record.handoff is None and self.owns(attempt, record):
             # A reboot loses tmpfs even though the receipt remains.
@@ -247,35 +275,29 @@ class IntegrationWorker:
 
     def _prepare(self, attempt, record, prepare):
         private = attempt.private(self.state_dir)
-        phase = "preflight"
         try:
-            preflight_state(attempt, self.state_dir)
-            phase = "receipt"
             private.mkdir(mode=0o700, parents=True, exist_ok=True)
             private.parent.chmod(0o700)
             sync_directory(self.state_dir)
             sync_directory(private.parent)
             record.save(attempt.record_path(self.state_dir))
-            phase = "allocation"
+        except (OSError, ValueError) as error:
+            raise PreparationFailed("receipt", error, workspace=False) from None
+        try:
             allocate(attempt, self.root)
-            phase = "recipe"
-            argv = prepare(attempt)
-            preflight_argv(argv)
-        except Exception as error:
-            # A broken recipe is a failed attempt too. Never classify an uncertain launch as preparation.
-            if phase != "recipe" and not isinstance(error, (OSError, ValueError)):
-                raise
-            status = IntegrationResult.PREPARATION_FAILED
-            # The journal owns the result before fallible cleanup. Keep the null receipt until then, so a restart
-            # retries the cleanup, not the failed launch. Its old claim can no longer requeue or settle a step.
-            failure = self.finish(attempt, record, status, error={"phase": phase, "type": type(error).__name__[:64]})
-            if phase in {"allocation", "recipe"}:
-                stop_if_overdue(attempt, self.root, self.run, self.sleep)
-                reclaim(attempt, self.root)
-            if private.is_dir():
-                self.discard_receipt(attempt)
-            return None, failure
-        return argv, None
+        except (OSError, ValueError) as error:
+            raise PreparationFailed("allocation", error, workspace=True) from None
+        return recipe_argv(prepare, attempt)
+
+    def _preparation_failed(self, attempt, record, error):
+        # Charge before fallible cleanup. A retained null receipt then retries cleanup without settling again.
+        failure = self.finish(attempt, record, IntegrationResult.PREPARATION_FAILED, error=error.diagnostic)
+        if error.workspace:
+            stop_if_overdue(attempt, self.root, self.run, self.sleep)
+            reclaim(attempt, self.root)
+        if attempt.private(self.state_dir).is_dir():
+            self.discard_receipt(attempt)
+        return failure
 
     def requeue(self, attempt, record):
         """An attempt interrupted before its launch result was recorded: reclaim it and make its step pending again
