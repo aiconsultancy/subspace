@@ -33,6 +33,9 @@ The rules:
   baseline, a partial state, a foreign receipt, an effect the port refused or a lost fence after the effect goes to
   recovering (failure "apply"; "outside" when the state left its baseline before the effect). An unknown
   observation moves nothing (BLOCKED).
+- Only the current lease holder writes: the exact lease token is checked again before an intent, a completion or a
+  recovery is recorded; a lease changed or lost meanwhile writes nothing (DENIED), leaving any durable intent for the
+  current owner to reconcile.
 - Runtime gates before wiring: a real lease (one driver per VM) whose token the apply adapter can check atomically
   with its effect; a real pause whose generation it can check the same way; and the adapter itself, holding the
   fence through the effect.
@@ -188,6 +191,7 @@ def recorded(value):
 class Driver:
     def __init__(self, db, deploy_id, ports, clock):
         self.db, self.id, self.ports, self.clock = db, deploy_id, ports, clock
+        self.lease = None
 
     def ask(self, method, *args):
         """An injected port's answer, or None if it raised."""
@@ -225,6 +229,7 @@ class Driver:
         lease = self.ask(self.ports.guard.lease)
         if not plain(lease, LEASE):
             return Outcome.DENIED
+        self.lease = lease
         handoff = checked(self.ask(self.ports.guard.handoff, deploy), deploy)
         if handoff is None or self.ask(self.ports.guard.fenced, handoff) is not True:
             return Outcome.STALE
@@ -248,8 +253,12 @@ class Driver:
             if revisions == dict(pins) and receipt == intent.id:  # Completed under this durable intent.
                 return self.complete(handoff, record, intent, revisions)
             return self.recover(Failure.APPLY)  # An intent already recorded is never applied again.
-        if revisions != dict(handoff.previous):
-            return self.recover(Failure.OUTSIDE)  # Changed since the recovery point, before any effect of ours.
+        if receipt == intent.id or revisions != dict(handoff.previous):
+            # This intent's receipt with no record of it is ambiguous, even at the baseline; any other change is
+            # not ours. Neither is applied.
+            return self.recover(Failure.OUTSIDE)
+        if not self.owner():
+            return Outcome.DENIED
         deploys.step(self.db, self.id, f"apply:{handoff.entry}", clock=self.clock)
         self.mark(handoff.entry, StepState.RUNNING, record)
         self.ask(self.ports.apply.apply, intent)
@@ -264,6 +273,8 @@ class Driver:
         """Record the matching completion, then move to migrating while the fence still holds."""
         if self.ask(self.ports.guard.fenced, handoff) is not True:
             return self.recover(Failure.APPLY)
+        if not self.owner():
+            return Outcome.DENIED
         state, evidence = self.step(handoff.entry)
         if state not in (StepState.RUNNING, StepState.DONE) or evidence != record:
             return self.recover(Failure.APPLY)
@@ -273,7 +284,15 @@ class Driver:
         return Outcome.MIGRATING if self.move(S.MIGRATING, observed=observed) else Outcome.BLOCKED
 
     def recover(self, failure):
+        if not self.owner():
+            return Outcome.DENIED
         return Outcome.RECOVERING if self.move(S.RECOVERING, failure=failure.value) else Outcome.BLOCKED
+
+    def owner(self):
+        """Whether this driver still holds the exact lease it started the tick with: only the current owner records
+        an intent, a completion or a recovery. Otherwise nothing is written, and the durable intent is left for the
+        current owner to reconcile. (A check, not a fence: the atomic fence is the production adapter's.)"""
+        return self.ask(self.ports.guard.lease) == self.lease
 
 
 def tick(db, deploy_id, ports, *, clock=time.time):

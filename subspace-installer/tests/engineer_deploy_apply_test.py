@@ -31,10 +31,10 @@ class Crash(BaseException):
 class FakeGuard:
     def __init__(self):
         self.token, self.generation, self.handoffs, self.given = "lease-0001", "gen-0001", [], []
-        self.shape = {}
+        self.shape, self.tokens = {}, []  # tokens: the answers of the next lease() calls, then token
 
     def lease(self):
-        return self.token
+        return self.tokens.pop(0) if self.tokens else self.token
 
     def handoff(self, deploy):
         self.handoffs.append(deploy["id"])
@@ -94,7 +94,7 @@ class Tick(unittest.TestCase):
     def clock(self):
         return self.time
 
-    def applying(self, inputs=None, reach=True):
+    def applying(self, inputs=None, reach=True, previous=None):
         """A deploy at applying, as the pre-apply step leaves one: entry, previous and recovery recorded."""
         plans = PlanStore(self.db, self.clock)
         inputs = inputs or {"components": {name: {"repository": f"https://github.com/example-oss/{name}",
@@ -106,7 +106,7 @@ class Tick(unittest.TestCase):
             deploys.transition(self.db, deploy_id, "quiescing", clock=self.clock, phase_inputs={"entry": ENTRY})
             deploys.transition(self.db, deploy_id, "capturing", clock=self.clock)
             deploys.transition(self.db, deploy_id, "applying", clock=self.clock,
-                               previous={"auth-proxy": None, "subspace": "b" * 40},
+                               previous=previous or {"auth-proxy": None, "subspace": "b" * 40},
                                recovery={"handle": RECOVERY_ID, "dataPoint": "dp-fixture-0001"})
         return deploy_id
 
@@ -325,11 +325,55 @@ class Tick(unittest.TestCase):
                     "lease": lambda: setattr(self.guard, "token", "lease-0002"),
                     "baseline": lambda: self.port.revisions.__setitem__("subspace", "c" * 40),
                     "generation": lambda: setattr(self.guard, "generation", "gen-0002")}[change]
+                if change == "lease":  # The former owner writes nothing more; the current owner recovers.
+                    self.assertIs(self.tick(deploy_id), Outcome.DENIED)
+                    self.assertEqual((self.get(deploy_id)["state"], self.step(deploy_id)[0]), ("applying", "running"))
                 self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
                 self.assertEqual((self.port.applied, self.get(deploy_id)["failure"]), ([], "apply"))
                 self.port.before = None
                 self.assertIs(self.tick(deploy_id), Outcome.NOT_APPLYING, "a rejected effect is never retried")
                 self.assertEqual(self.port.applied, [])
+
+    def test_this_intents_receipt_without_its_record_is_never_applied_even_at_the_baseline(self):
+        same = dict.fromkeys(COMPONENTS, "a" * 40)  # The target pins equal the baseline.
+        deploy_id = self.applying(previous=same)
+        self.guard.shape = {"previous": dict(same)}
+        self.port.revisions = dict(same)
+        self.port.crash = "before"
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        intent = json.loads(self.step(deploy_id)[1])["intent"]
+        self.port.crash, self.port.receipt = None, intent
+        self.db.execute("DELETE FROM deploy_steps WHERE deploy=?", (deploy_id,))
+        self.db.commit()
+        self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual((self.get(deploy_id)["failure"], self.port.applied), ("outside", []))
+
+    def test_only_the_current_lease_holder_settles_and_it_resumes_the_durable_intent(self):
+        deploy_id = self.applying()
+        self.port.after = lambda: setattr(self.guard, "token", "lease-0002")  # Lost once the effect completed.
+        self.assertIs(self.tick(deploy_id), Outcome.DENIED)
+        self.assertEqual((self.get(deploy_id)["state"], self.step(deploy_id)[0]), ("applying", "running"))
+        self.port.after = None
+        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING, "the current owner reconciles the intent")
+        self.assertEqual(len(self.port.applied), 1)
+        self.setUp()
+        deploy_id = self.applying()
+        self.db.execute("INSERT INTO deploy_steps (deploy, step, state, evidence) VALUES (?, ?, 'running', ?)",
+                        (deploy_id, f"apply:{ENTRY}", json.dumps({"intent": "0" * 32})))
+        self.db.commit()
+        self.guard.tokens = ["lease-0001"]  # Then lease-0001 is lost to another driver's lease-0002.
+        self.guard.token = "lease-0002"
+        before = self.snapshot()
+        self.assertIs(self.tick(deploy_id), Outcome.DENIED)
+        self.assertEqual(self.snapshot(), before, "no recovery written by a former owner")
+        self.setUp()
+        deploy_id = self.applying()
+        self.guard.tokens = ["lease-0001"]
+        self.guard.token = "lease-0002"  # Lost before the intent is recorded.
+        before = self.snapshot()
+        self.assertIs(self.tick(deploy_id), Outcome.DENIED)
+        self.assertEqual((self.snapshot(), self.port.applied), (before, []))
 
     def test_a_foreign_or_unreadable_intent_record_is_never_applied(self):
         for evidence in (json.dumps({"intent": "0" * 32}), "not json"):
