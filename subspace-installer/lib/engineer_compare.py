@@ -10,7 +10,7 @@ import os
 from pathlib import PurePosixPath
 import re
 
-from engineer_git import Result, commit_file, tree_entries
+from engineer_git import Result, commit_file, git_output, require_commit, tree_entries
 from fleet_validate import COMMIT_SHA
 from stargate_source import CONTRACT, ReleaseRow, feature_pattern
 from toolchains import jsonc, mise_versions, toml_load
@@ -52,16 +52,19 @@ class DeploymentBaseline:
 
 
 def checked(objects, *args, binary=False):
-    result = objects(*args, binary=binary)
-    if not result.ok:
-        raise ComparisonError(f"Git {args[0]} could not read the comparison: exit {result.returncode}")
-    return result.stdout
+    """engineer_git.git_output for the comparison's reads."""
+    return git_output(objects, *args, binary=binary, error=ComparisonError, what=f"read the comparison (git {args[0]})")
 
 
-def require_commit(objects, commit):
-    if (not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit)
-            or checked(objects, "cat-file", "-t", commit).strip() != "commit"):
-        raise ComparisonError("comparison inputs must be full verified commit SHAs")
+INPUTS = "comparison inputs must be full verified commit SHAs"
+
+
+def still_scaffolded(scaffolded, current):
+    """Whether a deployment still holds a template file as scaffolded: current, its (mode, object ID) or None when
+    absent, is exactly scaffolded's. Both template_rows and the deployment update
+    (engineer_deploy_repo.template_action) decide it here; what each takes as scaffolded and current differs, as
+    their docstrings say."""
+    return scaffolded == current
 
 
 def changes(objects, before, after):
@@ -416,12 +419,16 @@ def migration_risk(objects, candidate, change):
 
 
 def template_rows(deployment, span, change):
-    """Whether the deployment still holds each changed template file as scaffolded."""
+    """Whether the deployment still holds each changed template file as scaffolded (still_scaffolded), judged on the
+    deployment's own commits: the scaffold commit, with its placeholders filled, against the current one. The
+    reviewer sees every file, placeholders and all, before any script runs; the deployment update judges only the
+    files it may write, after the deployment's scripts, against the template's own file
+    (engineer_deploy_repo.template_action)."""
     rows = []
     for path in sorted(path.removeprefix(TEMPLATE) for path in change.paths() if path.startswith(TEMPLATE)):
-        before = entries_at(deployment.objects, deployment.scaffold, [path])
-        now = entries_at(deployment.objects, deployment.current, [path])
-        rows.append({"path": path, "state": "locally modified" if before != now
+        before, now = (entries_at(deployment.objects, commit, [path]).get(path)
+                       for commit in (deployment.scaffold, deployment.current))
+        rows.append({"path": path, "state": "locally modified" if not still_scaffolded(before, now)
                      else "scaffold match" if before else "not scaffolded"})
     return rows
 
@@ -464,11 +471,11 @@ def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_ca
     Call once per component (including Stargate); effective settings and agent-kit checks are separate steps.
     """
     for commit in (base, candidate, *((fork,) if fork is not None else ())):
-        require_commit(objects, commit)
+        require_commit(objects, commit, error=ComparisonError, message=INPUTS)
     checked(objects, "merge-base", "--is-ancestor", base, candidate)
     if deployment is not None:
         for commit in (deployment.scaffold, deployment.current):
-            require_commit(deployment.objects, commit)
+            require_commit(deployment.objects, commit, error=ComparisonError, message=INPUTS)
     contracts = contract_paths(stargate_catalogue) if stargate_catalogue is not None else ()
     upstream = changes(objects, base, candidate)
     upstream_paths = {path for change in upstream for path in change.paths()}

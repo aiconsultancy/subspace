@@ -15,9 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_deploy_repo import (Absent, Blocked, Delete, DeploymentStore, DeployRepoError, Keep,  # noqa: E402
-                                  Move, Pin, Present, Write, inside, pins_url_variable, template_action)
+                                  Missing, Move, Pin, Present, Text, Unusable, Write, deployed, open_under,
+                                  pins_url_variable, template_action)
 from engineer_forge import ForgeError, Pull  # noqa: E402
-from engineer_git import run  # noqa: E402
+from engineer_git import object_id, run  # noqa: E402
 from engineer_update_fixture import (CHECKS, KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
                                      git, load_runtime, tag)
 from engineer_update_policy import preserve_defaults  # noqa: E402
@@ -281,11 +282,18 @@ class DeploymentUpdateTest(Fixture):
         (tree / "real" / "file").symlink_to(tree / "real" / "deeper")
         for relative in (HELPER, "real/link/helper.sh", "real/file"):
             with self.subTest(relative=relative), self.assertRaisesRegex(DeployRepoError, "passes through a link"):
-                inside(tree, relative)
+                open_under(tree, relative, os.O_RDONLY)
         for relative in ("../outside", "/etc/passwd", ""):
             with self.subTest(relative=relative), self.assertRaisesRegex(DeployRepoError, "not a path inside"):
-                inside(tree, relative)
-        self.assertEqual(inside(tree, "real/deeper/helper.sh"), tree / "real/deeper/helper.sh")
+                open_under(tree, relative, os.O_RDONLY)
+        self.assertEqual(open_under(tree, "real/deeper/helper.sh", os.O_RDONLY), Absent())
+        self.assertEqual(open_under(tree, "absent/helper.sh", os.O_RDONLY), Absent())
+        (tree / "real" / "deeper" / "plain").write_text("text")
+        self.assertEqual(open_under(tree, "real/deeper/plain/helper.sh", os.O_RDONLY),
+                         Blocked("real/deeper/plain is a file where the template needs a directory"))
+        self.assertEqual(open_under(tree, "real/deeper", os.O_RDONLY),
+                         Blocked("a directory is where the template file goes"))
+        self.assertEqual(deployed(tree, "real/deeper/plain"), Present("100644", object_id("blob", b"text")))
 
     def test_pins_json_must_be_a_regular_file(self):
         work = self.workdir() / "clone"
@@ -354,7 +362,7 @@ class DeploymentUpdateTest(Fixture):
         (tree / "real").mkdir()
         (tree / "link").symlink_to(tree / "real")
         with self.assertRaisesRegex(DeployRepoError, "passes through a link"):
-            inside(tree / "link", "file")
+            open_under(tree / "link", "file", os.O_RDONLY)
 
     def test_a_diverged_branch_is_refused_and_left_as_it_is(self):
         deployment, base = self.store(self.remote)
@@ -373,14 +381,14 @@ class DeploymentUpdateTest(Fixture):
         git("-c", "user.name=x", "-c", "user.email=x@example.com", "tag", "-a", "-m", "x", "annotated", self.fx.base,
             cwd=store)
         annotated = git("rev-parse", "refs/tags/annotated", cwd=store)
-        for commit in ("HEAD", "0" * 40, annotated):
+        for commit, message in (("HEAD", "full commit SHA"), ("0" * 40, "does not hold"), (annotated, "does not hold")):
             with self.subTest(commit=commit):
                 pins = json.loads(self.shown(*self.store(self.remote), "pins.json"))
                 pins["subspace"]["commit"] = commit
                 self.fx.commit_files(self.remote, {"pins.json": json.dumps(pins)}, "chore: an odd baseline")
                 deployment, base = self.store(self.remote)
                 workdir = self.workdir()
-                with self.assertRaisesRegex(DeployRepoError, "commit the Subspace store does not hold"):
+                with self.assertRaisesRegex(DeployRepoError, message):
                     deployment.prepare(base, self.move, workdir)
                 self.assertEqual(list(workdir.iterdir()), [], "refused before any script or mirror")
 
@@ -428,25 +436,24 @@ class DeploymentUpdateTest(Fixture):
 
 class TemplateActionTest(unittest.TestCase):
     def test_the_decision_table(self):
-        from engineer_git import Entry
-        old, new = Entry("100644", "1" * 40, 4, "f"), Entry("100644", "2" * 40, 4, "f")
-        link = Entry("120000", "3" * 40, 4, "f")
-        same, modified = Present("1" * 40, "100644"), "locally modified since it was scaffolded"
-        for args, options, expected in (
-            ((old, new, same), {"text": "text"}, Write(b"text", False)),
-            ((old, None, same), {}, Delete()),
-            ((None, new, Absent()), {"text": "text"}, Write(b"text", False)),
-            ((old, new, Present("9" * 40, "100644")), {"text": "text"}, Keep(modified)),
-            ((old, new, Present("1" * 40, "100755")), {"text": "text"}, Keep(modified)),
-            ((None, new, same), {"text": "text"}, Keep(modified)),
-            ((old, new, Absent()), {"text": "text"}, Keep(modified)),
-            ((old, new, Blocked("in the way")), {"text": "text"}, Keep("in the way")),
-            ((old, new, same), {"text": "x @@API_URL@@"}, Keep("the template file has placeholders to fill")),
-            ((old, new, same), {"why": "f is not UTF-8 text"}, Keep("f is not UTF-8 text")),
-            ((old, link, same), {}, Keep("the template file is not a regular file")),
+        old, new = Text("old", "100644", "1" * 40), Text("text", "100644", "2" * 40)
+        same, modified = Present("100644", "1" * 40), "locally modified since it was scaffolded"
+        for old_source, new_source, current, expected in (
+            (old, new, same, Write(b"text", False)),
+            (old, Missing(), same, Delete()),
+            (Missing(), new, Absent(), Write(b"text", False)),
+            (old, new, Present("100644", "9" * 40), Keep(modified)),
+            (old, new, Present("100755", "1" * 40), Keep(modified)),
+            (Missing(), new, same, Keep(modified)),
+            (old, new, Absent(), Keep(modified)),
+            (old, new, Blocked("in the way"), Keep("in the way")),
+            (old, new._replace(text="x @@API_URL@@"), same, Keep("the template file has placeholders to fill")),
+            (old, Unusable("f is not UTF-8 text"), same, Keep("f is not UTF-8 text")),
+            (Unusable("the template file is not a regular file"), new, same,
+             Keep("the template file is not a regular file")),
         ):
-            with self.subTest(args=args, options=options):
-                self.assertEqual(template_action(*args, **options), expected)
+            with self.subTest(old=old_source, new=new_source, current=current):
+                self.assertEqual(template_action(old_source, new_source, current), expected)
 
 
 class PreservedDefaultsTest(Fixture):

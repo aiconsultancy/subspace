@@ -380,6 +380,23 @@ def blob(snapshot, run_git, path, max_bytes=MAX_BLOB):
     return (None, None) if entry is None else read_entry(run_git, entry, snapshot.head.commit, max_bytes)
 
 
+def git_output(objects, *args, error, what, **options):
+    """The output of Git run through an objects reader, or error naming what it could not do."""
+    result = objects(*args, **options)
+    if not result.ok:
+        raise error(f"could not {what}: Git exit {result.returncode}")
+    return result.stdout
+
+
+def require_commit(objects, commit, *, error, message):
+    """Refuse with error(message) anything but a full SHA naming a commit object (not a tag) that objects holds."""
+    if isinstance(commit, str) and COMMIT_SHA.fullmatch(commit):
+        kind = objects("cat-file", "-t", commit)
+        if kind.ok and kind.stdout.strip() == "commit":
+            return
+    raise error(message)
+
+
 def commit_entry(run_git, commit, path):
     """(Entry, None) of the one path in commit, listed alone rather than with the whole tree; (None, None) when commit
     has no such path, or (None, why)."""
