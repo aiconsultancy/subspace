@@ -179,7 +179,11 @@ def confine(root, owners, modes, emulate):
     def refuse(*args, **kwargs):
         command = args[0] if args else "?"
         words = [str(word) for word in command] if isinstance(command, (list, tuple)) else []
-        if any(words[:len(prefix)] == prefix for prefix in READ_COMMANDS):
+        # runtime.captain_merge_targets validates a literal branch without opening a repository.
+        branch_check = (len(words) == 3 and words[:2] == ["/usr/bin/git", "check-ref-format"]
+                        and words[2].startswith("refs/heads/") and not kwargs.get("shell")
+                        and kwargs.get("executable") is None)
+        if branch_check or any(words[:len(prefix)] == prefix for prefix in READ_COMMANDS):
             return read_only(*args, **kwargs)
         if words and emulate(words, kwargs.get("input")):
             return subprocess.CompletedProcess(command, 0, "", "")
