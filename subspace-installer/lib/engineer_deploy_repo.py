@@ -27,9 +27,11 @@ from engineer_checks import Check, CheckReceipt, read_checks
 from engineer_compare import TEMPLATE
 from engineer_git import (FILE_MODES, MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, git_mode, git_output,
                           object_id, read_entry, require_commit)
+from engineer_model import UPDATE_SCRATCH
 from engineer_paths import (Absent, Obstructed, UnsafePath, check_regular_tree, create_new, open_existing, remove,
                             remove_directory)
 from engineer_plans import digest
+from engineer_scratch import share_check_export
 from engineer_update_policy import set_default_at
 from fleet_validate import COMMIT_SHA
 
@@ -545,6 +547,8 @@ class DeploymentStore:
         """The repository's checks, run in a fresh copy of exactly commit's files; a check that needs the network is
         not run."""
         tree = self.export(commit, workdir, f"checks-{commit[:12]}").tree
+        if tree.is_relative_to(UPDATE_SCRATCH):
+            share_check_export(tree)
         try:
             checks = read_checks(tree)
         except ValueError as error:
