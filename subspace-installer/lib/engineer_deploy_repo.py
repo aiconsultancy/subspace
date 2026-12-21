@@ -25,7 +25,7 @@ import tempfile
 from types import MappingProxyType
 from typing import NamedTuple
 
-from engineer_checks import LIMIT, MANIFEST, Check, CheckReceipt, parse_checks
+from engineer_checks import LIMIT, MANIFEST, Check, CheckReceipt, check_root, parse_checks
 from engineer_compare import TEMPLATE
 from engineer_git import (FILE_MODES, MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, git_mode, git_output,
                           object_id, read_entry, require_commit)
@@ -49,6 +49,11 @@ NO_SETTINGS = MappingProxyType({})
 CHECK_GROUP = "ss-fleet-engineer-check"
 IGNORED = "the deployment's .gitignore leaves it out, so it would not be committed"
 OFFLINE = "A deployment update check runs offline."
+
+# A deployment script's run, in its unit: the script ("$@"), then what it made in the projection (owned by the
+# unit's dynamic user, group-readable under the unit's UMask=0007) given to the check group ($0), so the Engineer
+# can take it back. chgrp -h never follows a link; the Engineer refuses links when it takes the projection back.
+GIVE_BACK = '"$@"; status=$?; find deployment -user "$(id -u)" -exec chgrp -h -- "$0" {} + || status=125; exit $status'
 
 
 class DeployRepoError(RuntimeError):
@@ -282,7 +287,7 @@ def trust_file(workdir, name, repository):
     it as of dubious ownership. Git takes safe.directory only from global or system configuration (environment
     configuration does not help on Debian 12's or Ubuntu 24.04's Git), and the user's own global configuration is
     never read or changed."""
-    path = str(repository.resolve())
+    path = str(check_root(workdir.resolve()) / repository.resolve().relative_to(workdir.resolve()))
     if any(char in path for char in "\n\0"):
         raise DeployRepoError(f"the scratch area path cannot be written as Git configuration: {path!r}")
     config = workdir / "git-config" / f"{name}.gitconfig"
@@ -290,7 +295,7 @@ def trust_file(workdir, name, repository):
     quoted = path.replace("\\", "\\\\").replace('"', '\\"')
     config.write_text(f'[safe]\n\tdirectory = "{quoted}"\n', encoding="utf-8")
     config.chmod(0o440)
-    return f"GIT_CONFIG_GLOBAL={config.resolve()}"
+    return f"GIT_CONFIG_GLOBAL={check_root(workdir.resolve()) / config.relative_to(workdir)}"
 
 
 def prune(tree, relative):
@@ -350,18 +355,44 @@ def message(move, kept, settings):
 
 @dataclass(frozen=True)
 class ScratchCopy:
-    """One exported commit: its files in tree, under the scratch area workdir, with no Git metadata there; the index
-    kept private; and the tree's lstat (device, inode), which require() checks it still has."""
+    """One exported commit: its files in tree, with no Git metadata there, and the index kept private. workdir is
+    the scratch area the deployment's scripts run in: for the deployment copy, tree is the Engineer's own, in a
+    private directory, and the scripts change only a projection of it there (DeploymentStore.script)."""
     workdir: Path
     tree: Path
     index: Path
-    identity: tuple[int, int]
 
-    def require(self):
-        """Refuse a scratch copy a script has replaced, by a link or another directory."""
-        info = os.lstat(self.tree)
-        if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != self.identity:
-            raise DeployRepoError("the deployment scratch copy was replaced while the scripts ran")
+
+def inode(path):
+    """Whether path is a directory, and its device and inode, without following a link."""
+    info = os.lstat(path)
+    return stat.S_ISDIR(info.st_mode), info.st_dev, info.st_ino
+
+
+def copy_regular_tree(source, target, limit=MAX_BLOB):
+    """Copy source's directories and regular files into the new directory target, reading each file without
+    following a link and refusing anything else (check_regular_tree); the copies are the caller's own, with only
+    the owner's execute bit kept."""
+    with safely(source.name):
+        check_regular_tree(source)
+    target.mkdir(mode=0o700)
+    for folder, directories, files in os.walk(source):
+        relative = Path(folder).relative_to(source)
+        for name in directories:
+            (target / relative / name).mkdir(mode=0o700)
+        for name in files:
+            path = (relative / name).as_posix()
+            with safely(path):
+                fd = os.open(source / path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    os.close(fd)
+                    raise DeployRepoError(f"{path} is not a regular file")
+                with os.fdopen(fd, "rb") as stream:
+                    executable = os.fstat(stream.fileno()).st_mode & stat.S_IXUSR
+                    data = stream.read(limit + 1)
+                if len(data) > limit:
+                    raise DeployRepoError(f"{path} is larger than {limit} bytes")
+                write_regular(target, path, data, 0o750 if executable else 0o640, create=True)
 
 
 @dataclass(frozen=True)
@@ -372,9 +403,10 @@ class DeploymentStore:
     group's ID (CHECK_GROUP), which shares the scratch area with the check runner. Call under the caller's lock on
     store.
 
-    The caller provisions workdir, the scratch area the check runner may write, owned by the Engineer and not
-    writable by the sandbox user at its top, so a script cannot rename what is in it; prepare() makes only
-    deployment/ in it for the scripts to change (the check runner's caller grants that access)."""
+    workdir is the scratch area (scratch()): Engineer-owned and shared read-only with the check group, so a script
+    cannot rename what is in it. The deployment copy the Engineer commits stays in a private directory; each script
+    changes only a writable projection of it, deployment/ in workdir (script()), which the Engineer then takes
+    back."""
     runner: Callable[..., Result]
     run_check: Callable[..., CheckReceipt]
     store: Path
@@ -383,9 +415,10 @@ class DeploymentStore:
     private: Path
     check_group: int | None = None  # None leaves the Engineer's own group: for tests and single-user setups
 
-    def share(self, path):
+    def share(self, path, *, writable=False):
         """Give path, and everything in it, to the check group, closed to everyone else: directories 0750, files
-        0640 (0750 when executable). A link is never followed."""
+        0640 (0750 when executable). writable, for a script's projection, lets the group write too (directories
+        0770, files 0660 or 0770). A link is never followed."""
         for name in (path, *(Path(folder) / entry for folder, dirs, files in os.walk(path)
                              for entry in (*dirs, *files))):
             info = os.lstat(name)
@@ -393,8 +426,9 @@ class DeploymentStore:
                 continue
             if self.check_group is not None:
                 os.chown(name, -1, self.check_group, follow_symlinks=False)
-            executable = stat.S_ISDIR(info.st_mode) or info.st_mode & stat.S_IXUSR
-            os.chmod(name, 0o750 if executable else 0o640, follow_symlinks=False)
+            directory = stat.S_ISDIR(info.st_mode)
+            mode = 0o750 if directory or info.st_mode & stat.S_IXUSR else 0o640
+            os.chmod(name, mode | 0o020 if writable else mode, follow_symlinks=False)
 
     @contextmanager
     def scratch(self, root):
@@ -423,8 +457,7 @@ class DeploymentStore:
         checked_git(objects, "read-tree", commit, what=f"read {commit[:12]}")
         checked_git(objects, "checkout-index", "--all", what=f"export {commit[:12]}")
         self.share(tree)
-        info = os.lstat(tree)
-        return ScratchCopy(workdir, tree, index, (info.st_dev, info.st_ino))
+        return ScratchCopy(workdir, tree, index)
 
     def branch_for(self, base, move, settings):
         """The deterministic Engineer branch for an update of base: the same inputs always name the same branch. The
@@ -434,18 +467,33 @@ class DeploymentStore:
         return f"engineer/pins-{digest([base, pins, explicit, list(self.identity)])[:12]}"
 
     def script(self, copy, name, path, *args, env=()):
-        """Run one of the deployment's scripts from copy's scratch area; a non-zero exit fails the update, and so
-        does a scratch copy that was replaced meanwhile."""
-        # Earlier scripts and template writes can create files in the primary group.
-        with safely(copy.tree.name):
-            check_regular_tree(copy.tree)
-        self.share(copy.tree)
-        receipt = self.run_check(Check(name, ("/usr/bin/env", *env, "python3", "-B", path, *args), SCRIPT_SECONDS),
-                                 copy.workdir)
-        copy.require()
-        if receipt.outcome != "exited" or receipt.exit_code != 0:
-            result = receipt.outcome if receipt.outcome != "exited" else f"exit {receipt.exit_code}"
-            raise DeployRepoError(f"the deployment's {path} ({name}) did not succeed: {result}", receipt)
+        """Run one of the deployment's scripts from copy's scratch area, on a projection of the deployment copy that
+        only its run may write (deployment/ there: the check group's, closed to everyone else), then take the result
+        back into the Engineer's copy as regular files only, Engineer-owned with the group modes. A non-zero exit
+        fails the update and keeps nothing, and so does a projection that was replaced or holds anything but
+        directories and regular files."""
+        projection = copy.workdir / "deployment"
+        copy_regular_tree(copy.tree, projection)
+        self.share(projection, writable=True)
+        made = inode(projection)
+        try:
+            run = ("/usr/bin/env", *env, "python3", "-B", path, *args)
+            if self.check_group is not None:
+                run = ("/bin/sh", "-c", GIVE_BACK, str(self.check_group), *run)
+            receipt = self.run_check(Check(name, run, SCRIPT_SECONDS), copy.workdir, writable=projection)
+            if receipt.outcome != "exited" or receipt.exit_code != 0:
+                result = receipt.outcome if receipt.outcome != "exited" else f"exit {receipt.exit_code}"
+                raise DeployRepoError(f"the deployment's {path} ({name}) did not succeed: {result}", receipt)
+            if inode(projection) != made:
+                raise DeployRepoError("the deployment projection was replaced while the script ran", receipt)
+            incoming = copy.tree.with_name("incoming")
+            copy_regular_tree(projection, incoming)
+            shutil.rmtree(copy.tree)
+            incoming.rename(copy.tree)
+            self.share(copy.tree)
+        finally:
+            shutil.rmtree(projection, ignore_errors=True)
+            shutil.rmtree(copy.tree.with_name("incoming"), ignore_errors=True)
         return receipt
 
     def tag_mirror(self, workdir, name, pin):
@@ -656,9 +704,15 @@ class DeploymentStore:
         for name, pin in move._asdict().items():
             require_commit(self.objects(self.sources[name]), pin.commit, error=DeployRepoError,
                            message=f"the {name} pin {pin.commit[:12]} is not a commit the {name} store holds")
-        copy = self.export(base, workdir, "deployment")
+        with tempfile.TemporaryDirectory(prefix="deployment-", dir=self.private) as own:
+            # The Engineer's copy, which no script reaches: scripts change projections of it (script()).
+            copy = replace(self.export(base, Path(own), "deployment"), workdir=workdir)
+            return self.update(base, branch, move, settings, pins, expected, copy, workdir)
+
+    def update(self, base, branch, move, settings, pins, expected, copy, workdir):
+        """prepare()'s update of copy, the Engineer's copy of base, with the scripts run in workdir."""
         # The Engineer's Git writes in workdir only before any of the repository's code runs there.
-        mirrors = {name: (f"{pins_url_variable(pins[name].repository)}=tags/{name}.git",
+        mirrors = {name: (f"{pins_url_variable(pins[name].repository)}={check_root(workdir.resolve())}/tags/{name}.git",
                           trust_file(workdir, f"tags-{name}", self.tag_mirror(workdir, name, pin)))
                    for name, pin in move._asdict().items() if pin.release}
         trust = trust_file(workdir, "subspace", self.subspace_checkout(workdir, move))

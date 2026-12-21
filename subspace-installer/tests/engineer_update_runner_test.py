@@ -109,7 +109,7 @@ def validate(config, *args, **kwargs):
             git("push", "--quiet", "origin", "HEAD:main", cwd=checkout)
             return git("rev-parse", "HEAD", cwd=checkout)
 
-    def exercise_fork_choice(self, answer, *, fail_candidate=False, legacy_key=False, changed_pair=False):
+    def exercise_fork_choice(self, answer, *, fail_candidate=False, legacy_key=False, changed_pair=False, config_only=False):
         upstream = self.fixture.default_change_release()
         integrated = self.integrated_fork(upstream)
         fork_repo = self.fixture.fork.as_uri()
@@ -173,9 +173,10 @@ def validate(config, *args, **kwargs):
             self.assertIn(("effective", integrated), self.calls)
 
             api.answer("D-1", answer)
-            if changed_pair:
+            if changed_pair or config_only:
                 # The outstanding reply was for the old pair. A base refresh selects a different integration.
-                integrated = self.fixture.commit(self.fixture.fork, "new-fixture.md", "Replacement pair.\n")
+                if not config_only:
+                    integrated = self.fixture.commit(self.fixture.fork, "new-fixture.md", "Replacement pair.\n")
                 production.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "fixtureRevision": 2})
                 self.assertEqual(production.run(self.db), {"plan": plan, "state": "deciding"})
                 shown = runner.read_plan(self.db_path, plan)
@@ -212,6 +213,9 @@ def validate(config, *args, **kwargs):
 
     def test_pending_question_with_legacy_key_keeps_its_answer_without_asking_again(self):
         self.exercise_fork_choice("prepare", legacy_key=True)
+
+    def test_pending_answer_does_not_cover_changed_settings_at_the_same_commits(self):
+        self.exercise_fork_choice("prepare", config_only=True)
 
     def test_pending_legacy_answer_cannot_settle_a_rebuilt_pair(self):
         self.exercise_fork_choice("prepare", legacy_key=True, changed_pair=True)

@@ -306,6 +306,23 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in tree.iterdir()), ["input"], "the tree is unchanged")
             self.assertFalse(Path(PRIVATE_COPY).exists(), "the copy exists only in the unit's mount namespace")
 
+    def test_a_writable_projection_is_the_only_writable_path_and_keeps_output_group_readable(self):
+        vm = FleetVM()
+        check = Check("script", ("python3", "-B", "deployment/scripts/update-pins.py"), 10)
+        run_check(check, Path("/srv"), spawn=vm.spawn)
+        run_check(check, Path("/srv"), writable=Path("/srv/deployment"), spawn=vm.spawn)
+        (plain, _), (projected, _) = vm.launches
+        self.assertIn("--property=UMask=0077", plain)
+        self.assertIn("--property=ReadWritePaths=/srv", plain)
+        self.assertIn("--property=UMask=0007", projected)
+        self.assertIn("--property=ReadWritePaths=/srv/deployment", projected)
+        self.assertNotIn("--property=ReadWritePaths=/srv", projected)
+        self.assertIn("--property=WorkingDirectory=/srv", projected)
+        for outside in (Path("/srv"), Path("/srv/../etc"), Path("/etc")):
+            with self.subTest(writable=outside), self.assertRaises(ValueError):
+                run_check(check, Path("/srv"), writable=outside, spawn=vm.spawn)
+        self.assertEqual(len(vm.launches), 2)
+
     def test_literal_dollars_use_execstart_escaping_supported_by_systemd_252(self):
         vm = FleetVM()
         check = Check("literal", ("echo", "$NAME", "before${NAME}after", "$$", "", "two words"), 10)
@@ -382,6 +399,15 @@ class RunnerTests(unittest.TestCase):
 
         result = run_check(Check("fixture", ("true",), 12), Path("/srv"), spawn=missing)
         self.assertEqual((result.outcome, result.exit_code), ("launchFailed", None))
+
+    def test_paired_script_writes_only_its_mounted_projection(self):
+        vm = FleetVM()
+        target = UPDATE_SCRATCH / "projection"
+        with patch.object(Path, "resolve", return_value=target), patch.object(Path, "is_dir", return_value=True):
+            run_check(Check("script", ("true",), 12), target, writable=target / "deployment", spawn=vm.spawn)
+        [(argv, _)] = vm.launches
+        self.assertIn("--property=ReadWritePaths=/mnt/engineer-worktree/deployment", argv)
+        self.assertIn("--property=WorkingDirectory=/mnt/engineer-worktree", argv)
 
     def test_pair_projection_binds_only_the_worktree_and_follows_supervisor_lifetime(self):
         vm = FleetVM()

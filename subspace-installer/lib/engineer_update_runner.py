@@ -213,7 +213,7 @@ class Production:
         selection = outcome.selected or {}
         candidate_inputs = {"components": target, "settings": selection.get("settings", {})}
         # An answer is about these two options, not a later installation or a rebuilt integration.
-        pair_key = digest([base["components"], candidate_inputs])
+        pair_key = digest([base, candidate_inputs])
         question = Question(Reason.BEHAVIOUR_CHOICE, self.scope, "Keep the current tested pair",
                             f"Prepare the candidate with the listed settings changes (tested choices {pair_key})",
                             (Option("prepare", "Prepare candidate", "Candidate pair checks passed."),

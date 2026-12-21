@@ -109,6 +109,7 @@ class DeployStepTestCase(PlannerTestCase):
         self.forge = LocalForge(self.root / "forge", {})
         self.checks_run = []
         self.shared = set()
+        self.projected = []
         self.scratch = self.root / "scratch"
         self.scratch.mkdir(mode=0o700)
         self.repair = None
@@ -127,7 +128,7 @@ class DeployStepTestCase(PlannerTestCase):
         self.base["deployment"] = {"repository": REPO, "commit": git("rev-parse", "main", cwd=remote)}
         return remote
 
-    def run_check(self, check, worktree, *, private_copy=False):
+    def run_check(self, check, worktree, *, private_copy=False, writable=None):
         """Run the check locally, after checking the scratch area it sees is shared with the check group only."""
         self.checks_run.append(check.name)
         workdir = next(path for path in (worktree, *worktree.parents) if path.parent == self.scratch)
@@ -136,10 +137,14 @@ class DeployStepTestCase(PlannerTestCase):
                 info = os.lstat(name)
                 if stat.S_ISLNK(info.st_mode):
                     continue
-                self.assertFalse(info.st_mode & 0o027, f"{name} is {oct(info.st_mode)}")
+                projected = writable is not None and name.is_relative_to(writable)
+                self.assertFalse(info.st_mode & (0o007 if projected else 0o027), f"{name} is {oct(info.st_mode)}")
                 if stat.S_ISDIR(info.st_mode):
                     self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)),
-                                     (os.getuid(), CHECK_GID, 0o750), name)
+                                     (os.getuid(), CHECK_GID, 0o770 if projected else 0o750), name)
+        if writable is not None:
+            self.assertEqual(writable, workdir / "deployment", "a script writes only the deployment projection")
+            self.projected.append(check.name)
         self.shared.add(workdir)
         mask = os.umask(0o077)  # The check unit's UMask: what a script writes is its own.
         try:
