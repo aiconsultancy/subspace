@@ -450,6 +450,18 @@ class PreservedDefaultTests(DeployStepTestCase):
 
 
 class FailedCheckTests(DeployStepTestCase):
+    def test_local_failure_spends_the_repair_budget_across_runs(self):
+        self.fx.clean_release()
+        self.deployment_remote(fixed=False)
+        self.repair = add_notes
+        with patch.object(engineer_update_deploy, "REPAIR_ROUNDS", 1):
+            result = self.plan()
+            self.assertEqual(result["state"], "failed")
+            self.assertEqual(self.deploy(result["plan"]).external["repairs"], 1)
+            self.repair = fix_kit
+            self.assertEqual(self.plan()["state"], "failed")
+            self.assertEqual(self.forge.pulls(REPO), [])
+
     def test_ac3c_a_failed_check_fails_the_step_and_publishes_nothing(self):
         self.fx.clean_release()
         self.deployment_remote(fixed=False)

@@ -53,7 +53,11 @@ OFFLINE = "A deployment update check runs offline."
 # A deployment script's run, in its unit: the script ("$@"), then what it made in the projection (owned by the
 # unit's dynamic user, group-readable under the unit's UMask=0007) given to the check group ($0), so the Engineer
 # can take it back. chgrp -h never follows a link; the Engineer refuses links when it takes the projection back.
-GIVE_BACK = '"$@"; status=$?; find deployment -user "$(id -u)" -exec chgrp -h -- "$0" {} + || status=125; exit $status'
+GIVE_BACK = (
+    '"$@"; status=$?; '
+    'find deployment -user "$(id -u)" ! -type l -exec chmod g+rX -- {} + || status=125; '
+    'find deployment -user "$(id -u)" -exec chgrp -h -- "$0" {} + || status=125; exit $status'
+)
 
 
 class DeployRepoError(RuntimeError):
@@ -376,7 +380,10 @@ def copy_regular_tree(source, target, limit=MAX_BLOB):
     with safely(source.name):
         check_regular_tree(source)
     target.mkdir(mode=0o700)
-    for folder, directories, files in os.walk(source):
+    def unreadable(error):
+        raise DeployRepoError("cannot read the full deployment tree") from error
+
+    for folder, directories, files in os.walk(source, onerror=unreadable):
         relative = Path(folder).relative_to(source)
         for name in directories:
             (target / relative / name).mkdir(mode=0o700)

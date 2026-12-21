@@ -20,7 +20,7 @@ from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_deploy_repo import (Absent, Blocked, Delete, DeploymentStore, DeployRepoError, Keep,  # noqa: E402
                                   Missing, Move, Pin, Present, Text, Unchanged, Unusable, Write, deployed,
                                   pins_url_variable, template_action, trust_file)
-from engineer_deploy_repo import IGNORED  # noqa: E402
+from engineer_deploy_repo import GIVE_BACK, IGNORED  # noqa: E402
 from engineer_git import object_id, run  # noqa: E402
 from engineer_scratch import share_check_export  # noqa: E402
 from engineer_update_fixture import (CHECKS, KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
@@ -30,6 +30,17 @@ from engineer_update_policy import preserve_defaults  # noqa: E402
 IDENTITY = ("Example Engineer", "engineer@example.com")
 HELPER = TEMPLATE_HELPER.removeprefix("deployment-repo/template/")
 REPO = "example-org/fleet-deployment"
+
+
+class HandoffTests(unittest.TestCase):
+    def test_private_output_is_readable_by_the_engineer_group(self):
+        with tempfile.TemporaryDirectory() as root:
+            script = "umask 077; mkdir deployment; touch deployment/pins.json"
+            subprocess.run(["/bin/sh", "-c", GIVE_BACK, str(os.getgid()), "/bin/sh", "-c", script],
+                           cwd=root, check=True)
+            tree = Path(root) / "deployment"
+            self.assertEqual(tree.stat().st_mode & 0o077, 0o050)
+            self.assertEqual((tree / "pins.json").stat().st_mode & 0o077, 0o040)
 
 
 def run_locally(check, worktree, *, private_copy=False, writable=None):
