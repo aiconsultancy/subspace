@@ -82,7 +82,7 @@ GIT_TIMEOUT = 300  # Seconds for any one git read, ls-remote and fetch included.
 # The transports any git command of a push may use, in the one setting that overrides every protocol.* one:
 # no plain HTTP, git:// or remote helper (`name::url`, `name://`, remote.<name>.vcs).
 ALLOW_PROTOCOL = {"GIT_ALLOW_PROTOCOL": "file:https:ssh"}
-NO_REDIRECTS = ("-c", "http.followRedirects=false")  # For every URL; git_environment() adds the checked one's.
+NO_REDIRECTS = ("-c", "http.followRedirects=false")  # For every URL; git_options() adds the checked one's.
 HELPER = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*::")  # git's `<helper>::<address>`, at the start only
 SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
 # The pre-push hook of a push: refuse a URL other than the one checked, then run the checkout's own hook, by its
@@ -275,7 +275,9 @@ class Supervisor:
         self.directory = self.root / spec["record"]["officer"]
         self.record = dict(spec["record"])
         self.child = None
-        self.destination = None
+        self.destination = None  # The checked push URL, as git push takes it.
+        self.read_url = None  # The same URL as the reads name it (ls-remote, fetch).
+        self.redirect_rules = None  # A private config file with the checked URL's own redirect rule.
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
 
     def save(self, **changes):
@@ -329,7 +331,7 @@ class Supervisor:
         """One git command in the checkout, its output as raw bytes: no input or prompt, every untracked file
         shown whatever the configuration, no optional index write, and never longer than GIT_TIMEOUT."""
         try:
-            result = subprocess.run(["git", *NO_REDIRECTS, "-c", "status.showUntrackedFiles=all",
+            result = subprocess.run(["git", "-c", "status.showUntrackedFiles=all", *self.git_options(),
                                      "--no-optional-locks", *args],
                                     cwd=self.spec["cwd"], stdin=subprocess.DEVNULL, capture_output=True,
                                     timeout=GIT_TIMEOUT,
@@ -340,27 +342,39 @@ class Supervisor:
             raise JobError(f"git {args[0]} failed")
         return result
 
+    # The push's git policy, for every git command it runs, the push included: git_options() last on the command
+    # line, git_environment() for the environment; the caller's own git configuration is otherwise left alone.
+
+    def git_options(self):
+        """The -c options that come last on every git command, after the caller's own (GIT_CONFIG_PARAMETERS)
+        and any configuration file, so they outrank them: no HTTP redirect for any URL, and the checked URL's own
+        rule, from a private file included here, which a URL-specific setting cannot outrank and which keeps the
+        URL out of argv. So smart-HTTP discovery cannot move a read or the push to another repository."""
+        return [*NO_REDIRECTS, *(["-c", f"include.path={self.redirect_rules}"] if self.redirect_rules else [])]
+
     def git_environment(self, base, probe=False):
-        """base for a git command of the push: GIT_ALLOW_PROTOCOL, and the settings that name the checked URL as
-        GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> entries, which keep the key apart from its value (a URL may
-        hold `=`) and the URL out of argv. Today that is one: no HTTP redirect for the checked URL by its own
-        name, which a URL-specific setting could otherwise outrank, so smart-HTTP discovery cannot move a read
-        or the push to another repository. The entries follow any inherited ones, as the later of two equal
-        settings wins; an inherited GIT_CONFIG_PARAMETERS (a caller's `git -c`) is dropped, as it would outrank
-        them. The command's own -c options still apply, above all of these."""
-        env = {key: value for key, value in base.items() if key != "GIT_CONFIG_PARAMETERS"}
+        """base with GIT_ALLOW_PROTOCOL, which overrides every protocol.* setting. A probe also loses GIT_CONFIG,
+        which moves `git config` alone to another file, so that it reads the settings the push will."""
+        env = {**base, **ALLOW_PROTOCOL}
         if probe:
-            # GIT_CONFIG moves `git config` alone to another file, so a probe would read other settings than the
-            # push; the other GIT_CONFIG_* variables apply to every git command alike.
             env.pop("GIT_CONFIG", None)
-        env.update(ALLOW_PROTOCOL)
-        if transport(self.destination) != "https":
-            return env
-        inherited = env.get("GIT_CONFIG_COUNT", "0")
-        count = int(inherited) if inherited.isdigit() else 0
-        env.update({f"GIT_CONFIG_KEY_{count}": f"http.{self.destination}.followRedirects",
-                    f"GIT_CONFIG_VALUE_{count}": "false", "GIT_CONFIG_COUNT": str(count + 1)})
         return env
+
+    def adopt(self, destination):
+        """Take the checked destination for the reads, the push and the rule file: a relative local path made
+        absolute from the top of the worktree, where git resolves it, so that no read takes it for a remote's
+        name (git reads no remote whose name begins with `/`; push_destination() refused one named as written)."""
+        self.destination = self.read_url = destination
+        local = transport(destination) == "file" and not destination.startswith("file:")
+        if local and not os.path.isabs(destination):
+            self.read_url = os.path.join(self.lines("rev-parse", "--show-toplevel")[0], destination)
+        if transport(destination) == "https":
+            quoted = destination.replace("\\", "\\\\").replace('"', '\\"')
+            rules = Path(self.record["log"]).with_suffix(".gitconfig")
+            fd = os.open(rules, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as rule:
+                rule.write(f'[http "{quoted}"]\n\tfollowRedirects = false\n')
+            self.redirect_rules = rules
 
     def lines(self, *args):
         return [os.fsdecode(line) for line in self.git(*args, check=False).stdout.splitlines()]
@@ -380,13 +394,16 @@ class Supervisor:
             return None, "push-destination-helper"
         if transport(urls[0]) is None:
             return None, "push-destination-transport"
+        # A URL that is also a remote's name would read as that remote, with its URL, helper and settings.
+        if urls[0] in self.lines("remote"):
+            return None, "push-destination-names-a-remote"
         if self.lines("ls-remote", "--get-url", "--end-of-options", urls[0]) != urls:
             return None, "push-destination-rewritten"
         return urls[0], None
 
     def remote_sha(self):
         ref = f"refs/heads/{self.record['branch']}"
-        out = self.lines("ls-remote", "--heads", "--end-of-options", self.destination, ref)
+        out = self.lines("ls-remote", "--heads", "--end-of-options", self.read_url, ref)
         return next((line.split("\t")[0] for line in out if line.endswith(f"\t{ref}")), None)
 
     def remote_check(self):
@@ -399,7 +416,7 @@ class Supervisor:
         if remote is None:
             return None
         if self.git("cat-file", "-e", "--end-of-options", commit(remote), check=False).returncode:
-            self.git("fetch", "--quiet", "--no-tags", "--end-of-options", self.destination,
+            self.git("fetch", "--quiet", "--no-tags", "--end-of-options", self.read_url,
                      f"refs/heads/{self.record['branch']}", check=False)
         if self.git("merge-base", "--is-ancestor", "--end-of-options", commit(remote), commit(head),
                     check=False).returncode:
@@ -471,10 +488,10 @@ class Supervisor:
         (push.followTags), submodules (push.recurseSubmodules, submodule.recurse), a signed push (push.gpgSign),
         push options for the server (push.pushOption), a mirror (remote.<name>.mirror) and a command run for
         the push (remote.<name>.receivepack). Its environment (git_environment()) rules out a remote helper
-        (remote.<name>.vcs) and, with NO_REDIRECTS, any HTTP redirect."""
+        (remote.<name>.vcs) and git_options() any HTTP redirect."""
         branch, head, remote = self.record["branch"], self.record["head"], self.spec["remote"]
-        return ["git", *NO_REDIRECTS, "-c", f"core.hooksPath={hooks}", "-c", "push.pushOption=",
-                "-c", f"remote.{remote}.mirror=false",
+        return ["git", "-c", f"core.hooksPath={hooks}", "-c", "push.pushOption=",
+                "-c", f"remote.{remote}.mirror=false", *self.git_options(),
                 "push", "--no-follow-tags", "--recurse-submodules=no", "--no-signed",
                 "--receive-pack=git-receive-pack", "--end-of-options", remote, f"{commit(head)}:refs/heads/{branch}"]
 
@@ -494,6 +511,8 @@ class Supervisor:
         finally:
             if self.child is not None:
                 terminate(self.child)
+            if self.redirect_rules:
+                self.redirect_rules.unlink(missing_ok=True)
 
     def supervise(self):
         job_lock = os.open(self.directory / f"{self.record['job']}.lock", os.O_RDONLY | os.O_CREAT, 0o640)
@@ -504,9 +523,10 @@ class Supervisor:
         self.save(state="queued", queuedAt=now(), holding=[], waitingOn=None)
         is_push = self.record["kind"] == "push"
         if is_push:
-            self.destination, problem = self.push_destination()
+            destination, problem = self.push_destination()
             if problem:
                 return self.end("refused", problem, 1)
+            self.adopt(destination)
             if (status := self.remote_check()) is not None:
                 return status
         # Always the checkout lock, then the ship lock, then the fleet lock: a job never holds the fleet lock while
@@ -541,7 +561,9 @@ class Supervisor:
     def execute(self, command, extra_env, baseline=None):
         events = Path(self.record["log"]).with_suffix(".events")
         events.touch(mode=0o600)
-        env = {**self.spec["env"], **extra_env, "FLEET_JOB_EVENTS": str(events), "FLEET_JOB_ID": self.record["job"]}
+        # The guard hook's saved allowlist is the supervisor's to give (guard_hooks()), never the caller's.
+        inherited = {key: value for key, value in self.spec["env"].items() if key != "FLEET_JOB_CALLER_ALLOW_PROTOCOL"}
+        env = {**inherited, **extra_env, "FLEET_JOB_EVENTS": str(events), "FLEET_JOB_ID": self.record["job"]}
         if baseline is not None:
             env = self.git_environment(env)
         with open(self.record["log"], "ab") as log:

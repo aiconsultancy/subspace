@@ -4383,7 +4383,8 @@ records it in a job ledger:
   head that already landed, refuses a remote that has moved elsewhere, and
   pushes exactly that SHA with the normal hooks from a clean checkout of the
   branch at that head. It needs the remote's single push URL, after URL
-  rewriting, and refuses one that rewriting would change again. The push goes
+  rewriting and the caller's own Git configuration, and refuses one that
+  rewriting would change again or that is also a remote's name. The push goes
   by the remote's name, so the hooks receive that name and the checked URL
   (`PRE_COMMIT_REMOTE_NAME` and `PRE_COMMIT_REMOTE_URL` under prek), through a
   pre-push hook that refuses any other URL and then runs the checkout's own.
@@ -4451,6 +4452,7 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/sessions_test.py`,
 `python3 -B subspace-installer/tests/crew_mapping_test.py`,
 `python3 -B subspace-installer/tests/fleet_job_test.py`,
+`python3 -B subspace-installer/tests/fleet_job_push_test.py`,
 `python3 -B subspace-installer/tests/fleet_checkout_test.py`,
 `python3 -B subspace-installer/tests/setup_test.py`,
 `python3 -B subspace-installer/tests/memory_test.py`,
