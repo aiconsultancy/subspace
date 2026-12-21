@@ -372,6 +372,13 @@ class Rollouts:
         mine = document is not None and document["key"] == rollout.key
         if mine and document["state"] in FINAL:
             return
+        if (mine and rollout.state not in FINAL and
+                (rollout.state.value, rollout.wave) != (document["state"], document["wave"])):
+            # Local progress can precede a failed compare-and-swap. Repeat the published gate
+            # against current evidence before granting a turn, even under the same lease.
+            rollout = self.rollout_for(document, adopt=True)
+            if rollout is None or (rollout.state.value, rollout.wave) != (document["state"], document["wave"]):
+                return
         if rollout.state in FINAL:
             # Publish the holder's terminal result even after a crash or a lost write.
             if not mine or lease.get("holder") != self.settings.fleet:
@@ -508,12 +515,14 @@ class Rollouts:
             return worst(self.shared_verdict(rollout, item) for item in rollout.shared
                          if item["kind"] == SharedKind.PIPELINE.value)
         if state is RolloutState.COMPAT:
-            return worst(self.compat_verdict(rollout, target.name) for target in
-                         self.store.targets(rollout.id)
-                         if not target.name.startswith(SHARED_PREFIX) and target.state is not TargetState.HEALTHY)
+            # A pre-shared canary receipt alone cannot establish what is running now.
+            return worst(self.fleet_verdict(rollout, target.name, after_shared=True)
+                         if target.name in rollout.waves[0] or target.state is TargetState.HEALTHY
+                         else self.compat_verdict(rollout, target.name)
+                         for target in self.store.targets(rollout.id) if not target.name.startswith(SHARED_PREFIX))
         return Verdict.WAITING
 
-    def fleet_verdict(self, rollout, fleet):
+    def fleet_verdict(self, rollout, fleet, *, after_shared=False):
         state = self.settle(rollout, fleet, fleet)
         if state is TargetState.HEALTHY:
             status = self.fresh(fleet, rollout)
@@ -526,6 +535,8 @@ class Rollouts:
             if accepted(target, run) is TargetState.FAILED:
                 return Verdict.FAILED
             if not self.recent(status["health"].get("at")):
+                return Verdict.WAITING
+            if after_shared and not checked_since(status["health"], rollout.shared_at):
                 return Verdict.WAITING
             if not running_target(self.plans.get(rollout.plan).selected, status):
                 verified = (target.verification or {}).get("at")
