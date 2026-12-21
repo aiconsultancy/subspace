@@ -248,7 +248,11 @@ def shell_helpers(roots, paths, read, directories, recipes):
         if len(found) > 128:
             raise ValueError("Too many check helpers to verify for repair")
         # In a shell a trailing backslash does not continue a comment.
-        lines = [line if not line.lstrip().startswith("#") else "" for line in read(path).split("\n")]
+        physical = read(path).split("\n")
+        if any(before.endswith(chr(92)) and after.lstrip().startswith("#")
+               for before, after in zip(physical, physical[1:])):
+            raise ValueError("A continued command before a hash needs independent repair review")
+        lines = [line if not line.lstrip().startswith("#") else "" for line in physical]
         content = "\n".join(lines)
         if any(line.endswith(chr(92) * 2) or (line.endswith(chr(92)) and "#" in line)
                or (chr(92) + "\r") in line for line in lines):
