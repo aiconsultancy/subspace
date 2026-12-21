@@ -2,24 +2,28 @@
 """Exercise the deploy executor's pre-apply driver (engineer_deploy_executor.py, SUB-DOC-10 revision 6 §2 and §5)
 against the real deploy record on a synthetic SQLite journal, with fake local ports and no other side effects."""
 
+from dataclasses import replace
 from pathlib import Path
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploys as deploys  # noqa: E402
 import engineer_deploy_executor as executor  # noqa: E402
-from engineer_deploy_executor import Observed, Outcome, Ports  # noqa: E402
+from engineer_deploy_executor import Absent, Outcome, Pause, Ports, Recovery  # noqa: E402
 from engineer_deploy_model import DeployState  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 
 S = DeployState
 CONFIG = {"fleet": "fleet-a", "shared": {}}
-PREVIOUS = {"subspace": "b" * 40, "stargate": None}
-RECOVERY = {"artefacts": ["image/subspace-api@sha256:" + "c" * 64], "configDigest": "d" * 64,
-            "dataPoint": "snapshot/example-1"}
+COMPONENTS = ("subspace", "auth-proxy", "token-service")
+LONG_REFERENCE = "image/example-registry/subspace-api@sha256:" + "c" * 64 + "/layers/" + "e" * 80  # 141-200 bytes
+
+
+NOREPLY = object()
 
 
 class Crash(BaseException):
@@ -27,66 +31,78 @@ class Crash(BaseException):
 
 
 class FakeQuiesce:
+    """Pauses by entry. Another actor's pause (other) is never this driver's to release."""
+
     def __init__(self):
-        self.paused, self.applied, self.undone = False, 0, 0
-        self.during = self.crash = self.on_undo = None  # called during apply; Crash "before" or "after" the effect
-        self.unknown = self.stuck = self.numeric = False  # observe: unknown, or 0/1; undo does not take
+        self.pauses, self.applied, self.undone, self.other = {}, [], [], True
+        self.during = self.crash = self.undo_crash = None
+        self.present = self.stuck = self.drains = False
+        self.reply = NOREPLY  # what observe answers instead, such as None or 1
 
-    def observe(self, deploy):
-        done = None if self.unknown else int(self.paused) if self.numeric else self.paused
-        return Observed(done, {"paused": self.paused})
+    def observe(self, entry):
+        if self.present and entry not in self.pauses and entry not in self.undone:
+            self.pauses[entry] = Pause.OWNED  # An effect already in place at a pending step.
+        if self.reply is not NOREPLY:
+            return self.reply
+        return self.pauses.get(entry, Pause.NONE)
 
-    def apply(self, deploy):
+    def apply(self, entry):
         if self.crash == "before":
             raise Crash
-        self.applied += 1
-        self.paused = True
+        self.applied.append(entry)
+        self.pauses[entry] = Pause.PARTIAL if self.drains else Pause.OWNED
         if self.during:
             self.during()
         if self.crash == "after":
             raise Crash
-        return Observed(True, {"paused": True, "active": 0}, "/var/lib/example/receipts/quiesce.json")
 
-    def undo(self, deploy):
-        self.undone += 1
+    def undo(self, entry):
+        if self.undo_crash == "before":
+            raise Crash
+        self.undone.append(entry)
         if not self.stuck:
-            self.paused = False
-        if self.on_undo:
-            self.on_undo()
+            self.pauses.pop(entry, None)
+        if self.undo_crash == "after":
+            raise Crash
+
+    @property
+    def paused(self):
+        return bool(self.pauses)
 
 
 class FakeCapture:
     def __init__(self):
-        self.captured, self.applied = False, 0
+        self.points, self.applied = {}, []
         self.during = self.crash = None
-        self.unknown = False
-        self.evidence = {"previous": PREVIOUS, "recovery": RECOVERY}
+        self.reply = None
+        self.shape = {}  # Recovery fields to give instead
 
-    def seen(self):
-        return Observed(self.captured, self.evidence if self.captured else {},
-                        "/var/lib/example/receipts/capture.json" if self.captured else None)
+    def observe(self, entry):
+        if self.reply is not None:
+            return self.reply
+        return self.points.get(entry, Absent.NONE)
 
-    def observe(self, deploy):
-        return Observed(None) if self.unknown else self.seen()
-
-    def apply(self, deploy):
+    def apply(self, entry, components):
         if self.crash == "before":
             raise Crash
-        self.applied += 1
-        self.captured = True
+        self.applied.append((entry, components))
+        self.points[entry] = replace(Recovery(
+            entry=entry, handle=f"rp-{entry}", revisions={name: "b" * 40 for name in components},
+            artefacts=(LONG_REFERENCE,), config_digest="d" * 64, data_point="snapshot/example-1", stateless=False,
+            verified=True), **self.shape)
         if self.during:
             self.during()
         if self.crash == "after":
             raise Crash
-        return self.seen()
 
 
 class Driver(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.db = sqlite3.connect(Path(folder.name) / "engineer.sqlite3")
-        self.addCleanup(self.db.close)
+        self.path = Path(folder.name) / "engineer.sqlite3"
+        self.db = sqlite3.connect(self.path)
+        self.addCleanup(lambda: self.db.close())
         self.time = 1000
         self.plans = PlanStore(self.db, self.clock)
         self.quiesce, self.capture = FakeQuiesce(), FakeCapture()
@@ -96,246 +112,270 @@ class Driver(unittest.TestCase):
         return self.time
 
     def ready(self, commit="a" * 40):
-        inputs = {"components": {"subspace": {"repository": "example-oss/subspace", "commit": commit}}}
+        inputs = {"components": {name: {"repository": f"example-oss/{name}", "commit": commit} for name in COMPONENTS}}
         plan = self.plans.create(f"scope-{commit[:4]}", inputs, {})
         self.assertTrue(self.plans.transition(self.plans.get(plan.id), PlanState.READY, selected=inputs))
         return self.plans.get(plan.id)
 
-    def submit(self, commit="a" * 40):
-        plan = self.ready(commit)
-        return deploys.submit(self.db, plan.id, digest(plan.selected), config=CONFIG, clock=self.clock)[:2]
+    def submit(self, plan=None, **options):
+        plan = plan or self.ready()
+        return deploys.submit(self.db, plan.id, digest(plan.selected), config=CONFIG, clock=self.clock,
+                              **options)[:2]
 
     def advance(self, deploy_id):
         return executor.advance(self.db, deploy_id, self.ports, clock=self.clock)
 
+    def reopen(self):
+        """Close the journal and open it again, as a restarted executor does."""
+        self.db.close()
+        self.db = sqlite3.connect(self.path)
+        self.plans = PlanStore(self.db, self.clock)
+
     def get(self, deploy_id):
         return deploys.get(self.db, id=deploy_id, clock=self.clock)
 
+    def entry(self, deploy_id):
+        return self.get(deploy_id)["phase_inputs"]["entry"]
+
     def steps(self, deploy_id):
-        return {name: (state, receipt) for name, state, receipt in self.db.execute(
-            "SELECT step, state, receipt FROM deploy_steps WHERE deploy=? ORDER BY step", (deploy_id,))}
+        return {name: state for name, state in self.db.execute(
+            "SELECT step, state FROM deploy_steps WHERE deploy=? ORDER BY step", (deploy_id,))}
+
+    def journal(self):
+        return repr([self.db.execute(f"SELECT * FROM {table}").fetchall()
+                     for table in ("deploys", "deploy_steps", "runs", "reports")])
 
     def snapshot(self):
         return [self.db.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
                 for table in ("deploys", "deploy_steps", "deploy_controls", "runs", "reports")]
 
-    def test_ended_held_and_backing_off_runs_take_no_side_effects(self):
+    def test_ended_held_backing_off_and_later_runs_take_no_side_effects(self):
         ended, _ = self.submit()
         deploys.transition(self.db, ended, S.FAILED, clock=self.clock, failure="config")
         before = self.snapshot()
         self.assertIs(self.advance(ended), Outcome.CLOSED)
         self.assertEqual(self.snapshot(), before)
-
-        held, key = self.submit("e" * 40)
+        held, key = self.submit(self.ready("e" * 40))
         self.assertTrue(deploys.hold(self.db, key, reason="fixture", clock=self.clock))
         before = self.snapshot()
         self.assertIs(self.advance(held), Outcome.HELD)
         self.assertEqual(self.snapshot(), before)
         self.assertTrue(deploys.release(self.db, key, clock=self.clock))
         deploys.transition(self.db, held, S.FAILED, clock=self.clock, failure="config")
-
         target = self.ready("f" * 40)
         deploys.release_failure(self.db, digest(target.selected), clock=self.clock)
-        backing_off = deploys.submit(self.db, target.id, digest(target.selected), config=CONFIG, clock=self.clock)[0]
-        self.assertEqual((self.get(backing_off)["state"], self.get(backing_off)["due"]),
-                         (S.DEFERRED.value, 1000 + 3600))
+        backing_off, _ = self.submit(target)
+        self.assertEqual((self.get(backing_off)["state"], self.get(backing_off)["due"]), ("deferred", 1000 + 3600))
         before = self.snapshot()
         self.assertIs(self.advance(backing_off), Outcome.WAITING)
         self.assertEqual(self.snapshot(), before)
-        self.assertEqual((self.quiesce.applied, self.quiesce.undone, self.capture.applied), (0, 0, 0))
+        self.assertEqual((self.quiesce.applied, self.quiesce.undone, self.capture.applied), ([], [], []))
 
-    def test_an_accepted_run_quiesces_captures_and_stops_at_the_durable_apply_boundary(self):
+    def test_an_accepted_run_reaches_the_apply_boundary_with_a_typed_recovery_point(self):
         deploy_id, _ = self.submit()
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
-        deploy = self.get(deploy_id)
-        self.assertEqual(deploy["state"], S.APPLYING.value)
-        self.assertEqual((deploy["previous"], deploy["recovery"]), (PREVIOUS, RECOVERY))
-        stamp = deploy["phase"][S.QUIESCING.value]
-        self.assertEqual(self.steps(deploy_id), {
-            f"capture@{stamp}": ("done", "/var/lib/example/receipts/capture.json"),
-            f"quiesce@{stamp}": ("done", "/var/lib/example/receipts/quiesce.json")})
-        self.assertEqual((self.quiesce.applied, self.quiesce.paused, self.capture.applied), (1, True, 1))
-        # The boundary is durable: a later pass belongs to the next slice and repeats or writes nothing.
+        deploy, entry = self.get(deploy_id), self.entry(deploy_id)
+        self.assertEqual(deploy["state"], "applying")
+        self.assertTrue(140 < len(LONG_REFERENCE) <= 200)
+        self.assertEqual(deploy["previous"], dict.fromkeys(COMPONENTS, "b" * 40))
+        self.assertEqual(deploy["recovery"], {"handle": f"rp-{entry}", "artefacts": [LONG_REFERENCE],
+                                              "config_digest": "d" * 64, "data_point": "snapshot/example-1",
+                                              "stateless": False})
+        self.assertEqual(self.steps(deploy_id), {f"capture:{entry}": "done", f"quiesce:{entry}": "done",
+                                                 f"unwind:{entry}": "pending"})
+        self.assertEqual((self.quiesce.applied, self.capture.applied), ([entry], [(entry, tuple(sorted(COMPONENTS)))]))
         before = self.snapshot()
         self.assertIs(self.advance(deploy_id), Outcome.LATER)
         self.assertEqual(self.snapshot(), before)
-        self.assertEqual((self.quiesce.applied, self.quiesce.undone, self.capture.applied), (1, 0, 1))
 
     def test_a_deferred_run_past_its_due_starts_and_keeps_its_due(self):
         target = self.ready()
         deploys.release_failure(self.db, digest(target.selected), clock=self.clock)
-        deploy_id = deploys.submit(self.db, target.id, digest(target.selected), config=CONFIG, clock=self.clock)[0]
+        deploy_id, _ = self.submit(target)
         self.time = 1000 + 3600
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
         self.assertEqual(self.get(deploy_id)["due"], 1000 + 3600)
 
-    def test_an_interrupted_step_resumes_from_observation_without_repeating_its_effect(self):
+    def test_an_interrupted_step_resumes_within_its_entry_without_repeating_its_effect(self):
         deploy_id, _ = self.submit()
         self.quiesce.crash = "after"
         with self.assertRaises(Crash):
             self.advance(deploy_id)
-        self.assertEqual(set(self.steps(deploy_id).values()), {("running", None)})
-        self.capture.crash = "after"
+        self.quiesce.crash, self.capture.crash = None, "after"
+        self.reopen()
         with self.assertRaises(Crash):
             self.advance(deploy_id)
-        self.assertEqual((self.quiesce.applied, self.get(deploy_id)["state"]), (1, S.CAPTURING.value))
         self.capture.crash = None
+        self.reopen()
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
-        self.assertEqual((self.quiesce.applied, self.capture.applied), (1, 1))
+        self.assertEqual((len(self.quiesce.applied), len(self.capture.applied)), (1, 1), "the same entry's point")
 
-    def test_a_step_interrupted_before_its_effect_runs_once_more(self):
+    def test_a_capture_interrupted_before_its_effect_runs_once(self):
         deploy_id, _ = self.submit()
         self.capture.crash = "before"
         with self.assertRaises(Crash):
             self.advance(deploy_id)
         self.capture.crash = None
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
-        self.assertEqual((self.quiesce.applied, self.capture.applied), (1, 1))
+        self.assertEqual((len(self.quiesce.applied), len(self.capture.applied)), (1, 1))
 
-    def test_a_hold_while_quiescing_undoes_quiesce_and_never_captures_or_applies(self):
+    def test_a_pause_still_draining_waits(self):
+        deploy_id, _ = self.submit()
+        self.quiesce.drains = True
+        self.assertIs(self.advance(deploy_id), Outcome.DRAINING)
+        self.assertEqual(self.capture.applied, [])
+        self.quiesce.pauses[self.entry(deploy_id)] = Pause.OWNED
+        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        self.assertEqual(len(self.quiesce.applied), 1)
+
+    def test_a_hold_releases_only_the_owned_pause_and_a_same_second_release_enters_afresh(self):
         deploy_id, key = self.submit()
         self.quiesce.during = lambda: deploys.hold(self.db, key, until=9000, reason="fixture", clock=self.clock)
         self.assertIs(self.advance(deploy_id), Outcome.HONOURED)
-        deploy = self.get(deploy_id)
-        self.assertEqual(deploy["state"], S.HELD.value)
-        self.assertEqual(deploy["control"]["holds"], {"key": {"until": 9000, "reason": "fixture"}})
-        self.assertEqual((self.quiesce.paused, self.quiesce.undone, self.capture.applied), (False, 1, 0))
-        # Released, it starts a new entry with its own steps and quiesces again.
+        first = self.entry(deploy_id)
+        self.assertEqual(self.get(deploy_id)["state"], "held")
+        self.assertEqual((self.quiesce.pauses, self.quiesce.other, self.capture.applied), ({}, True, []))
         self.quiesce.during = None
-        self.time = 1001
-        self.assertTrue(deploys.release(self.db, key, clock=self.clock))
+        self.assertTrue(deploys.release(self.db, key, clock=self.clock))  # The same second.
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
-        self.assertEqual((self.quiesce.applied, self.capture.applied), (2, 1))
-        self.assertEqual(sorted(self.steps(deploy_id)), ["capture@1001", "quiesce@1000", "quiesce@1001"])
+        second = self.entry(deploy_id)
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.quiesce.applied, [first, second])
+        self.assertEqual([entry for entry, _ in self.capture.applied], [second])
 
-    def test_a_supersede_or_hold_while_capturing_is_honoured_before_applying(self):
+    def test_a_supersede_or_hold_while_capturing_never_applies(self):
         deploy_id, _ = self.submit()
         plan = self.ready("9" * 40)
 
         def newer():
             with self.assertRaises(deploys.DeployWaiting):
-                deploys.submit(self.db, plan.id, digest(plan.selected), config=CONFIG, clock=self.clock)
+                self.submit(plan)
         self.capture.during = newer
         self.assertIs(self.advance(deploy_id), Outcome.HONOURED)
-        self.assertEqual((self.get(deploy_id)["state"], self.get(deploy_id)["recovery"]), (S.SUPERSEDED.value, None))
+        self.assertEqual((self.get(deploy_id)["state"], self.get(deploy_id)["recovery"]), ("superseded", None))
         self.assertFalse(self.quiesce.paused)
-
-        self.capture.captured, self.capture.during = False, None
-        second, key = deploys.submit(self.db, plan.id, digest(plan.selected), config=CONFIG, clock=self.clock)[:2]
+        self.capture.during = None
+        second, key = self.submit(plan)
         self.capture.during = lambda: deploys.hold(self.db, key, clock=self.clock)
         self.assertIs(self.advance(second), Outcome.HONOURED)
-        self.assertEqual((self.get(second)["state"], self.quiesce.paused), (S.HELD.value, False))
+        self.assertEqual((self.get(second)["state"], self.quiesce.paused), ("held", False))
 
-    def test_a_hold_withdrawn_after_its_undo_fails_closed_without_capturing(self):
-        # Store follow-up: transition compares the state, not the request, so the withdrawal cannot be refused.
+    def test_a_hold_withdrawn_during_its_undo_enters_afresh_instead_of_failing(self):
         deploy_id, key = self.submit()
         self.quiesce.during = lambda: deploys.hold(self.db, key, clock=self.clock)
-        self.quiesce.on_undo = lambda: deploys.release(self.db, key, clock=self.clock)
-        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-        deploy = self.get(deploy_id)
-        self.assertEqual((deploy["state"], deploy["failure"]), (S.FAILED.value, "outside"))
-        self.assertEqual((self.quiesce.paused, self.capture.applied), (False, 0))
+        self.quiesce.undo = self.withdrawing(key, self.quiesce.undo)
+        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        self.assertEqual(len(set(self.quiesce.applied)), 2)
+        self.assertEqual(len(self.capture.applied), 1)
 
-    def test_a_supersede_rebound_from_a_withdrawn_hold_is_honoured_after_the_undo(self):
-        deploy_id, key = self.submit()
-        plan = self.ready("9" * 40)
+    def withdrawing(self, key, undo):
+        def once(entry):
+            undo(entry)
+            self.quiesce.during = None
+            deploys.release(self.db, key, clock=self.clock)
+        return once
 
-        def newer_then_hold():
-            with self.assertRaises(deploys.DeployWaiting):
-                deploys.submit(self.db, plan.id, digest(plan.selected), config=CONFIG, clock=self.clock)
-            deploys.hold(self.db, key, clock=self.clock)  # replaces the supersede request
-        self.capture.during = newer_then_hold
-        self.quiesce.on_undo = lambda: deploys.release(self.db, key, clock=self.clock)  # the supersede comes back
-        self.assertIs(self.advance(deploy_id), Outcome.HONOURED)
-        self.assertEqual((self.get(deploy_id)["state"], self.quiesce.paused), (S.SUPERSEDED.value, False))
-        self.assertIsNone(self.get(deploy_id)["recovery"])
-
-    def test_a_second_entry_in_the_same_second_fails_closed_without_capturing(self):
-        # Store follow-up: the phase time is the only identity of an entry into quiescing.
-        deploy_id, key = self.submit()
-        self.quiesce.during = lambda: deploys.hold(self.db, key, clock=self.clock)
-        self.assertIs(self.advance(deploy_id), Outcome.HONOURED)
-        self.quiesce.during = None
-        self.assertTrue(deploys.release(self.db, key, clock=self.clock))
-        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-        self.assertEqual((self.quiesce.applied, self.quiesce.paused, self.capture.applied), (1, False, 0))
-        self.assertNotEqual(self.get(deploy_id)["state"], S.APPLYING.value)
-
-    def test_a_reopened_attempt_observes_pending_steps_and_never_replays_an_effect_in_place(self):
+    def test_a_retry_after_failure_takes_a_fresh_recovery_point(self):
         deploy_id, _ = self.submit()
-        self.capture.during = lambda: setattr(self.quiesce, "paused", False)
+        self.capture.during = lambda: self.quiesce.pauses.clear()  # The pause is lost while capturing.
         self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        failed_entry = self.entry(deploy_id)
         self.capture.during = None
-        plan = self.get(deploy_id)["plan"]
-        deploys.submit(self.db, plan, digest(self.plans.get(plan).selected), retry=True, config=CONFIG,
-                       clock=self.clock)
-        self.assertEqual({state for state, _ in self.steps(deploy_id).values()}, {"pending"})
-        self.assertTrue(self.capture.captured)  # The recovery point is still in place, its step pending again.
+        plan = self.plans.get(self.get(deploy_id)["plan"])
+        self.submit(plan, retry=True)
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
-        self.assertEqual((self.quiesce.applied, self.capture.applied), (2, 1))
-        self.assertEqual(self.get(deploy_id)["recovery"], RECOVERY)
+        self.assertNotEqual(self.entry(deploy_id), failed_entry)
+        self.assertEqual(len(self.capture.applied), 2, "the earlier point is never reused")
 
-    def test_an_effect_already_in_place_at_a_pending_step_is_recorded_without_running(self):
-        deploy_id, _ = self.submit()
-        self.quiesce.paused = self.capture.captured = True
-        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
-        self.assertEqual((self.quiesce.applied, self.capture.applied), (0, 0))
-        self.assertEqual({state for state, _ in self.steps(deploy_id).values()}, {"done"})
-
-    def test_an_unknown_or_non_bool_observation_at_a_pending_step_fails_closed_without_acting(self):
-        for setting in ("unknown", "numeric"):
-            with self.subTest(setting):
+    def test_an_unprovable_pause_at_a_pending_step_blocks_until_its_release_is_observed(self):
+        for reply in (1, "owned", None):
+            with self.subTest(reply=reply):
                 self.setUp()
                 deploy_id, _ = self.submit()
-                setattr(self.quiesce, setting, True)
-                self.quiesce.paused = setting == "numeric"  # observes 1, which is not True
+                self.quiesce.present, self.quiesce.reply = True, reply
+                self.assertIs(self.advance(deploy_id), Outcome.BLOCKED)
+                entry = self.entry(deploy_id)
+                self.assertEqual((self.quiesce.applied, self.quiesce.undone), ([], [entry]))
+                self.assertFalse(self.quiesce.paused, "the owned pause was actually released")
+                self.assertEqual((self.get(deploy_id)["state"], self.steps(deploy_id)[f"unwind:{entry}"]),
+                                 ("quiescing", "running"))
+                self.quiesce.reply = NOREPLY
                 self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-                self.assertEqual((self.quiesce.applied, self.quiesce.undone, self.capture.applied), (0, 0, 0))
-                self.assertEqual(self.get(deploy_id)["failure"], "outside")
-        self.setUp()
-        deploy_id, _ = self.submit()
-        self.capture.unknown = True
-        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-        self.assertEqual((self.quiesce.applied, self.quiesce.paused, self.capture.applied), (1, False, 0))
+                self.assertEqual(self.capture.applied, [])
 
-    def test_unknown_evidence_after_an_interruption_fails_closed(self):
-        deploy_id, _ = self.submit()
-        self.capture.crash = "after"
-        with self.assertRaises(Crash):
-            self.advance(deploy_id)
-        self.capture.crash, self.capture.unknown = None, True
-        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-        deploy = self.get(deploy_id)
-        self.assertEqual((deploy["state"], deploy["failure"], deploy["recovery"]), (S.FAILED.value, "outside", None))
-        self.assertEqual((self.quiesce.paused, self.capture.applied), (False, 1))
-        self.assertIn(("failed", None), self.steps(deploy_id).values())
-
-    def test_evidence_that_may_hold_a_secret_is_never_stored(self):
-        deploy_id, _ = self.submit()
-        self.capture.evidence = {**self.capture.evidence, "apiToken": "example-not-a-secret"}
-        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-        stored = repr(self.db.execute("SELECT evidence, receipt FROM deploy_steps").fetchall())
-        self.assertNotIn("example-not-a-secret", stored)
-        self.assertNotIn("example-not-a-secret", repr(self.get(deploy_id)))
-        self.assertFalse(self.quiesce.paused)
-
-    def test_a_quiesce_lost_before_applying_fails_closed(self):
-        deploy_id, _ = self.submit()
-        self.capture.during = lambda: setattr(self.quiesce, "paused", False)
-        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-        self.assertEqual(self.get(deploy_id)["state"], S.FAILED.value)
-
-    def test_an_unconfirmed_undo_moves_nothing_until_it_is_confirmed(self):
+    def test_a_stuck_release_blocks_and_moves_nothing(self):
         deploy_id, key = self.submit()
         self.quiesce.during = lambda: deploys.hold(self.db, key, clock=self.clock)
         self.quiesce.stuck = True
         self.assertIs(self.advance(deploy_id), Outcome.BLOCKED)
-        deploy = self.get(deploy_id)
-        self.assertEqual((deploy["state"], deploy["control"]["request"]), (S.QUIESCING.value, "held"))
-        self.assertEqual(self.capture.applied, 0)
+        self.assertEqual((self.get(deploy_id)["state"], self.quiesce.paused), ("quiescing", True))
         self.quiesce.stuck = False
         self.assertIs(self.advance(deploy_id), Outcome.HONOURED)
-        self.assertEqual(self.get(deploy_id)["state"], S.HELD.value)
+        self.assertEqual(self.get(deploy_id)["state"], "held")
+
+    def test_an_unwind_interrupted_around_its_undo_is_reconciled_after_reopening(self):
+        for moment in ("before", "after"):
+            with self.subTest(moment=moment):
+                self.setUp()
+                deploy_id, _ = self.submit()
+                self.capture.reply = 1  # A capture that cannot be shown: the driver decides to fail.
+                self.quiesce.undo_crash = moment
+                with self.assertRaises(Crash):
+                    self.advance(deploy_id)
+                entry = self.entry(deploy_id)
+                self.assertEqual(self.steps(deploy_id)[f"unwind:{entry}"], "running", "intent recorded first")
+                self.quiesce.undo_crash, self.capture.reply = None, None  # The capture would now succeed.
+                self.reopen()
+                self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+                self.assertEqual((self.capture.applied, self.quiesce.paused), ([], False), "no forward work")
+                self.assertEqual(self.get(deploy_id)["failure"], "outside")
+
+    def test_a_refused_settlement_is_reconciled_before_forward_work(self):
+        deploy_id, _ = self.submit()
+        self.capture.shape = {"verified": False}
+        transition, refused = deploys.transition, []
+
+        def refuse_once(db, deploy, state, *args, **kwargs):
+            if state is S.FAILED and not refused:
+                refused.append(state)
+                self.capture.shape, self.capture.points = {}, {}  # The forward path would succeed now.
+                raise deploys.DeployRefused("fixture")
+            return transition(db, deploy, state, *args, **kwargs)
+        with patch.object(executor.deploys, "transition", refuse_once):
+            self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.assertEqual(refused, [S.FAILED])
+        self.assertEqual((self.get(deploy_id)["state"], len(self.capture.applied)), ("failed", 1))
+
+    def test_a_capture_must_be_a_verified_typed_proof_for_every_affected_component(self):
+        for shape in ({"verified": False}, {"revisions": {"subspace": "b" * 40}},
+                      {"stateless": True}, {"data_point": None}, {"handle": "/var/lib/example/receipt-fixture"},
+                      {"artefacts": ()}, {"artefacts": ("https://example.com/x",)}, {"config_digest": "short"}):
+            with self.subTest(shape=shape):
+                self.setUp()
+                deploy_id, _ = self.submit()
+                self.capture.shape = shape
+                self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+                self.assertNotIn("receipt-fixture", self.journal())
+                self.assertNotIn("example.com", self.journal())
+                self.assertFalse(self.quiesce.paused)
+        self.setUp()
+        deploy_id, _ = self.submit()
+        self.capture.shape = {"stateless": True, "data_point": None}
+        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        self.assertIsNone(self.get(deploy_id)["recovery"]["data_point"])
+
+    def test_a_capture_that_changes_before_the_handover_fails_closed(self):
+        deploy_id, _ = self.submit()
+        original = self.capture.observe
+        calls = []
+
+        def drifting(entry):
+            seen = original(entry)
+            calls.append(seen)
+            return replace(seen, config_digest="0" * 64) if len(calls) > 2 and isinstance(seen, Recovery) else seen
+        self.capture.observe = drifting
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.assertEqual(self.get(deploy_id)["recovery"], None)
 
 
 if __name__ == "__main__":
