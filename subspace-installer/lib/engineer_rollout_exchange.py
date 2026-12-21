@@ -21,6 +21,10 @@ ABSENT = Read(None, None)
 
 
 class Exchange(Protocol):
+    def authorise_turn(self, scope: str, document: dict) -> bool:
+        """At admission read controls and rollout at one uncached exchange revision.
+        True only if the rollout still equals document and no defer applies."""
+
     def read_rollout(self, scope: str) -> Read:
         """The scope's rollout document, its lease included."""
 

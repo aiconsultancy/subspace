@@ -44,7 +44,9 @@ class FakeDeploy:
                    verification={"at": self.clock(), "healthy": healthy, "revisions": dict(self.running),
                                  "checks": [{"name": "api", "ok": healthy}]})
 
-    def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False):
+    def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False, *, authorised=None):
+        if authorised is not None and not authorised():
+            return None
         if components and not set(components) <= set(self.owned):
             raise ValueError("components names only shared components this fleet owns")
         self.calls.append(("submit", retry))
@@ -130,6 +132,9 @@ class MemoryExchange:
         self.files[path] = (copy.deepcopy(document), (current or 0) + 1)
         self.writes.append(path)
         return True
+
+    def authorise_turn(self, scope, document):
+        return self.read_rollout(scope).document == document and not (self.read_controls(scope).document or {}).get("defer")
 
     def read_rollout(self, scope):
         return self.read(f"rollouts/{scope}.json")
