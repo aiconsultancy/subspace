@@ -1084,6 +1084,10 @@ remove_unstaged_credentials() {
 install_fleet() {
     local inputs file member key commissioned credential_dirs
     local -a publish_options=() source system_packages screenshot_packages summary credential_families
+    if [[ -n $prepared_install ]]; then
+        # The prepared handoff and its pins are still current, under the installer lock, before any live change.
+        python3 "$runtime" check-prepared "$prepared_install"
+    fi
     ensure_base_packages
     if [[ -n $prepared_install ]]; then
         inputs=$prepared_install
