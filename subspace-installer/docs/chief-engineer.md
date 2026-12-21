@@ -334,7 +334,7 @@ Forge write access and a Decisions identity are not active.
 `engineer.update` can opt in to `loadForgeToken` and `loadDecisionsKey`.
 They default off. Only an enabled update supervisor would load the fixed
 root-owned files `engineer/engineer-forge-token` and
-`engineer/engineer-decisions-key` beneath the fleet configuration directory;
+`engineer/engineer-decisions-token` beneath the fleet configuration directory;
 use mode `0400` or `0600`. Do not put credential values in fleet settings.
 Neither file is needed by repair, survey or the disposable fixture.
 
@@ -353,13 +353,32 @@ releases it when no unit needs it. The plan journal is not on that mount, so
 an interrupted claim can be recovered without keeping scratch data.
 
 Root and existing `engineer.requestUsers` can run
-`/opt/subspace-fleet/lib/engineer_requests.py update-check`. The production
-runner is not packaged and the request reports unavailable in this build.
+`/opt/subspace-fleet/lib/engineer_requests.py update-check`. This build packages
+the runner but leaves the release gate off, so the request reports unavailable.
 A queued reply, when enabled, means systemd
 accepted a start, not that any update or plan completed.
 `engineer.py status` reports the activation gate, installed planner and plan-state counts
 under `update`, without printing configuration or plan inputs. Local decision
 answers are not available through this command.
+
+Before enabling an update runner, the installer operator stages a separate,
+trusted fixture directory containing `fleet.json` and `fixture-secrets.json`
+with synthetic values only. It can contain `options.json` with `tagPatterns`
+for independent releases and `forkBranches` for fork publication targets.
+Never copy the live fleet's secrets or token files into this directory. With
+an approved Bun binary and frozen cache staged outside the live installation,
+root can publish the compatibility inputs without starting an update:
+
+```sh
+/usr/bin/python3 -B /opt/subspace-fleet/lib/engineer_update_runner.py prepare-inputs \
+  --fixtures /srv/engineer-fixture --bun /srv/engineer-bun/bun --bun-cache /srv/engineer-bun/cache
+```
+
+The runner records the Bun digest in `update-check-inputs.json` and never
+passes a live Decisions credential or the installed fleet's secrets to pair
+checks. To inspect one recorded plan without changing it, run
+`/usr/bin/python3 -B /opt/subspace-fleet/lib/engineer_update_runner.py show PLAN-ID`
+as an account that can already read the Engineer journal.
 
 ## When things are down
 

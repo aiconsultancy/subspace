@@ -17,11 +17,27 @@ from engineer_plans import PlanStore  # noqa: E402
 from engineer_journal import Journal  # noqa: E402
 from engineer_jobs import snapshot  # noqa: E402
 from engineer_update_entry import Submission, installed_planner, planner, ready, request_update  # noqa: E402
-from payload import MANIFEST  # noqa: E402
+from payload import MANIFEST, PACKAGE, manifest_text, read_payload  # noqa: E402
 from payload_manifest import MANIFEST_HEADER  # noqa: E402
 
 
 class EntryTest(unittest.TestCase):
+    def test_packaged_production_runner_passes_manifest_but_cannot_use_the_disabled_gate(self):
+        import engineer_update_runner as runner
+
+        payload = read_payload(PACKAGE, optional=True)
+        with TemporaryDirectory() as temp:
+            app = Path(temp)
+            script = planner(app)
+            script.parent.mkdir()
+            script.write_bytes(payload[script.relative_to(app).as_posix()])
+            (app / "lib" / MANIFEST).write_text(manifest_text(payload))
+            self.assertTrue(installed_planner(app, owners={0, os.getuid()}))
+            with patch.object(runner, "APP", app), patch.object(runner, "read_object", side_effect=self.fail):
+                self.assertFalse(runner.installed_gate())
+                with self.assertRaisesRegex(ValueError, "disabled"):
+                    runner.check_installation(runner.ENGINEER_CONFIG)
+
     def test_disabled_build_never_wakes_even_with_a_manifest_verified_planner(self):
         with TemporaryDirectory() as temp:
             app = Path(temp)

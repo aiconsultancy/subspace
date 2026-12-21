@@ -96,7 +96,7 @@ def report_changes(journal, room, found, *, partial=False):
                                        **{key: [observed, cause] for key, (_, observed, cause) in found.items()}})
 
 
-def collect(config, host, now):
+def collect_snapshot(config, host):
     failure = None
     if repo := config.get("deploymentRepositoryUrl"):
         config = {**config, "deploymentRepository": str(Path(config["stateDir"]) / "deployment.git")}
@@ -106,8 +106,12 @@ def collect(config, host, now):
             host.cache.refresh_deployment(repo)
         except FetchError as error:
             failure = inventory.redact(str(error))
-    result = inventory.inventory(config, host, deployment_failure=failure)
-    return {**result, "at": now(), "deploymentRepositoryFetch": failure}
+    return inventory.inventory_snapshot(config, host, deployment_failure=failure), failure
+
+
+def collect(config, host, now):
+    snapshot, failure = collect_snapshot(config, host)
+    return {**snapshot.report, "at": now(), "deploymentRepositoryFetch": failure}
 
 
 BUSY = "busy"  # Another survey holds the lock: nothing to do.

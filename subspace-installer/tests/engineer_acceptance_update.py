@@ -76,7 +76,8 @@ def fixture_sources(repo):
     managed_paths(entries)
     libs = (installer / source for source, target, _, optional in entries if source == target and not optional
             and Path(source).parent == Path("lib")
-            and (source.endswith(".py") or source == "lib/engineer-admission.guard"))
+            and (source.endswith(".py") or source == "lib/engineer-admission.guard")
+            and source != "lib/engineer_update_runner.py")
     tests = (installer / "tests" / name for name in ("engineer_acceptance_update_child.py",
              "engineer_update_acceptance_test.py", "engineer_update_fixture.py", "engineer_inventory_fixture.py"))
     return (*libs, *tests, Path("deployment-repo/template/scripts/update-pins.py"))
@@ -106,7 +107,7 @@ def fixture_tree(root):
             path.chmod(0o755 if path.is_dir() else 0o644)
     script = planner(installer)
     child = installer / "tests/engineer_acceptance_update_child.py"
-    # This fixture executable stands in for the deferred production runner at the rendered entry path.
+    # This fixture executable stands in for the packaged production runner at the same rendered entry path.
     script.write_text(f"import runpy\nrunpy.run_path({str(child)!r}, run_name='__main__')\n")
     script.chmod(0o644)
     name = script.relative_to(installer).as_posix()

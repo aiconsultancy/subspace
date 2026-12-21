@@ -48,7 +48,7 @@ SURVEY = "subspace-fleet-engineer-survey.service"
 UPDATE = "subspace-fleet-engineer-update.service"
 UPDATE_SCRATCH = STATE / "engineer/pairs"
 FORGE_CREDENTIAL = "engineer-forge-token"
-DECISIONS_CREDENTIAL = "engineer-decisions-key"
+DECISIONS_CREDENTIAL = "engineer-decisions-token"
 
 
 def mount_unit_name(path):
