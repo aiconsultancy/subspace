@@ -216,8 +216,9 @@ class StepTest(Store):
         self.inputs = {name: digest([name, 1]) for name in self.STEPS}
         self.assertEqual(self.plans.evaluate(self.plan, self.inputs), list(self.STEPS))
         for name in self.STEPS:
-            self.assertTrue(self.plans.start_step(self.plan, name, self.inputs[name]))
-            self.assertTrue(self.plans.finish_step(self.plan, name, self.inputs[name], StepState.DONE,
+            claim = self.plans.start_step(self.plan, name, self.inputs[name])
+            self.assertIsNotNone(claim)
+            self.assertTrue(self.plans.finish_step(self.plan, name, self.inputs[name], StepState.DONE, claim=claim,
                                                    result={"step": name}, external={"pr": 7}))
 
     def states(self):
@@ -248,11 +249,24 @@ class StepTest(Store):
     def test_a_result_from_moved_inputs_is_discarded(self):
         moved = digest("newer")
         self.plans.evaluate(self.plan, {"checks": moved})
-        self.assertTrue(self.plans.start_step(self.plan, "checks", moved))
+        claim = self.plans.start_step(self.plan, "checks", moved)
+        self.assertIsNotNone(claim)
         self.assertFalse(self.plans.start_step(self.plan, "checks", moved), "already running")
         self.plans.evaluate(self.plan, {"checks": digest("newest")})
-        self.assertFalse(self.plans.finish_step(self.plan, "checks", moved, StepState.DONE, result={"old": True}))
+        self.assertFalse(self.plans.finish_step(self.plan, "checks", moved, StepState.DONE, claim=claim, result={"old": True}))
         self.assertIs(self.states()["checks"], StepState.PENDING)
+
+    def test_old_attempt_cannot_settle_a_replacement_with_the_same_digest(self):
+        other = PlanStore(self.connect(), lambda: self.time)
+        key = self.inputs["checks"]
+        self.plans.evaluate(self.plan, {"compare": digest("first")})
+        old = self.plans.start_step(self.plan, "checks", key)
+        self.assertIsNotNone(old)
+        other.evaluate(self.plan, {"compare": digest("second")})
+        current = other.start_step(self.plan, "checks", key)
+        self.assertNotEqual(old, current)
+        self.assertFalse(self.plans.finish_step(self.plan, "checks", key, StepState.DONE, claim=old))
+        self.assertTrue(other.finish_step(self.plan, "checks", key, StepState.DONE, claim=current))
 
     def test_reset_invalidates_an_earlier_ready_transition(self):
         plan = self.plans.get(self.plan)
@@ -265,30 +279,35 @@ class StepTest(Store):
         name = "pr"
         key = digest("branch")
         self.plans.evaluate(self.plan, {name: key})
-        self.assertTrue(self.plans.start_step(self.plan, name, key))
-        self.assertTrue(self.plans.finish_step(self.plan, name, key, StepState.WAITING, external={"pr": 8}, due=2000))
+        claim = self.plans.start_step(self.plan, name, key)
+        self.assertIsNotNone(claim)
+        self.assertTrue(self.plans.finish_step(self.plan, name, key, StepState.WAITING, claim=claim, external={"pr": 8}, due=2000))
         self.assertEqual(self.plans.recover_running(self.plan), 0)
         self.assertFalse(self.plans.start_step(self.plan, name, key))
         self.time = 2000
-        self.assertTrue(self.plans.start_step(self.plan, name, key))
+        claim = self.plans.start_step(self.plan, name, key)
+        self.assertIsNotNone(claim)
         resumed = PlanStore(self.db, lambda: self.time)
         self.assertEqual(resumed.recover_running(self.plan), 1)
         self.assertEqual(resumed.recover_running(self.plan), 0)
-        self.assertFalse(self.plans.finish_step(self.plan, name, key, StepState.DONE))
-        self.assertTrue(resumed.start_step(self.plan, name, key))
+        self.assertFalse(self.plans.finish_step(self.plan, name, key, StepState.DONE, claim=claim))
+        claim = resumed.start_step(self.plan, name, key)
+        self.assertIsNotNone(claim)
         step = next(s for s in resumed.steps(self.plan) if s.name == name)
         self.assertEqual((step.external, step.attempts), ({"pr": 8}, 3))
-        self.assertTrue(resumed.finish_step(self.plan, name, key, StepState.DONE))
+        self.assertTrue(resumed.finish_step(self.plan, name, key, StepState.DONE, claim=claim))
 
     def test_a_step_waits_until_it_is_due(self):
         self.plans.evaluate(self.plan, {"checks": digest("retry")})
-        self.assertTrue(self.plans.start_step(self.plan, "checks", digest("retry")))
-        self.assertTrue(self.plans.finish_step(self.plan, "checks", digest("retry"), StepState.FAILED, due=2000))
+        claim = self.plans.start_step(self.plan, "checks", digest("retry"))
+        self.assertIsNotNone(claim)
+        self.assertTrue(self.plans.finish_step(self.plan, "checks", digest("retry"), StepState.FAILED, claim=claim, due=2000))
         self.assertFalse(self.plans.start_step(self.plan, "checks", digest("retry")))
         self.time = 2000
-        self.assertTrue(self.plans.start_step(self.plan, "checks", digest("retry")))
+        claim = self.plans.start_step(self.plan, "checks", digest("retry"))
+        self.assertIsNotNone(claim)
         with self.assertRaisesRegex(ValueError, "settles"):
-            self.plans.finish_step(self.plan, "checks", digest("retry"), StepState.RUNNING)
+            self.plans.finish_step(self.plan, "checks", digest("retry"), StepState.RUNNING, claim=claim)
 
 
 class DecisionTest(Store):
@@ -350,7 +369,7 @@ class ConcurrencyTest(Store):
         plan = self.plans.create(SCOPE, target("a" * 40), BASE)
         self.plans.evaluate(plan.id, {"resolve": digest(1)})
         started = self.race(lambda store: store.start_step(plan.id, "resolve", digest(1)))
-        self.assertEqual(started.count(True), 1)
+        self.assertEqual(sum(token is not None for token in started), 1)
         plan = self.plans.get(plan.id)
         moved = self.race(lambda store: store.transition(plan, PlanState.WAITING))
         self.assertEqual(moved.count(True), 1)
