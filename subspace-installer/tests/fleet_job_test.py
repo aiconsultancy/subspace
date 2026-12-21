@@ -315,6 +315,43 @@ class FleetJobTests(unittest.TestCase):
             copied = stdout.buffer.getvalue()
         self.assertEqual(copied, b"first line\nfinal child output\n")
 
+    def test_a_step_the_ledger_cannot_take_leaves_the_job_running(self):
+        """Only the step is advisory: the ledger refuses the step's save (here a read-only directory, as a full
+        disk would), the job runs on to its end, and the record keeps its previous step."""
+        script = (f'while [ ! -e "{self.base}/step" ]; do sleep 0.05; done; echo build-a >> "$FLEET_JOB_EVENTS"; '
+                  f'while [ ! -e "{self.base}/go" ]; do sleep 0.05; done')
+        self.fleet.run("alpha", "run", "--label", "build:desktop", "--detach", "--", "sh", "-c", script)
+        record = wait_for(lambda: self.fleet.record("alpha", "started"), message="the job to start")
+        ledger = self.fleet.root / "alpha"
+        ledger.chmod(0o550)
+        self.addCleanup(ledger.chmod, 0o750)
+        (self.base / "step").touch()
+        log = Path(record["log"])
+        job_lock = ledger / f"{record['job']}.lock"
+        wait_for(lambda: "the step build-a was not recorded" in log.read_text() or fleet_job.lock_free(job_lock),
+                 message="the note in the log, or the supervisor's end")
+        ledger.chmod(0o750)
+        self.assertFalse(fleet_job.lock_free(job_lock), f"the supervisor ended:\n{log.read_text()}")
+        (self.base / "go").touch()
+        ended = wait_for(lambda: self.fleet.record("alpha", "finished"), message="the job to finish")
+        self.assertEqual((ended["exitStatus"], ended["step"], ended["reason"]), (0, None, None))
+        self.assertEqual(log.read_text().count("was not recorded"), 1)
+
+    def test_the_log_directory_is_made_exactly_0700(self):
+        logs = self.base / "home-alpha" / ".local" / "state" / "subspace" / "fleet-jobs"
+        for mode in (0o750, 0o2700):
+            with self.subTest(mode=oct(mode)):
+                logs.mkdir(parents=True, exist_ok=True)
+                try:
+                    logs.chmod(mode)
+                except PermissionError:
+                    self.skipTest(f"this file system refuses mode {oct(mode)}")
+                if stat.S_IMODE(logs.stat().st_mode) != mode:
+                    self.skipTest(f"this file system does not keep mode {oct(mode)}")
+                completed = self.fleet.run("alpha", "run", "--label", "check:demo", "--", "true")
+                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                self.assertEqual(stat.S_IMODE(logs.stat().st_mode), 0o700)
+
     def test_a_label_outside_the_pattern_is_refused(self):
         for label in ("check:Desktop", "deploy:api", "check:api --token=x", "check:", "check:a/b", "push:a b"):
             completed = self.fleet.run("alpha", "run", "--label", label, "--", "true")

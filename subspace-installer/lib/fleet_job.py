@@ -275,6 +275,7 @@ class Supervisor:
         self.directory = self.root / spec["record"]["officer"]
         self.record = dict(spec["record"])
         self.child = None
+        self.unsaved_step = None
         self.destination = None  # The checked push URL, as git push takes it and the reads name it.
         self.redirect_rules = None  # A private config file with the checked URL's own redirect rule.
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
@@ -604,8 +605,19 @@ class Supervisor:
         except OSError:
             return
         step = next((line for line in reversed(lines) if STEP.fullmatch(line)), None)
-        if step and step != self.record.get("step"):
-            self.save(step=step)
+        if step and step not in (self.record.get("step"), self.unsaved_step):
+            previous = self.record.get("step")
+            try:
+                self.save(step=step)
+            except OSError as error:
+                # A step only informs: one the ledger cannot take (a full disk) leaves its last one and the job
+                # runs on, noted once in the job's own log. Every other save still ends the job if it fails.
+                self.record["step"], self.unsaved_step = previous, step
+                try:
+                    with open(self.record["log"], "a") as log:
+                        log.write(f"{COMMAND}: the step {step} was not recorded: {error}\n")
+                except Exception:
+                    pass
 
 
 def transport(url):
@@ -709,6 +721,10 @@ def launch(args, config, env):
                        "run the command directly")
     spec = job_spec(args, config, env)
     config["logs"].mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not config["logs"].is_symlink():
+        # Exactly 0700, whatever umask, inherited setgid or group bits an existing directory has: the events file
+        # in it is the job's alone (scripts/check-push.py writes only there). A symbolic link is left as it is.
+        os.chmod(config["logs"], 0o700)
     log = Path(spec["record"]["log"])
     log.touch(mode=0o600)
     record_path = config["root"] / config["officer"] / f"{spec['record']['job']}.json"
