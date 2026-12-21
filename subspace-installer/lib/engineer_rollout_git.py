@@ -70,6 +70,20 @@ def shareable(document):
     return encoded(document) + "\n"
 
 
+def rollout_ok(document):
+    """Whether a rollout document's lease and failedAttempts, the parts takeover imports, have their bounded shapes."""
+    return lease_ok(document.get("lease")) and failures_ok(document)
+
+
+def lease_ok(lease):
+    """None, or {"holder", "expires", "adopting"?}: a printable holder, a non-negative integer expiry, and adopting,
+    set while a new holder imports the rollout, a boolean."""
+    return lease is None or (isinstance(lease, dict) and {"holder", "expires"} <= set(lease)
+                             <= {"holder", "expires", "adopting"} and printable(lease["holder"])
+                             and type(lease["expires"]) is int and lease["expires"] >= 0
+                             and type(lease.get("adopting", False)) is bool)
+
+
 def failures_ok(document):
     """Whether a rollout document's failedAttempts, if any, is {target: {"key", "attempt"}}: plain target names, keys
     of at most NAME_LIMIT printable characters and non-negative integer attempts, for at most one entry per target."""
@@ -195,13 +209,13 @@ class GitExchange:
             index.unlink(missing_ok=True)
 
     def read_rollout(self, scope):
-        """The scope's rollout document; one with malformed failedAttempts is no document."""
+        """The scope's rollout document; one with a malformed lease or failedAttempts is no document."""
         read = self.read(f"rollouts/{plain_name(scope)}.json")
-        return read if read.document is None or failures_ok(read.document) else Read(None, read.version)
+        return read if read.document is None or rollout_ok(read.document) else Read(None, read.version)
 
     def write_rollout(self, scope, document, version):
-        if isinstance(document, dict) and not failures_ok(document):
-            raise ValueError("A rollout document's failedAttempts is {target: {key, attempt}}")
+        if isinstance(document, dict) and not rollout_ok(document):
+            raise ValueError("A rollout document's lease or failedAttempts is malformed")
         return self.write(f"rollouts/{plain_name(scope)}.json", document, version)
 
     def read_status(self, fleet):

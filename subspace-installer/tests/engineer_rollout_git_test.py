@@ -9,6 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_git import run  # noqa: E402
@@ -158,6 +159,21 @@ class DocumentTest(Exchange):
                     {**document, "failedAttempts": failures})}, orphan=True)
                 self.assertIsNone(a.read_rollout(SCOPE).document)
 
+    def test_a_lease_keeps_adopting_through_a_round_trip_and_is_bounded(self):
+        a = self.exchange("fleet-a")
+        document = {"key": "k", "state": "halted", "lease": {"holder": "fleet-b", "adopting": True, "expires": 10}}
+        self.assertTrue(a.write_rollout(SCOPE, document, None))
+        self.assertEqual(a.read_rollout(SCOPE).document, document)
+        for lease in ({"holder": "fleet-b", "adopting": "yes", "expires": 10}, {"holder": "fleet-b", "expires": -1},
+                      {"holder": "fleet-b", "expires": True}, {"holder": "", "expires": 10}, {"expires": 10},
+                      {"holder": "fleet-b", "expires": 10, "extra": 1}, ["fleet-b"]):
+            with self.subTest(lease=lease):
+                with self.assertRaises(ValueError):
+                    a.write_rollout(SCOPE, {**document, "lease": lease}, None)
+                self.remote.commit("engineer/rollouts", {f"rollouts/{SCOPE}.json": json.dumps(
+                    {**document, "lease": lease})}, orphan=True)
+                self.assertIsNone(a.read_rollout(SCOPE).document)
+
     def test_unreadable_files_read_as_no_document(self):
         files = {"fleets/fleet-a.json": "x" * (16 * 1024 + 1), "fleets/fleet-b.json": "[1, 2]",
                  "fleets/fleet-c.json": "{not json"}
@@ -298,6 +314,23 @@ class GitAcceptanceTest(GitRollout):
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
         self.assertEqual([len(f.deploy.submitted()) for f in fleet.values()], [2, 1, 1])
+
+    def test_a_handover_interrupted_while_adopting_recovers_on_the_next_tick(self):
+        fleet = self.fleets(shared=(), outcomes={"fleet-a": ["failed"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        b = fleet["fleet-b"]
+        with patch.object(b.rollouts, "rollout_for", side_effect=RuntimeError("crash")):
+            with self.assertRaisesRegex(RuntimeError, "crash"):
+                b.rollouts.coordinate()
+        self.assertEqual(self.document()["lease"]["adopting"], True, "the claim reached Git before the crash")
+        self.assertEqual(b.local().state, S.PLANNED, "nothing was imported yet")
+        b.rollouts.tick()
+        self.assertNotIn("adopting", self.document()["lease"])
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
+        self.assertEqual(b.local().state, S.HALTED)
+        self.assertEqual(b.store.target(b.local().id, "fleet-a").state.value, "failed")
 
     def test_a_remote_lost_after_working_stops_ticks_without_progress(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
