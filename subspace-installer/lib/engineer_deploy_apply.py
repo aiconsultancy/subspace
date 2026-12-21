@@ -8,9 +8,11 @@ writes the journal another way. Nothing calls it outside tests: it is unwired.
 The ports (Ports) are injected; their production adapters are not defined yet:
 - guard.lease() gives the opaque token of the VM's one-driver lease while this driver holds it, else None. Without
   it, nothing happens.
-- guard.guarded(lease, generation, write) runs write() and returns its result only while that exact lease is held,
-  and, when generation is given, while that generation owns the pause, for the whole of the write; otherwise it
-  runs nothing and returns False. Every journal write here goes through it: an earlier lease check is not a fence.
+- guard.guarded(lease, generation, work) runs work() and returns its result only while that exact lease is held,
+  and, when generation is given, while that generation owns the pause; it holds both for the whole of work, refusing
+  any other owner meanwhile; otherwise it runs nothing and returns False. Every journal write and the effect go
+  through it: recording the intent, the effect, its observation and the durable receipt with the move to migrating
+  are one section, so no new owner can take over before the receipt. An earlier lease check is not a fence.
   Recovery needs the lease only, never the pause, so a lost pause cannot block it.
 - guard.handoff(deploy) gives the Handoff the pre-apply step left: the quiesce entry, the pause generation it holds,
   the scope, the target digest, the recovery-store ID of the recovery point, the components it captured and their
@@ -32,11 +34,13 @@ The rules:
   matches the intent, or a confirmed lost pause has the current lease holder record recovery (failure "apply"),
   without applying again and without touching the pause; an unknown handoff or pause moves nothing (BLOCKED).
 - The intent (its ID, scope, generation, recovery ID, components and target digest; the ID is derived from all of
-  them) is committed as a running apply:<entry> step, through the guarded write, before the one effect, and read back:
-  no effect unless that commit is proved. An intent is applied at most once. A running intent completes only from
-  live evidence (every component at its target and the intent's own receipt); a done one must also hold that exact
-  receipt in the journal. Settling to migrating is one guarded write that rechecks the deploy's state, entry, attempt
-  and intent, records done with the receipt and moves the deploy, under the lease and the pause generation; an
+  them) is committed as a running apply:<entry> step, inside the section, before the one effect, and read back: no
+  effect unless that commit is proved. A pending step with a saved receipt, a running one with a receipt, or a done
+  one without its own well-formed receipt is contradictory and goes to recovery without any effect. An intent is
+  applied at most once. A running intent completes only from live evidence (every component at its target and the
+  intent's own receipt); a done one must also hold that exact receipt in the journal. Settling to migrating rechecks
+  the deploy's state, entry, attempt and intent, records done with the receipt and moves the deploy, inside the
+  section that holds the lease and the pause generation; an
   interruption between those leaves a done step whose saved receipt the next tick checks. The baseline, a partial
   state, a foreign or missing receipt, contradictory records, an effect the port refused or a lost fence go to
   recovering (failure "apply"; "outside" when the state left its baseline before any effect of ours). An unknown
@@ -219,27 +223,35 @@ class Driver:
 
     def intent(self, entry):
         """("none" | "running" | "done" | "foreign", evidence, saved receipt) of the apply:<entry> step, read without
-        writing. A pending step with no evidence is "none": it is no evidence that an effect began."""
+        writing. Only a pending step with neither evidence nor receipt (SQL NULL) is "none": it is no evidence that an
+        effect began. A running step has no saved receipt and a done one has a well-formed one; any other combination
+        is contradictory, so "foreign"."""
         found = self.db.execute("SELECT state, evidence, receipt FROM deploy_steps WHERE deploy=? AND step=?",
                                 (self.id, f"apply:{entry}")).fetchone()
-        if found is None or found[0] == StepState.PENDING.value and found[1] is None:
+        if found is None or found[0] == StepState.PENDING.value and found[1] is None and found[2] is None:
             return "none", None, None
         try:
             evidence = json.loads(found[1]) if found[1] is not None else None
         except (TypeError, ValueError):
             return "foreign", None, None
         kind = {StepState.RUNNING.value: "running", StepState.DONE.value: "done"}.get(found[0], "foreign")
-        return (kind, evidence, found[2]) if isinstance(evidence, dict) else ("foreign", None, None)
+        receipt = found[2]
+        if (not isinstance(evidence, dict) or kind == "running" and receipt is not None
+                or kind == "done" and not plain(receipt, RECEIPT)):
+            return "foreign", None, None
+        return kind, evidence, receipt
 
-    def guarded(self, write, generation=None):
-        """write() under the guard's fence: the exact lease (and the pause generation, when given). An Outcome when
-        it did not commit: DENIED if the lease changed, else BLOCKED; None when it did."""
-        if self.ask(self.ports.guard.guarded, self.lease, generation, write) is True:
-            return None
+    def section(self, work, generation=None):
+        """work() inside one guarded section: the exact lease (and the pause generation, when given) is held from its
+        first write to its last, so no new owner takes over between an effect and its durable receipt. work's
+        Outcome, or, when the section was refused or committed nothing, DENIED if the lease changed, else BLOCKED."""
+        result = self.ask(self.ports.guard.guarded, self.lease, generation, work)
+        if isinstance(result, Outcome):
+            return result
         return Outcome.DENIED if self.ask(self.ports.guard.lease) != self.lease else Outcome.BLOCKED
 
     def consistent(self, entry, attempts):
-        """Whether the deploy is still at applying with this entry and attempt, read inside a guarded write."""
+        """Whether the deploy is still at applying with this entry and attempt, read inside a guarded section."""
         deploy = deploys.get(self.db, id=self.id, clock=self.clock)
         return (deploy is not None and deploy["state"] == S.APPLYING.value and entry_of(deploy) == entry
                 and deploy["attempts"] == attempts)
@@ -282,67 +294,62 @@ class Driver:
         revisions, receipt = seen
         if kind != "none":
             if seen == (dict(pins), intent.id) and (kind == "running" or saved == intent.id):
-                return self.settle(handoff, attempts, record, intent, revisions)
-            return self.recover(entry, attempts, Failure.APPLY)  # Never applied again.
+                return self.section(lambda: self.settle(handoff, attempts, record, intent, revisions),
+                                    handoff.generation)
+            return self.recover(entry, attempts, Failure.APPLY)  # Never applied again; a missing proof recovers.
         if receipt == intent.id or revisions != dict(handoff.previous):
             # This intent's receipt with no record of it is ambiguous, even at the baseline; any other change is
             # not ours. Neither is applied.
             return self.recover(entry, attempts, Failure.OUTSIDE)
-        refused = self.begin(handoff.entry, attempts, record)
-        if refused is not None:
-            return refused
+        return self.section(lambda: self.apply_once(handoff, attempts, record, intent), handoff.generation)
+
+    def apply_once(self, handoff, attempts, record, intent):
+        """Inside one section: commit the running intent and read it back, make the one effect, observe it and
+        settle, so the fence covers every mutation through the durable receipt."""
+        entry = handoff.entry
+        if not self.consistent(entry, attempts) or self.intent(entry)[0] != "none":
+            return False
+        deploys.step(self.db, self.id, f"apply:{entry}", clock=self.clock)
+        if deploys.mark_step(self.db, self.id, f"apply:{entry}", StepState.RUNNING, evidence=record,
+                             clock=self.clock) is not True or self.intent(entry) != ("running", record, None):
+            return False  # Not proved committed: no effect.
         self.ask(self.ports.apply.apply, intent)
         seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff.components)
         if seen is None:
             return Outcome.BLOCKED
-        if seen != (dict(pins), intent.id):
-            return self.recover(entry, attempts, Failure.APPLY)  # Refused, partial or not ours.
+        if seen != (dict(intent.pins), intent.id):
+            return self.recovering(entry, attempts, Failure.APPLY)  # Refused, partial or not ours.
         return self.settle(handoff, attempts, record, intent, seen[0])
 
-    def begin(self, entry, attempts, record):
-        """Commit the running intent under the guard and read it back; an Outcome if that is not proved."""
-        def write():
-            if not self.consistent(entry, attempts) or self.intent(entry)[0] != "none":
-                return False
-            deploys.step(self.db, self.id, f"apply:{entry}", clock=self.clock)
-            if deploys.mark_step(self.db, self.id, f"apply:{entry}", StepState.RUNNING, evidence=record,
-                                 clock=self.clock) is not True:
-                return False
-            return self.intent(entry)[:2] == ("running", record)
-        return self.guarded(write, record["generation"])
-
     def settle(self, handoff, attempts, record, intent, revisions):
-        """Record done with the receipt and move to migrating, as one guarded write under the lease and the pause."""
+        """Inside a section: record done with the receipt and move to migrating while the pause is still held."""
         fence = self.ask(self.ports.guard.fenced, handoff)
         if fence is False:
-            return self.recover(handoff.entry, attempts, Failure.APPLY)
+            return self.recovering(handoff.entry, attempts, Failure.APPLY)
         if fence is not True:
             return Outcome.BLOCKED
-        observed = {name: recorded(value) for name, value in revisions.items()}
+        kind, evidence, saved = self.intent(handoff.entry)
+        if (not self.consistent(handoff.entry, attempts) or evidence != record
+                or kind not in ("running", "done") or kind == "done" and saved != intent.id):
+            return False
+        if kind == "running" and deploys.mark_step(self.db, self.id, f"apply:{handoff.entry}", StepState.DONE,
+                                                   evidence=record, receipt=intent.id, clock=self.clock) is not True:
+            return False
+        deploys.transition(self.db, self.id, S.MIGRATING, expected=S.APPLYING.value, clock=self.clock,
+                           observed={name: recorded(value) for name, value in revisions.items()})
+        return Outcome.MIGRATING
 
-        def write():
-            kind, evidence, saved = self.intent(handoff.entry)
-            if (not self.consistent(handoff.entry, attempts) or evidence != record
-                    or kind not in ("running", "done") or kind == "done" and saved != intent.id):
-                return False
-            if kind == "running" and deploys.mark_step(self.db, self.id, f"apply:{handoff.entry}", StepState.DONE,
-                                                       evidence=record, receipt=intent.id,
-                                                       clock=self.clock) is not True:
-                return False
-            deploys.transition(self.db, self.id, S.MIGRATING, expected=S.APPLYING.value, clock=self.clock,
-                               observed=observed)
-            return True
-        return self.guarded(write, handoff.generation) or Outcome.MIGRATING
+    def recovering(self, entry, attempts, failure):
+        """Inside a section: record that recovery is needed."""
+        if not self.consistent(entry, attempts):
+            return False
+        deploys.transition(self.db, self.id, S.RECOVERING, expected=S.APPLYING.value, clock=self.clock,
+                           failure=failure.value)
+        return Outcome.RECOVERING
 
     def recover(self, entry, attempts, failure):
-        """Record that recovery is needed, under the lease alone: a lost pause cannot block it."""
-        def write():
-            if not self.consistent(entry, attempts):
-                return False
-            deploys.transition(self.db, self.id, S.RECOVERING, expected=S.APPLYING.value, clock=self.clock,
-                               failure=failure.value)
-            return True
-        return self.guarded(write) or Outcome.RECOVERING
+        """Record that recovery is needed in a section under the lease alone: a lost pause cannot block it."""
+        return self.section(lambda: self.recovering(entry, attempts, failure))
 
 
 def tick(db, deploy_id, ports, *, clock=time.time):

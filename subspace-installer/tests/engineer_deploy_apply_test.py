@@ -33,6 +33,7 @@ class FakeGuard:
         self.token, self.generation, self.handoffs, self.given = "lease-0001", "gen-0001", [], []
         self.shape, self.tokens = {}, []  # tokens: the answers of the next lease() calls, then token
         self.fence, self.before_write, self.writes, self.lost = NOREPLY, None, 0, False
+        self.held, self.attempts = False, []
 
     def lease(self):
         return self.tokens.pop(0) if self.tokens else self.token
@@ -52,13 +53,26 @@ class FakeGuard:
         return self.generation == handoff.generation
 
     def guarded(self, lease, generation, write):
-        """A synthetic guarded transaction: write() runs only while this exact lease (and generation) is held."""
+        """A synthetic guarded section: write() runs only while this exact lease (and generation) is held, and holds
+        them until it returns, refusing any takeover (take) meanwhile."""
         if self.before_write:
             self.before_write()
         if self.token != lease or generation is not None and self.generation != generation:
             return False
         self.writes += 1
-        return write()
+        self.held = True
+        try:
+            return write()
+        finally:
+            self.held = False
+
+    def take(self, token):
+        """Another driver takes the lease: refused while a guarded section holds it."""
+        self.attempts.append(token)
+        if self.held:
+            return False
+        self.token = token
+        return True
 
 
 class FakeApply:
@@ -330,18 +344,14 @@ class Tick(unittest.TestCase):
                 self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
                 self.assertNotEqual(self.get(deploy_id)["state"], "migrating")
 
-    def test_the_effect_refuses_a_lease_or_baseline_lost_after_the_drivers_checks(self):
-        for change in ("lease", "baseline", "generation"):
+    def test_the_effect_refuses_a_baseline_or_pause_lost_after_the_drivers_checks(self):
+        for change in ("baseline", "generation"):
             with self.subTest(change):
                 self.setUp()
                 deploy_id = self.applying()
                 self.port.before = {
-                    "lease": lambda: setattr(self.guard, "token", "lease-0002"),
                     "baseline": lambda: self.port.revisions.__setitem__("subspace", "c" * 40),
                     "generation": lambda: setattr(self.guard, "generation", "gen-0002")}[change]
-                if change == "lease":  # The former owner writes nothing more; the current owner recovers.
-                    self.assertIs(self.tick(deploy_id), Outcome.DENIED)
-                    self.assertEqual((self.get(deploy_id)["state"], self.step(deploy_id)[0]), ("applying", "running"))
                 self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
                 self.assertEqual((self.port.applied, self.get(deploy_id)["failure"]), ([], "apply"))
                 self.port.before = None
@@ -363,13 +373,40 @@ class Tick(unittest.TestCase):
         self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
         self.assertEqual((self.get(deploy_id)["failure"], self.port.applied), ("outside", []))
 
+    def test_a_takeover_during_the_effect_or_before_the_receipt_is_refused(self):
+        for moment in ("effect", "receipt"):
+            with self.subTest(moment):
+                self.setUp()
+                deploy_id = self.applying()
+                taken = []
+                if moment == "effect":
+                    self.port.before = lambda: taken.append(self.guard.take("lease-0002"))
+                else:
+                    mark = deploys.mark_step
+
+                    def before_receipt(*args, **kwargs):
+                        if kwargs.get("receipt"):
+                            taken.append(self.guard.take("lease-0002"))
+                        return mark(*args, **kwargs)
+                    deploys.mark_step = before_receipt
+                    self.addCleanup(setattr, deploys, "mark_step", mark)
+                self.assertIs(self.tick(deploy_id), Outcome.MIGRATING, "the fence held through the receipt")
+                self.assertEqual((taken, self.guard.token, len(self.port.applied)), ([False], "lease-0001", 1))
+                self.assertEqual(self.step(deploy_id)[0], "done")
+                self.port.before = None
+                self.assertTrue(self.guard.take("lease-0002"), "once the section ended")
+                self.assertIs(self.tick(deploy_id), Outcome.NOT_APPLYING, "the new owner has nothing to repeat")
+                self.assertEqual(len(self.port.applied), 1)
+
     def test_only_the_current_lease_holder_settles_and_it_resumes_the_durable_intent(self):
         deploy_id = self.applying()
-        self.port.after = lambda: setattr(self.guard, "token", "lease-0002")  # Lost once the effect completed.
-        self.assertIs(self.tick(deploy_id), Outcome.DENIED)
-        self.assertEqual((self.get(deploy_id)["state"], self.step(deploy_id)[0]), ("applying", "running"))
-        self.port.after = None
-        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING, "the current owner reconciles the intent")
+        self.port.crash = "after"  # The process stops after the effect, before the receipt is durable.
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        self.port.crash = None
+        self.reopen()
+        self.assertTrue(self.guard.take("lease-0002"))  # A new owner, after the old section ended with the process.
+        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING, "the current owner reconciles the intent once")
         self.assertEqual(len(self.port.applied), 1)
         self.setUp()
         deploy_id = self.applying()
@@ -507,13 +544,30 @@ class Tick(unittest.TestCase):
         self.assertIs(self.tick(deploy_id), Outcome.DENIED, "before the intent is written")
         self.assertEqual((self.snapshot(), self.port.applied), (before, []))
         self.setUp()
-        deploy_id = self.applying()
-        self.guard.before_write = lambda: self.guard.writes and setattr(self.guard, "token", "lease-0002")
+        deploy_id = self.partial()  # A recorded intent; the settlement section is refused as ownership changes.
+        self.port.revisions, self.port.receipt = dict.fromkeys(COMPONENTS, "a" * 40), self.port.applied[0].id
+        self.guard.before_write = lambda: self.guard.take("lease-0002")
         self.assertIs(self.tick(deploy_id), Outcome.DENIED, "before the settlement is written")
         self.assertEqual((self.get(deploy_id)["state"], self.step(deploy_id)[0]), ("applying", "running"))
         self.guard.before_write = None
-        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
+        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING, "the new owner settles it once")
         self.assertEqual(len(self.port.applied), 1)
+
+    def test_contradictory_saved_receipts_and_states_go_to_recovery_without_any_effect(self):
+        for state, receipt in (("pending", "a" * 32), ("running", "b" * 32), ("done", None), ("done", "bad")):
+            with self.subTest(state=state, receipt=receipt):
+                self.setUp()
+                deploy_id = self.applying()
+                self.port.crash = "before"
+                with self.assertRaises(Crash):
+                    self.tick(deploy_id)
+                self.port.crash = None
+                self.db.execute("UPDATE deploy_steps SET state=?, receipt=?, evidence=CASE WHEN ?='pending' THEN NULL "
+                                "ELSE evidence END WHERE deploy=?", (state, receipt, state, deploy_id))
+                self.db.commit()
+                self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+                self.assertEqual((self.port.applied, self.get(deploy_id)["failure"]), ([], "apply"))
+                self.assertNotEqual(self.get(deploy_id)["state"], "migrating")
 
     def test_a_foreign_or_unreadable_intent_record_is_never_applied(self):
         for evidence in (json.dumps({"intent": "0" * 32}), "not json"):
