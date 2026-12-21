@@ -398,6 +398,7 @@ class Publication:
         pull = self._find()
         if pull is None:
             require_commit(self._published_head(), commit, "the published Engineer branch")
+            self.forge.require_no_deletion(self.branch)
             try:
                 pull = self._create(title, body)
             except (Unconfirmed, HTTPFailure) as error:

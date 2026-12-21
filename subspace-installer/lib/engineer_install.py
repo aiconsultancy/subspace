@@ -302,6 +302,7 @@ def update_options(raw):
     addresses = raw.get("dnsResolvers", [])
     require(isinstance(addresses, list) and len(addresses) <= 8, f"{label}.dnsResolvers must list up to eight IPs.")
     addresses = list(dict.fromkeys(ip(address, f"{label}.dnsResolvers") for address in addresses))
+    require(all("%" not in address for address in addresses), f"{label}.dnsResolvers cannot include IPv6 zone IDs.")
     require(bool(namespace) == bool(addresses), f"{label} needs both a network namespace and explicit resolver IPs.")
     return {"networkNamespace": namespace, "dnsResolvers": addresses,
             "loadForgeToken": boolean(raw.get("loadForgeToken", False)),

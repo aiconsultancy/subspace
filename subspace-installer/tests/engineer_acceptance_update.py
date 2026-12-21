@@ -11,7 +11,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
-from tempfile import mkdtemp
+from tempfile import NamedTemporaryFile, mkdtemp
 from threading import Thread
 import time
 from unittest.mock import patch
@@ -24,7 +24,7 @@ from engineer_journal import Journal
 from engineer_model import mount_unit_name
 import engineer_requests as requests
 from engineer_update_entry import Submission, planner
-from payload import MANIFEST
+from payload import MANIFEST, managed_paths, parse
 from payload_manifest import MANIFEST_HEADER
 
 SYSTEMCTL = "/usr/bin/systemctl"
@@ -48,29 +48,63 @@ def checked(run, label, *argv, timeout=30, capture=False):
     return result
 
 
-def emit_unit(path, text):
-    with path.open("x", encoding="utf-8") as file:
-        file.write(text)
+def emit_unit(path, text, units):
+    """Publish atomically and arm teardown before a handled signal can interrupt the caller."""
+    with defer_interrupts(), NamedTemporaryFile("w", dir=path.parent, prefix=".engineer-fixture-",
+                                               encoding="utf-8", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(text)
+            file.close()
+            temporary.chmod(0o644)
+            if path in units:
+                temporary.replace(path)
+            else:
+                os.link(temporary, path)  # First publication must not replace an existing unit.
+                units.append(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def fixture_sources(repo):
+    """Copy only ordinary files explicitly shipped in the installer or named as fixture inputs."""
+    installer = Path("subspace-installer")
+    table = installer / "lib/payload.list"
+    if not stat.S_ISREG((repo / table).lstat().st_mode) or (repo / installer / "lib").is_symlink():
+        raise Failure("the fixture payload table must be a regular checkout file")
+    entries = parse((repo / table).read_text())
+    managed_paths(entries)
+    libs = (installer / source for source, target, _, optional in entries if source == target and not optional
+            and Path(source).parent == Path("lib") and source.endswith(".py"))
+    tests = (installer / "tests" / name for name in ("engineer_acceptance_update_child.py",
+             "engineer_update_acceptance_test.py", "engineer_update_fixture.py", "engineer_inventory_fixture.py"))
+    return (*libs, *tests, Path("deployment-repo/template/scripts/update-pins.py"))
 
 
 def fixture_tree(root):
-    """Copy reviewed fixture code and libraries, no working configuration or installed credentials."""
+    """Stage from a clean archive or checkout; no ignored, untracked or local configuration trees are copied."""
     repo = root / "fixture"
     installer = repo / "subspace-installer"
-    tests = installer / "tests"
-    tests.mkdir(parents=True)
-    shutil.copytree(REPO / "subspace-installer/lib", installer / "lib", ignore=shutil.ignore_patterns("__pycache__"))
-    for file in ("engineer_acceptance_update_child.py", "engineer_update_acceptance_test.py",
-                 "engineer_update_fixture.py", "engineer_inventory_fixture.py"):
-        shutil.copyfile(REPO / "subspace-installer/tests" / file, tests / file)
-    scripts = repo / "deployment-repo/template/scripts"
-    scripts.mkdir(parents=True)
-    shutil.copyfile(REPO / "deployment-repo/template/scripts/update-pins.py", scripts / "update-pins.py")
+    sources = fixture_sources(REPO)
+    if (REPO / ".git").exists():
+        git = ("/usr/bin/git", "-c", f"safe.directory={REPO}", "-C", REPO)
+        paths = ("--", "subspace-installer/lib/payload.list", *sources)
+        for operation in (("ls-files", "--error-unmatch"), ("diff", "--quiet", "--no-ext-diff", "--no-textconv", "HEAD")):
+            if subprocess.run((*git, *operation, *paths), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=30, check=False).returncode:
+                raise Failure("the fixture needs clean tracked inputs or a clean source archive")
+    for source in sources:
+        path = REPO / source
+        if not stat.S_ISREG(path.lstat().st_mode) or any((REPO / parent).is_symlink() for parent in source.parents):
+            raise Failure("a fixture input is not a regular checkout file")
+        target = repo / source
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
     for path in (repo, *repo.rglob("*")):
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() else 0o644)
     script = planner(installer)
-    child = tests / "engineer_acceptance_update_child.py"
+    child = installer / "tests/engineer_acceptance_update_child.py"
     # This fixture executable stands in for the deferred production runner at the rendered entry path.
     script.write_text(f"import runpy\nrunpy.run_path({str(child)!r}, run_name='__main__')\n")
     script.chmod(0o644)
@@ -157,8 +191,7 @@ def exercise(marker, run):
         scratch = root / "pairs"
         scratch.mkdir()
         mount = UNITS / mount_unit_name(scratch)
-        emit_unit(mount, pair_mount((who.pw_uid, who.pw_gid), 1024, os.uname().release, scratch=scratch))
-        units.append(mount)
+        emit_unit(mount, pair_mount((who.pw_uid, who.pw_gid), 1024, os.uname().release, scratch=scratch), units)
         update = UNITS / f"subspace-engineer-fixture-{suffix}.service"
         config = root / "fixture.json"
         state = root / "fixture-state"
@@ -171,11 +204,7 @@ def exercise(marker, run):
         def render(enabled):
             text = update_unit(app, config, enabled=enabled, user=admin, home=root, scratch=scratch,
                                memory_mib=1024, credentials=())
-            if update.exists():
-                update.unlink()
-            emit_unit(update, text)
-            if update not in units:
-                units.append(update)
+            emit_unit(update, text, units)
             checked(run, "fixture daemon reload", SYSTEMCTL, "daemon-reload")
 
         def start(timeout=110):

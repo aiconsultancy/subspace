@@ -513,7 +513,8 @@ class SettingsTests(unittest.TestCase):
                     render()
         for value in ({"dnsResolvers": ["192.0.2.53"]}, {"networkNamespace": "fixture"},
                       {"networkNamespace": "../host", "dnsResolvers": ["192.0.2.53"]},
-                      {"networkNamespace": "fixture", "dnsResolvers": ["192.0.2.0/24"]}):
+                      {"networkNamespace": "fixture", "dnsResolvers": ["192.0.2.0/24"]},
+                      {"networkNamespace": "fixture", "dnsResolvers": ["fe80::53%fixture"]}):
             with self.subTest(value=value), self.assertRaises(Invalid):
                 enabled(LOCAL_IRC, update=value)
 

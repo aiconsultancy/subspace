@@ -1101,6 +1101,37 @@ class SourceEvidenceTest(unittest.TestCase):
 
 
 class InstalledLibraryTests(unittest.TestCase):
+    def test_fixture_unit_replacement_keeps_the_registered_path_on_error(self):
+        from engineer_acceptance_update import emit_unit
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "fixture.service"
+            units = []
+            emit_unit(target, "first\n", units)
+            with patch.object(Path, "replace", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                emit_unit(target, "next\n", units)
+            self.assertEqual(list(target.parent.iterdir()), [target])
+            self.assertEqual(target.read_text(), "first\n")
+            emit_unit(target, "next\n", units)
+            self.assertEqual(target.read_text(), "next\n")
+            self.assertEqual(units, [target])
+
+    def test_fixture_copy_inputs_exclude_unknown_and_optional_files(self):
+        from engineer_acceptance_update import fixture_sources
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = root / "subspace-installer/lib"
+            library.mkdir(parents=True)
+            (library / "required.py").touch()
+            (library / "not-listed.py").touch()
+            (library / "payload.list").write_text("lib/required.py lib/required.py 0644\n"
+                                                   "lib/optional.py lib/optional.py 0644 optional\n"
+                                                   "lib/not-code lib/not-code 0644\n")
+            sources = fixture_sources(root)
+        self.assertIn(Path("subspace-installer/lib/required.py"), sources)
+        self.assertEqual([path.name for path in sources if path.parent.name == "lib"], ["required.py"])
+
     def test_timeout_fixture_recovers_the_claim_without_waiting(self):
         from engineer_acceptance_update_child import timeout_plan
 

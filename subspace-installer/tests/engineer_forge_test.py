@@ -104,7 +104,7 @@ class ForgeTests(unittest.TestCase):
         self.fake.lose_reply = True
         self.assertEqual(self.create(), Pull(17, SHA, "open", None))
         self.assertEqual(self.fake.calls, [("GET", "/pulls"), ("GET", ""),
-                                           ("GET", BRANCH_REF),
+                                           ("GET", BRANCH_REF), ("GET", BRANCH_RULES), ("GET", ""),
                                            ("POST", "/pulls"), ("GET", "/pulls"), ("GET", "/pulls/17")])
         self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
         self.assertEqual(self.create().merged_commit, MERGED)
@@ -324,6 +324,10 @@ class ForgeTests(unittest.TestCase):
             self.fake.auto_delete = True
             with self.assertRaisesRegex(ForgeError, "automatic branch deletion"):
                 self.publication().push(repo, self.no_push, SHA)
+            self.fake.branch_commit = SHA
+            with self.assertRaisesRegex(ForgeError, "automatic branch deletion"):
+                self.create()
+            self.assertNotIn(("POST", "/pulls"), self.fake.calls)
 
     def test_push_refuses_a_store_that_shares_or_borrows_objects(self):
         with tempfile.TemporaryDirectory() as temp:

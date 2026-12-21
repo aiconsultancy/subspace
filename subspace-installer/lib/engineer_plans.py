@@ -257,6 +257,7 @@ class PlanStore:
                            PlanState.READY.value)
 
     def counts(self):
+        # Decode every stored value so a newer or corrupt state cannot be mistaken for an empty plan queue.
         return {PlanState(state).value: count for state, count in
                 self.db.execute("SELECT state, COUNT(*) FROM update_plans GROUP BY state")}
 
