@@ -6427,16 +6427,22 @@ def prepare_stargate_install(stage, source, cfg, bun_asset, required_late, check
     staged_bun = stage / "bun"
     digest = stargate_source_tools.file_digest(staged_bun)
     require(re.fullmatch(r"[0-9a-f]{64}", bun_asset), "Invalid Bun release checksum.")
-    selected = stargate_source_tools.reusable(APP, source, digest, bun_asset)
-    if selected is None:
-        selected = stargate_source_tools.build_candidate(staged_bun, source, stage / "bun-cache", digest, bun_asset)
-    else:
-        stargate_source_tools.pin(APP, selected.path, stage)
-    handoff = PreparedInstall(stage, selected, plan_result(cfg), required_late=required_late,
-                              repositories=cfg["repositories"], checkout_rows=tuple(checkout_rows),
-                              baseline=baseline, generation=None)
-    handoff.record()
-    return handoff
+
+    def record(selected):
+        handoff = PreparedInstall(stage, selected, plan_result(cfg), required_late=required_late,
+                                  repositories=cfg["repositories"], checkout_rows=tuple(checkout_rows),
+                                  baseline=baseline, generation=None)
+        handoff.record()
+        return handoff
+
+    # Selecting, pinning and recording a reused generation are one step for prune (pins_lock); a build is not held.
+    with stargate_source_tools.pins_lock(APP) as locked:
+        # Without app/src nothing was locked: a first publication could appear meanwhile, so build fresh.
+        selected = stargate_source_tools.reusable(APP, source, digest, bun_asset) if locked else None
+        if selected is not None:
+            stargate_source_tools.pin(APP, selected.path, stage)
+            return record(selected)
+    return record(stargate_source_tools.build_candidate(staged_bun, source, stage / "bun-cache", digest, bun_asset))
 
 
 # The values guided setup learns only once the local API runs, after prepare: nothing else crosses into the
@@ -6527,6 +6533,8 @@ def check_prepared(handoff, *, verify_source=False):
             "The installer's pinned Bun release changed after prepare. Re-run setup or the installer.")
     # The repository ID reservations again, before any live change, as preflight and render check them.
     check_repository_reservations(handoff.repositories)
+    # The pins lock and directory too, so either stops the run before the cutover, not at publication.
+    stargate_source_tools.check_publication_ready(APP)
     if verify_source:
         stargate_source_tools.verify_bun(handoff.directory / "bun", handoff.source.bun_digest)
         candidate = handoff.selected().path
@@ -6542,9 +6550,11 @@ def publish_prepared(directory, late=None):
     finalise_prepared(directory, late)
     stargate_source_tools.verify_bun(directory / "bun", source.bun_digest)
     STATE.mkdir(parents=True, exist_ok=True)
-    generation = stargate_source_tools.publish(APP, STATE / "pending", source,
-                                                reuse=source.path != directory / "stargate")
-    stargate_source_tools.unpin(APP, source.path, directory)
+    with stargate_source_tools.pins_lock(APP):
+        stargate_source_tools.check_pin_directory(APP)  # Again under the pins lock, before the selector moves.
+        generation = stargate_source_tools.publish(APP, STATE / "pending", source,
+                                                    reuse=source.path != directory / "stargate")
+        stargate_source_tools.unpin(APP, source.path, directory)
     replace(handoff, generation=generation).record()
     config = rebase(handoff.config(), ETC)
     write_private(directory / "installed-fleet.json", json_text(config).encode())
@@ -6943,6 +6953,8 @@ def installer_actions():
     render = action("render", render_install)
     render.add_argument("--prepared-stage", type=Path, required=True)
     render.add_argument("prune", choices=("true", "false"))
+    checked = action("check-prepared", lambda options: check_prepared(PreparedInstall.parse(options.directory)))
+    checked.add_argument("directory", type=Path)
     publish = action("publish-stargate", lambda options: publish_prepared(options.directory, options.late))
     publish.add_argument("directory", type=Path)
     publish.add_argument("--late", type=Path)
