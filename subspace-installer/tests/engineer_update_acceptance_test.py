@@ -12,13 +12,14 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_decisions import DecisionsClient, Option, Question  # noqa: E402
 from engineer_git import run as git_run  # noqa: E402
 from engineer_plan_model import PlanState, StepState  # noqa: E402
-from engineer_plans import PlanStore  # noqa: E402
+from engineer_plans import PlanStore, digest  # noqa: E402
 from engineer_releases import Stream  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_update_fixture import RUNTIME, TAG_PATTERN, FakeDecisionsAPI, UpdateFixture, load_runtime  # noqa: E402
@@ -71,8 +72,12 @@ class PlannerTestCase(unittest.TestCase):
         """The fixture installers' effective settings for the installed inputs, with changed defaults kept."""
         self.calls.append(("effective", dict(answers)))
         inputs = {"irc": {"auth": "password"}}
-        before = load_runtime(self.fx.subspace_oss, base["components"]["subspace"]["commit"])["validate"]
-        after = load_runtime(self.fx.subspace_oss, target["subspace"]["commit"])["validate"]
+        def validate(entry):
+            repository = Path(unquote(urlsplit(entry["repository"]).path))
+            return load_runtime(repository, entry["commit"])["validate"]
+
+        before = validate(base["components"]["subspace"])
+        after = validate(target["subspace"])
 
         def candidate(trial):
             try:
@@ -269,6 +274,62 @@ class StepTests(PlannerTestCase):
         self.assertEqual(self.check()["state"], "blocked")
         self.assertFalse(any(name == "pair-test" for name, *_ in self.calls))
 
+    def test_missing_repository_is_refused_before_effective_settings(self):
+        self.refuse_partial_fork_selection({"commit": self.fx.private})
+
+    def test_missing_commit_is_refused_before_effective_settings(self):
+        self.refuse_partial_fork_selection({"repository": url(self.fx.fork)})
+
+    def refuse_partial_fork_selection(self, revision):
+        self.fx.clean_release()
+        self.base["forks"] = {"subspace": url(self.fx.fork)}
+
+        def integrate(plan, component, context):
+            return done(selected={"components": {component: revision}})
+
+        outcome = self.check(self.steps(integrate=integrate))
+        self.assertEqual(outcome["state"], "blocked")
+        step = self.step(outcome["plan"], "integrate:subspace")
+        self.assertEqual(step.result, {"action": "Integration must select the fork repository and an exact commit for subspace"})
+        self.assertFalse(any(name in {"effective", "pair-test"} for name, *_ in self.calls))
+
+    def test_bad_previously_settled_fork_revision_blocks_with_an_effective_step_diagnostic(self):
+        self.fx.clean_release()
+        self.base["forks"] = {"subspace": url(self.fx.fork)}
+        steps = self.steps(integrate=lambda *_: Outcome(StepState.WAITING))
+        pending = self.check(steps)
+        self.assertEqual(pending["state"], "waiting")
+        plan, name = pending["plan"], "integrate:subspace"
+        store = PlanStore(self.db)
+        key = store.step(plan, name).input_digest
+        claim = store.start_step(plan, name, key)
+        self.assertTrue(store.finish_step(plan, name, key, StepState.DONE, claim=claim.token,
+                                          selected={"components": {"subspace": {"repository": url(self.fx.fork)}}}))
+        self.assertEqual(self.check(steps), {"plan": plan, "state": "blocked"})
+        effective = store.step(plan, "effective")
+        self.assertEqual(effective.result, {"action": "Integration must select the fork repository and an exact commit for subspace"})
+        self.assertFalse(any(name in {"effective", "pair-test"} for name, *_ in self.calls))
+
+    def test_effective_candidate_ignores_non_integration_selections(self):
+        self.fx.clean_release()
+        self.base["forks"] = {"subspace": url(self.fx.fork)}
+        target = self.resolve(self.base)
+        store = PlanStore(self.db)
+        plan = store.create(SCOPE, target, self.base)
+        inputs = {name: digest(name) for name in ("integrate:subspace", "effective", "deploy-repo")}
+        store.evaluate(plan.id, inputs)
+        fork = {"repository": url(self.fx.fork), "commit": self.fx.private}
+        staged = {"integrate:subspace": {"subspace": fork}, "effective": {"stargate": {"commit": "0" * 40}},
+                  "deploy-repo": {"subspace": {"repository": "https://example.test/other", "commit": "1" * 40}}}
+        for name, components in staged.items():
+            key = inputs[name]
+            claim = store.start_step(plan.id, name, key)
+            self.assertTrue(store.finish_step(plan.id, name, key, StepState.DONE, claim=claim.token,
+                                              selected={"components": components}))
+        planner = updates.Planner(self.db, self.steps())
+        steps = {step.name: step for step in store.steps(plan.id)}
+        self.assertEqual(planner.effective_candidate(plan, steps), {**target, "subspace": fork})
+
     def test_deployment_cannot_be_skipped(self):
         self.fx.clean_release()
         self.base["deployment"] = {"repository": "example-org/fleet-deployment"}
@@ -287,9 +348,10 @@ class StepTests(PlannerTestCase):
             return done(selected={"components": {component: {"repository": url(self.fx.fork), "commit": self.fx.private}},
                                   "settings": {"unrelated": True}})
 
-        def deploy_repo(plan, selected):
+        def deploy_repo(plan, selected, context):
             self.calls.append(("deploy-repo", selected))
-            return done({"selected": {"deployment": {"repository": "example-org/fleet-deployment", "commit": merged}}})
+            self.assertEqual(context.name, "deploy-repo")
+            return done(selected={"deployment": {"repository": "example-org/fleet-deployment", "commit": merged}})
 
         result = self.check(self.steps(integrate=integrate, deploy_repo=deploy_repo))
         self.assertEqual(result["state"], "ready")

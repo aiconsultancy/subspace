@@ -530,6 +530,13 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(Invalid):
                 enabled(LOCAL_IRC, update=value)
 
+    def test_publication_supports_two_forks_and_a_deployment_repository(self):
+        repos = ["example-org/desktop", "example-org/gateway", "example-org/operations"]
+        update = {"loadForgeApp": True, "forgeRepositories": repos}
+        self.assertEqual(enabled(LOCAL_IRC, update=update)["engineer"]["update"]["forgeRepositories"], repos)
+        with self.assertRaises(Invalid):
+            enabled(LOCAL_IRC, update={**update, "forgeRepositories": [*repos, "example-org/extra"]})
+
     def test_scoped_app_files_render_only_in_the_enabled_update_unit(self):
         with tempfile.TemporaryDirectory() as directory:
             etc = Path(directory)

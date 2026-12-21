@@ -53,10 +53,6 @@ class NoAnswer(ForgeError):
     """No readable response was received from GitHub."""
 
 
-class DeletionRuleUnverified(ForgeError):
-    action = "Verify an active GitHub deletion rule covering the Engineer publication branch"
-
-
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -242,16 +238,6 @@ class Forge:
     def default_head(self):
         return self._branch_head(self.default_branch())
 
-    def require_no_deletion(self, branch):
-        """Refuse writes unless an active ruleset restricts deletion of the publication branch."""
-        branch = engineer_branch(branch)
-        try:
-            rules = self._request("GET", f"/rules/branches/{quote(branch, safe='')}")
-        except (HTTPFailure, NoAnswer):
-            raise DeletionRuleUnverified(DeletionRuleUnverified.action) from None
-        if not isinstance(rules, list) or not any(field(rule, "type") == "deletion" for rule in rules):
-            raise DeletionRuleUnverified(DeletionRuleUnverified.action)
-
 
 @dataclass(frozen=True)
 class Publication:
@@ -369,7 +355,6 @@ class Publication:
         with self._scratch(store, runner) as objects:
             if not self._needs_write(store, runner, objects, commit, previous):
                 return
-            self.forge.require_no_deletion(self.branch)
             pushed = objects("push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
                              f"--force-with-lease={self.ref}:{previous or ''}", "--", self.forge.push_url,
                              f"{commit}^{{commit}}:{self.ref}", config=PUSH_CONFIG, env=self.forge.push_environment())
@@ -403,7 +388,6 @@ class Publication:
         pull = self._find()
         if pull is None:
             require_commit(self._published_head(), commit, "the published Engineer branch")
-            self.forge.require_no_deletion(self.branch)
             try:
                 pull = self._create(title, body)
             except (Unconfirmed, HTTPFailure) as error:

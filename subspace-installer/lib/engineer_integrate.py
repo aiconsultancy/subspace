@@ -20,7 +20,7 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import DeletionRuleUnverified, ForgeError, HTTPFailure, NoAnswer, Pull, branch_ref, commit_sha, merge_record
+from engineer_forge import ForgeError, HTTPFailure, NoAnswer, Pull, branch_ref, commit_sha, merge_record
 from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_plan_model import PlanState, StepState
@@ -287,8 +287,6 @@ class RepairNotConfirmed(IntegrationError):
 
 
 def failure(error):
-    if isinstance(error, DeletionRuleUnverified):
-        return Outcome(StepState.BLOCKED, {"action": error.action})
     if isinstance(error, NoAnswer) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
         return Outcome(StepState.WAITING, retry_after=60)
     if isinstance(error, RepairNotConfirmed):

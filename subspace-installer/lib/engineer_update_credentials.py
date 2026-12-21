@@ -27,7 +27,7 @@ class PublicationCredentials:
     """Mint at most once per configured installation, and refuse every other repository."""
 
     def __init__(self, mode, repositories, directory=None, *, mint=installation_token):
-        if (mode not in {"app", "token"} or not isinstance(repositories, list) or not 1 <= len(repositories) <= 2
+        if (mode not in {"app", "token"} or not isinstance(repositories, list) or not 1 <= len(repositories) <= 3
                 or not all(is_pins_repository(repo) for repo in repositories)):
             raise ForgeError("Invalid Engineer publication scope")
         self.repositories = frozenset(repo.lower() for repo in repositories)

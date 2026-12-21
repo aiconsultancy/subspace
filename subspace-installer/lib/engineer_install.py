@@ -325,8 +325,8 @@ def update_options(raw):
     token = boolean(raw.get("loadForgeToken", False))
     repos = raw.get("forgeRepositories", [])
     require(not (app and token), f"{label} can use a dedicated App or a static token, not both.")
-    require(isinstance(repos, list) and len(repos) <= 2 and all(is_pins_repository(repo) for repo in repos),
-            f"{label}.forgeRepositories must name at most two owner/repository targets.")
+    require(isinstance(repos, list) and len(repos) <= 3 and all(is_pins_repository(repo) for repo in repos),
+            f"{label}.forgeRepositories must name at most three owner/repository targets.")
     repos = sorted({repo.lower() for repo in repos})
     require(not (app or token) or repos, f"{label} needs explicit publication repositories.")
     require(not token or len({repo.split('/')[0] for repo in repos}) == 1,

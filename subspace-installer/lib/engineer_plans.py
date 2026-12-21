@@ -56,7 +56,7 @@ from engineer_plan_model import IN_FLIGHT, IN_FLIGHT_SQL, UNFINISHED_SQL, PlanSt
 from fleet_validate import COMMIT_SHA
 
 # Stage order, including the read-only legacy checks stage at its historical position.
-STAGES = ("resolve", "compare", "effective", "integrate", "checks", "decide", "pr", "merged", "deploy-repo", "pair-test")
+STAGES = ("resolve", "compare", "integrate", "effective", "checks", "decide", "pr", "merged", "deploy-repo", "pair-test")
 RETIRED_STAGES = frozenset({"checks"})
 # A selection's sections a later step adds to, key by key; a later step replaces any other section whole.
 MERGED_SECTIONS = frozenset({"components"})
@@ -430,6 +430,14 @@ class PlanStore:
                            "ON CONFLICT(plan, step) DO UPDATE SET failures=failures+excluded.failures, "
                            "selected=excluded.selected", (plan_id, step, failed, selected))
             return changed
+
+    def checkpoint_step(self, plan_id, step, input_digest, external, *, claim: str):
+        """Record a running step's external reference before it acts outside, under its claim: a run that dies
+        after acting is reconciled from it. False when the claim no longer owns the step (nothing is written)."""
+        with self.write() as db:
+            return db.execute(f"UPDATE plan_steps SET external=:external WHERE {RUNNING_CLAIM}",
+                              {**claim_params(plan_id, step, input_digest, claim),
+                               "external": encoded(external)}).rowcount > 0
 
     def incorporation_records(self, component, repo):
         """Recent, completed merge proofs from this repository, newest plan first."""

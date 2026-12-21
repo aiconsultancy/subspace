@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""The planner's deploy-repo step over the update fixture's repositories: the real DeploymentStore and Publication,
+a LocalForge behind a loopback GitHub API, and pushes that reach LocalForge's bare repository. Covers the design's
+AC1b (the deployment pin's pull request, followed to its squash merge), AC3a (a preserved default made explicit in
+the deployment's inputs) and AC3c (a failed check, failed or repaired forward). Local only."""
+
+from contextlib import contextmanager
+from io import BytesIO
+import json
+from pathlib import Path
+import os
+import re
+import stat
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, unquote, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from engineer_deploy_repo import DeploymentStore  # noqa: E402
+from engineer_deploy_repo_test import IDENTITY, run_locally  # noqa: E402
+from engineer_forge import Forge  # noqa: E402
+from engineer_git import Result, run  # noqa: E402
+from engineer_plan_model import StepState  # noqa: E402
+from engineer_plans import PlanStore  # noqa: E402
+from engineer_update_acceptance_test import PlannerTestCase  # noqa: E402
+import engineer_update_deploy  # noqa: E402
+from engineer_update_deploy import STEP, Checkpoint  # noqa: E402
+from engineer_update_fixture import KIT_FIX, TEMPLATE_HELPER, LocalForge, git, tag  # noqa: E402
+import engineer_updates as updates  # noqa: E402
+
+REPO = "example-org/fleet-deployment"
+URL = f"https://github.com/{REPO}.git"
+TOKEN = "fixture_secret_not_a_real_token"
+HELPER = TEMPLATE_HELPER.removeprefix("deployment-repo/template/")
+# The check group stand-in: a supplementary group of this user where there is one, to show the group really moves.
+CHECK_GID = next((gid for gid in os.getgroups() if gid != os.getgid()), os.getgid())
+
+
+class LocalGitHub:
+    """The GitHub REST endpoints Forge and Publication use, answered from a LocalForge: the repository, a branch
+    head, pull requests by head (listed, created, read) and a head's check runs from the pull request's CI."""
+
+    def __init__(self, forge):
+        self.forge = forge
+        self.verdicts = {}  # head: a conclusion to report for its check runs in place of CI's
+        self.lose_lookup = False  # the next pull request lookup times out
+
+    def row(self, pull):
+        return {"number": pull["number"], "state": "open" if pull["state"] == "open" else "closed",
+                "merged": pull["state"] == "merged", "merge_commit_sha": pull["merge_commit_sha"],
+                "head": {"ref": pull["head"], "sha": self.forge.ref(REPO, pull["head"]), "repo": {"full_name": REPO}},
+                "base": {"ref": pull["base"], "repo": {"full_name": REPO}}}
+
+    def open(self, request, *, timeout):
+        url = urlsplit(request.full_url)
+        assert (url.netloc, request.get_header("Authorization")) == ("api.github.com", f"Bearer {TOKEN}")
+        path, query = url.path.removeprefix(f"/repos/{REPO}"), parse_qs(url.query)
+        if path == "":
+            value = {"default_branch": "main"}
+        elif path.startswith("/git/ref/heads/"):
+            branch = unquote(path.removeprefix("/git/ref/heads/"))
+            sha = self.forge.ref(REPO, branch)
+            if sha is None:
+                raise HTTPError(request.full_url, 404, "Not Found", None, None)
+            value = {"ref": f"refs/heads/{branch}", "object": {"type": "commit", "sha": sha}}
+        elif path == "/pulls" and request.method == "POST":
+            data = json.loads(request.data)
+            value = self.row(self.forge.create(REPO, data["head"], data["base"], data["title"], data["body"]))
+        elif path == "/pulls":
+            if self.lose_lookup:
+                self.lose_lookup = False
+                raise URLError("timed out")
+            head = query["head"][0].partition(":")[2]
+            value = [self.row(pull) for pull in self.forge.pulls(REPO) if pull["head"] == head]
+        elif match := re.fullmatch(r"/pulls/(\d+)", path):
+            value = self.row(self.forge.find_number(REPO, int(match[1])))
+        elif match := re.fullmatch(r"/commits/([0-9a-f]{40})/check-runs", path):
+            runs = [check for pull in self.forge.pulls(REPO) for ci in pull["ci"] if ci["head"] == match[1]
+                    for check in ci["checks"]]
+            value = {"total_count": len(runs), "check_runs": [
+                {"id": number, "head_sha": match[1], "name": check["name"], "status": "completed",
+                 "conclusion": self.verdicts.get(match[1], "success" if check["exit"] == 0 else "failure")}
+                for number, check in enumerate(runs, 1)]}
+        elif match := re.fullmatch(r"/commits/([0-9a-f]{40})/status", path):
+            value = {"sha": match[1], "total_count": 0, "statuses": []}
+        else:
+            raise AssertionError(path)
+        return BytesIO(json.dumps(value).encode())
+
+
+def fix_kit(prepared, failures):
+    """The scripted repair: list the synced helper in the kit's file list."""
+    assert any(failure["name"] == "kit" for failure in failures), failures
+
+    def change(tree):
+        for path, text in KIT_FIX.items():
+            (tree / path).write_text(text)
+
+    return change, "fix(kit): list the synced helper"
+
+
+class DeployStepTestCase(PlannerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.forge = LocalForge(self.root / "forge", {})
+        self.checks_run = []
+        self.shared = set()
+        self.scratch = self.root / "scratch"
+        self.scratch.mkdir(mode=0o700)
+        self.repair = None
+        self.github = LocalGitHub(self.forge)
+        self.lose_push = False  # the next push lands, but Git reports a failure
+        self.drop_push = False  # the next push never reaches the forge
+        self.die_after_push = False  # the process dies as soon as the next push lands
+
+    def deployment_remote(self, fixed=True):
+        """The fixture's deployment repository, with its kit file list already naming the synced helper (fixed) or
+        not, so that its kit check fails; the plan's base records it at its default head."""
+        remote = self.fx.fleet_deployment()
+        if fixed:
+            self.fx.commit_files(remote, KIT_FIX, "chore(kit): list the new helper")
+        self.forge.repositories[REPO] = remote
+        self.base["deployment"] = {"repository": REPO, "commit": git("rev-parse", "main", cwd=remote)}
+        return remote
+
+    def run_check(self, check, worktree, *, private_copy=False):
+        """Run the check locally, after checking the scratch area it sees is shared with the check group only."""
+        self.checks_run.append(check.name)
+        workdir = next(path for path in (worktree, *worktree.parents) if path.parent == self.scratch)
+        for folder, dirs, files in os.walk(workdir):
+            for name in (Path(folder), *(Path(folder) / entry for entry in (*dirs, *files))):
+                info = os.lstat(name)
+                if stat.S_ISLNK(info.st_mode):
+                    continue
+                self.assertFalse(info.st_mode & 0o027, f"{name} is {oct(info.st_mode)}")
+                if stat.S_ISDIR(info.st_mode):
+                    self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)),
+                                     (os.getuid(), CHECK_GID, 0o750), name)
+        self.shared.add(workdir)
+        mask = os.umask(0o077)  # The check unit's UMask: what a script writes is its own.
+        try:
+            return run_locally(check, worktree, private_copy=private_copy)
+        finally:
+            os.umask(mask)
+
+    @contextmanager
+    def deployment(self):
+        """The locked deployment store, holding the remote's default branch as fetched for this run."""
+        store, private = self.root / "work" / "deployment.git", self.root / "work" / "private"
+        if store.exists():
+            git("fetch", "--quiet", str(self.forge.repositories[REPO]), "+refs/heads/main:refs/heads/main", cwd=store)
+        else:
+            git("clone", "--quiet", "--bare", str(self.forge.repositories[REPO]), str(store))
+            store.chmod(0o700)
+            private.mkdir(mode=0o700)
+        yield DeploymentStore(run, self.run_check, store, {"subspace": self.fx.subspace_oss,
+                                                           "stargate": self.fx.stargate_oss}, IDENTITY, private,
+                              CHECK_GID)
+
+    def transport(self, argv, env, **kwargs):
+        """The Engineer's Git, with the push's GitHub URL mapped to LocalForge's bare repository as Git resolves it."""
+        if "--porcelain" in argv:
+            index = argv.index("push")
+            argv = [*argv[:index], "-c", "protocol.file.allow=always", "-c",
+                    f"url.{self.forge.repositories[REPO].as_uri()}.insteadOf={URL}", *argv[index:]]
+            env = {key: value for key, value in env.items() if not key.startswith("GIT_CONFIG_")}
+            if self.die_after_push:
+                self.die_after_push = False
+                run(argv, env, **kwargs)
+                raise SystemExit("the Engineer stopped")
+            if self.drop_push:
+                self.drop_push = False
+                return Result(128, "", "the connection closed")
+            if self.lose_push:
+                self.lose_push = False
+                run(argv, env, **kwargs)
+                return Result(128, "", "the connection closed")
+        return run(argv, env, **kwargs)
+
+    def deploy_step(self):
+        forge = Forge(REPO, TOKEN, opener=self.github.open)
+        return engineer_update_deploy.DeployRepoStep(forge, self.deployment, self.scratch, self.transport, self.repair)
+
+    def plan(self):
+        return self.check(self.steps(deploy_repo=self.deploy_step()))
+
+    def shown(self, commit, path):
+        return git("show", f"{commit}:{path}", cwd=self.forge.repositories[REPO])
+
+    def deploy(self, plan):
+        return self.step(plan, STEP)
+
+
+class PrivateDeploymentPinTests(DeployStepTestCase):
+    def test_ac1b_one_pull_request_followed_to_its_squash_merge_selects_the_merged_pins(self):
+        v110 = self.fx.clean_release()
+        remote = self.deployment_remote()
+        first = self.plan()
+        self.assertEqual(first["state"], "waiting")
+        pull, = self.forge.pulls(REPO)
+        self.assertTrue(pull["head"].startswith("engineer/pins-"))
+        head = self.forge.ref(REPO, pull["head"])
+        changed = git("diff", "--name-only", "main", head, cwd=remote).split()
+        self.assertEqual(sorted(changed), sorted(["pins.json", HELPER]), "pins and the synced kit move together")
+        self.assertEqual(self.deploy(first["plan"]).external["head"], head)
+        self.assertTrue(self.shared, "the checks ran in a shared scratch area")
+        self.assertEqual(list(self.scratch.iterdir()), [], "each scratch area is removed after its run")
+        self.assertEqual(self.deploy(first["plan"]).result["checks"], "none", "no checks yet is not a pass")
+        self.assertEqual(self.forge.run_ci(REPO, pull["number"])["conclusion"], "success")
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertEqual(self.deploy(first["plan"]).result["checks"], "passed")
+        merged = self.forge.merge(REPO, pull["number"], "squash")
+        self.assertEqual(self.plan(), {"plan": first["plan"], "state": "ready"})
+        selected = updates.show(self.db, first["plan"])["selected"]
+        self.assertEqual(selected["deployment"], {"repository": REPO, "commit": merged})
+        pins = json.loads(self.shown(merged, "pins.json"))
+        self.assertEqual((pins["subspace"]["commit"], pins["subspace"]["release"]), (v110, tag("1.1.0")))
+        self.assertEqual((pins["stargate"]["commit"], pins["stargate"]["release"]), (self.fx.st2, "v0.2.0"))
+        self.assertEqual(self.calls[-1], ("pair-test", selected))
+        self.assertEqual(len(self.forge.pulls(REPO)), 1, "a rerun creates no new pull request")
+        self.assertEqual(self.plan()["state"], None)
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
+
+        # The merged deployment already holds the update: the same step selects it as it is and publishes nothing.
+        plan = SimpleNamespace(id=first["plan"], target=self.resolve(self.base),
+                               base={**self.base, "deployment": {"repository": REPO, "commit": merged}})
+        outcome = self.deploy_step()(plan, selected, SimpleNamespace(previous=None, save=None))
+        self.assertEqual((outcome.state, outcome.selected["deployment"]),
+                         (StepState.DONE, {"repository": REPO, "commit": merged}))
+        self.assertTrue(outcome.result["unchanged"])
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
+
+    def test_a_planner_reset_follows_the_same_pull_request_without_preparing_again(self):
+        self.fx.clean_release()
+        self.deployment_remote()
+        plan = self.plan()["plan"]
+        prepared = len(self.checks_run)
+        PlanStore(self.db).evaluate(plan, {STEP: "0" * 64})  # A reset: the step's result goes, its external stays.
+        self.assertIsNone(self.deploy(plan).result)
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertEqual(len(self.checks_run), prepared, "the checkpoint is followed, not rebuilt")
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
+        self.forge.run_ci(REPO, 1)
+        merged = self.forge.merge(REPO, 1, "merge")
+        self.assertEqual(self.plan()["state"], "ready")
+        self.assertEqual(updates.show(self.db, plan)["selected"]["deployment"]["commit"], merged)
+
+    def test_without_the_deployment_commit_in_the_base_the_step_is_blocked(self):
+        self.fx.clean_release()
+        self.deployment_remote()
+        del self.base["deployment"]["commit"]
+        result = self.plan()
+        self.assertEqual(result["state"], "blocked")
+        self.assertIn("deployment repository and its commit", self.deploy(result["plan"]).result["action"])
+        self.assertEqual(self.forge.pulls(REPO), [])
+
+    def test_new_inputs_remember_the_pull_request_they_replace(self):
+        stored = Checkpoint("a" * 64, "engineer/pins-old", "main", "b" * 40, 7).wire()
+        self.assertEqual(Checkpoint.resume(stored, "a" * 64), Checkpoint("a" * 64, "engineer/pins-old", "main",
+                                                                        "b" * 40, 7))
+        fresh = Checkpoint.resume(stored, "c" * 64)
+        self.assertEqual((fresh.inputs, fresh.pull, fresh.superseded),
+                         ("c" * 64, None, ({"branch": "engineer/pins-old", "pull": 7},)))
+        self.assertEqual(Checkpoint.resume({"unexpected": 1}, "c" * 64), Checkpoint("c" * 64))
+
+
+def add_notes(prepared, failures):
+    """A scripted repair after a failed forge check: a further commit the local checks pass."""
+    def change(tree):
+        (tree / "NOTES.md").write_text("Checked again after the forge's check failed.\n")
+
+    return change, "fix: answer the forge check"
+
+
+class ForgeCheckTests(DeployStepTestCase):
+    def published(self):
+        """A plan waiting on its pull request, whose head the forge's checks fail; (plan, pull number, head)."""
+        self.fx.clean_release()
+        self.deployment_remote()
+        self.repair = add_notes
+        plan = self.plan()["plan"]
+        pull, = self.forge.pulls(REPO)
+        head = self.forge.ref(REPO, pull["head"])
+        self.forge.run_ci(REPO, pull["number"])
+        self.github.verdicts[head] = "failure"
+        return plan, pull["number"], head
+
+    def test_a_lost_lookup_after_a_repair_push_keeps_the_repaired_head(self):
+        plan, number, first = self.published()
+        self.github.lose_lookup = True
+        self.assertEqual(self.plan()["state"], "waiting")
+        repaired = self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"])
+        self.assertNotEqual(repaired, first)
+        self.assertEqual({key: self.deploy(plan).external[key] for key in ("head", "intended", "repairs", "pull")},
+                         {"head": repaired, "intended": None, "repairs": 1, "pull": number})
+        self.assertEqual(self.plan()["state"], "waiting", "the repaired pull request is followed, not refused")
+        self.assertEqual(len(self.forge.commits(REPO, number)), 2, "never repaired again")
+        self.assertEqual(self.deploy(plan).external["repairs"], 1)
+        self.forge.run_ci(REPO, number)
+        merged = self.forge.merge(REPO, number, "squash")
+        self.assertEqual(self.plan()["state"], "ready")
+        self.assertEqual(updates.show(self.db, plan)["selected"]["deployment"]["commit"], merged)
+
+    def test_a_lost_push_acknowledgement_is_reconciled_without_a_second_repair(self):
+        plan, number, first = self.published()
+        self.lose_push = True
+        self.assertEqual(self.plan()["state"], "failed")
+        repaired = self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"])
+        self.assertNotEqual(repaired, first, "the push landed")
+        checkpoint = self.deploy(plan).external
+        self.assertEqual((checkpoint["head"], checkpoint["intended"], checkpoint["repairs"]), (first, repaired, 1))
+        self.clock.now += 3600  # the planner's backoff
+        self.assertEqual(self.plan()["state"], "waiting")
+        checkpoint = self.deploy(plan).external
+        self.assertEqual((checkpoint["head"], checkpoint["intended"], checkpoint["repairs"]), (repaired, None, 1))
+        self.assertEqual(len(self.forge.commits(REPO, number)), 2)
+
+    def test_a_push_that_never_landed_is_pushed_again_without_a_second_repair(self):
+        plan, number, first = self.published()
+        self.drop_push = True
+        self.assertEqual(self.plan()["state"], "failed")
+        self.assertEqual(self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"]), first)
+        intended = self.deploy(plan).external["intended"]
+        self.clock.now += 3600
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertEqual(self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"]), intended)
+        self.assertEqual(len(self.forge.commits(REPO, number)), 2, "the recorded repair is pushed, not made again")
+        self.assertEqual(self.deploy(plan).external["repairs"], 1)
+
+    def test_a_run_that_dies_after_its_repair_push_is_reconciled_from_the_journal(self):
+        plan, number, first = self.published()
+        self.die_after_push = True
+        with self.assertRaises(SystemExit):
+            self.plan()
+        repaired = self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"])
+        self.assertNotEqual(repaired, first, "the push landed before the run died")
+        stored = self.deploy(plan)
+        self.assertEqual((stored.state, stored.external["intended"], stored.external["repairs"]),
+                         (StepState.RUNNING, repaired, 1), "the intent was saved before the push")
+        self.assertEqual(self.plan()["state"], "waiting")
+        checkpoint = self.deploy(plan).external
+        self.assertEqual((checkpoint["head"], checkpoint["intended"], checkpoint["repairs"]), (repaired, None, 1))
+        self.assertEqual(len(self.forge.commits(REPO, number)), 2, "never repaired again")
+
+    def test_the_final_repair_is_delivered_again_without_another_round(self):
+        with patch.object(engineer_update_deploy, "REPAIR_ROUNDS", 1):
+            plan, number, first = self.published()
+            self.drop_push = True
+            self.assertEqual(self.plan()["state"], "failed")
+            intended = self.deploy(plan).external["intended"]
+            self.clock.now += 3600
+            self.assertEqual(self.plan()["state"], "waiting")
+            self.assertEqual(self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"]), intended)
+            self.assertEqual(self.deploy(plan).external["repairs"], 1)
+            self.assertEqual(len(self.forge.commits(REPO, number)), 2)
+
+    def test_a_cancelled_check_is_waited_on_and_never_repaired(self):
+        plan, number, head = self.published()
+        self.github.verdicts[head] = "cancelled"
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertEqual(self.deploy(plan).result["checks"], "cancelled")
+        self.assertEqual(len(self.forge.commits(REPO, number)), 1)
+        self.assertEqual(self.deploy(plan).external["repairs"], 0)
+
+
+class MergeVerificationTests(DeployStepTestCase):
+    def test_a_squash_onto_a_moved_default_branch_is_selected(self):
+        self.fx.clean_release()
+        remote = self.deployment_remote()
+        plan = self.plan()["plan"]
+        self.fx.commit_files(remote, {"README.md": "Example fleet deployment.\n"}, "docs: describe the deployment")
+        self.forge.run_ci(REPO, 1)
+        merged = self.forge.merge(REPO, 1, "squash")
+        self.assertEqual(self.plan()["state"], "ready")
+        self.assertEqual(updates.show(self.db, plan)["selected"]["deployment"]["commit"], merged)
+
+    def test_a_merged_commit_that_lands_something_else_is_not_selected(self):
+        self.fx.clean_release()
+        remote = self.deployment_remote()
+        plan = self.plan()["plan"]
+        self.forge.run_ci(REPO, 1)
+        self.forge.merge(REPO, 1, "squash")
+        self.fx.commit_files(remote, {"README.md": "Example fleet deployment.\n"}, "docs: describe the deployment")
+        other = git("rev-parse", "main", cwd=remote)  # The same pins and inputs, but more than was tested.
+        self.forge.update(REPO, 1, merge_commit_sha=other)  # GitHub names a commit it did not test
+        self.assertEqual(self.plan()["state"], "blocked")
+        self.assertIn("not the tested update", self.deploy(plan).result["action"])
+        self.assertIsNone(updates.show(self.db, plan)["selected"])
+
+    def test_a_pull_request_merged_without_passing_checks_is_not_selected(self):
+        self.fx.clean_release()
+        self.deployment_remote()
+        plan = self.plan()["plan"]
+        self.forge.merge(REPO, 1, "squash")  # No CI ran on the tested head.
+        self.assertEqual(self.plan()["state"], "blocked")
+        self.assertEqual(self.deploy(plan).result["checks"], "none")
+        self.assertIsNone(updates.show(self.db, plan)["selected"])
+        self.forge.run_ci(REPO, 1)
+        self.github.verdicts[self.forge.ref(REPO, self.forge.find_number(REPO, 1)["head"])] = "failure"
+        self.clock.now += 3600
+        self.assertEqual(self.plan()["state"], "blocked")
+        self.assertEqual([check["name"] for check in self.deploy(plan).result["failed"]], ["kit"])
+        self.assertIsNone(updates.show(self.db, plan)["selected"])
+
+    def test_a_malformed_or_unknown_merged_commit_is_not_selected(self):
+        self.fx.clean_release()
+        self.deployment_remote()
+        plan = self.plan()["plan"]
+        self.forge.run_ci(REPO, 1)
+        self.forge.update(REPO, 1, state="merged", merge_commit_sha="not-a-commit")
+        self.assertEqual(self.plan()["state"], "failed")
+        self.forge.update(REPO, 1, merge_commit_sha="e" * 40)
+        self.clock.now += 3600
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertIn("fetch the merged deployment commit", self.deploy(plan).result["action"])
+        self.assertIsNone(updates.show(self.db, plan)["selected"])
+
+    def test_a_merge_that_changes_the_tested_settings_is_not_selected(self):
+        self.fx.clean_release()
+        remote = self.deployment_remote()
+        plan = self.plan()["plan"]
+        self.fx.commit_files(remote, {"fleet/fleet.json": '{"irc": {"auth": "certificate"}}\n'}, "chore: sign in")
+        self.forge.run_ci(REPO, 1)
+        self.forge.merge(REPO, 1, "squash")  # A clean merge, but not of the inputs that were tested.
+        self.assertEqual(self.plan()["state"], "blocked")
+        self.assertIsNone(updates.show(self.db, plan)["selected"])
+
+
+class PreservedDefaultTests(DeployStepTestCase):
+    def test_ac3a_a_changed_default_is_made_explicit_in_the_deployment_inputs_without_a_decision(self):
+        self.fx.default_change_release()
+        self.deployment_remote()
+        result = self.plan()
+        self.assertEqual(result["state"], "waiting")
+        pull, = self.forge.pulls(REPO)
+        head = self.forge.ref(REPO, pull["head"])
+        self.assertEqual(json.loads(self.shown(head, "fleet/fleet.json")),
+                         {"irc": {"auth": "password"}, "stargate": {"exampleTimeout": 30}})
+        self.assertIn("Made explicit: stargate.exampleTimeout.", pull["body"])
+        self.assertEqual(self.counts()["plan_decisions"], 0)
+
+
+class FailedCheckTests(DeployStepTestCase):
+    def test_ac3c_a_failed_check_fails_the_step_and_publishes_nothing(self):
+        self.fx.clean_release()
+        self.deployment_remote(fixed=False)
+        result = self.plan()
+        self.assertEqual(result["state"], "failed")
+        failed = self.deploy(result["plan"]).result["failed"]
+        self.assertEqual([check["name"] for check in failed], ["kit"])
+        self.assertIn("new-helper.sh", failed[0]["tail"])
+        self.assertEqual(self.forge.pulls(REPO), [])
+
+    def test_ac3c_a_failed_check_is_repaired_forward_and_published_with_both_commits(self):
+        self.fx.clean_release()
+        self.deployment_remote(fixed=False)
+        self.repair = fix_kit
+        result = self.plan()
+        self.assertEqual(result["state"], "waiting")
+        pull, = self.forge.pulls(REPO)
+        commits = self.forge.commits(REPO, pull["number"])
+        self.assertEqual(len(commits), 2, "the repair is a second commit, never a rewrite")
+        self.assertEqual(self.shown(commits[1], "scripts/kit-files.txt"), KIT_FIX["scripts/kit-files.txt"].rstrip())
+        self.assertEqual(self.deploy(result["plan"]).external["repairs"], 1)
+        self.assertEqual(self.forge.run_ci(REPO, pull["number"])["conclusion"], "success")
+        merged = self.forge.merge(REPO, pull["number"], "squash")
+        self.assertEqual(self.plan()["state"], "ready")
+        self.assertEqual(updates.show(self.db, result["plan"])["selected"]["deployment"]["commit"], merged)
+
+
+if __name__ == "__main__":
+    unittest.main()

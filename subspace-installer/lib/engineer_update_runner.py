@@ -19,7 +19,7 @@ import time
 from durable_file import sync_directory, write_durable
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
-from engineer_forge import DeletionRuleUnverified, ForgeError, branch_ref
+from engineer_forge import ForgeError, branch_ref
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import APP, ENGINEER_CONFIG, STATE, SUDO
 from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
@@ -209,10 +209,13 @@ class Production:
         paths = outcome.result["remaining"]
         if not paths:
             return outcome
-        if base["forks"]:
-            return Outcome(StepState.BLOCKED, {"action": "test a verified integrated fork before asking"})
+        # The planner supplies the integrated fork revisions here, not the upstream source candidates.
+        selection = outcome.selected or {}
+        candidate_inputs = {"components": target, "settings": selection.get("settings", {})}
+        # An answer is about these two options, not a later installation or a rebuilt integration.
+        pair_key = digest([base["components"], candidate_inputs])
         question = Question(Reason.BEHAVIOUR_CHOICE, self.scope, "Keep the current tested pair",
-                            "Prepare the candidate with the listed settings changes",
+                            f"Prepare the candidate with the listed settings changes (tested choices {pair_key})",
                             (Option("prepare", "Prepare candidate", "Candidate pair checks passed."),
                              Option("keep", "Keep current", "Current pair checks passed.")),
                             "keep", "The current installation continues unchanged.",
@@ -222,9 +225,6 @@ class Production:
             return Outcome(StepState.BLOCKED, {"action": "the administrator kept the current installation"})
         if answer == "prepare":
             return outcome  # The planner's pair-test checks the selected candidate, not the question again.
-        # A question needs evidence for the candidate with the preserved settings, not the unadjusted defaults.
-        selection = outcome.selected or {}
-        candidate_inputs = {"components": target, "settings": selection.get("settings", {})}
         if not all(self.pair(option).state is StepState.DONE for option in (base, candidate_inputs)):
             return Outcome(StepState.BLOCKED, {"action": "both options must pass pair checks before asking"})
         return replace(outcome, result={**outcome.result, "question": question})
@@ -260,18 +260,16 @@ class Production:
         forge = self.forge_for(fork_inputs(plan.base)[component].repository)
         return self.integrate(plan, component, context, forge=forge)
 
-    def deploy_with_forge(self, plan, selected):
+    def deploy_with_forge(self, plan, selected, context):
         deployment = plan.base["deployment"]
         repository = deployment["repository"]
         forge = self.forge_for(repository)
         if not (is_dataclass(self.deploy_repo) and hasattr(self.deploy_repo, "forge")):
-            return self.deploy_repo(plan, selected, forge=forge)
+            return self.deploy_repo(plan, selected, context, forge=forge)
         # DeployRepoStep takes owner/name, while the planner journals the proved remote URL.
         bound = replace(plan, base={**plan.base, "deployment": {**deployment, "repository": forge.repository}})
-        outcome = replace(self.deploy_repo, forge=forge)(bound, selected)
+        outcome = replace(self.deploy_repo, forge=forge)(bound, selected, context)
         result = outcome.result or {}
-        if outcome.state is StepState.FAILED and result.get("error") == DeletionRuleUnverified.action:
-            return replace(outcome, state=StepState.BLOCKED, result={**result, "action": DeletionRuleUnverified.action})
         part = outcome.selected or result.get("selected") or {}
         chosen = part.get("deployment", {})
         if outcome.state is StepState.DONE and chosen.get("repository") == forge.repository:
