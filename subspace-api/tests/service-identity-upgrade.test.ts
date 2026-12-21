@@ -64,7 +64,7 @@ function beginUpgrade(database: Fixture, folder?: string, retrySeconds?: number)
             }),
           ),
         );
-      return migratePostgres(observed, folder, retrySeconds);
+      return migratePostgres(observed, { folder, retrySeconds });
     }).pipe(Effect.provide(databaseLayer(database.url, 1))),
   ).then(
     () => ({ ok: true as const }),
@@ -380,6 +380,7 @@ test.skipIf(!testDatabase)(
       const { id, insertUser, insertKey } = await seedOfficer(database);
       await client.query("BEGIN");
       await client.query("SELECT id FROM agent_credentials WHERE user_id = $1", [id]);
+      await client.query("SELECT 'fixture blocker query text is private'");
       const process = Bun.spawn(["bun", "scripts/migrate.ts"], {
         cwd: apiRoot,
         env: {
@@ -400,12 +401,15 @@ test.skipIf(!testDatabase)(
         const blocker = stderr
           .split("\n")
           .find((line) => line.startsWith("Possible migration lock blocker: "));
-        expect(JSON.parse(blocker?.split(": ").slice(1).join(": ") ?? "null")).toMatchObject({
+        const reported = JSON.parse(blocker?.split(": ").slice(1).join(": ") ?? "null");
+        expect(reported).toMatchObject({
           backend_type: "client backend",
           pid: expect.any(Number),
           state: "idle in transaction",
-          relation: "public.agent_credentials",
+          relations: expect.arrayContaining(["agent_credentials"]),
         });
+        expect(Object.keys(reported).sort()).toEqual(["backend_type", "pid", "relations", "state"]);
+        expect(stderr).not.toContain("fixture blocker query text is private");
         expect(
           (await client.query("SELECT to_regclass('service_identity_switch') AS name")).rows,
         ).toEqual([{ name: null }]);
@@ -420,6 +424,51 @@ test.skipIf(!testDatabase)(
         await client.query("ROLLBACK");
         await process.exited;
       }
+    });
+  },
+  20_000,
+);
+
+test.skipIf(!testDatabase)(
+  "the external migration refuses a database still served by a client",
+  async () => {
+    await upgradedFrom({ before: serviceAgents }, async (database) => {
+      const { client } = database;
+      await client.query("SET application_name = 'fixture older API'");
+      await client.query("SELECT 'fixture client query text is private'");
+      const process = Bun.spawn(["bun", "scripts/migrate.ts", "--require-idle"], {
+        cwd: apiRoot,
+        env: { PATH: globalThis.process.env.PATH, DATABASE_URL: database.url },
+        stderr: "pipe",
+        signal: AbortSignal.timeout(10_000),
+      });
+      const [code, stderr] = await Promise.all([
+        process.exited,
+        new Response(process.stderr).text(),
+      ]);
+      expect(code).toBe(6);
+      expect(stderr).toContain("No schema migration was run");
+      const prefix = "PostgreSQL client session: ";
+      const session = JSON.parse(
+        stderr
+          .split("\n")
+          .find((row) => row.startsWith(prefix))
+          ?.slice(prefix.length) ?? "null",
+      );
+      expect(session).toMatchObject({
+        application_name: "fixture older API",
+        client_addr: expect.any(String),
+        backend_start: expect.any(String),
+      });
+      expect(Object.keys(session).sort()).toEqual([
+        "application_name",
+        "backend_start",
+        "client_addr",
+      ]);
+      expect(stderr).not.toContain("fixture client query text is private");
+      expect(
+        (await client.query("SELECT to_regclass('service_identity_switch') AS name")).rows,
+      ).toEqual([{ name: null }]);
     });
   },
   20_000,

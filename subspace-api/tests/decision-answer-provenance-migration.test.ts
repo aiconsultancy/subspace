@@ -139,7 +139,7 @@ test("SQLite adds answer provenance by rebuilding decisions without losing their
       seedSqlite(client);
     }
     expect(await Effect.runPromise(sqliteMigrationStatus(path, sqliteMigrationsFolder))).toEqual({
-      pending: 1,
+      pending: (await readdir(sqliteMigrationsFolder)).filter((name) => name.endsWith(suffix)),
       unknown: 0,
     });
     await Effect.runPromise(migrateSqlite(path, sqliteMigrationsFolder));

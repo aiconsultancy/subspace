@@ -1,12 +1,9 @@
 import { expect, test } from "bun:test";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Cause } from "effect";
+import { join } from "node:path";
 import { DeadlockError, LockTimeoutError, SqlError } from "effect/sql/SqlError";
-import {
-  isMigrationLockTimeout,
-  migrationLockRetrySeconds,
-  migrationRelation,
-} from "../src/db/postgres-migrations";
+import { isMigrationLockTimeout, migrationLockRetrySeconds } from "../src/db/postgres-migrations";
 
 const driverError = (code: string) =>
   Object.assign(new Error("canceling statement due to lock timeout"), { code });
@@ -46,12 +43,17 @@ test("the PostgreSQL lock retry override is a bounded count of seconds", () => {
     );
 });
 
-test("lock diagnostics name a relation without printing the failed statement", () => {
-  expect(
-    migrationRelation('ALTER TABLE "agent_credentials" ADD CONSTRAINT fixture CHECK (true)'),
-  ).toBe('"agent_credentials"');
-  expect(migrationRelation('CREATE INDEX "test" ON "issue_activity" (id)')).toBe(
-    '"issue_activity"',
+test("the migration CLI reports invalid PostgreSQL configuration before opening a connection", () => {
+  const done = Bun.spawnSync(["bun", "scripts/migrate.ts"], {
+    cwd: join(import.meta.dir, ".."),
+    env: {
+      PATH: process.env.PATH,
+      DATABASE_URL: "postgresql://fixture@127.0.0.1:1/fixture",
+      SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS: "invalid",
+    },
+  });
+  expect(done.exitCode).toBe(5);
+  expect(done.stderr.toString()).toContain(
+    "SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS must be an integer from 1 to 1800",
   );
-  expect(migrationRelation("SELECT 'fixture data'")).toBeNull();
 });

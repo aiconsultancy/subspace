@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { migrate } from "drizzle-orm/effect-sqlite-bun/migrator";
 import { sql } from "drizzle-orm";
 import { Effect } from "effect";
-import { migrationLineage, migrationPlan } from "./migration-lineage";
+import { migrationLineage, migrationPlan, type MigrationStatus } from "./migration-lineage";
 import type { Base } from "effect/sql/SqlClient";
 import { SqlError } from "effect/sql/SqlError";
 import {
@@ -16,11 +16,6 @@ import {
 export const sqliteMigrationsFolder = fileURLToPath(
   new URL("../../drizzle-sqlite", import.meta.url),
 );
-
-export interface SqliteMigrationStatus {
-  readonly pending: number;
-  readonly unknown: number;
-}
 
 function lineage(folder: string) {
   return Effect.try({
@@ -105,7 +100,7 @@ export function migrateSqlite(
 export function sqliteMigrationStatus(
   path: string,
   migrationsFolder: string,
-): Effect.Effect<SqliteMigrationStatus, SqliteError> {
+): Effect.Effect<MigrationStatus, SqliteError> {
   return Effect.scoped(
     Effect.gen(function* () {
       const absolute = yield* parseAbsolutePath(path);
@@ -113,7 +108,7 @@ export function sqliteMigrationStatus(
       const client = yield* openReadonlySqlite(absolute);
       const applied = yield* appliedMigrations(client);
       const { pending, unknown } = migrationPlan(local, applied);
-      return { pending: pending.length, unknown };
+      return { pending, unknown };
     }),
   );
 }

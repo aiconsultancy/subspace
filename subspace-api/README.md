@@ -599,9 +599,11 @@ the old pods before starting the new ones; allow time for startup and rollout
 (for example, 600 and 900 seconds respectively). The installer's managed
 Compose stack replaces its one API container before the new image runs
 `db:migrate` (`vm/fleet_setup.py` and `Dockerfile`). The installer’s external
-PostgreSQL `--migrate` path stops the API service and verifies the container
-and both API ports, including loopback, before its one-off migration. Stop
-any other API instances that can access an external database as well.
+PostgreSQL `--migrate` path stops the API service, verifies the container
+and both API ports (including loopback), and refuses to migrate if it sees
+any other client session in the target database. This is a pre-check,
+not a fence against reconnects. All API instances on every host that can
+access the database must stay stopped until the migration completes.
 
 The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for
 DDL. This does not limit how long an acquired statement runs, nor guarantee
@@ -609,10 +611,12 @@ that a concurrently running writer cannot become a deadlock victim. On a
 lock timeout it rolls back the transaction and retries with capped, jittered
 backoff. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets the retry window from
 the first timeout (integer 1–1800, default 300). On exhaustion it reports
-possible relation lock holders from a separate connection. Let readers,
+possible relation lock holders from the same pool after rollback. Let readers,
 backups or vacuum finish and retry; do not broaden database permissions for
 a lock timeout. If raising the window, size platform startup and rollout
 deadlines for the longer budget and the migration's execution time.
+The managed Compose installer derives its health-check start period and
+outer wait from this setting, including the operator override.
 
 ### The membership command
 
@@ -1911,8 +1915,9 @@ refuses incompatible writes from an older API.
   confinement. Its bearer sign-in still refuses the identity's key. The
   database guards identity and credential rows, not actions taken through
   that older listener. So:
-  - **Unsupported:** once enrolment is enabled, do not hand-start an older
-    API or hand-run an older installer outside the deploy workflow. Before
+  - **Unsupported (D-00129-SUB, accepted):** once enrolment is enabled, do
+    not hand-start an older API or hand-run an older installer outside the
+    deploy workflow. Before
     activation is supported, the workflow must automatically disable and
     revoke service credentials before downgrade, tested on both database
     engines. The older-writer triggers stay, and activation requires proof

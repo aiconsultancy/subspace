@@ -2110,8 +2110,12 @@ run, in one-off API containers that publish no port:
    `--migrate`. Before writing the schema, setup stops the old API service
    and verifies the container is stopped and neither API port, including the
    loopback agent listener, is listening. If it cannot verify that, it
-   refuses to migrate. Stop any other API instance that uses the database,
-   too. Then setup applies migrations in one transaction, under the API's
+   refuses to migrate. It also checks the target PostgreSQL for other client
+   sessions before schema writes. If any remain it reports their application
+   names, addresses and start times when visible, and refuses. This does not
+   prevent anyone connecting after the check: every API instance on every
+   host must stay stopped until migration completes. Then setup applies
+   migrations in one transaction, under the API's
    migration lock, and starts the API only if they succeed. A failed
    migration is rolled back. After the transaction commits, the API's
    migration step also gives every person without a username one, in short

@@ -2,6 +2,11 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 
+export interface MigrationStatus {
+  readonly pending: readonly string[];
+  readonly unknown: number;
+}
+
 /** A new database installs the baseline. An existing database reaches it through its old history. */
 export function migrationLineage(folder: string) {
   const active = readMigrationFiles({ migrationsFolder: folder });

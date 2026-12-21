@@ -284,7 +284,7 @@ describe("SQLite file lifecycle", () => {
       expect(
         inspect<{ name: string }>(path, "SELECT name FROM sqlite_master WHERE type = 'table'"),
       ).toEqual([]);
-      expect(await status(path, folder)).toEqual({ pending: 2, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [items[0], broken[0]], unknown: 0 });
     });
   }, 20000);
 
@@ -332,9 +332,9 @@ describe("SQLite file lifecycle", () => {
       }
       expect(migration.child.signalCode).toBe("SIGKILL");
 
-      expect(await status(path, folder)).toEqual({ pending: 2, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [items[0], slow[0]], unknown: 0 });
       await migrate(path, folder);
-      expect(await status(path, folder)).toEqual({ pending: 0, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [], unknown: 0 });
       expect(inspect<{ n: number }>(path, "SELECT count(*) AS n FROM bulk")[0]?.n).toBe(12000000);
     });
   }, 60000);
@@ -393,7 +393,7 @@ describe("SQLite file lifecycle", () => {
         holder.close();
       }
       expect(reason).toBe("Locked");
-      expect(await status(path, folder)).toEqual({ pending: 1, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [items[0]], unknown: 0 });
     });
   }, 30000);
 
@@ -427,7 +427,7 @@ describe("SQLite file lifecycle", () => {
       expect(existsSync(path)).toBe(false);
 
       await writeFile(path, "");
-      expect(await status(path, folder)).toEqual({ pending: 2, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [items[0], notes[0]], unknown: 0 });
       expect((await readFile(path)).length).toBe(0);
     });
   });
@@ -438,14 +438,14 @@ describe("SQLite file lifecycle", () => {
       const folder = join(dir, "migrations");
       await writeMigrations(folder, [items, notes]);
       await migrate(path, folder);
-      expect(await status(path, folder)).toEqual({ pending: 0, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [], unknown: 0 });
 
       await writeMigrations(folder, [colours]);
-      expect(await status(path, folder)).toEqual({ pending: 1, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [colours[0]], unknown: 0 });
 
       const older = join(dir, "older");
       await writeMigrations(older, [items]);
-      expect(await status(path, older)).toEqual({ pending: 0, unknown: 1 });
+      expect(await status(path, older)).toEqual({ pending: [], unknown: 1 });
     });
   });
 

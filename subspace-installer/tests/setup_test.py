@@ -3541,27 +3541,26 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
             fleet_setup.check_answers(answers)
         return answers, args
 
-    def up(self, answers, migrate=False, statuses=(0,), *, containers="[]", listeners=""):
+    def up(self, answers, migrate=False, statuses=(0,), *, containers="[]", listeners=(),
+           other_clients=False, calls=None):
         """api_up with stubbed Compose and listener checks, never touching services on the test host."""
-        calls, results = [], list(statuses)
+        calls, results = [] if calls is None else calls, list(statuses)
 
         def compose(*args, **_kwargs):
             calls.append(args)
             if args[0] == "ps":
                 return containers
+            if other_clients and "--require-idle" in args:
+                return fleet_setup.MIGRATIONS_CLIENTS_PRESENT
             return results.pop(0) if args[0] == "run" and results else 0
 
-        actual_run = fleet_setup.run
-
-        def run(*args, **kwargs):
-            if args[0] == "ss":
-                calls.append(args)
-                return listeners
-            return actual_run(*args, **kwargs)
+        def listening(*, strict):
+            calls.append(("ss", strict))
+            return listeners
         store = fleet_setup.Secrets(answers["slug"], None)
         with patch.object(fleet_setup, "PAYLOAD", self.payload), \
                 patch.object(fleet_setup, "API_DIR", self.root / "opt" / "api"), \
-                patch.object(fleet_setup, "run", side_effect=run), \
+                patch.object(fleet_setup.web, "listening", side_effect=listening), \
                 patch.object(fleet_setup, "compose", side_effect=compose):
             fleet_setup.api_up(answers, store, hook_of(answers), fleet_setup.api_mode(answers),
                                migrate)
@@ -3640,7 +3639,7 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
 
     def test_migrations_are_checked_and_applied_only_when_asked(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
-        migrate = ("run", "--rm", "--no-deps", "-T", "api", "bun", "scripts/migrate.ts")
+        migrate = ("run", "--rm", "--no-deps", "-T", "api", "bun", "scripts/migrate.ts", "--require-idle")
         with self.assertRaisesRegex(fleet_setup.SetupError, "run setup again with --migrate") as refused:
             self.up(answers, statuses=[fleet_setup.MIGRATIONS_PENDING])
         self.assertNotIn(self.PASSWORD, str(refused.exception))
@@ -3656,20 +3655,20 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(calls, [
             ("build", "api"), ("run", "--rm", "--no-deps", "-T", "api", "bun", "scripts/migrate.ts", "--check"),
             ("stop", "api"), ("ps", "--all", "--format", "json", "api"),
-            ("ss", "-H", "-ltn", f"sport = :{fleet_setup.API_PORT}"),
-            ("ss", "-H", "-ltn", f"sport = :{fleet_setup.AGENT_API_PORT}"),
-            ("run", "--rm", "--no-deps", "-T", "api", "bun", "scripts/migrate.ts"),
+            ("ss", True),
+            ("run", "--rm", "--no-deps", "-T", "api", "bun", "scripts/migrate.ts", "--require-idle"),
             ("up", "--detach", "--wait", "--wait-timeout", "300", "--build"),
         ])
 
     def test_external_migration_refuses_an_unverified_stop_before_any_schema_write(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
-        for containers, listeners in (('[{"Service":"api","State":"running"}]', ""),
-                                      ("[]", "LISTEN 0 128 127.0.0.1:3000 0.0.0.0:*"),
-                                      ("unreadable", "")):
+        for containers, listeners in (('[{"Service":"api","State":"running"}]', ()),
+                                      ("[]", [("127.0.0.1", fleet_setup.API_PORT, None, None)]),
+                                      ("[]", [("::1", fleet_setup.AGENT_API_PORT, None, None)]),
+                                      ("unreadable", ())):
             with self.subTest(containers=containers, listeners=listeners), \
                     patch.object(fleet_setup, "compose", side_effect=[0, fleet_setup.MIGRATIONS_PENDING, 0, containers]) as commands, \
-                    patch.object(fleet_setup, "run", return_value=listeners), \
+                    patch.object(fleet_setup.web, "listening", return_value=listeners), \
                     self.assertRaisesRegex(fleet_setup.SetupError, "no database migration was run"):
                 fleet_setup.external_schema(answers, True)
             self.assertEqual(commands.call_count, 4)
@@ -3680,6 +3679,33 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(calls[-1][0], "up")
         with self.assertRaisesRegex(fleet_setup.SetupError, "Do not change role privileges for a lock timeout"):
             self.up(answers, migrate=True, statuses=[fleet_setup.MIGRATIONS_PENDING, fleet_setup.MIGRATIONS_LOCK_BUSY])
+
+    def test_external_migration_on_a_fresh_vm_refuses_other_database_clients(self):
+        answers, _ = self.answers("--database-url-file", self.url_file)
+        calls = []
+        with self.assertRaisesRegex(fleet_setup.SetupError, "still has other client sessions"):
+            self.up(answers, migrate=True, statuses=[fleet_setup.MIGRATIONS_PENDING], containers="",
+                    other_clients=True, calls=calls)
+        self.assertIn(("ss", True), calls)
+        self.assertEqual(calls[-1][-1], "--require-idle")
+        self.assertFalse(any(args[0] == "up" for args in calls))
+
+    def test_invalid_migration_budget_does_not_stop_the_api(self):
+        answers, _ = self.answers("--database-url-file", self.url_file)
+        calls = []
+        with patch.dict(os.environ, {fleet_setup.MIGRATION_RETRY_SETTING: "invalid"}), \
+                self.assertRaisesRegex(fleet_setup.SetupError, "Invalid PostgreSQL migration configuration"):
+            self.up(answers, migrate=True, statuses=[fleet_setup.MIGRATIONS_PENDING], calls=calls)
+        self.assertEqual(calls, [])
+
+    def test_managed_health_and_wait_budget_cover_migration_and_honour_override(self):
+        answers, _ = self.answers()
+        for value, start, wait in (("", 600, 660), ("420", 720, 780)):
+            with self.subTest(value=value), patch.dict(os.environ, {fleet_setup.MIGRATION_RETRY_SETTING: value}):
+                calls = self.up(answers)
+            override = (fleet_setup.INPUTS / "api.override.yaml").read_text()
+            self.assertIn(f"    healthcheck:\n      start_period: {start}s\n", override)
+            self.assertEqual(calls[-1], ("up", "--detach", "--wait", "--wait-timeout", str(wait), "--build"))
 
     def test_a_ca_certificate_is_trusted_through_a_read_only_mount(self):
         ca = self.private("ca.pem", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", 0o644)

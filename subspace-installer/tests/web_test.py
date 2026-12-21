@@ -286,6 +286,13 @@ class HostTests(unittest.TestCase):
             web.listening()
         self.assertEqual(run.call_args.kwargs["timeout"], 5)
 
+    def test_strict_listener_probe_does_not_treat_unreadable_output_as_empty(self):
+        result = subprocess.CompletedProcess([], 0, "LISTEN 0 128 missing-port 0.0.0.0:*\n", "")
+        with patch.object(web.subprocess, "run", return_value=result):
+            self.assertEqual(web.listening(), [])
+            with self.assertRaisesRegex(Invalid, "Unrecognised TCP listener port"):
+                web.listening(strict=True)
+
     def test_an_address_the_vm_lacks_or_a_taken_port_is_refused(self):
         with patch.object(web, "owned", return_value=False), \
                 self.assertRaisesRegex(Invalid, "Site fleet-api: this VM does not have the address 10.20.0.6"):
