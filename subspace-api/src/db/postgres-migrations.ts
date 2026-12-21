@@ -1,9 +1,11 @@
 import { sql } from "drizzle-orm";
+import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { migrate } from "drizzle-orm/effect-postgres/migrator";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
+import { isSqlError } from "effect/sql/SqlError";
 import { fileURLToPath } from "node:url";
 import type { Database } from "../db";
-import { migrationLineage, migrationPlan } from "./migration-lineage";
+import { type MigrationLockMode, migrationLineage, migrationPlan } from "./migration-lineage";
 
 export const postgresMigrationsFolder = fileURLToPath(new URL("../../drizzle", import.meta.url));
 type Db = (typeof Database)["Service"];
@@ -30,6 +32,71 @@ export function postgresMigrationStatus(db: Db) {
   );
 }
 
+const LOCK_ATTEMPTS = 30;
+
+function acquireMigrationLocks(db: Db, locks: ReadonlyMap<string, MigrationLockMode>) {
+  return Effect.gen(function* () {
+    if (!locks.size) return;
+    const tables: [string, MigrationLockMode][] = [];
+    // A fresh install can create these tables without contending with existing writers. Probe
+    // through the current search_path, just like the unqualified DDL below.
+    for (const [table, mode] of locks) {
+      const [row] = yield* db.execute<{ present: boolean }>(
+        sql`SELECT to_regclass(${table}) IS NOT NULL AS present`,
+        "objects",
+      );
+      if (row?.present) tables.push([table, mode]);
+    }
+    if (!tables.length) return;
+    tables.sort(
+      (a, b) => Number(b[1] === "ACCESS EXCLUSIVE") - Number(a[1] === "ACCESS EXCLUSIVE"),
+    );
+    for (let attempt = 1; attempt <= LOCK_ATTEMPTS; attempt++) {
+      const acquired = yield* Effect.result(
+        db.transaction((savepoint) =>
+          Effect.gen(function* () {
+            const [settings] = yield* savepoint.execute<{ previous: string; timeout: number }>(
+              sql`
+          SELECT current_setting('lock_timeout') AS previous,
+                 LEAST(50, FLOOR(EXTRACT(EPOCH FROM current_setting('deadlock_timeout')::interval) * 100))::int AS timeout
+        `,
+              "objects",
+            );
+            const timeout = settings!.timeout;
+            yield* savepoint.execute(
+              sql`SELECT set_config('lock_timeout', ${`${Math.max(timeout, 1)}ms`}, true)`,
+            );
+            for (const [table, mode] of tables) {
+              // With a sub-10ms deadlock budget PostgreSQL cannot express a useful shorter timeout.
+              yield* savepoint.execute(
+                sql`LOCK TABLE ${sql.identifier(table)} IN ${sql.raw(mode)} MODE${timeout === 0 ? sql` NOWAIT` : sql.empty()}`,
+              );
+            }
+            yield* savepoint.execute(
+              sql`SELECT set_config('lock_timeout', ${settings!.previous}, true)`,
+            );
+          }),
+        ),
+      );
+      if (Result.isSuccess(acquired)) return;
+      const error = acquired.failure;
+      const cause = error instanceof EffectDrizzleQueryError ? error.cause : error;
+      // @effect/sql-pg classifies SQLSTATE 55P03 as LockTimeoutError. The nested transaction has
+      // rolled back its savepoint (and released every partial lock) before returning this error.
+      if (!isSqlError(cause) || cause.reason._tag !== "LockTimeoutError")
+        return yield* Effect.fail(error);
+      if (attempt === LOCK_ATTEMPTS)
+        return yield* Effect.fail(
+          new Error(
+            "Could not acquire PostgreSQL migration locks after bounded retries. Let active writes finish and retry the upgrade.",
+            { cause },
+          ),
+        );
+      yield* Effect.sleep("100 millis");
+    }
+  });
+}
+
 export function migratePostgres(db: Db, folder = postgresMigrationsFolder) {
   return db.transaction((tx) =>
     Effect.gen(function* () {
@@ -41,17 +108,7 @@ export function migratePostgres(db: Db, folder = postgresMigrationsFolder) {
       if (lineage.baseline && plan.pending > 0 && plan.unknown > 0)
         return yield* Effect.fail(new Error("The database has unknown migrations."));
 
-      const scopes = "20261221141231_service_credential_scope";
-      if (lineage.active.some(({ name }) => name === scopes) && !applied.includes(scopes)) {
-        const [table] = yield* tx.execute<{ present: boolean }>(
-          sql`SELECT to_regclass('public.agent_credentials') IS NOT NULL AS present`,
-          "objects",
-        );
-        // The scope migration needs this lock anyway. Take it before any pending DDL can lock
-        // users, matching officer enrolment's credential lookup followed by its insert into users.
-        if (table?.present)
-          yield* tx.execute(sql`LOCK TABLE public.agent_credentials IN ACCESS EXCLUSIVE MODE`);
-      }
+      yield* acquireMigrationLocks(tx, plan.pendingLocks);
 
       if (plan.bridging) {
         yield* migrate(tx, { migrationsFolder: lineage.legacyFolder });

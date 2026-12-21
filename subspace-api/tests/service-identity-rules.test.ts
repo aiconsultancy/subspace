@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { OpenApi } from "effect/http-api";
 import { signsApiRequests } from "../src/agent-keys";
 import { documentedApi } from "../src/api";
 import type { Member } from "../src/identity";
@@ -7,6 +8,13 @@ import { serviceMayCall } from "../src/service-access";
 import { serviceProposalRules } from "../src/stores/decision-writes/creation-rules";
 
 describe("service identity rules", () => {
+  test("the published enrolment operation has only refusal responses", () => {
+    const operation = OpenApi.fromApi(documentedApi).paths["/api/v1/service-identities"]?.post;
+    expect(operation).toBeDefined();
+    expect(operation?.requestBody).toBeUndefined();
+    expect(Object.keys(operation!.responses)).toEqual(["401", "403", "409", "500"]);
+  });
+
   test("only the decision search, read and create endpoints and their comments are marked", () => {
     const marked = Object.values(documentedApi.groups)
       .flatMap((group) => Object.values(group.endpoints))

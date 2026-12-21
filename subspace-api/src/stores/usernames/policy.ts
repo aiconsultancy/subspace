@@ -96,9 +96,7 @@ export function setUsernameWith(
     // The database refuses it too, whatever writes it; this says why.
     if (record.service)
       return yield* Effect.fail(
-        new UsernameRefused(
-          "That is a service identity: its username and IRC nick never change. Deactivate it and enrol another.",
-        ),
+        new UsernameRefused("That is a service identity: its username and IRC nick never change."),
       );
     const key = canonicalName(name);
     // A name the record already has may be set again, even where it already matches another

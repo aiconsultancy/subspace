@@ -8,11 +8,6 @@ CREATE TABLE `service_identity_switch` (
 --> statement-breakpoint
 INSERT INTO `service_identity_switch` (`id`, `enabled`) VALUES (1, 0);
 --> statement-breakpoint
--- The mark that lets one transaction reactivate one service identity; the trigger below consumes it.
-CREATE TABLE `service_lifecycle_marks` (
-	`user_id` text PRIMARY KEY NOT NULL
-);
---> statement-breakpoint
 CREATE TRIGGER `service_agent_placement` BEFORE UPDATE ON `users`
 FOR EACH ROW WHEN (NEW.agent_rank IS NOT OLD.agent_rank OR NEW.agent_fleet IS NOT OLD.agent_fleet
   OR NEW.agent_fleet_id IS NOT OLD.agent_fleet_id OR NEW.agent_ship IS NOT OLD.agent_ship
@@ -27,15 +22,8 @@ END;
 CREATE TRIGGER `service_agent_reactivation` BEFORE UPDATE OF `active` ON `users`
 FOR EACH ROW WHEN NEW.active = 1 AND OLD.active = 0
   AND EXISTS (SELECT 1 FROM service_agents s WHERE s.organisation_id = NEW.organisation_id AND s.user_id = NEW.id)
-  AND NOT EXISTS (SELECT 1 FROM service_lifecycle_marks m WHERE m.user_id = NEW.id)
 BEGIN
-  SELECT RAISE(ABORT, 'A service identity is reactivated only by an API that knows service identities, while they are enabled.');
-END;
---> statement-breakpoint
-CREATE TRIGGER `service_agent_reactivation_mark` AFTER UPDATE OF `active` ON `users`
-FOR EACH ROW WHEN NEW.active = 1 AND OLD.active = 0
-BEGIN
-  DELETE FROM service_lifecycle_marks WHERE user_id = NEW.id;
+  SELECT RAISE(ABORT, 'A service identity cannot be reactivated in this release.');
 END;
 --> statement-breakpoint
 CREATE TRIGGER `service_credential_insert` BEFORE INSERT ON `agent_credentials`

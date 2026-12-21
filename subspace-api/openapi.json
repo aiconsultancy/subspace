@@ -50016,26 +50016,6 @@
           }
         ],
         "responses": {
-          "201": {
-            "description": "ServiceIdentityEnrolled",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceIdentityEnrolled"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Problem400",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem400"
-                }
-              }
-            }
-          },
           "401": {
             "description": "The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked.",
             "content": {
@@ -50056,32 +50036,12 @@
               }
             }
           },
-          "404": {
-            "description": "Problem404",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem404"
-                }
-              }
-            }
-          },
           "409": {
             "description": "Problem409",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem409"
-                }
-              }
-            }
-          },
-          "410": {
-            "description": "Problem410",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem410"
                 }
               }
             }
@@ -50095,29 +50055,9 @@
                 }
               }
             }
-          },
-          "503": {
-            "description": "Problem503",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem503"
-                }
-              }
-            }
           }
         },
-        "description": "Service identity enrolment is unavailable in this release. Returns 409 for an organisation administrator and 403 for anyone else.",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ServiceIdentityEnrolment"
-              }
-            }
-          },
-          "required": true
-        }
+        "description": "Service identity enrolment is unavailable in this release. Returns 409 for an organisation administrator and 403 for anyone else."
       }
     },
     "/api/v1/pairing": {
@@ -57725,111 +57665,6 @@
           "inviteVersion",
           "redeemPath",
           "deviceToken"
-        ],
-        "additionalProperties": false
-      },
-      "ServiceIdentityEnrolled": {
-        "type": "object",
-        "properties": {
-          "agentId": {
-            "type": "string",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-            "format": "uuid"
-          },
-          "credentialId": {
-            "type": "string",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-            "format": "uuid"
-          },
-          "fingerprint": {
-            "type": "string"
-          },
-          "projectId": {
-            "type": "string",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-            "format": "uuid"
-          },
-          "assigneeId": {
-            "type": "string",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-            "format": "uuid"
-          }
-        },
-        "required": [
-          "agentId",
-          "credentialId",
-          "fingerprint",
-          "projectId",
-          "assigneeId"
-        ],
-        "additionalProperties": false
-      },
-      "ServiceIdentityEnrolment": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64,
-            "pattern": "^[A-Za-z0-9-]+$"
-          },
-          "model": {
-            "type": "string",
-            "maxLength": 100,
-            "minLength": 1
-          },
-          "fleet": {
-            "type": "string",
-            "maxLength": 200,
-            "minLength": 1
-          },
-          "projectId": {
-            "type": "string",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-            "format": "uuid"
-          },
-          "assigneeId": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "certificate": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 16384
-          },
-          "label": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 100,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "name",
-          "model",
-          "fleet",
-          "projectId",
-          "certificate"
         ],
         "additionalProperties": false
       },

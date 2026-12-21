@@ -37,10 +37,16 @@ const postgresTriggers = [
 const sqliteTriggers = [
   "service_agent_placement",
   "service_agent_reactivation",
-  "service_agent_reactivation_mark",
   "service_credential_insert",
   "service_credential_update",
 ];
+
+const expectServiceRefusal = async (response: Response) => {
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    detail: "Service identities are unavailable in this release.",
+  });
+};
 
 describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
   let database: Awaited<ReturnType<typeof isolatedDatabase>>;
@@ -144,7 +150,7 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     await sql("INSERT INTO service_identity_switch (id, enabled) VALUES (1, true)");
     expect(await decisions(first)).toBe(200);
     expect((await enrol("Engineer-existing", agentKey())).status).toBe(409);
-    expect((await addKey(agentId, agentKey())).status).toBe(409);
+    await expectServiceRefusal(await addKey(agentId, agentKey()));
     const before = (await sql("SELECT version FROM users WHERE id = $1", [agentId])).rows[0]
       .version;
 
@@ -174,13 +180,13 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     // While off, nothing brings it back.
     expect((await enrol("Engineer-later", agentKey())).status).toBe(409);
     expect((await lifecycle(agentId, "reactivate")).status).toBe(409);
-    expect((await addKey(agentId, agentKey())).status).toBe(409);
+    await expectServiceRefusal(await addKey(agentId, agentKey()));
 
     // An on row restored from another database does not permit lifecycle writes in this release.
     await enableServiceIdentitiesForTest(env());
     expect((await lifecycle(agentId, "reactivate")).status).toBe(409);
     expect(await decisions(first)).toBe(401);
-    expect((await addKey(agentId, agentKey("p256"))).status).toBe(409);
+    await expectServiceRefusal(await addKey(agentId, agentKey("p256")));
     expect(command("status").output).toMatchObject({ enabled: true, active: 0, activeKeys: 0 });
   });
 
@@ -199,7 +205,7 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
        VALUES ($1, $2, $3, 'EdDSA', $4, 'unused', ARRAY['api'])`,
       [organisationId, agentId, legacyKey.fingerprint, legacyKey.certificate],
     );
-    // Placement: its agent edit, the username command and a fleet move, which revokes keys first.
+    // Placement: its agent edit, the username command and a fleet move.
     await refused(
       "UPDATE users SET agent_rank = 'captain', agent_ship = 'Vanguard', version = version + 1 WHERE id = $1",
       [agentId],
@@ -235,7 +241,7 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     );
     expect(await decisions(key)).toBe(403);
     expect((await lookup()).rows).toEqual([{ active: false }]); // which its listener refuses
-    // Reactivation by older code fails, and this release does not provide a mark.
+    // Reactivation by older code fails, and this release has no override.
     await refused("UPDATE users SET active = true WHERE id = $1", [agentId]);
     expect((await lifecycle(agentId, "reactivate")).status).toBe(409);
     expect(await decisions(key)).toBe(403);
@@ -496,12 +502,9 @@ describe("service identity rollout on SQLite", () => {
       refused("UPDATE users SET active = 1 WHERE id = ?", agentId);
       const reactivated = await stack.asOwner(`/agents/${agentId}/reactivate`, {});
       expect(reactivated.status).toBe(409);
-      expect(file.query("SELECT count(*) AS marks FROM service_lifecycle_marks").get()).toEqual({
-        marks: 0,
-      });
       expect(await decisions(key)).toBe(403);
 
-      // disable revokes and deactivates; re-enabling needs a reactivation and a new key.
+      // disable revokes the key; setting the switch on in the fixture does not restore access.
       expect(command("disable")).toMatchObject({
         exit: 0,
         output: { deactivated: 0, revoked: 1 },
@@ -511,14 +514,12 @@ describe("service identity rollout on SQLite", () => {
       await enableServiceIdentitiesForTest(stack.env);
       expect((await stack.asOwner(`/agents/${agentId}/reactivate`, {})).status).toBe(409);
       const fresh = agentKey("p256");
-      expect(
-        (
-          await stack.asOwner(`/agents/${agentId}/credentials`, {
-            certificate: fresh.certificate,
-            scopes: ["decisions"],
-          })
-        ).status,
-      ).toBe(409);
+      await expectServiceRefusal(
+        await stack.asOwner(`/agents/${agentId}/credentials`, {
+          certificate: fresh.certificate,
+          scopes: ["decisions"],
+        }),
+      );
       expect(await decisions(key)).toBe(401);
     } finally {
       file.close();

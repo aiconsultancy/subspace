@@ -82,15 +82,6 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     await database?.drop();
   });
 
-  const enrol = (token: string, key: AgentKey, extra: Record<string, unknown> = {}) =>
-    api.call("/api/v1/service-identities", token, "POST", {
-      name: "Engineer",
-      model: "example-model",
-      fleet: "alpha",
-      projectId: own,
-      certificate: key.certificate,
-      ...extra,
-    });
   const as = async (key: AgentKey) => agentToken(key, audience);
   /** A GET whose path goes on the wire as written, which `fetch` would normalise. */
   const raw = (path: string, token: string) =>
@@ -113,10 +104,12 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     });
 
   test("enrolment is unavailable even when the fixture switch is on", async () => {
-    const key = agentKey();
-    expect((await enrol(member, key)).status).toBe(403);
-    expect((await enrol(admin, key)).status).toBe(409);
-    expect((await enrol(admin, key, { rank: "captain" })).status).toBe(400);
+    expect((await api.call("/api/v1/service-identities", member, "POST")).status).toBe(403);
+    const refused = await api.call("/api/v1/service-identities", admin, "POST");
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({
+      detail: "Service identities are unavailable in this release.",
+    });
   });
 
   const proposal = (extra: Record<string, unknown> = {}) => ({
@@ -644,6 +637,8 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     await deactivate(otherAdmin.id);
     const refused = await api.call("/api/v1/decisions", await as(stranded), "POST", proposal());
     expect(refused.status).toBe(409);
-    expect((await refused.json()).detail).toContain("enrol it again");
+    expect((await refused.json()).detail).toBe(
+      "Neither this service identity's assignee nor the administrator who enrolled it can answer in this project.",
+    );
   });
 });

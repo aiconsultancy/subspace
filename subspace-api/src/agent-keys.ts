@@ -64,7 +64,7 @@ export const CredentialScope = Schema.Literals(["api", "irc", "decisions"]);
 export type CredentialScope = typeof CredentialScope.Type;
 
 /** Whether these scopes fit the key's holder: `decisions` alone for a service identity, else without it. */
-export const serviceScopesFit = (scopes: readonly CredentialScope[], service: boolean) =>
+const serviceScopesFit = (scopes: readonly CredentialScope[], service: boolean) =>
   service ? scopes.length === 1 && scopes[0] === "decisions" : !scopes.includes("decisions");
 
 /** Whether a credential with these scopes, of a service identity or not, signs API requests. */

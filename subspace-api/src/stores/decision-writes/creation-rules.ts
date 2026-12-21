@@ -143,7 +143,7 @@ export function serviceProposalRules(
         return yield* Effect.fail(
           problem(
             409,
-            "Neither this service identity's assignee nor the administrator who enrolled it can answer in this project. Ask an administrator to enrol it again with another assignee.",
+            "Neither this service identity's assignee nor the administrator who enrolled it can answer in this project.",
           ),
         );
       }),

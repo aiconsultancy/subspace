@@ -120,10 +120,7 @@ const serviceAgentChange = (old: AgentRow, registration: Registration) =>
         subject: registration.subject,
       })
     : Effect.fail(
-        problem(
-          409,
-          "A service identity's rank, fleet, ship and IRC nick cannot change. Deactivate it and enrol another.",
-        ),
+        problem(409, "A service identity's rank, fleet, ship and IRC nick cannot change."),
       );
 
 /** One change, in the transaction the store opened with the organisation's lock. */

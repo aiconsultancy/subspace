@@ -61,8 +61,8 @@ const activeConflict = () => problem(409, "This certificate is already registere
  * transaction, which holds the organisation's lock and has checked that the member belongs to it.
  * A certificate that is active anywhere, or was revoked in this organisation, is refused (409): a
  * fingerprint names one active credential, because a token names no organisation, and a revoked
- * key stays revoked. A service identity's key has the scope `decisions` alone, and no other key
- * has it (`CredentialScope`), whichever route registers it (409).
+ * key stays revoked. This release refuses service-identity key registration and refuses the
+ * reserved `decisions` scope on any other key (409).
  */
 export function registerCertificate(edits: CredentialEdits, values: CertificateRegistration) {
   return Effect.gen(function* () {
@@ -94,26 +94,6 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
       pairingInviteId: values.pairingInviteId ?? null,
     });
     if (!row) return yield* Effect.fail(activeConflict());
-    return row;
-  });
-}
-
-/** Registers an administrator's certificate for an agent and records it in the audit log. */
-export function addAgentCredential(
-  edits: CredentialEdits,
-  actor: Member,
-  values: CertificateRegistration,
-  summary = "Added a key credential to an agent.",
-) {
-  return Effect.gen(function* () {
-    const row = yield* registerCertificate(edits, values);
-    yield* edits.audit(actor, {
-      action: "agentCredentialAdded",
-      entityType: "AgentCredential",
-      entityId: row.id,
-      summary,
-      changes: { agentId: values.userId, fingerprint: row.fingerprint, scopes: row.scopes },
-    });
     return row;
   });
 }
@@ -154,13 +134,20 @@ export function addCredentialWith(
       Effect.gen(function* () {
         if (!(yield* tx.agentExists(organisationId, agentId)))
           return yield* Effect.fail(agentNotFound());
-        const row = yield* addAgentCredential(tx, member, {
+        const row = yield* registerCertificate(tx, {
           organisationId,
           userId: agentId,
           certificate,
           scopes: payload.scopes,
           label: payload.label,
           createdById: member.id,
+        });
+        yield* tx.audit(member, {
+          action: "agentCredentialAdded",
+          entityType: "AgentCredential",
+          entityId: row.id,
+          summary: "Added a key credential to an agent.",
+          changes: { agentId, fingerprint: row.fingerprint, scopes: row.scopes },
         });
         return credentialDto(row);
       });

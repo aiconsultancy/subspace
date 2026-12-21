@@ -1865,8 +1865,7 @@ refuses incompatible writes from an older API.
     service identity;
   - any change of a service identity's rank, fleet, ship, IRC nick,
     username, role or subject;
-  - reactivating a service identity without a mark. This release does not
-    write reactivation marks.
+  - reactivating a service identity. This release does not ship an override.
 
   These guards protect the identity and its keys. An older API's re-key,
   placement edit (rank, fleet, ship or IRC nick), fleet move, username

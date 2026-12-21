@@ -1,11 +1,12 @@
 /**
  * A tripwire, not a proof: what the API image ships has no reviewed way to turn service identities
  * on, which needs proof this release cannot validate (the README's "Enabling service identities, and
- * rolling back"). It inventories application sources and pins the stage copies. It does not inspect generated assets or dependencies. It checks
- * how the switch is referenced, so a new reference is reviewed before it ships:
+ * rolling back"). It inventories application sources and pins the stage copies, but does not
+ * inspect generated assets or dependencies. It checks:
  * - only the inventoried files mention the switch table, each exactly as often as reviewed;
  * - every write of the switch, in Drizzle, an `sql` template or migration SQL, is one of the reviewed
  *   forms that set it off, with no upsert that could set it on;
+ * - no shipped code writes a service identity or references a reactivation mark;
  * - the command refuses `enable` before it reads a database.
  */
 import { describe, expect, test } from "bun:test";
@@ -18,8 +19,7 @@ const image = readFileSync(join(root, "Dockerfile"), "utf8");
 
 /** The paths the image's `api` stage copies from this project, as the Dockerfile names them. */
 function shippedPaths() {
-  const dockerfile = image;
-  const stage = dockerfile.slice(dockerfile.indexOf(" AS api\n"));
+  const stage = image.slice(image.indexOf(" AS api\n"));
   return [...stage.matchAll(/^COPY (?!--from)(.+) \S+$/gmu)].flatMap((copy) =>
     copy[1]!.split(/\s+/u),
   );
@@ -48,6 +48,7 @@ const reference = /serviceIdentitySwitch|service_identity_switch/gu;
  */
 const inventory: Record<string, number> = {
   "src/schema.ts": 3,
+  "src/db/migration-lineage.ts": 1,
   "src/db/sqlite-schema.ts": 4,
   "src/stores/sign-in-queries.ts": 3,
   "src/stores/key-token/postgres.ts": 3,
@@ -58,20 +59,34 @@ const inventory: Record<string, number> = {
   "drizzle-sqlite/20261221160500_service_identity_switch/migration.sql": 4,
 };
 
-/** Each write of the switch in text, as far as its statement or chain runs. */
-function switchWrites(text: string) {
+/** Each recognised write in text, as far as its statement or chain runs. */
+function tableWrites(text: string, symbol: string, table: string) {
+  const qualifier = '(?:(?:["`]?\\w+["`]?)\\s*\\.\\s*)?';
+  const name = '["`]?' + table + '["`]?(?!\\w)';
+  const target = String.raw`(?:\$\{\s*(?:\w+\.)*${symbol}\s*\}|${qualifier}${name})`;
   const writes = [
     // Drizzle, the table named directly or through a namespace: the chain up to the next property.
     ...text.matchAll(
-      /\.(?:update|insert)\(\s*(?:\w+\.)*serviceIdentitySwitch\s*\)[\s\S]*?(?=\n\s*\w+: |\n\s*\}[;,)]|$)/gu,
+      new RegExp(
+        String.raw`\.(?:update|insert|delete)\(\s*(?:\w+\.)*${symbol}\s*\)[\s\S]*?(?=\n\s*\w+: |\n\s*\}[;,)]|$)`,
+        "gu",
+      ),
     ),
     // An sql template or migration SQL, up to the end of the statement.
     ...text.matchAll(
-      /\b(?:update|(?:replace|merge)\s+into|insert\s+(?:or\s+\w+\s+)?into)\s+(?:\$\{\s*(?:\w+\.)*serviceIdentitySwitch\s*\}|(?:(?:["`]?\w+["`]?)\s*\.\s*)?["`]?service_identity_switch["`]?)[^;]*/giu,
+      new RegExp(
+        String.raw`\b(?:update(?:\s+only)?|(?:replace|merge)\s+into|insert\s+(?:or\s+\w+\s+)?into|delete\s+from|truncate(?:\s+table)?)\s+${target}[^;]*`,
+        "giu",
+      ),
     ),
   ];
   return writes.map((match) => match[0].replace(/\s+/gu, " ").trim());
 }
+
+const switchWrites = (text: string) =>
+  tableWrites(text, "serviceIdentitySwitch", "service_identity_switch");
+const serviceWrites = (text: string) => tableWrites(text, "serviceAgents", "service_agents");
+const reactivationMark = /\b(?:subspace\.service_reactivation|service_lifecycle_marks)\b/u;
 
 // Pin the whole statement, including its conflict handling and any trailing assignments.
 const storeWrites = [
@@ -122,6 +137,27 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
       return statements.length ? [[path, statements]] : [];
     });
     expect(Object.fromEntries(writes)).toEqual(reviewed);
+  });
+
+  test("shipped code has no service identity writes or reactivation marks", () => {
+    expect(
+      shipped()
+        .filter(({ path }) => !/^drizzle(?:-sqlite)?\//u.test(path))
+        .filter(({ text }) => serviceWrites(text).length || reactivationMark.test(text))
+        .map(({ path }) => path),
+    ).toEqual([]);
+  });
+
+  test("the off-only check recognises service identity writes and mark references", () => {
+    for (const statement of [
+      "tx.insert(schema.serviceAgents).values(row)",
+      "tx.execute(sql`UPDATE ${serviceAgents} SET assignee_id = null`)",
+      'INSERT INTO "service_agents" VALUES (NULL);',
+      'DELETE FROM "public"."service_agents";',
+    ])
+      expect(serviceWrites(statement)).toHaveLength(1);
+    expect(reactivationMark.test("subspace.service_reactivation")).toBe(true);
+    expect(reactivationMark.test("service_lifecycle_marks")).toBe(true);
   });
 
   test("the write check catches the forms that could turn it on", () => {

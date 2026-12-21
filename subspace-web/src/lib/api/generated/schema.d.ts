@@ -3416,27 +3416,6 @@ export interface components {
             redeemPath: "/api/v1/pairing/redeem";
             deviceToken: components["schemas"]["DeviceTokenProfile"] | null;
         };
-        ServiceIdentityEnrolled: {
-            /** Format: uuid */
-            agentId: string;
-            /** Format: uuid */
-            credentialId: string;
-            fingerprint: string;
-            /** Format: uuid */
-            projectId: string;
-            /** Format: uuid */
-            assigneeId: string;
-        };
-        ServiceIdentityEnrolment: {
-            name: string;
-            model: string;
-            fleet: string;
-            /** Format: uuid */
-            projectId: string;
-            assigneeId?: string | null;
-            certificate: string;
-            label?: string | null;
-        };
         AgentEnrolmentCheckResult: {
             items: {
                 name: string;
@@ -28599,30 +28578,8 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ServiceIdentityEnrolment"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description ServiceIdentityEnrolled */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ServiceIdentityEnrolled"];
-                };
-            };
-            /** @description Problem400 */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem400"];
-                };
-            };
             /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
             401: {
                 headers: {
@@ -28641,15 +28598,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem403"];
                 };
             };
-            /** @description Problem404 */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem404"];
-                };
-            };
             /** @description Problem409 */
             409: {
                 headers: {
@@ -28659,15 +28607,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem409"];
                 };
             };
-            /** @description Problem410 */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem410"];
-                };
-            };
             /** @description Problem500 */
             500: {
                 headers: {
@@ -28675,15 +28614,6 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem500"];
-                };
-            };
-            /** @description Problem503 */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem503"];
                 };
             };
         };

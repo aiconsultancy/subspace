@@ -10,9 +10,8 @@ CREATE TABLE "service_identity_switch" (
 -- rolling back"). scripts/service-identities.ts only reads it or turns it off.
 INSERT INTO "service_identity_switch" ("id", "enabled") VALUES (1, false);
 --> statement-breakpoint
--- A service identity's placement never changes, and it is reactivated only by code that marks the
--- transaction for that one user (subspace.service_reactivation, consumed here). Whatever code writes,
--- an older API's edit or reactivation fails rather than succeeding silently. Deactivation is never refused.
+-- In this release a service identity's placement cannot change and it cannot be reactivated,
+-- even by an older writer. Deactivation is never refused.
 CREATE OR REPLACE FUNCTION subspace_service_agent_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -28,11 +27,8 @@ BEGIN
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF NEW.active AND NOT OLD.active THEN
-    IF current_setting('subspace.service_reactivation', true) IS DISTINCT FROM NEW.id::text THEN
-      RAISE EXCEPTION 'A service identity is reactivated only by an API that knows service identities, while they are enabled.'
-        USING ERRCODE = 'insufficient_privilege';
-    END IF;
-    PERFORM set_config('subspace.service_reactivation', '', true);
+    RAISE EXCEPTION 'A service identity cannot be reactivated in this release.'
+      USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN NEW;
 END;
