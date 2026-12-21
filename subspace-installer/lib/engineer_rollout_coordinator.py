@@ -186,6 +186,7 @@ class Rollouts:
             if not isinstance(failures, dict) or pipelines.intersection(failures) or not all(
                     document["targets"].get(name) == TargetState.FAILED.value and isinstance(value, dict)
                     and isinstance(value.get("key"), str) and type(value.get("attempt")) is int
+                    and 1 <= value["attempt"] <= 2**63 - 1
                     for name, value in failures.items()):
                 return None
             if document["scope"] != self.settings.scope or not well_formed(document, waves) or \
@@ -256,7 +257,7 @@ class Rollouts:
                     self.store.resume_from_observed(rollout.id, name, snapshot) is Resume.SUBMIT):
                 current = self.exchange.read_rollout(self.settings.scope).document
                 if current != document or self.deferred():
-                    break
+                    return {}  # Discard this stale turn and read the new document next tick.
                 _, key, _ = self.deploy.submit(self.db, plan.id, document["targetDigest"], components=turns[name],
                                                rollout=document["key"])
                 self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)

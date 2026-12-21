@@ -310,6 +310,15 @@ class LeaseTest(Rollout):
         self.assertEqual(b.local().state, S.HALTED)
         self.assertEqual(b.store.target(b.local().id, "fleet-a").state, TargetState.FAILED)
 
+    def test_a_replaced_turn_before_admission_is_discarded(self):
+        a = self.fleets()["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY.value)
+        doc = self.document()
+        stale = {**doc, "lease": {**doc["lease"], "expires": self.time}}
+        result = a.rollouts.member_step(stale, *a.rollouts.trusted(stale), a.deploy.snapshot(a.db), {})
+        self.assertEqual(result, {})
+        self.assertEqual(self.submits("fleet-a"), [])
+
     def test_returning_holder_obtains_shared_vm_attempt_from_host(self):
         irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
         fleet = self.fleets(shared=irc, owned={"fleet-b": ("irc",)})
