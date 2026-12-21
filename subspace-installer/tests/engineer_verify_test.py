@@ -60,6 +60,14 @@ class Verify(unittest.TestCase):
         self.assertIsNone(self.verify(signin=None)["healthy"])
         self.assertIs(self.verify(round_trip=lambda: False)["healthy"], False)
 
+    def test_probe_errors_are_unknown(self):
+        def offline():
+            raise OSError("private detail")
+
+        outcome = self.verify(signin=offline, sites=offline, migrations=offline)
+        self.assertIsNone(outcome["healthy"])
+        self.assertNotIn("private detail", json.dumps(outcome))
+
     def test_bad_inventory_cannot_clear_a_canary(self):
         for report in ({}, {"x": {"status": "match", "runningRevision": "invalid"}}):
             self.report = {"components": report}
@@ -69,13 +77,16 @@ class Verify(unittest.TestCase):
         self.inventory({f"component-{n}": ("match", A) for n in range(100)})
         large = self.verify()
         self.assertIsNone(large["healthy"])
+        failed = self.verify(signin=lambda: False)
+        self.assertIs(self.checks(failed)["irc-signin"], False)
+        self.assertIsNone(self.verify({"subspace": None})["healthy"])
         self.assertLessEqual(len(json.dumps(large).encode()), verify.RESULT_LIMIT)
 
     def test_observed_is_bounded_and_names_no_url_or_host(self):
         why = "curl https://user:secret@git.internal.example.com/x failed on api.internal.example.com " + "x" * 300
-        outcome = self.verify(scanned=SimpleNamespace(endpoints={}, unavailable={API_CHECK: why}))
+        outcome = self.verify(migrations=lambda: (None, "192.0.2.1:123 " + why))
         text = json.dumps(outcome)
-        self.assertFalse([leak for leak in ("://", "secret", "example.com") if leak in text], text)
+        self.assertFalse([leak for leak in ("://", "secret", "example.com", "192.0.2.1") if leak in text], text)
         self.assertTrue(all(len(entry["observed"].encode()) <= verify.OBSERVED for entry in outcome["checks"]))
 
     def test_revisions_with_and_without_a_target(self):

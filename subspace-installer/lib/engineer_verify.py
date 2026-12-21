@@ -20,7 +20,7 @@ MIGRATIONS_PENDING = 3  # migrate.ts --check's exit when the database lacks migr
 MIGRATION_TIMEOUT = 60  # seconds
 API_PROJECT = "subspace-api"  # the API's Docker Compose project (vm/fleet_setup.py)
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-HOST = re.compile(r"\b\S+://\S+|\b(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b")
+HOST = re.compile(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?|\b\S+://\S+|\b(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b")
 
 
 def observed(text):
@@ -43,6 +43,10 @@ def revisions(inventory, target, at):
     running = {name: commit for name, report in reports.items()
                if isinstance(record := report.get("runningRevision"), dict)
                and isinstance(commit := record.get("commit"), str) and COMMIT.fullmatch(commit)}
+    if target is not None and (not isinstance(target, dict) or not target or any(
+            not isinstance(name, str) or not COMPONENT_NAME.fullmatch(name)
+            or not isinstance(commit, str) or not COMMIT.fullmatch(commit) for name, commit in target.items())):
+        return check("revisions", None, "invalid target", at), running
     wanted = {**dict.fromkeys(reports), **(target or {})}
     drift = sorted(name for name, commit in wanted.items()
                    if name in reports and reports[name].get("status") == "drift"
@@ -81,24 +85,32 @@ def site(receipt, at):
     return check(f"site:{receipt.name}", ok, detail, at)
 
 
+def probe(callback, fallback=None):
+    try:
+        return callback() if callback is not None else fallback
+    except (OSError, ValueError):
+        return fallback
+
+
 def verify(target=None, *, scan, inventory, migrations=None, sites=None, signin=None, round_trip=None, clock=time.time):
     """The §3 result (the module docstring). scan is a fresh engineer.Fleet scan, or None if it failed."""
     at = int(clock())
     checks = []
     revision, running = revisions(inventory, target, at)
     checks.append(revision)
-    ok, text = migrations() if migrations else (None, "no migration check")
+    ok, text = probe(migrations, (None, "no migration check"))
     checks.append(check("migrations", ok, text, at))
     for name, probe in (("api", API_CHECK), ("stargate", GATEWAY_CHECK)):
         result = None if scan is None else scan.endpoints.get(probe)
         checks.append(check(name, result, probe, at))
     for name, callback in (("irc-signin", signin), ("officer-round-trip", round_trip)):
-        verdict = callback() if callback else None
+        verdict = probe(callback)
         checks.append(check(name, verdict, "probe unavailable" if verdict is None else "probe completed", at))
-    if sites is None:
+    receipts = probe(lambda: list(sites())) if sites else None
+    if receipts is None:
         checks.append(check("site:*", None, "no post-deploy check runner", at))
     else:
-        checks.extend(site(receipt, at) for receipt in sites())
+        checks.extend(site(receipt, at) for receipt in receipts)
     oks = [entry["ok"] for entry in checks]
     healthy = False if False in oks else True if all(oks) else None
     result = {"at": at, "healthy": healthy, "revisions": running, "checks": checks}
@@ -108,8 +120,8 @@ def verify(target=None, *, scan, inventory, migrations=None, sites=None, signin=
         result["truncated"] = True
         if healthy is True:
             result["healthy"] = None
+        if len(json.dumps({**result, "checks": checks[:1]}).encode()) > RESULT_LIMIT:
+            result["revisions"] = {}
         while checks and len(json.dumps(result).encode()) > RESULT_LIMIT:
             checks.pop()
-        if len(json.dumps(result).encode()) > RESULT_LIMIT:
-            result["revisions"] = {}
     return result
