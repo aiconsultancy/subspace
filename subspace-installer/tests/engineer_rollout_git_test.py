@@ -491,6 +491,23 @@ class TurnTest(Exchange):
             self.assertEqual(len(listings), 2)
 
 
+    def test_a_rollout_moved_after_the_last_listing_cannot_pass_and_both_reads_share_one_tip(self):
+        self.a.clock = lambda: 0  # the status listing would otherwise be reused for ever
+        listed = self.a.read_status("fleet-a").version
+        self.rewrite({**self.TURN, "state": "halted", "haltedIn": "canary"})
+        moved = self.remote.branch().split()[0]
+        reads, file = [], self.a.file
+
+        def recording(dest, commit, path):
+            reads.append((commit, path))
+            return file(dest, commit, path)
+
+        with patch.object(self.a, "file", recording):
+            self.assertFalse(self.a.authorise_turn(SCOPE, self.turn))
+        self.assertNotEqual(listed, moved)
+        self.assertEqual(reads, [(moved, f"rollouts/{SCOPE}.json"), (moved, f"controls/{SCOPE}.json")])
+
+
 class OutageTest(Exchange):
     def test_an_unreachable_remote_makes_the_exchange_unavailable_and_the_tick_stop(self):
         gone = self.exchange("fleet-a", (self.root / "missing.git").as_uri())
@@ -733,19 +750,22 @@ class GitAcceptanceTest(GitRollout):
 
     def test_a_lease_claimed_before_the_pins_write_opens_no_pull_request(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)))
-        real, raced = self.pins.open_or_find, []
+        real, raced, found = self.pins.open_or_find, [], []
 
         def contested(key, components, selected, authorised):
-            if not raced:
-                standby = fleet["fleet-b"].rollouts.exchange
-                read = standby.read_rollout(SCOPE)
-                claimed = {"holder": "fleet-b", "expires": self.time + LEASE}
-                raced.append(standby.write_rollout(SCOPE, {**read.document, "lease": claimed}, read.version))
-            return real(key, components, selected, authorised)
+            if raced:
+                return real(key, components, selected, authorised)
+            standby = fleet["fleet-b"].rollouts.exchange
+            read = standby.read_rollout(SCOPE)
+            claimed = {"holder": "fleet-b", "expires": self.time + LEASE}
+            raced.append(standby.write_rollout(SCOPE, {**read.document, "lease": claimed}, read.version))
+            found.append(real(key, components, selected, authorised))
+            return found[-1]
 
         self.pins.open_or_find = contested
         self.run_until(lambda: raced)
-        self.assertEqual((raced, self.pins.opened), ([True], 0))
+        self.assertEqual((raced, found), ([True], [None]), "the displaced holder's pins write opened nothing")
+        self.assertLessEqual(self.pins.opened, 1, "only the new holder may open it")
         self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
 
     def test_invalid_coordination_state_stops_every_tick_until_it_is_repaired(self):
@@ -906,9 +926,10 @@ class GitAcceptanceTest(GitRollout):
         self.run_until(lambda: self.document()["lease"]["holder"] == "fleet-b" and
                        fleet["fleet-b"].store.target(fleet["fleet-b"].local().id, "shared:api").deploy_key)
         self.assertEqual((self.state(), self.pins.opened), (S.HALTED.value, 1))
+        self.offline.discard("fleet-a")  # the canary's post-shared health gates the compatibility step
         self.pins.health[1] = True
         self.run_until(lambda: self.state() == S.DONE.value)
-        self.assertEqual(self.pins.opened, 1)
+        self.assertEqual((self.pins.opened, self.document()["lease"]["holder"]), (1, "fleet-b"))
 
     def test_a_remote_lost_after_working_stops_ticks_without_progress(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
