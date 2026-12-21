@@ -94,20 +94,59 @@ class Projected(unittest.TestCase):
             "health": {"state": "unknown", "at": None, "ok": None, "failing": []},
             "activeRun": None, "lastRun": None, "recent": [], "releaseHolds": [],
             "window": {"open": None, "next": None}, "paused": None, "pendingDecisions": [], "rollout": None,
-            "nextUpdate": None, "reports": {"queued": 0, "uncertain": 0}, "truncated": False})
+            "nextUpdate": None, "reports": None, "truncated": False})
         self.assertGreater(document["redacted"], 0)
 
-    def test_health_is_ok_only_when_current_passing_and_consistent(self):
+    def test_health_follows_the_verdict_and_is_ok_only_when_current_passing_and_consistent(self):
         def state(**health):
             return project({**SNAPSHOT, "health": {**SNAPSHOT["health"], **health}})["health"]["state"]
 
         self.assertEqual(state(), "ok")
-        self.assertEqual(state(at=NOW - publish.HEALTH_MAX_AGE - 1), "stale")
-        self.assertEqual(state(at=NOW - publish.HEALTH_MAX_AGE - 1, ok=False, failing=["api"]), "failing")
-        self.assertEqual(state(ok=None), "unknown", "a deferred pass or an unknown check")
+        self.assertEqual(state(ok=False, failing=[]), "failing", "a failed verdict whose labels were filtered out")
+        self.assertEqual(state(ok=None, failing=[]), "unknown", "a deferred pass or an unknown check")
         self.assertEqual(state(ok=True, failing=["api"]), "failing", "a failed check outweighs ok")
+        self.assertEqual(state(ok=True, failing=["https://git.internal.example.com"]), "unknown",
+                         "a dropped label is never read as passing")
+        self.assertEqual(state(ok=True, failing="api"), "unknown", "a malformed list is never read as passing")
+        self.assertEqual(state(ok="true"), "unknown")
+        self.assertEqual(state(at=NOW - publish.HEALTH_MAX_AGE - 1), "stale")
+        self.assertEqual(state(at=NOW - publish.HEALTH_MAX_AGE - 1, ok=False, failing=[]), "failing")
+        self.assertEqual(state(at=NOW + 1), "unknown", "a time in the future is never verified")
+        self.assertEqual(state(at=NOW + 1, ok=False), "unknown")
         self.assertEqual(state(at=None), "unknown")
         self.assertEqual(state(at="recent"), "unknown")
+        self.assertEqual(state(at=True), "unknown")
+
+    def test_the_trusted_health_age_can_be_given(self):
+        snapshot = {**SNAPSHOT, "health": {**SNAPSHOT["health"], "at": NOW - 120}}
+        self.assertEqual(publish.projected(snapshot, now=NOW, health_max_age=60)["health"]["state"], "stale")
+        self.assertEqual(publish.projected(snapshot, now=NOW, health_max_age=300)["health"]["state"], "ok")
+
+    def test_any_json_shaped_value_is_dropped_never_raised(self):
+        shapes = [None, True, 0, -1, 1.5, 2**70, "", "\ud800", "x" * 10_000, [], [[]], {}, {"a": []}, [{"a": {}}]]
+        for shape in shapes:
+            for document in (
+                    publish.projected(shape, now=NOW),
+                    publish.projected({field: shape for field in SNAPSHOT}, now=NOW, rollout=shape,
+                                      next_update=shape, reports=shape),
+                    project({**SNAPSHOT, "fleet": shape, "pendingDecisions": [shape],
+                             "components": {"subspace": {**SNAPSHOT["components"]["subspace"], "drift": shape}},
+                             "lastRun": {**SNAPSHOT["lastRun"], "failure": shape}, "paused": {"by": shape},
+                             "health": {**SNAPSHOT["health"], "failing": [shape], "ok": shape}},
+                            rollout={**ROLLOUT, "state": shape, "targets": [{"target": shape, "state": shape}]},
+                            reports={"queued": shape, "uncertain": 0})):
+                json.dumps(document)
+        self.assertEqual(publish.projected([SNAPSHOT], now=NOW)["error"], "snapshot-invalid")
+        surrogate = project({**SNAPSHOT, "fleet": "fleet-\ud800", "pendingDecisions": ["D-\ud800"]})
+        self.assertEqual((surrogate["fleet"], surrogate["pendingDecisions"]), (None, []))
+        self.assertEqual(project(reports={"queued": "2", "uncertain": 0})["reports"], None, "never a guessed 0")
+
+    def test_oversized_maps_and_lists_are_read_only_up_to_their_cap(self):
+        components = {f"component-{index:05}": {} for index in range(100_000)}
+        document = project({**SNAPSHOT, "components": components, "recent": [{}] * 100_000})
+        self.assertEqual(len(document["components"]), publish.ITEMS)
+        self.assertEqual(document["recent"], [])
+        self.assertGreaterEqual(document["redacted"], 200_000 - 2 * publish.ITEMS)
 
     def test_an_unreadable_snapshot_is_reported_not_guessed(self):
         document = publish.projected(None, now=NOW)
