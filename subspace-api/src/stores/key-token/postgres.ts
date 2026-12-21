@@ -7,6 +7,7 @@ import {
   fleets,
   organisations,
   serviceAgents,
+  serviceIdentitySwitch,
   ships,
   users,
 } from "../../schema";
@@ -28,6 +29,7 @@ export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
         .leftJoin(fleets, query.fleetJoin)
         .leftJoin(ships, query.shipJoin)
         .leftJoin(serviceAgents, query.serviceJoin)
+        .leftJoin(serviceIdentitySwitch, query.switchJoin)
         .where(query.where(fingerprint))
         .limit(2),
     findRevokedCredentials: (fingerprint) =>
@@ -39,6 +41,7 @@ export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
         .leftJoin(fleets, query.fleetJoin)
         .leftJoin(ships, query.shipJoin)
         .leftJoin(serviceAgents, query.serviceJoin)
+        .leftJoin(serviceIdentitySwitch, query.switchJoin)
         .where(query.revoked(fingerprint))
         .limit(2),
     claim: (claim) => claimTokenPostgres(db, claim),

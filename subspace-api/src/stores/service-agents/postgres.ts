@@ -8,7 +8,7 @@ import { agentAdministrationEditsPostgres } from "../agent-administration/postgr
 import { credentialEditsPostgres } from "../credential-management/postgres";
 import { decisionApprovalReadsPostgres } from "../decision-access/postgres";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
-import { instanceStorePostgres } from "../api-instances/postgres";
+import { serviceSwitchOnPostgres } from "../service-switch/postgres";
 import { callerRecheckPostgres } from "../people/postgres";
 import type { ServiceAgentEdits, ServiceAgentStore } from "./contract";
 
@@ -17,7 +17,7 @@ export function serviceAgentEditsPostgres(tx: EffectPgDatabase, member: Member):
     agents: agentAdministrationEditsPostgres(tx),
     credentials: credentialEditsPostgres(tx),
     recheck: callerRecheckPostgres(tx),
-    instances: instanceStorePostgres(tx),
+    serviceSwitchOn: () => serviceSwitchOnPostgres(tx),
     assignees: {
       approvals: decisionApprovalReadsPostgres(tx, member),
       authorisation: postgresInitiativeAuthorisation(tx),

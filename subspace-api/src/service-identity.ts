@@ -23,9 +23,11 @@ import { Line, Uuid } from "./validation";
  * - it may only propose decisions of its own (`creationRules`);
  * - the agent listener never resolves it, and agent edits cannot change its rank, fleet, ship or
  *   IRC nick (its key's sign-in also refuses any other placement);
- * - its agent row stays deactivated, so an API from before service identities never serves it;
- *   its `service_agents` row records an administrator's deactivation and the API's suspension
- *   while an older instance is live (`stores/api-instances/policy.ts`).
+ * - the database refuses, whatever code writes, any key for it but a `decisions` one, any change of
+ *   its placement, and its reactivation unless this code marks it (the `service_agents` triggers);
+ * - none is enrolled, reactivated or given a key, and no service key signs in, while the
+ *   installation's switch is off (`scripts/service-identities.ts`), which it is until a deployment
+ *   that runs every API instance at this version turns it on.
  */
 
 const ServiceEnrolmentPayload = Schema.Struct({
@@ -61,7 +63,7 @@ export const serviceIdentityGroup = HttpApiGroup.make("serviceIdentities")
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      "An organisation administrator enrols a service identity, such as the Chief Engineer, with its certificate: an agent of the rank crew in the fleet named by slug or ID, with no ship or IRC nick, whose key credential has the scope decisions alone. It may only propose, read and search the decisions of the project projectId and comment on them; every other route refuses it. Revoke its credential or deactivate it with the agent routes. 403 for anyone but a person who administers the organisation; 400 for an assignee who cannot answer in the project; 404 for an unknown fleet or project; 409 while an older API instance is live, for an archived project, a name another account holds, or a certificate registered elsewhere or revoked.",
+      "An organisation administrator enrols a service identity, such as the Chief Engineer, with its certificate: an agent of the rank crew in the fleet named by slug or ID, with no ship or IRC nick, whose key credential has the scope decisions alone. It may only propose, read and search the decisions of the project projectId and comment on them; every other route refuses it. Revoke its credential or deactivate it with the agent routes. 403 for anyone but a person who administers the organisation; 400 for an assignee who cannot answer in the project; 404 for an unknown fleet or project; 409 while service identities are disabled for the installation, for an archived project, a name another account holds, or a certificate registered elsewhere or revoked.",
     ),
   )
   .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })

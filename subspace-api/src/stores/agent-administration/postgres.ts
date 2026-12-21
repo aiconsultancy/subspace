@@ -2,7 +2,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import { lockOrganisation } from "../../organisation-lock";
-import { agentCredentials, fleets, organisations, serviceAgents, ships, users } from "../../schema";
+import { agentCredentials, fleets, organisations, ships, users } from "../../schema";
 import {
   agentEditsPostgres,
   agentReadsPostgres,
@@ -10,6 +10,11 @@ import {
 } from "../agent-catalogue/postgres";
 import { recordAuditPostgres } from "../audit/postgres";
 import { placeShipPostgres } from "../ship-placement/postgres";
+import { credentialReadsPostgres } from "../credential-management/postgres";
+import {
+  markServiceReactivationPostgres,
+  serviceSwitchOnPostgres,
+} from "../service-switch/postgres";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type Db = (typeof Database)["Service"];
@@ -19,26 +24,9 @@ export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdi
   return {
     ...agentEditsPostgres(tx),
     reads: (organisationId) => agentReadsPostgres(tx, organisationId),
-    service: (organisationId, agentId) =>
-      tx
-        .select({ deactivatedAt: serviceAgents.deactivatedAt })
-        .from(serviceAgents)
-        .where(
-          and(eq(serviceAgents.organisationId, organisationId), eq(serviceAgents.userId, agentId)),
-        )
-        .pipe(Effect.map(([row]) => row)),
-    setServiceDeactivated: (organisationId, agentId, at) =>
-      Effect.asVoid(
-        tx
-          .update(serviceAgents)
-          .set({ deactivatedAt: at })
-          .where(
-            and(
-              eq(serviceAgents.organisationId, organisationId),
-              eq(serviceAgents.userId, agentId),
-            ),
-          ),
-      ),
+    isServiceAgent: credentialReadsPostgres(tx).isServiceAgent,
+    serviceSwitchOn: () => serviceSwitchOnPostgres(tx),
+    markServiceReactivation: (agentId) => markServiceReactivationPostgres(tx, agentId),
     lockOrganisation: (organisationId) => Effect.asVoid(lockOrganisation(tx, organisationId)),
     signupProvider: (organisationId) =>
       tx

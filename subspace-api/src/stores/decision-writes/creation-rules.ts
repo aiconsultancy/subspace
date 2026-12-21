@@ -80,7 +80,7 @@ const given = (value: unknown) =>
  * project, assigned to its configured assignee, and nothing else. It cannot accept or reject a
  * decision, supersede one, request a document or design approval, link issues, open a chat answer
  * window or name anyone else as the maker. Its standing is read again under the write lock, so a
- * revocation, deactivation or suspension that committed first refuses the write.
+ * revocation or deactivation that committed first refuses the write.
  */
 export function serviceProposalRules(
   store: Pick<DecisionWriteStore, "recheck" | "approvals" | "authorisation">,

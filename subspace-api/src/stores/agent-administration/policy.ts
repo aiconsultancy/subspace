@@ -114,36 +114,6 @@ const servicePlacementKept = (
   registration.agentShipId === old.agentShipId &&
   (registration.agentIrcNick ?? null) === old.agentIrcNick;
 
-/**
- * An administrator's deactivation or reactivation of a service identity, recorded on its service
- * row: its agent row stays deactivated so that no API from before service identities serves it.
- */
-function changeServiceActivity(
-  edits: AgentAdministrationEdits,
-  member: Member,
-  agentId: string,
-  service: { readonly deactivatedAt: Date | null },
-  active: boolean,
-) {
-  return Effect.gen(function* () {
-    if ((service.deactivatedAt === null) !== active) {
-      yield* edits.setServiceDeactivated(
-        member.organisationId,
-        agentId,
-        active ? null : new Date(),
-      );
-      yield* edits.audit(member, {
-        action: active ? "agentReactivated" : "agentDeactivated",
-        entityType: "Agent",
-        entityId: agentId,
-        summary: "Changed a service identity's activity.",
-        changes: { rank: "crew", active },
-      });
-    }
-    return yield* getAgentWith(edits.reads(member.organisationId), agentId);
-  });
-}
-
 function changeAgentIn(
   edits: AgentAdministrationEdits,
   member: Member,
@@ -167,11 +137,18 @@ function changeAgentIn(
       );
     const active =
       change.kind === "activate" ? true : change.kind === "deactivate" ? false : undefined;
-    const service = old ? yield* edits.service(member.organisationId, old.id) : undefined;
-    if (old && service && active !== undefined)
-      return yield* changeServiceActivity(edits, member, old.id, service, active);
     if (old && active === old.active)
       return yield* getAgentWith(edits.reads(member.organisationId), old.id);
+    const service = old ? yield* edits.isServiceAgent(member.organisationId, old.id) : false;
+    // The database refuses to reactivate a service identity unless this code marks it, and only
+    // while service identities are enabled (`scripts/service-identities.ts`).
+    if (old && service && active) {
+      if (!(yield* edits.serviceSwitchOn()))
+        return yield* Effect.fail(
+          problem(409, "Service identities are disabled for this installation."),
+        );
+      yield* edits.markServiceReactivation(old.id);
+    }
     const registration =
       "registration" in change
         ? yield* registrationFields(edits, member, change.registration, old)

@@ -2299,13 +2299,6 @@ export const serviceAgents = pgTable(
     assigneeId: uuid("assignee_id").notNull(),
     createdById: uuid("created_by_id").notNull(),
     createdAt: createdAt(),
-    /**
-     * When an administrator deactivated it. Its agent row stays deactivated whatever this says, so
-     * an API from before service identities never serves it (`service-identity.ts`).
-     */
-    deactivatedAt: timestamp("deactivated_at", { withTimezone: true }),
-    /** When the API suspended it because an older live instance was seen (`api-instances.ts`). */
-    suspendedAt: timestamp("suspended_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.userId] }),
@@ -2329,12 +2322,16 @@ export const serviceAgents = pgTable(
 );
 
 /**
- * The API instances serving this database, each with the compatibility level of its build and the
- * time of its last heartbeat (`api-instances.ts`). A row older than the heartbeat lifetime is a
- * dead instance's and no longer counts.
+ * The installation's service identity switch: one row, off until the deployment that runs every API
+ * instance at this version turns it on (`scripts/service-identities.ts`). While it is off, no service
+ * identity is enrolled, reactivated or given a key, and no service key signs in.
  */
-export const apiInstances = pgTable("api_instances", {
-  id: uuid().primaryKey(),
-  compatibility: integer().notNull(),
-  seenAt: timestamp("seen_at", { withTimezone: true }).defaultNow().notNull(),
-});
+export const serviceIdentitySwitch = pgTable(
+  "service_identity_switch",
+  {
+    id: integer().primaryKey(),
+    enabled: boolean().notNull().default(false),
+    changedAt: timestamp("changed_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [check("service_identity_switch_one", sql`${t.id} = 1`)],
+);

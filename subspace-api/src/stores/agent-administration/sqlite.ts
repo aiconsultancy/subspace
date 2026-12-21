@@ -6,6 +6,8 @@ import { agentReadsSqlite, publishingAgentEditsSqlite } from "../agent-catalogue
 import { recordAuditSqlite } from "../audit/sqlite";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { placeShipSqlite } from "../ship-placement/sqlite";
+import { credentialReadsSqlite } from "../credential-management/sqlite";
+import { markServiceReactivationSqlite, serviceSwitchOnSqlite } from "../service-switch/sqlite";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -21,29 +23,9 @@ export function agentAdministrationEditsSqlite(
   return {
     ...publishingAgentEditsSqlite(tx, accessChanged),
     reads: (organisationId) => agentReadsSqlite(tx, organisationId),
-    service: (organisationId, agentId) =>
-      tx
-        .select({ deactivatedAt: sqlite.serviceAgents.deactivatedAt })
-        .from(sqlite.serviceAgents)
-        .where(
-          and(
-            eq(sqlite.serviceAgents.organisationId, organisationId),
-            eq(sqlite.serviceAgents.userId, agentId),
-          ),
-        )
-        .pipe(Effect.map(([row]) => row)),
-    setServiceDeactivated: (organisationId, agentId, at) =>
-      Effect.asVoid(
-        tx
-          .update(sqlite.serviceAgents)
-          .set({ deactivatedAt: at })
-          .where(
-            and(
-              eq(sqlite.serviceAgents.organisationId, organisationId),
-              eq(sqlite.serviceAgents.userId, agentId),
-            ),
-          ),
-      ),
+    isServiceAgent: credentialReadsSqlite(tx).isServiceAgent,
+    serviceSwitchOn: () => serviceSwitchOnSqlite(tx),
+    markServiceReactivation: (agentId) => markServiceReactivationSqlite(tx, agentId),
     lockOrganisation: () => Effect.void,
     signupProvider: (organisationId) =>
       tx

@@ -33,6 +33,8 @@ export interface CredentialReads {
   readonly agentExists: (organisationId: string, agentId: string) => Query<boolean>;
   /** Whether the agent is a service identity, confined to one project (`service-identity.ts`). */
   readonly isServiceAgent: (organisationId: string, agentId: string) => Query<boolean>;
+  /** Whether service identities are enabled, read so that a concurrent `disable` serialises. */
+  readonly serviceSwitchOn: () => Query<boolean>;
   readonly listCredentials: (
     organisationId: string,
     agentId: string,

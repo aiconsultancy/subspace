@@ -69,6 +69,10 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
     const { certificate } = values;
     const scopes = [...new Set(values.scopes)].sort();
     const service = yield* edits.isServiceAgent(values.organisationId, values.userId);
+    if (service && !(yield* edits.serviceSwitchOn()))
+      return yield* Effect.fail(
+        problem(409, "Service identities are disabled for this installation."),
+      );
     if (!serviceScopesFit(scopes, service))
       return yield* Effect.fail(
         problem(

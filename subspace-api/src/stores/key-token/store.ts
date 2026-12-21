@@ -22,10 +22,8 @@ export interface KeyCredentialRecord {
   /** The person a service identity's decisions are assigned to, or null for any other member. */
   readonly serviceAssigneeId: string | null;
   readonly serviceEnrolledById: string | null;
-  /** An administrator's deactivation of a service identity, which its agent row cannot show. */
-  readonly serviceDeactivatedAt: Date | null;
-  /** The API's suspension of a service identity while an older instance is live. */
-  readonly serviceSuspendedAt: Date | null;
+  /** Whether service identities are enabled for the installation; null before its migration. */
+  readonly serviceEnabled: boolean | null;
 }
 
 /** The operations key token verification needs, each implemented natively by a backend. */

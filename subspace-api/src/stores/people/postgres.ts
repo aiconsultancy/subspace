@@ -1,7 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
-import { agentCredentials, serviceAgents, users } from "../../schema";
+import { agentCredentials, users } from "../../schema";
 import type { CallerRecheck, PeopleLookup } from "./contract";
 
 type Reader = Pick<EffectPgDatabase, "select">;
@@ -36,20 +36,6 @@ export function callerRecheckPostgres(tx: Reader): CallerRecheck {
         .select({ id: agentCredentials.id })
         .from(agentCredentials)
         .where(and(eq(agentCredentials.id, id), isNull(agentCredentials.revokedAt)))
-        .for("share")
-        .pipe(Effect.map(([row]) => Boolean(row))),
-    serviceActive: (organisationId, memberId) =>
-      tx
-        .select({ id: serviceAgents.userId })
-        .from(serviceAgents)
-        .where(
-          and(
-            eq(serviceAgents.organisationId, organisationId),
-            eq(serviceAgents.userId, memberId),
-            isNull(serviceAgents.deactivatedAt),
-            isNull(serviceAgents.suspendedAt),
-          ),
-        )
         .for("share")
         .pipe(Effect.map(([row]) => Boolean(row))),
   };

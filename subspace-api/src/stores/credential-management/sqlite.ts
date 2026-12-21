@@ -4,6 +4,7 @@ import type { SqliteDatabase } from "../../db/sqlite";
 import { agentCredentials, serviceAgents, users } from "../../db/sqlite-schema";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { activeCredentialFingerprint } from "../sign-in-queries";
+import { serviceSwitchOnSqlite } from "../service-switch/sqlite";
 import type { CredentialEdits, CredentialReads, CredentialStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -41,6 +42,7 @@ export function credentialReadsSqlite(db: Pick<SqliteDatabase, "select">): Crede
           ),
         )
         .pipe(Effect.map((rows) => rows.length > 0)),
+    serviceSwitchOn: () => serviceSwitchOnSqlite(db),
     isServiceAgent: (organisationId, agentId) =>
       db
         .select({ id: serviceAgents.userId })

@@ -1759,8 +1759,8 @@ confined to the decisions of one project:
   - The administrator's role is read again under the organisation's lock.
   - The assignee must be an active person who can answer in the project, by
     the rule decision creation applies (400 otherwise).
-  - While an older API instance is live (see below), enrolment is refused
-    (409).
+  - While service identities are disabled for the installation (see below),
+    enrolment is refused (409).
   - Its credential has the scope `decisions` alone. Only a service identity's
     key may have it, and its keys may have no other (409), whichever route
     registers them: an administrator can add another `decisions` key to
@@ -1803,7 +1803,7 @@ confined to the decisions of one project:
     neither can, the proposal is refused (409) until an administrator enrols
     it again with another assignee.
 - Its credential and standing are read again under the write lock when it
-  proposes or comments, so a revocation, deactivation or suspension that
+  proposes or comments, so a revocation or deactivation that
   committed first refuses the write.
 - The agent routes cannot edit its rank, fleet, ship or IRC nick (409):
   deactivate it and enrol another. Its key's sign-in also refuses it if any of
@@ -1819,30 +1819,63 @@ confined to the decisions of one project:
 Audited: `serviceAgentEnrolled` and `agentCredentialAdded`, and
 `agentDeactivated` and `agentReactivated` for its activity.
 
-#### Older API instances and rollback
+#### Enabling service identities, and rolling back
 
-An API from before service identities knows nothing of them, so a service
-identity is kept in a form that such an API refuses, during a rolling deploy
-or after a rollback, with no step for an operator:
+An API from before service identities knows nothing of them. They are off
+until the deployment turns them on, and the database itself refuses the
+writes an older API could make to one.
 
-- Its agent row always stays deactivated, and its key has the scope
-  `decisions` alone. An older API refuses a deactivated agent on its agent
-  listener, at key sign-in, at fleet enrolment and at IRC sign-in, and a key
-  without `api` at sign-in. This API reads its activity from its own service
-  record instead: an administrator's deactivation, and a suspension of its
-  own (below).
-- One edge remains: an administrator who reactivates it through an older API
-  makes it an ordinary crew agent on that API's agent listener, until this
-  API's next heartbeat deactivates its agent row again. Don't reactivate a
-  service identity through an older API.
-- Each instance records a heartbeat every 30 seconds in `api_instances`, with
-  the compatibility level of its build. A heartbeat older than 60 seconds
-  (two intervals) is a stopped instance's: it no longer counts, and is
-  deleted. While a live instance records a level older than service
-  identities need (a later release that has to be rolled back past them),
-  every service identity is suspended and enrolment is refused; once none is
-  live, the suspensions are lifted. An administrator's deactivation is
-  recorded apart from a suspension, and is never lifted by it.
+- **The switch.** `service_identity_switch` holds one row, off when it is
+  migrated. While it is off, no service identity is enrolled or reactivated
+  (409), no key is added to one (409), and no service key signs in (401).
+  Only `bun run service-identities` changes it, run like `db:migrate` with
+  the API's database settings; no route does.
+  - `status` prints one JSON line: `{"available", "enabled", "identities",
+    "active", "activeKeys"}`, with `{"available": false}` on a database
+    without the switch.
+  - `enable` turns it on. Run it only once every API instance, including
+    every agent listener, runs this version or a later one.
+  - `disable` turns it off and, in the same transaction, revokes every
+    service identity's key and deactivates every service identity, each
+    audited (`agentCredentialRevoked`, `agentDeactivated`, and
+    `serviceIdentitiesDisabled` in each organisation). Run it before any
+    instance is rolled back past this version. It does nothing on a database
+    without the switch, and again does nothing when run twice.
+  - After `disable`, the old keys stay revoked: re-enabling needs, for each
+    identity, a reactivation by an administrator and a new `decisions` key
+    added with the credential route.
+  - Enrolment, reactivation and a service key's registration read the switch
+    row `FOR SHARE`, and `disable` updates it first, so one in progress
+    either finishes before `disable` sweeps or sees the switch off.
+- **What the database refuses, whichever version writes** (triggers on
+  `users` and `agent_credentials`, both engines):
+  - any key for a service identity but one of the scope `decisions` alone,
+    any key of that scope for another agent, and moving a key to or from a
+    service identity;
+  - any change of a service identity's rank, fleet, ship, IRC nick,
+    username, role or subject;
+  - reactivating a service identity, unless this API marked the transaction
+    for that one identity (the mark is consumed by the update).
+
+  An older API's re-key, edit, fleet move, username command or reactivation
+  of a service identity therefore fails with a server error and changes
+  nothing. Its deactivation is never refused: it sticks, as this API reads
+  `users.active` as it does for any agent. Its revoke of a service key
+  commits, then answers 500, because its response cannot name the
+  `decisions` scope; list the agent's keys with this API to confirm.
+
+- **Unsupported: an older instance running outside this workflow.** If an
+  instance from before service identities serves the database while a
+  service identity is active (rolled back without `disable`, or a lagging
+  replica), its agent listener resolves that identity by name, with no key,
+  as an ordinary crew agent without the project confinement. Its bearer
+  sign-in still refuses the identity's key, and the database still refuses
+  its writes. Run `disable` before any rollback; this case is not supported.
+- **SQLite** serves one instance, and an API from before service identities
+  refuses to start on a SQLite file with this version's migrations.
+- **The installer and the Engineer** don't run `enable` or `disable` yet;
+  their workflow comes with the Engineer's activation. Until then a
+  deployment runs them itself.
 
 ### Audit and logs
 

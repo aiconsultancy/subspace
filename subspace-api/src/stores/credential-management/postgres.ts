@@ -6,6 +6,7 @@ import { lockOrganisation } from "../../organisation-lock";
 import { agentCredentials, serviceAgents, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { activeCredentialFingerprint } from "../sign-in-queries";
+import { serviceSwitchOnPostgres } from "../service-switch/postgres";
 import type { CredentialEdits, CredentialReads, CredentialStore } from "./contract";
 
 export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
@@ -47,6 +48,7 @@ export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
           ),
         (rows) => rows.length > 0,
       ),
+    serviceSwitchOn: () => serviceSwitchOnPostgres(db),
     isServiceAgent: (organisationId, agentId) =>
       Effect.map(
         db

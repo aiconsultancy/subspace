@@ -40,15 +40,11 @@ export const findPerson = (db: Db, caller: Caller, memberId: string) =>
  */
 export const confirmStanding = (
   store: CallerRecheck,
-  caller: Pick<Caller, "organisationId" | "id" | "keyCredential" | "service">,
+  caller: Pick<Caller, "organisationId" | "id" | "keyCredential">,
 ) =>
   Effect.gen(function* () {
     const row = yield* store.membership(caller.organisationId, caller.id);
-    // A service identity's agent row stays deactivated for older APIs; its own row decides.
-    const active = caller.service
-      ? yield* store.serviceActive(caller.organisationId, caller.id)
-      : row?.active;
-    if (!row || !active)
+    if (!row?.active)
       return yield* Effect.fail(problem(403, "An active organisation membership is required."));
     if (caller.keyCredential && !(yield* store.credentialActive(caller.keyCredential.id)))
       return yield* Effect.fail(

@@ -2695,8 +2695,6 @@ export const serviceAgents = sqliteTable(
     assigneeId: uuid("assignee_id").notNull(),
     createdById: uuid("created_by_id").notNull(),
     createdAt: createdAt(),
-    deactivatedAt: timestamp("deactivated_at"),
-    suspendedAt: timestamp("suspended_at"),
   },
   (t) => [
     primaryKey({ columns: [t.userId] }),
@@ -2727,13 +2725,17 @@ export const serviceAgents = sqliteTable(
   ],
 );
 
-/** The API instances serving this database (`api-instances.ts`); SQLite has one. */
-export const apiInstances = sqliteTable(
-  "api_instances",
+/** The installation's service identity switch (`schema.ts`). */
+export const serviceIdentitySwitch = sqliteTable(
+  "service_identity_switch",
   {
-    id: uuid("id").notNull(),
-    compatibility: integer().notNull(),
-    seenAt: timestamp("seen_at").notNull().default(epochMilliseconds),
+    id: integer().notNull(),
+    enabled: bool("enabled").notNull().default(false),
+    changedAt: timestamp("changed_at").notNull().default(epochMilliseconds),
   },
-  (t) => [primaryKey({ columns: [t.id] }), ...canonicalUuids("api_instances", t.id)],
+  (t) => [
+    primaryKey({ columns: [t.id] }),
+    check("service_identity_switch_one", sql`${t.id} = 1`),
+    boolCheck("service_identity_switch", t.enabled),
+  ],
 );

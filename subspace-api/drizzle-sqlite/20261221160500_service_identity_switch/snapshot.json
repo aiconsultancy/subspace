@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "0053f692-c4c6-4dd2-b815-8c4b26a8709d",
+  "id": "f44b4883-695d-4a40-bc44-2e663ad7b353",
   "prevIds": [
     "57d427ea-e581-4ca5-bf82-00aa57994cb9"
   ],
@@ -12,10 +12,6 @@
     },
     {
       "name": "agent_token_ids",
-      "entityType": "tables"
-    },
-    {
-      "name": "api_instances",
       "entityType": "tables"
     },
     {
@@ -275,6 +271,10 @@
       "entityType": "tables"
     },
     {
+      "name": "service_identity_switch",
+      "entityType": "tables"
+    },
+    {
       "name": "ships",
       "entityType": "tables"
     },
@@ -481,36 +481,6 @@
       "notNull": true,
       "autoincrement": false,
       "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "api_instances",
-      "name": "id",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "api_instances",
-      "name": "compatibility",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "api_instances",
-      "name": "seen_at",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": "(cast(round(unixepoch('subsec') * 1000) as integer))",
       "generated": null,
       "entityType": "columns"
     },
@@ -6545,22 +6515,32 @@
       "entityType": "columns"
     },
     {
-      "table": "service_agents",
-      "name": "deactivated_at",
+      "table": "service_identity_switch",
+      "name": "id",
       "type": "integer",
-      "notNull": false,
+      "notNull": true,
       "autoincrement": false,
       "default": null,
       "generated": null,
       "entityType": "columns"
     },
     {
-      "table": "service_agents",
-      "name": "suspended_at",
+      "table": "service_identity_switch",
+      "name": "enabled",
       "type": "integer",
-      "notNull": false,
+      "notNull": true,
       "autoincrement": false,
-      "default": null,
+      "default": "false",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "service_identity_switch",
+      "name": "changed_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "(cast(round(unixepoch('subsec') * 1000) as integer))",
       "generated": null,
       "entityType": "columns"
     },
@@ -11847,15 +11827,6 @@
       "entityType": "pks"
     },
     {
-      "table": "api_instances",
-      "name": "api_instances_pk",
-      "columns": [
-        "id"
-      ],
-      "nameExplicit": false,
-      "entityType": "pks"
-    },
-    {
       "table": "audit_logs",
       "name": "audit_logs_pk",
       "columns": [
@@ -12453,6 +12424,15 @@
       "entityType": "pks"
     },
     {
+      "table": "service_identity_switch",
+      "name": "service_identity_switch_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
       "table": "ships",
       "name": "ships_pk",
       "columns": [
@@ -13023,12 +13003,6 @@
       "table": "agent_token_ids",
       "name": "agent_token_ids_credential_id_uuid",
       "value": "\"credential_id\" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'",
-      "entityType": "checks"
-    },
-    {
-      "table": "api_instances",
-      "name": "api_instances_id_uuid",
-      "value": "\"id\" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'",
       "entityType": "checks"
     },
     {
@@ -15039,6 +15013,18 @@
       "table": "service_agents",
       "name": "service_agents_created_by_id_uuid",
       "value": "\"created_by_id\" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'",
+      "entityType": "checks"
+    },
+    {
+      "table": "service_identity_switch",
+      "name": "service_identity_switch_one",
+      "value": "\"id\" = 1",
+      "entityType": "checks"
+    },
+    {
+      "table": "service_identity_switch",
+      "name": "service_identity_switch_enabled_bool",
+      "value": "\"enabled\" in (0, 1)",
       "entityType": "checks"
     },
     {

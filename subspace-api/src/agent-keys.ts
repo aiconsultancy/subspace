@@ -320,8 +320,10 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
         : undefined;
     if (!signsApiRequests(credential.scopes, service !== undefined))
       return yield* refuse("scope", fingerprint);
-    // A service identity keeps the placement it was enrolled with, whatever an older API may have
-    // written to its agent row.
+    // A service key signs in only while the installation has service identities enabled, and only
+    // for the placement its identity was enrolled with.
+    if (service && row.serviceEnabled !== true)
+      return yield* refuse("service identities disabled", fingerprint);
     if (service && (member.agentRank !== "crew" || member.agentShipId || member.agentIrcNick))
       return yield* refuse("service placement", fingerprint);
     if (credential.algorithm !== header.alg) return yield* refuse("algorithm", fingerprint);
@@ -341,15 +343,7 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
       return yield* refuse(kind.agent ? "not an agent" : "not a person", fingerprint);
     // An organisation whose identity provider this deployment does not accept is not served.
     if (!policy.providers.has(provider)) return yield* refuse("organisation", fingerprint);
-    // A service identity's agent row stays deactivated, for older APIs; its own row decides.
-    if (service && row.serviceSuspendedAt)
-      return yield* Effect.fail(
-        problem(
-          403,
-          `Service identity '${member.displayName}' is suspended while an older API instance serves this database.`,
-        ),
-      );
-    if (service ? row.serviceDeactivatedAt : !member.active)
+    if (!member.active)
       return yield* Effect.fail(
         problem(
           403,
@@ -373,7 +367,6 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
         ...member,
         agentFleet: fleet ?? member.agentFleet,
         agentShip: ship ?? member.agentShip,
-        active: true,
         ...(service ? { service } : {}),
       },
       credential: { id: credential.id, scopes: credential.scopes },

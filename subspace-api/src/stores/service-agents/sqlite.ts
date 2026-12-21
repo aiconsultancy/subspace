@@ -6,7 +6,7 @@ import type { Member } from "../../identity";
 import { credentialEditsSqlite } from "../credential-management/sqlite";
 import { decisionApprovalReadsSqlite } from "../decision-access/sqlite";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
-import { instanceStoreSqlite } from "../api-instances/sqlite";
+import { serviceSwitchOnSqlite } from "../service-switch/sqlite";
 import { callerRecheckSqlite } from "../people/sqlite";
 import type { SqliteIssueActivity } from "../issue-activity/sqlite";
 import type { ServiceAgentEdits, ServiceAgentStore } from "./contract";
@@ -26,7 +26,7 @@ function serviceAgentEditsSqlite(
     agents: agentAdministrationEditsSqlite(tx, accessChanged),
     credentials: credentialEditsSqlite(tx),
     recheck: callerRecheckSqlite(tx),
-    instances: instanceStoreSqlite(tx),
+    serviceSwitchOn: () => serviceSwitchOnSqlite(tx),
     assignees: {
       approvals: decisionApprovalReadsSqlite(tx, member),
       authorisation: sqliteInitiativeAuthorisation(tx),

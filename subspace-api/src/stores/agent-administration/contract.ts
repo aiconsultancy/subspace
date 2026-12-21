@@ -63,19 +63,12 @@ export interface AgentAdministrationEdits extends AgentCatalogueEdits {
     name: string,
   ) => Query<AgentShip | undefined>;
   readonly agentById: (organisationId: string, id: string) => Query<AgentRow | undefined>;
-  /**
-   * The agent's service identity row, if it is one (`service-identity.ts`): an administrator's
-   * deactivation of it is recorded there, as its agent row always stays deactivated.
-   */
-  readonly service: (
-    organisationId: string,
-    agentId: string,
-  ) => Query<{ readonly deactivatedAt: Date | null } | undefined>;
-  readonly setServiceDeactivated: (
-    organisationId: string,
-    agentId: string,
-    at: Date | null,
-  ) => Query<void>;
+  /** Whether the agent is a service identity (`service-identity.ts`). */
+  readonly isServiceAgent: (organisationId: string, agentId: string) => Query<boolean>;
+  /** Whether service identities are enabled, read so that a concurrent `disable` serialises. */
+  readonly serviceSwitchOn: () => Query<boolean>;
+  /** Lets this transaction reactivate the service identity, which the database otherwise refuses. */
+  readonly markServiceReactivation: (agentId: string) => Query<void>;
   /** Revokes the agent's active credentials and returns the ones it revoked. */
   readonly revokeCredentials: (
     organisationId: string,

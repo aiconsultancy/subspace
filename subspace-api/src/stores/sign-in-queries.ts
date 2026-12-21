@@ -13,6 +13,7 @@ type Schema = Pick<
   | "ships"
   | "memberIdentities"
   | "serviceAgents"
+  | "serviceIdentitySwitch"
 >;
 
 type Credentials = Schema["agentCredentials"];
@@ -101,8 +102,8 @@ export function credentialQuery<S extends Schema>(schema: S) {
       serviceProjectId: column(column(schema, "serviceAgents"), "projectId"),
       serviceAssigneeId: column(column(schema, "serviceAgents"), "assigneeId"),
       serviceEnrolledById: column(column(schema, "serviceAgents"), "createdById"),
-      serviceDeactivatedAt: column(column(schema, "serviceAgents"), "deactivatedAt"),
-      serviceSuspendedAt: column(column(schema, "serviceAgents"), "suspendedAt"),
+      // Whether service identities are enabled for the installation (`scripts/service-identities.ts`).
+      serviceEnabled: column(column(schema, "serviceIdentitySwitch"), "enabled"),
     },
     memberJoin: and(
       eq(member.organisationId, credential.organisationId),
@@ -112,6 +113,7 @@ export function credentialQuery<S extends Schema>(schema: S) {
       eq(serviceAgents.organisationId, member.organisationId),
       eq(serviceAgents.userId, member.id),
     ),
+    switchJoin: eq(schema.serviceIdentitySwitch.id, 1),
     organisationJoin: eq(organisations.id, credential.organisationId),
     fleetJoin: eq(fleets.id, member.agentFleetId),
     shipJoin: eq(ships.id, member.agentShipId),

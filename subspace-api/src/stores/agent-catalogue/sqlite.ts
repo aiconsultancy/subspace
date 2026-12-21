@@ -27,20 +27,10 @@ export function agentReadsSqlite(
   const scope = and(eq(users.organisationId, organisationId), isNotNull(users.agentRank));
   const rows = () =>
     db
-      .select({
-        agent: users,
-        fleetSlug: fleets.slug,
-        shipName: ships.name,
-        service: {
-          userId: sqlite.serviceAgents.userId,
-          deactivatedAt: sqlite.serviceAgents.deactivatedAt,
-          suspendedAt: sqlite.serviceAgents.suspendedAt,
-        },
-      })
+      .select({ agent: users, fleetSlug: fleets.slug, shipName: ships.name })
       .from(users)
       .leftJoin(fleets, eq(users.agentFleetId, fleets.id))
-      .leftJoin(ships, eq(users.agentShipId, ships.id))
-      .leftJoin(sqlite.serviceAgents, eq(sqlite.serviceAgents.userId, users.id));
+      .leftJoin(ships, eq(users.agentShipId, ships.id));
   return {
     agent: (id) =>
       rows()

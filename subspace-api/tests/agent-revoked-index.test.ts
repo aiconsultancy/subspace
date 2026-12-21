@@ -49,6 +49,7 @@ test.skipIf(!testDatabase)(
               .leftJoin(schema.fleets, query.fleetJoin)
               .leftJoin(schema.ships, query.shipJoin)
               .leftJoin(schema.serviceAgents, query.serviceJoin)
+              .leftJoin(schema.serviceIdentitySwitch, query.switchJoin)
               .where(query.revoked(fingerprint))
               .limit(2)
               .toSQL(),
