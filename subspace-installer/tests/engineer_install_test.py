@@ -495,6 +495,10 @@ class SettingsTests(unittest.TestCase):
                           "forgeRepositories": ["example-org/fork"], "loadDecisionsKey": True})
             options = cfg["engineer"]["update"]
             self.assertEqual(cfg["engineer"]["decisions"], {**decisions, "baseUrl": "https://example.test"})
+            settings = engineer_install.settings(cfg, home=etc, irc={}, units=[], etc=etc, app=Path("/opt/example"),
+                                                 bootstrap=etc, stargate_checkout=etc, session_model={})
+            self.assertEqual(settings["decisions"], cfg["engineer"]["decisions"])
+            self.assertEqual(settings["publication"], {"mode": "token", "repositories": ["example-org/fork"]})
             render = lambda: engineer_install.unit_files(etc, etc, Path("/opt/example"), update=options, **UNIT_FIXTURE)
             dormant = render()[engineer_model.UPDATE]
             self.assertIn("PrivateNetwork=yes", dormant)
