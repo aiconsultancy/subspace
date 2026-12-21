@@ -39,7 +39,11 @@ scratch() { GIT_INDEX_FILE="$work/index" GIT_OBJECT_DIRECTORY="$work/git/objects
 
 # Check each command before the filtered list can be used.
 listed() {
-    iconv -f UTF-8 -t UTF-8 < "subspace-installer/host-payload/$1" > "$work/raw" ||
+    # Some awks ignore NUL bytes. Map them to SOH, which the grammar always rejects, even in comments.
+    tr '\000' '\001' < "subspace-installer/host-payload/$1" > "$work/raw" ||
+        die "Could not read the payload $1 list."
+    # GNU iconv's UTF-8-to-UTF-8 conversion accepts code points outside Unicode; UTF-16 does not.
+    iconv -f UTF-8 -t UTF-16LE < "$work/raw" > /dev/null ||
         die "Could not read the payload $1 list as UTF-8."
     awk -f subspace-installer/host-payload/lines.awk \
         "$work/raw" > "$work/$1" || die "Invalid encoding or control character in the payload $1 list."

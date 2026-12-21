@@ -15,6 +15,25 @@ from payload_fixtures import (BSDTAR, EXECUTABLES, LISTS, NON_ASCII_ORIGIN, ORIG
                               listed_paths, receiver_tools, run_by_path)
 
 
+LIST_CASES = (
+    (b"# ignored\r\n\r\n # literal\r\ncaf\xc3\xa9\r\n\xf4\x8f\xbf\xbf", [" # literal", "café", "\U0010ffff"]),
+    (b"#\x00", None),
+    (b"#\x00\n", None),
+    (b"a\x00b\n", None),
+    (b"a\r\r\n", None),
+    (b"a\tb", None),
+    (b"#\x7f", None),
+    (b"#\xc2\x85", None),
+    (b"\xef\xbb\xbfthing", None),
+    (b"#\xff", None),
+    (b"#\xc0\x80", None),  # Overlong encoding.
+    (b"#\xe2\x82", None),  # Incomplete sequence.
+    (b"#\xed\xa0\x80", None),  # Surrogate.
+    (b"#\xf4\x90\x80\x80", None),  # Above U+10FFFF.
+    (b"#\xf8\x88\x80\x80\x80", None),  # Obsolete five-byte sequence.
+)
+
+
 class PackerTests(PayloadFixture):
     def setUp(self):
         super().setUp()
@@ -347,25 +366,32 @@ exec {git} "$@"
         self.assertIn("release payload receiver is not a regular file", self.archive(fails=True))
         self.assertFalse(self.capture.exists())
 
-    @unittest.skipUnless(shutil.which("pwsh") and shutil.which("iconv"), "requires pwsh and iconv")
-    def test_host_lists_have_the_same_on_disk_grammar(self):
+    def assert_list_grammar(self, read, *, returns_entries=False):
         path = self.root / "subspace-installer/host-payload/excludes"
+        for data, entries in LIST_CASES:
+            with self.subTest(data=data):
+                path.write_bytes(data)
+                if entries is None:
+                    with self.assertRaises(ValueError):
+                        listed_paths(path)
+                else:
+                    self.assertEqual(listed_paths(path), entries)
+                result = read()
+                self.assertEqual(result.returncode == 0, entries is not None, result.stderr)
+                if entries is not None and returns_entries:
+                    self.assertEqual(json.loads(result.stdout), entries)
+
+    def test_shell_lists_match_python_grammar(self):
+        self.assert_list_grammar(lambda: subprocess.run(["sh", PACKER, self.output, self.root],
+                                                        capture_output=True, timeout=30))
+
+    @unittest.skipUnless(shutil.which("pwsh"), "needs PowerShell (pwsh)")
+    def test_powershell_lists_match_python_grammar(self):
         fixture = self.work / "read-list.ps1"
         fixture.write_text("param($Packager, $Tree)\n$ErrorActionPreference = 'Stop'\n. $Packager\n"
                            "ConvertTo-Json -Compress -InputObject @(Read-PayloadList $Tree 'excludes')\n")
-        out = self.work / "output"
-        out.mkdir()
-        for data, valid in ((b"# ignored\r\n\r\n # literal\r\ncaf\xc3\xa9", True),
-                            (b"\xff", False), (b"a\r\r\n", False), (b"#\x00", False),
-                            (b"#\xc2\x85", False), (b"a\tb", False), (b"\xef\xbb\xbfthing", False)):
-            with self.subTest(data=data):
-                path.write_bytes(data)
-                shell = subprocess.run(["sh", PACKER, out, self.root], capture_output=True)
-                ps = subprocess.run(["pwsh", "-NoProfile", "-File", fixture, PS_PACKER, self.root], capture_output=True)
-                self.assertEqual(shell.returncode == 0, valid, shell.stderr)
-                self.assertEqual(ps.returncode == 0, valid, ps.stderr)
-                if valid:
-                    self.assertEqual(json.loads(ps.stdout), listed_paths(path))
+        self.assert_list_grammar(lambda: subprocess.run(["pwsh", "-NoProfile", "-File", fixture, PS_PACKER, self.root],
+                                                        capture_output=True, timeout=30), returns_entries=True)
 
     def assert_windows_checkout_modes(self, archive):
         """Without executable bits on disk (core.fileMode false), a tracked file keeps its index mode and a new one,
