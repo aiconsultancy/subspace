@@ -40,12 +40,14 @@ class IntegrationTests(unittest.TestCase):
         self.storage_exists = self.mounted = False
         self.exit_code = 0
         self.queued = False
+        self.active = "inactive"
         self.shown = 0
 
     def systemd(self, *args, **kwargs):
         self.assertEqual(args[-1], self.attempt.unit)
         self.shown += 1
-        return subprocess.CompletedProcess(args, 0, f"ActiveState=inactive\nJob={'42' if self.queued else ''}\n")
+        return subprocess.CompletedProcess(args, 0, f"ActiveState={self.active}\nJob={'42' if self.queued else ''}\n"
+                                           f"SubState=exited\nResult=success\nExecMainCode=1\nExecMainStatus={self.exit_code}\n")
 
     def root(self, *args, **kwargs):
         if args[0] == "/usr/bin/test":
@@ -71,8 +73,11 @@ class IntegrationTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0)
         self.calls.append(args)
         if args[0] == "/usr/bin/systemctl":
-            self.assertEqual(args[1:], ("stop", "--job-mode=replace", "--", self.attempt.unit))
+            expected = ("reset-failed", "--", self.attempt.unit) if self.active == "failed" else (
+                "stop", "--job-mode=replace", "--", self.attempt.unit)
+            self.assertEqual(args[1:], expected)
             self.queued = False
+            self.active = "inactive"
             return subprocess.CompletedProcess(args, 0)
         if args[0] == "/usr/bin/rm":
             self.assertFalse(self.mounted)
@@ -84,6 +89,8 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], 1275)
         if self.lose_reply:
             raise OSError("delivery unknown")
+        if self.exit_code != COMMAND_TIMEOUT:
+            self.active = "failed" if self.exit_code else "active"
         return subprocess.CompletedProcess(args, self.exit_code)
 
     def handoff(self, attempt):
@@ -123,7 +130,9 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][0], "/usr/bin/rm")
         self.assertFalse(self.storage_exists)
         self.assertEqual(list((self.state / "integration-attempts").iterdir()), [])
-        self.assertEqual(self.shown, 1, "a fresh run waits for its unit once")
+        self.assertNotIn("--collect", flags)
+        self.assertNotIn("--wait", flags)
+        self.assertIn("--property=RemainAfterExit=yes", flags)
 
     def test_repair_job_can_be_claimed_while_an_integration_step_is_running(self):
         def launch(*args, **kwargs):
@@ -143,7 +152,28 @@ class IntegrationTests(unittest.TestCase):
         self.cleanup_fails = False
         self.assertIs(self.step(), IntegrationResult.COMPLETED)
         self.assertEqual(self.handoffs, [self.attempt])
-        self.assertEqual([args[0] for args in self.calls], ["/usr/bin/systemd-run", "/usr/bin/rm", "/usr/bin/rm"])
+        self.assertEqual([args[0] for args in self.calls],
+                         ["/usr/bin/systemd-run", "/usr/bin/systemctl", "/usr/bin/rm", "/usr/bin/rm"])
+
+    def test_worker_recovers_success_that_systemd_retained_after_launch_reply_was_lost(self):
+        self.lose_reply = True
+        with self.assertRaisesRegex(OSError, "delivery unknown"):
+            self.step()
+        self.assertIsNone(AttemptRecord.load(self.attempt.record_path(self.state)).status)
+        self.active = "active"  # The recipe ended normally after the worker went away.
+        self.assertIs(self.step(), IntegrationResult.COMPLETED)
+        self.assertEqual(self.handoffs, [self.attempt])
+        self.assertEqual([args[0] for args in self.calls],
+                         ["/usr/bin/systemd-run", "/usr/bin/systemctl", "/usr/bin/rm"])
+
+    def test_worker_charges_retained_failure_once_without_importing(self):
+        self.lose_reply = True
+        with self.assertRaisesRegex(OSError, "delivery unknown"):
+            self.step()
+        self.active, self.exit_code = "failed", 1
+        self.assertIs(self.step(), IntegrationResult.FAILED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.attempts, step.failures, self.handoffs), (1, 1, []))
 
     def test_restart_reclaims_uncertain_launch_and_requeues_it_without_a_failure(self):
         self.lose_reply = True
@@ -340,7 +370,7 @@ class IntegrationTests(unittest.TestCase):
 
         def systemd(*args, **kwargs):
             shown = self.systemd(*args, **kwargs)
-            if self.shown == 2:  # The stop ran, but its first confirmation timed out.
+            if self.shown == 3:  # The stop ran, but its first confirmation timed out.
                 return subprocess.CompletedProcess(args, COMMAND_TIMEOUT, "")
             return shown
 

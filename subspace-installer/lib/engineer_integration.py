@@ -12,7 +12,8 @@ import time
 from durable_file import open_regular, sync_directory, write_durable
 from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH
 from engineer_plans import StepState, VALUE_LIMIT, checked_name, encoded
-from engineer_systemd import ATTEMPT_PREFIX, UnitWaitTimeout, command, stop_unit, transient, wait_for_unit
+from engineer_systemd import (ACTIVE_UNIT_STATES, ATTEMPT_PREFIX, SYSTEMCTL, UnitWaitTimeout, command, flags, show,
+                              stop_unit, transient, unit_activity, wait_for_unit)
 from engineer_workspace_guard import MOUNT_REFUSED
 
 RUNTIME_SECONDS = 1200
@@ -143,14 +144,48 @@ def run_attempt(attempt, state_dir, argv, root, *, run=command):
                          f"InaccessiblePaths=-/etc/subspace-fleet -/etc/opencode -/run /tmp /var/tmp {state_dir}",
                          f"MemoryMax={MEMORY_MAX}", "MemorySwapMax=0", f"TasksMax={TASKS_MAX}",
                          f"RuntimeMaxSec={RUNTIME_SECONDS}",
-                         "TimeoutStopSec=5", "StandardOutput=null", stderr="null", timeout=WAIT_SECONDS)
-    # systemd 255 rejects JobTimeoutSec on transient services. Bound the caller instead.
+                         "Type=exec", "RemainAfterExit=yes", "TimeoutStopSec=5", "StandardOutput=null",
+                         stderr="null", timeout=WAIT_SECONDS, retain_result=True)
     if launched.returncode == COMMAND_TIMEOUT:
         # The worker journals this result before it cancels any queued start or confirms the stop.
         return IntegrationResult.STOPPED
-    if launched.returncode == MOUNT_REFUSED:
-        return IntegrationResult.WORKSPACE_REFUSED
-    return IntegrationResult.COMPLETED if launched.returncode == 0 else IntegrationResult.FAILED
+    result = completion(attempt, run, time.sleep)
+    return result or IntegrationResult.STOPPED
+
+
+def completion(attempt, run, sleep):
+    """Ask systemd, not the repair workspace. Retain the unit's status until the journal has recorded it."""
+    deadline = time.monotonic() + WAIT_SECONDS
+    while True:
+        reply = show(attempt.unit, "LoadState,ActiveState,SubState,Job,Result,ExecMainCode,ExecMainStatus", run)
+        state = flags(reply.stdout) if reply.returncode == 0 else {}
+        job, active = state.get("Job"), state.get("ActiveState")
+        if job in {"", "0"}:
+            if active == "active" and state.get("SubState") == "exited":
+                if (state.get("Result"), state.get("ExecMainCode"), state.get("ExecMainStatus")) == ("success", "1", "0"):
+                    return IntegrationResult.COMPLETED
+                raise OSError("Could not confirm integration completion")
+            if active == "failed":
+                if (state.get("ExecMainCode"), state.get("ExecMainStatus")) == ("1", str(MOUNT_REFUSED)):
+                    return IntegrationResult.WORKSPACE_REFUSED
+                return IntegrationResult.FAILED
+            if active == "inactive" or state.get("LoadState") == "not-found":
+                return None
+        if job is None or (job in {"", "0"} and active not in ACTIVE_UNIT_STATES):
+            raise OSError("Could not confirm integration unit state")
+        if time.monotonic() >= deadline:
+            raise UnitWaitTimeout("Timed out waiting for integration completion")
+        sleep(1)
+
+
+def release_unit(attempt, root, run):
+    # A failed unit is retained until reset; an exited success is retained until stopped.
+    if unit_activity(attempt.unit, run) == "failed":
+        root(SYSTEMCTL, "reset-failed", "--", attempt.unit)
+        if unit_activity(attempt.unit, run) != "inactive":
+            raise OSError("Could not release the completed integration unit")
+    else:
+        stop_unit(attempt.unit, root, run)
 
 
 def reclaim(attempt, root):
@@ -232,7 +267,7 @@ class IntegrationWorker:
     def retire(self, plan_id, name):
         """Stop and reclaim an attempt without importing its tree, including after a worker restart."""
         attempt = Attempt(plan_id, name)
-        stop_unit(attempt.unit, self.root, self.run)
+        release_unit(attempt, self.root, self.run)
         record_path = attempt.record_path(self.state_dir)
         if record_path.is_file():
             self.settle(attempt, AttemptRecord.load(record_path).lost())
@@ -256,18 +291,23 @@ class IntegrationWorker:
                 argv = self._prepare(attempt, record, prepare)
             except PreparationFailed as error:
                 return self._preparation_failed(attempt, record, error)
-            status = self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
-            record = replace(record, status=status)
+            try:
+                record = replace(record, status=self.launch(attempt, self.state_dir, argv, self.root, run=self.run))
+            except UnitWaitTimeout:
+                record = replace(record, status=IntegrationResult.STOPPED)
+        if record.status is None:
+            try:
+                record = replace(record, status=completion(attempt, self.run, self.sleep))
+            except UnitWaitTimeout:
+                stop_unit(attempt.unit, self.root, self.run)
+        if record.status is not None:
             try:
                 record.save(record_path)
             except OSError:
-                if status is IntegrationResult.STOPPED:
+                if record.status is IntegrationResult.STOPPED:
                     stop_unit(attempt.unit, self.root, self.run)
                 raise
-        if record.status is IntegrationResult.STOPPED:
-            stop_unit(attempt.unit, self.root, self.run)
-        elif stop_if_overdue(attempt, self.root, self.run, self.sleep) and record.status is IntegrationResult.COMPLETED:
-            record = record.lost()
+            release_unit(attempt, self.root, self.run)
         if record.status is IntegrationResult.COMPLETED and record.handoff is None and self.owns(attempt, record):
             # A reboot loses tmpfs even though the receipt remains.
             record = record.with_handoff(handoff(attempt)) if mounted(attempt, self.root) else record.lost()

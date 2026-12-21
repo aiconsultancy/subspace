@@ -131,12 +131,13 @@ def literal_argv(argv):
     return tuple(str(arg).replace("$", "$$") for arg in argv)
 
 
-def transient(root, unit, argv, *properties, stderr, timeout=None):
+def transient(root, unit, argv, *properties, stderr, timeout=None, retain_result=False):
     # Integration repair attempts retain their journalled names. The dedicated slice lets ExecStopPost find them
     # without sweeping by stable name or stopping a different update invocation's repair.
     if os.environ.get("SUBSPACE_ENGINEER_UPDATE") == "1":
         properties = (*properties, f"Slice={writer_slice(os.environ.get('INVOCATION_ID'))}")
-    return root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + unit,
+    flags = () if retain_result else ("--wait", "--collect")
+    return root("/usr/bin/systemd-run", "--quiet", *flags, "--unit=" + unit,
                 "--property=LogNamespace=subspace-fleet", f"--property=StandardError={stderr}",
                 *(f"--property={prop}" for prop in properties), "--", *literal_argv(argv), timeout=timeout)
 

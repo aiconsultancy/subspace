@@ -441,6 +441,10 @@ class Publication:
                     raise Unconfirmed("Could not look up the pull request after an unconfirmed create") from lookup_error
                 if pull is None:
                     raise
+        if pull.state == "open" and pull.commit != commit and self._published_head() == commit:
+            # The ref already confirms delivery, but GitHub may not yet have updated the open PR's head.
+            # Retry a read on the next pass; never accept the stale response or issue another POST for it.
+            raise Unconfirmed("The open pull request has not caught up with the published branch")
         require_commit(pull.commit, commit, "the pull request")
         return pull
 

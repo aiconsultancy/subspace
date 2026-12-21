@@ -59,6 +59,7 @@ class Checkpoint:
     repairs: int = 0
     superseded: tuple = ()
     intended: str | None = None
+    repairing: str | None = None  # Local parent of a repair reserved but not yet reconciled.
 
     @classmethod
     def resume(cls, external, inputs):
@@ -221,28 +222,41 @@ class Run:
             if isinstance(prepared, Unchanged):
                 return done({"unchanged": True, "kept": dict(prepared.kept)},
                             selected={"deployment": {"repository": self.repository, "commit": self.base}})
-            repairs = checkpoint.repairs
             if prepared.commit == checkpoint.intended:
                 failures = ()
+            elif checkpoint.repairing is not None and prepared.commit != checkpoint.repairing:
+                # prepare() re-proves and checks the durable local branch tip. A repair already advanced it,
+                # so the previous forge failure belongs to the old head, not this new one.
+                # Keep the marker until intent (or a new reservation) is saved. Another restart here must
+                # still distinguish this tested local head from the published head whose checks failed.
+                failures = tuple(map(brief, failed_receipts(prepared.receipts)))
             else:
                 failures = failures or tuple(map(brief, failed_receipts(prepared.receipts)))
             while failures:
-                change = step.repair(prepared, failures) if step.repair and repairs < REPAIR_ROUNDS else None
+                checkpoint = self.checkpoint
+                if step.repair is None or checkpoint.repairs >= REPAIR_ROUNDS:
+                    return Outcome(StepState.FAILED, {"branch": prepared.branch, "commit": prepared.commit,
+                                                      "failed": list(failures)})
+                self.record(replace(checkpoint, repairs=checkpoint.repairs + 1, repairing=prepared.commit))
+                change = step.repair(prepared, failures)
                 if change is None:
                     return Outcome(StepState.FAILED, {"branch": prepared.branch, "commit": prepared.commit,
                                                       "failed": list(failures)})
-                repairs += 1
-                self.record(replace(checkpoint, repairs=repairs))
                 with store.scratch(step.scratch) as workdir:
                     prepared = store.add_fix(prepared, workdir, *change)
+                if prepared.commit == self.checkpoint.repairing:
+                    # A no-op repair does not turn a failed forge check into a passing one.
+                    self.record(replace(self.checkpoint, repairing=None))
+                    continue
                 failures = tuple(map(brief, failed_receipts(prepared.receipts)))
+            checkpoint = self.checkpoint
             publication = step.forge.publication(prepared.branch, checkpoint.base or step.forge.default_branch())
             # A head already published moves on only by a fast-forward from it (Publication.push, previous=).
             previous = checkpoint.head if checkpoint.head not in (None, prepared.commit) else None
             # The intent first, in the journal: a push whose answer is lost, or a run that dies after it, is
             # reconciled on the next run, not repaired or counted again.
             self.record(replace(checkpoint, branch=prepared.branch, base=publication.base, intended=prepared.commit,
-                                repairs=repairs))
+                                repairing=None))
             checkpoint = self.checkpoint
             publication.push(store.store, step.runner, prepared.commit, previous=previous)
         self.checkpoint = checkpoint = replace(checkpoint, head=prepared.commit, intended=None)
@@ -274,7 +288,7 @@ class Run:
                                                    "action": f"pull request #{pull.number} merged without its checks "
                                                              "passing on the tested head; review it"}), ()
             return self.merged(pull.merged_commit, reference), ()
-        if failed and (self.step.repair is None or checkpoint.repairs >= REPAIR_ROUNDS):
+        if failed and (self.step.repair is None or (checkpoint.repairs >= REPAIR_ROUNDS and not checkpoint.repairing)):
             return Outcome(StepState.FAILED, {**reference, "failed": failed}), ()
         if failed:
             return None, failed

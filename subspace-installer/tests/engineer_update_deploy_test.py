@@ -369,6 +369,26 @@ class ForgeCheckTests(DeployStepTestCase):
             self.assertEqual(self.deploy(plan).external["repairs"], 1)
             self.assertEqual(len(self.forge.commits(REPO, number)), 2)
 
+    def test_completed_final_local_repair_survives_death_before_push_intent(self):
+        with patch.object(engineer_update_deploy, "REPAIR_ROUNDS", 1):
+            plan, number, first = self.published()
+            original = engineer_update_deploy.Run.record
+
+            def interrupt(run, checkpoint):
+                if checkpoint.intended is not None:
+                    raise SystemExit("before recording intent")
+                return original(run, checkpoint)
+
+            for _ in range(2):
+                with patch.object(engineer_update_deploy.Run, "record", interrupt), self.assertRaises(SystemExit):
+                    self.plan()
+                checkpoint = self.deploy(plan).external
+                self.assertEqual((checkpoint["repairs"], checkpoint["repairing"], checkpoint["intended"]), (1, first, None))
+                self.assertEqual(self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"]), first)
+            self.assertEqual(self.plan()["state"], "waiting")
+            self.assertEqual(self.deploy(plan).external["repairs"], 1)
+            self.assertEqual(len(self.forge.commits(REPO, number)), 2)
+
     def test_a_cancelled_check_is_waited_on_and_never_repaired(self):
         plan, number, head = self.published()
         self.github.verdicts[head] = "cancelled"
@@ -465,6 +485,27 @@ class ProductionDeployTests(DeployStepTestCase):
 
     def plan_with(self, production):
         return self.check(self.steps(deploy_repo=production.steps().deploy_repo))
+
+    def test_scoped_app_outage_is_only_observed_after_local_deployment_checks(self):
+        from engineer_update_credentials import DeferredForge, PublicationCredentials
+        from github_app import GitHubAppError
+
+        self.fx.clean_release()
+        self.remote()
+        minted = []
+
+        def mint(_, permissions, repositories, **proof):
+            self.assertTrue(self.checks_run, "the deployment was checked before contacting the App")
+            minted.append((repositories, proof["repository_owner"]))
+            raise GitHubAppError("fixture service unavailable")
+
+        credentials = PublicationCredentials("app", [REPO], "/fixture", mint=mint)
+        production = self.production(lambda _: DeferredForge(REPO, credentials))
+        result = self.plan_with(production)
+        self.assertEqual(result["state"], "waiting")
+        self.assertEqual(minted, [([REPO.split("/")[1]], REPO.split("/")[0])])
+        self.assertEqual(self.forge.pulls(REPO), [])
+        self.assertIsNone(self.deploy(result["plan"]).external["intended"])
 
     def test_ac1b_through_production_publishes_once_and_selects_the_merged_deployment_commit(self):
         v110 = self.fx.clean_release()

@@ -154,8 +154,18 @@ class ForgeTests(unittest.TestCase):
     def test_existing_pr_with_a_different_head_does_not_retarget_the_plan(self):
         self.fake.row = pull()
         self.fake.row["head"]["sha"] = MERGED
+        self.fake.branch_commit = MERGED
         with self.assertRaisesRegex(StaleHead, "pull request does not name the expected commit"):
             self.create()
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
+
+    def test_open_pr_head_lag_retries_read_only_after_the_branch_confirms_delivery(self):
+        self.fake.row = pull()
+        self.fake.row["head"]["sha"] = MERGED
+        with self.assertRaises(Unconfirmed):
+            self.create()
+        self.fake.row = pull()
+        self.assertEqual(self.create().commit, SHA)
         self.assertNotIn(("POST", "/pulls"), self.fake.calls)
 
     def test_existing_retargeted_pr_blocks_a_second_create_in_any_state(self):
