@@ -187,7 +187,7 @@ class Production:
         self.integrate, self.decisions = integrate, decisions
         self.publication, self.forges = publication, {}
         self.pair_runner, self.effective_runner, self.catalogue = pair_runner, effective_runner, catalogue
-        self.deploy_step, self.resolve_forge = deploy_step, deployment_forge or self.forge_for
+        self.deploy_step, self.resolve_forge = deploy_step, deployment_forge or self.deployment_forge
         self.check_group, self.deployment_repair = check_group, deployment_repair
         self.check_runner = check_runner or partial(run_check, spawn=supervisor, run=privileged)
 
@@ -282,6 +282,11 @@ class Production:
         except PublicationScopeError as error:
             return scope_blocked(error)
         return self.integrate(plan, component, context, forge=forge)
+
+    def deployment_forge(self, repository):
+        forge = self.forge_for(repository)
+        self.publication.preflight(forge.repository)
+        return forge
 
     @contextmanager
     def deployment_store(self, repository, base, selected):

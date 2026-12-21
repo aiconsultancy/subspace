@@ -24,13 +24,16 @@ from engineer_integration import IntegrationResult  # noqa: E402
 from engineer_inventory import Host, incorporated  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
+from engineer_releases import GitHubReleases  # noqa: E402
 from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_acceptance_test import QUESTION  # noqa: E402
+from engineer_update_credentials import PublicationCredentials  # noqa: E402
 from engineer_update_fixture import CHECKS, LocalForge, PORT, RESOLUTION, ScriptedModel, UpdateFixture, checks_file  # noqa: E402
 from engineer_updates import HELD, Planner, Steps, done  # noqa: E402
 from git_source import remote_key  # noqa: E402
+import engineer_update_runner as runner  # noqa: E402
 
 STEP = "integrate:subspace"
 
@@ -181,6 +184,28 @@ class IntegrationTests(unittest.TestCase):
         outcome = planner.advance(self.plans.get(plan.id))
         return outcome, self.plans.step(plan.id, STEP).result
 
+    def with_missing_app(self, integration):
+        repo = "example-org/project"
+        credentials = PublicationCredentials("app", [repo], self.root / "missing-app-files", mint=self.fail)
+        production = runner.Production(None, None, None, None, self.state, "fixture-fleet",
+                                       publication=credentials, integrate=integration, catalogue=GitHubReleases())
+        production.forges = dict.fromkeys(credentials.repositories)
+
+        def hook(plan, component, context):
+            with patch.object(runner, "remote_key", return_value=f"https://github.com/{repo}"):
+                return production.integrate_with_forge(plan, component, context)
+
+        return hook
+
+    def test_real_fork_prepare_needs_no_app_material(self):
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+        with self.integration(fork, self.fail) as integration:
+            ready = self.phase(self.with_missing_app(integration), plan)
+            self.assertTrue(ready["testedHead"])
+            self.assertEqual(self.plans.step(plan.id, STEP).state, StepState.WAITING)
+        self.assertEqual(self.forge.pulls(), [])
+
     @contextmanager
     def integration(self, fork, repair, *, check_runner=run_check, builtins=()):
         # A fake verifies the fixture scratch; no mounts or supervisor permissions are changed.
@@ -237,7 +262,7 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(self.plans.step(plan.id, name).failures, 0)
                 now += 60
             transport.fail_status = True
-            self.assertEqual(self.phase(integration, plan)["reason"], "ForgeError")
+            self.assertIn("error", self.phase(integration, plan))
             step = self.plans.step(plan.id, name)
             self.assertEqual((step.attempts, step.failures, step.due), (13, 1, now + 3600))
             transport.fail_status = False
@@ -338,16 +363,20 @@ class IntegrationTests(unittest.TestCase):
         with self.integration(fork, self.fail) as integration:
             publication = integration.publication(fork)
             prepared = self.phase(integration, plan)["testedHead"]
+            now = self.plans.now()
             with patch.object(publication.forge, "push_environment",
-                              side_effect=CredentialUnavailable("installation owner does not match")):
+                              side_effect=CredentialUnavailable("installation owner does not match")), \
+                    patch.object(self.plans, "clock", side_effect=lambda: now):
                 for _ in range(4):
                     _outcome, result = self.advance(integration, plan)
                     row = self.plans.step(plan.id, STEP)
-                    self.assertEqual((row.state, row.failures, row.due), (StepState.BLOCKED, 0, 0))
+                    self.assertEqual((row.state, row.failures, row.due), (StepState.BLOCKED, 0, now + 3600))
                     self.assertIn("Configure the scoped publication credential", result["action"])
                     self.assertEqual(result["testedHead"], prepared)
+                    now = row.due
             self.assertEqual(self.forge.pulls(), [])
-            self.assertEqual(self.phase(integration, plan)["number"], 1)
+            with patch.object(self.plans, "clock", return_value=now):
+                self.assertEqual(self.phase(integration, plan)["number"], 1)
             self.assertEqual(self.plans.step(plan.id, STEP).failures, 0)
 
     def test_an_unconfirmed_fork_publication_waits_without_spending_a_failure(self):
@@ -369,7 +398,7 @@ class IntegrationTests(unittest.TestCase):
         plan = self.plans.create("stargate-update", target, base)
         with self.integration(fork, self.fail) as integration:
             integration.publication = self.fail
-            (state, selected), report = self.advance(integration, plan)
+            (state, selected), report = self.advance(self.with_missing_app(integration), plan)
         self.assertEqual(state, PlanState.READY)
         self.assertEqual(selected["components"]["subspace"]["commit"], fork.head)
         self.assertEqual(selected["components"]["stargate"]["commit"], "b" * 40)

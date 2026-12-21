@@ -34,6 +34,7 @@ import time
 from engineer_compare import bounded_record, compare
 from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
                                 question_record)
+from engineer_forge import CredentialUnavailable, HTTPFailure, PublicationScopeError, RetryableForgeError
 from engineer_plan_model import PLAN_FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
 from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, Stream, recommended_stargate, release_candidates
@@ -60,7 +61,7 @@ class Outcome:
     external: dict | None = None
     retry_after: int = 0
     selected: dict | None = None
-    backoff: bool = False
+    backoff: bool = True  # Operator-controlled credential/scope faults explicitly opt out.
 
 
 def error_text(error):
@@ -70,11 +71,25 @@ def error_text(error):
 
 def credential_blocked(error):
     """Credential changes are external to plan inputs; never exhaust the plan's retry budget on them."""
-    return Outcome(StepState.BLOCKED, {"action": f"Configure the scoped publication credential: {error_text(error)}"})
+    return Outcome(StepState.BLOCKED, {"action": f"Configure the scoped publication credential: {error_text(error)}"},
+                   retry_after=3600, backoff=False)
 
 
 def scope_blocked(error):
-    return Outcome(StepState.BLOCKED, {"action": f"Verify the recorded publication repository scope: {error_text(error)}"})
+    return Outcome(StepState.BLOCKED, {"action": f"Verify the recorded publication repository scope: {error_text(error)}"},
+                   backoff=False)
+
+
+def forge_outcome(error):
+    if isinstance(error, CredentialUnavailable):
+        return credential_blocked(error)
+    if isinstance(error, PublicationScopeError):
+        return scope_blocked(error)
+    if isinstance(error, RetryableForgeError):
+        return Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=error.retry_after)
+    if isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500):
+        return Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
+    return Outcome(StepState.FAILED, {"error": error_text(error), "reason": type(error).__name__})
 
 
 def done(result=None, external=None, *, selected=None):
@@ -367,12 +382,13 @@ class Planner:
             outcome = Outcome(StepState.BLOCKED, {"action": str(error)}, backoff=True)
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
             outcome = Outcome(StepState.FAILED, {"error": type(error).__name__})
-        due = int(self.clock()) + outcome.retry_after if outcome.state is StepState.WAITING and outcome.retry_after else 0
-        if outcome.state is StepState.FAILED or (outcome.state is StepState.BLOCKED and outcome.backoff):
+        charged = outcome.state is StepState.FAILED or (outcome.state is StepState.BLOCKED and outcome.backoff)
+        due = int(self.clock()) + outcome.retry_after if outcome.retry_after else 0
+        if charged:
             failure = claim.failures + 1  # Polls of a waiting step and recovered claims are not failures.
             due = int(self.clock()) + BACKOFF[failure - 1] if failure <= len(BACKOFF) else HELD
         self.store.finish_step(plan.id, name, inputs, outcome.state, outcome.result, outcome.external, due,
-                               claim=claim.token, selected=outcome.selected, count_blocked=outcome.backoff)
+                               claim=claim.token, selected=outcome.selected, charged=charged)
         return outcome
 
     def perform(self, plan, context, steps):

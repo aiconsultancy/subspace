@@ -384,7 +384,7 @@ class StepApiTest(Store):
             self.plans.ensure_step(self.plan, "compare", digest(2))
         self.assertEqual(self.plans.step(self.plan, "compare"), created)
 
-    def test_only_failed_or_blocked_results_count_as_failures(self):
+    def test_only_explicitly_charged_results_count_as_failures(self):
         key = digest("poll")
         self.plans.evaluate(self.plan, {"merged:subspace": key})
         for attempt in (1, 2, 3):  # Polls of a waiting pull request spend no retries.
@@ -393,8 +393,8 @@ class StepApiTest(Store):
         interrupted = self.plans.start_step(self.plan, "merged:subspace", key)
         self.assertEqual(self.plans.recover_running(self.plan), 1)  # A restart spends no retry either.
         self.assertEqual((interrupted.attempt, self.plans.step(self.plan, "merged:subspace").failures), (4, 0))
-        self.settle("merged:subspace", key, StepState.FAILED)
-        claim = self.settle("merged:subspace", key, StepState.BLOCKED)
+        self.settle("merged:subspace", key, StepState.FAILED, charged=True)
+        claim = self.settle("merged:subspace", key, StepState.BLOCKED, charged=True)
         self.assertEqual((claim.attempt, claim.failures), (6, 1))
         step = self.plans.step(self.plan, "merged:subspace")
         self.assertEqual((step.attempts, step.failures), (6, 2))

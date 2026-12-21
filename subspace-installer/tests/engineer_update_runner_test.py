@@ -487,19 +487,23 @@ class InputTests(unittest.TestCase):
                 headers = Message()
                 for key, value in values.items():
                     headers[key] = value
-                raise HTTPError(request.full_url, code, "fixture", headers, None)
+                raise HTTPError(request.full_url, code, "fixture", headers, BytesIO(body))
 
         with patch.object(github_app, "private_read", return_value=b'{"installationId":42,"clientId":"fixture"}'), \
                 patch.object(github_app, "app_jwt", return_value="synthetic-app-assertion"), \
                 patch.object(github_app.time, "time", return_value=1000):
-            for code, values, delay in ((None, {}, 60), (429, {}, 60), (503, {}, 60), (401, {}, None),
-                                        (403, {"x-ratelimit-remaining": "42"}, None), (404, {}, None),
-                                        (403, {"retry-after": "75"}, 75), (403, {"retry-after": "9999"}, 900),
-                                        (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1120"}, 120)):
+            for code, values, body, delay in ((None, {}, b"", 60), (429, {}, b"", 60), (503, {}, b"", 60),
+                                              (401, {}, b"", None), (404, {}, b"", None),
+                                              (403, {"x-ratelimit-remaining": "42"}, b'{"message":"Not allowed"}', None),
+                                              (403, {}, b'{"message":"Secondary rate limit; fixture diagnostic"}', 60),
+                                              (403, {"retry-after": "75"}, b"", 75),
+                                              (403, {"retry-after": "9999"}, b"", 900),
+                                              (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1120"}, b"", 120)):
                 with self.subTest(code=code), self.assertRaises(github_app.GitHubAppError) as error:
                     github_app.installation_token(Path("/fixture"), PUBLICATION_PERMISSIONS, ["fork"], FixtureApp(),
                                                   repository_owner="example-org")
                 self.assertEqual(getattr(error.exception, "retry_after", None), delay)
+                self.assertNotIn("fixture diagnostic", str(error.exception))
 
     def test_detection_does_not_mint_publication_tokens(self):
         repo = "example-org/fork"
@@ -535,7 +539,8 @@ class InputTests(unittest.TestCase):
         production = runner.Production(SimpleNamespace(runner=None), None, None, SimpleNamespace(path=None),
                                        Path("/fixture-state"), "fixture-fleet", integrate=integrate,
                                        deploy_step=lambda forge, *_: Deploy(forge), check_group=os.getgid(),
-                                       publication=SimpleNamespace(repositories=set(resources), forge=resources.__getitem__),
+                                       publication=SimpleNamespace(repositories=set(resources), forge=resources.__getitem__,
+                                                                   preflight=lambda _: None),
                                        catalogue=GitHubReleases())
         fork_url, deploy_url = (f"https://github.com/{name}.git" for name in (fork, deployment))
         base = {"forks": {"stargate": fork_url}, "components": {"stargate": {"branch": "main"}},
@@ -567,7 +572,7 @@ class InputTests(unittest.TestCase):
 
         credentials = PublicationCredentials("app", [repo], "/fixture", mint=mint, inspect=lambda *_: None)
         production = runner.Production(None, None, None, None, Path("/fixture-state"), "fixture-fleet",
-                                       publication=credentials, integrate=integrate)
+                                       publication=credentials, integrate=integrate, catalogue=GitHubReleases())
         production.forges = dict.fromkeys(credentials.repositories)
         plan = SimpleNamespace(base={"forks": {"stargate": {"repository": f"https://github.com/{repo}.git",
                                                           "branch": "main"}}})
@@ -578,6 +583,21 @@ class InputTests(unittest.TestCase):
         with self.assertRaises(NoAnswer):
             production.integrate_with_forge(plan, "stargate", "publish")
         self.assertEqual(requests, [(PUBLICATION_PERMISSIONS, ["fork"], "example-org")])
+
+    def test_integrate_with_forge_distinguishes_credential_and_scope_blocks(self):
+        repo = "example-org/fork"
+        credentials = PublicationCredentials("token", [repo], "")
+        production = runner.Production(None, None, None, None, Path("/fixture-state"), "fixture-fleet",
+                                       publication=credentials, integrate=self.fail, catalogue=GitHubReleases())
+        production.forges = dict.fromkeys(credentials.repositories)
+        for name, action, delay in ((repo, "Configure the scoped publication credential", 3600),
+                                     ("example-org/other", "Verify the recorded publication repository scope", 0)):
+            with self.subTest(repo=name):
+                plan = SimpleNamespace(base={"forks": {"stargate": {"repository": f"https://github.com/{name}.git",
+                                                                  "branch": "main"}}})
+                result = production.integrate_with_forge(plan, "stargate", None)
+                self.assertEqual((result.state, result.retry_after, result.backoff), (StepState.BLOCKED, delay, False))
+                self.assertIn(action, result.result["action"])
 
 
 if __name__ == "__main__":

@@ -38,25 +38,37 @@ class PublicationCredentials:
         self.directory = directory if directory is not None else os.environ.get("CREDENTIALS_DIRECTORY")
         self.mint, self.inspect, self.tokens = mint, inspect, {}
 
-    def forge(self, repository):
+    def owner(self, repository):
         if not is_pins_repository(repository) or repository.lower() not in self.repositories:
             raise PublicationScopeError("Repository is outside the Engineer publication scope")
+        return repository.split("/")[0].lower()
+
+    def credentials_path(self):
         if not self.directory:
             raise CredentialUnavailable("The update unit has no publication credentials")
-        owner = repository.split("/")[0].lower()
+        return Path(self.directory)
+
+    def forge(self, repository):
+        owner = self.owner(repository)
         if self.mode == "token":
-            return Forge.from_systemd(repository, self.directory)
+            return Forge.from_systemd(repository, str(self.credentials_path()))
+        return Forge(repository, partial(self._token_for, owner))
+
+    def preflight(self, repository):
+        """Deploy checks App material before preparing; fork preparation does not need it."""
+        owner = self.owner(repository)
+        if self.mode != "app":
+            return  # Static tokens were read by forge().
         try:
-            self.inspect(Path(self.directory), app_credentials(owner))
+            self.inspect(self.credentials_path(), app_credentials(owner))
         except GitHubAppError as error:
             raise CredentialUnavailable(str(error)) from None
-        return Forge(repository, partial(self._token_for, owner))
 
     def _token_for(self, owner):
         if owner not in self.tokens:
             names = sorted(repo.split("/")[1] for repo in self.repositories if repo.split("/")[0] == owner)
             try:
-                self.tokens[owner] = self.mint(Path(self.directory), dict(PUBLICATION_PERMISSIONS), names,
+                self.tokens[owner] = self.mint(self.credentials_path(), dict(PUBLICATION_PERMISSIONS), names,
                                                filenames=app_credentials(owner), repository_owner=owner)
             except GitHubAppUnavailable as error:
                 raise NoAnswer(str(error), retry_after=error.retry_after) from None

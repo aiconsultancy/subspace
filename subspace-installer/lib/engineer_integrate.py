@@ -20,15 +20,14 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import (CredentialUnavailable, ForgeError, HTTPFailure, NoAnswer, Pull, Unconfirmed, branch_ref,
-                            commit_sha, merge_record)
+from engineer_forge import ForgeError, Pull, branch_ref, commit_sha, merge_record
 from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
 from engineer_plans import digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
-from engineer_updates import Outcome, StepContext, credential_blocked, fork_inputs
+from engineer_updates import Outcome, StepContext, forge_outcome, fork_inputs
 from git_source import remote_key
 
 
@@ -289,17 +288,14 @@ class RepairNotConfirmed(IntegrationError):
 
 
 def failure(error):
-    if isinstance(error, CredentialUnavailable):
-        return credential_blocked(error)
-    if isinstance(error, NoAnswer):
-        return Outcome(StepState.WAITING, retry_after=error.retry_after)
-    if isinstance(error, Unconfirmed) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
-        return Outcome(StepState.WAITING, retry_after=60)
+    if isinstance(error, ForgeError):
+        return forge_outcome(error)
     if isinstance(error, RepairNotConfirmed):
         state = error.state
     else:
         state = StepState.BLOCKED if isinstance(error, IntegrationError) else StepState.FAILED
-    return Outcome(state, {"reason": str(error) if isinstance(error, IntegrationError) else type(error).__name__})
+    return Outcome(state, {"reason": str(error) if isinstance(error, IntegrationError) else type(error).__name__},
+                   backoff=True)
 
 
 INTEGRATION_FAILURES = (IntegrationError, ForgeError, OSError, ValueError)
@@ -650,9 +646,7 @@ class Integrator:
                 else:
                     outcome = self._follow(fork, publication, checkpoint)
         except INTEGRATION_FAILURES as error:
-            outcome = replace(failure(error), backoff=not isinstance(error, CredentialUnavailable))
-        else:
-            outcome = replace(outcome, backoff=True)
+            outcome = failure(error)
         result = {key: previous[key] for key in ("repairs", "checks", "repairPaths", "firstFailure") if key in previous}
         if checkpoint and checkpoint.tested_head:
             result.update(testedHead=checkpoint.tested_head)

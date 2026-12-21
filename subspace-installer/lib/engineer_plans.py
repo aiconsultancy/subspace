@@ -19,7 +19,7 @@ It records; the planner decides what to record.
     plans.recover_running(plan_id)               requeue interrupted work once after acquiring updates.lock
     plans.start_step(plan_id, step, input_digest) a Claim (token, attempt, failures) for this attempt, or None
     plans.finish_step(plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim: str,
-                      selected=None, count_blocked=True)
+                      selected=None, charged=False)
                                                   settle a step only for the attempt (claim's token) and inputs its
                                                   result came from
     plans.requeue_step(plan_id, step, input_digest, claim: str)
@@ -424,7 +424,7 @@ class PlanStore:
             return Claim(claim, started.attempts, started.failures)
 
     def finish_step(self, plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim: str,
-                    selected=None, count_blocked=True):
+                    selected=None, charged=False):
         """Settle only the running attempt that produced this result, under the same writer lock as start_step. A
         failure or a budgeted block counts one failure; a done one may select build inputs."""
         if state not in SETTLED or (selected is not None and state is not StepState.DONE):
@@ -437,10 +437,9 @@ class PlanStore:
                                  {**claim_params(plan_id, step, input_digest, claim), "state": state.value,
                                   "result": encoded(result), "external": encoded(external), "due": due}).rowcount > 0
             if changed:
-                failed = int(state is StepState.FAILED or (state is StepState.BLOCKED and count_blocked))
                 db.execute("INSERT INTO plan_step_outcomes (plan, step, failures, selected) VALUES (?, ?, ?, ?) "
                            "ON CONFLICT(plan, step) DO UPDATE SET failures=failures+excluded.failures, "
-                           "selected=excluded.selected", (plan_id, step, failed, selected))
+                           "selected=excluded.selected", (plan_id, step, int(charged), selected))
             return changed
 
     def checkpoint_step(self, plan_id, step, input_digest, external, *, claim: str):

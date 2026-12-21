@@ -19,6 +19,7 @@ from engineer_source_cache import private
 from engineer_trust import read_trusted, trusted_uids
 from engineer_model import FORGE_CREDENTIAL as CREDENTIAL
 from fleet_validate import COMMIT_SHA
+from github_http import throttle_delay
 from github_policy import is_pins_repository
 
 TOKEN = re.compile(r"[A-Za-z0-9._-]{1,2048}")
@@ -44,8 +45,18 @@ class PublicationScopeError(ForgeError):
     """The requested repository is not in the recorded publication scope."""
 
 
-class Unconfirmed(ForgeError):
+class RetryableForgeError(ForgeError):
+    def __init__(self, message, *, retry_after=60):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class Unconfirmed(RetryableForgeError):
     """A publication may have taken effect; look it up before doing it again."""
+
+
+class PushUnconfirmed(Unconfirmed):
+    """A Git transport or lease refusal did not establish delivery."""
 
 
 class StaleHead(ForgeError):
@@ -58,16 +69,15 @@ class HTTPFailure(ForgeError):
         self.code = code
 
 
-class RateLimited(HTTPFailure):
-    """GitHub refused a request because of primary or secondary throttling."""
-
-
-class NoAnswer(ForgeError):
+class NoAnswer(RetryableForgeError):
     """No readable response was received from GitHub."""
 
     def __init__(self, message="GitHub did not return a readable response", *, retry_after=60):
-        super().__init__(message)
-        self.retry_after = retry_after
+        super().__init__(message, retry_after=retry_after)
+
+
+class RateLimited(NoAnswer):
+    """The request was explicitly throttled, not an ambiguous write."""
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -81,24 +91,6 @@ class GitHubOpener(Protocol):
 
 def direct_opener():
     return build_opener(ProxyHandler({}), NoRedirect()).open
-
-
-def github_rate_limited(code, headers, response):
-    """Classify throttling from headers or a bounded 403 error body, without exposing the body."""
-    if code == 429:
-        return True
-    if code != 403:
-        return False
-    headers = headers or {}
-    if headers.get("X-RateLimit-Remaining") == "0" or headers.get("Retry-After") is not None:
-        return True
-    try:
-        raw = response.read(8193)
-        row = json.loads(raw) if len(raw) <= 8192 else None
-    except (OSError, ValueError, RecursionError, AttributeError, http.client.HTTPException):
-        return False
-    message = row.get("message") if isinstance(row, dict) else None
-    return isinstance(message, str) and "rate limit" in message.lower()
 
 
 def github_json(repository, method, path, *, opener: GitHubOpener, token=None, query=None, data=None):
@@ -121,10 +113,12 @@ def github_json(repository, method, path, *, opener: GitHubOpener, token=None, q
             return json.loads(raw)
     except HTTPError as error:
         try:
-            limited = github_rate_limited(error.code, error.headers, error)
+            delay = throttle_delay(error.code, error.headers, response=error)
         finally:
             error.close()
-        raise (RateLimited if limited else HTTPFailure)(error.code) from None
+        if delay is not None:
+            raise RateLimited(f"GitHub rate limited the request (HTTP {error.code})", retry_after=delay) from None
+        raise HTTPFailure(error.code) from None
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
         raise NoAnswer("GitHub did not return a readable response") from None
 
@@ -428,7 +422,7 @@ class Publication:
                              f"--force-with-lease={self.ref}:{previous or ''}", "--", self.forge.push_url,
                              f"{commit}^{{commit}}:{self.ref}", config=PUSH_CONFIG, env=self.forge.push_environment())
         if not pushed.ok:
-            raise ForgeError(f"Git did not confirm publication (exit {pushed.returncode})")
+            raise PushUnconfirmed(f"Git did not confirm publication (exit {pushed.returncode})")
 
     def _find(self):
         rows = self._bound()
@@ -458,7 +452,7 @@ class Publication:
                 raise
             raise Unconfirmed("GitHub did not confirm pull request creation") from error
         except NoAnswer as error:
-            raise Unconfirmed("GitHub did not confirm pull request creation") from error
+            raise Unconfirmed("GitHub did not confirm pull request creation", retry_after=error.retry_after) from error
         try:
             return self.status(self._identity(row))
         except ForgeError as error:
@@ -468,7 +462,11 @@ class Publication:
         """A deterministic head owns one PR, even after it closes or merges. Never blindly retry a POST."""
         pull = self.find(commit)
         if pull is None:
-            require_commit(self._published_head(), commit, "the published Engineer branch")
+            visible = self._published_head()
+            if visible is None:
+                raise Unconfirmed("The Engineer branch is not visible; it may be missing or the ref read may lag")
+            if visible != commit:
+                raise Unconfirmed("The Engineer branch does not yet report the tested commit")
             try:
                 pull = self._create(title, body)
             except (Unconfirmed, HTTPFailure) as error:

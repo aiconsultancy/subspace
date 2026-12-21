@@ -2,6 +2,7 @@
 
 import base64
 import copy
+from email.message import Message
 from io import BytesIO
 import json
 from pathlib import Path
@@ -16,7 +17,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_forge import (CREDENTIAL, Forge, ForgeError, HTTPFailure, Pull, StaleHead, Unconfirmed,  # noqa: E402
+from engineer_forge import (CREDENTIAL, Forge, ForgeError, HTTPFailure, NoAnswer, Pull, StaleHead, Unconfirmed,  # noqa: E402
                             merge_record)
 from engineer_git import ISOLATED, ORIGINAL_OBJECTS, Result, git as hardened_git, run  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git  # noqa: E402
@@ -89,6 +90,24 @@ class FakeForge:
 
 
 class ForgeTests(unittest.TestCase):
+    def test_real_forge_reports_header_and_body_throttles_without_exposing_the_body(self):
+        for headers, body, delay in (
+                ({"Retry-After": "75"}, b"{}", 75),
+                ({"X-RateLimit-Remaining": "42"}, b'{"message":"Secondary rate limit; fixture diagnostic"}', 60),
+                ({"X-RateLimit-Remaining": "42"}, b'{"message":"Not allowed"}', None),
+                ({}, b" " * 8192 + b'{"message":"Secondary rate limit"}', None)):
+            reply = Message()
+            for key, value in headers.items():
+                reply[key] = value
+
+            def open_fixture(request, *, timeout):
+                raise HTTPError(request.full_url, 403, "fixture", reply, BytesIO(body))
+
+            with self.subTest(headers=headers, delay=delay), self.assertRaises(NoAnswer if delay is not None else HTTPFailure) as error:
+                Forge(REPO, TOKEN, opener=open_fixture).default_branch()
+            self.assertEqual(getattr(error.exception, "retry_after", None), delay)
+            self.assertNotIn("fixture diagnostic", str(error.exception))
+
     def setUp(self):
         self.fake = FakeForge()
         self.forge = Forge(REPO, TOKEN, opener=self.fake.open)

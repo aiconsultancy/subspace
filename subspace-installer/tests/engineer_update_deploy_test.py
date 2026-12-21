@@ -6,6 +6,7 @@ the deployment's inputs) and AC3c (a failed check, failed or repaired forward). 
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from email.message import Message
 from io import BytesIO
 import json
 from pathlib import Path
@@ -56,6 +57,8 @@ class LocalGitHub:
         self.omit_list = False
         self.lagging_head = None
         self.lagging_ref = None
+        self.missing_ref = False
+        self.pull_error = None
         self.posts = 0
         self.numbered_reads = 0
         self.list_reads = 0
@@ -75,7 +78,7 @@ class LocalGitHub:
             value = {"default_branch": "main"}
         elif path.startswith("/git/ref/heads/"):
             branch = unquote(path.removeprefix("/git/ref/heads/"))
-            sha = self.lagging_ref or self.forge.ref(REPO, branch)
+            sha = None if self.missing_ref else self.lagging_ref or self.forge.ref(REPO, branch)
             if sha is None:
                 raise HTTPError(request.full_url, 404, "Not Found", None, None)
             value = {"ref": f"refs/heads/{branch}", "object": {"type": "commit", "sha": sha}}
@@ -89,6 +92,9 @@ class LocalGitHub:
             value = [] if self.omit_list else [self.row(pull) for pull in self.forge.pulls(REPO) if pull["head"] == head]
         elif match := re.fullmatch(r"/pulls/(\d+)", path):
             self.numbered_reads += 1
+            if self.pull_error is not None:
+                code, headers, body = self.pull_error
+                raise HTTPError(request.full_url, code, "fixture", headers, BytesIO(body))
             value = self.row(self.forge.find_number(REPO, int(match[1])))
         elif match := re.fullmatch(r"/commits/([0-9a-f]{40})/check-runs", path):
             runs = [check for pull in self.forge.pulls(REPO) for ci in pull["ci"] if ci["head"] == match[1]
@@ -357,12 +363,30 @@ class ForgeCheckTests(DeployStepTestCase):
     def test_a_lost_push_acknowledgement_is_reconciled_without_a_second_repair(self):
         plan, number, first = self.published()
         self.lose_push = True
-        self.assertEqual(self.plan()["state"], "failed")
+        self.assertEqual(self.plan()["state"], "waiting")
         repaired = self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"])
         self.assertNotEqual(repaired, first, "the push landed")
         checkpoint = self.deploy(plan).external
         self.assertEqual((checkpoint["head"], checkpoint["intended"], checkpoint["repairs"]), (first, repaired, 1))
-        self.clock.now += 3600  # the planner's backoff
+        self.github.lagging_head = first
+        self.github.lagging_ref = first
+        pushes, checked = self.push_count, list(self.checks_run)
+        for _ in range(engineer_update_deploy.REDELIVERY_POLLS):
+            self.clock.now += 60
+            self.assertEqual(self.plan()["state"], "waiting")
+            self.assertFalse(self.deploy(plan).external["delivered"], "both reads were stale after the lost reply")
+            self.assertEqual((self.push_count, self.deploy(plan).failures), (pushes, 0))
+        self.github.lagging_ref = None
+        self.clock.now += 60
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertTrue(self.deploy(plan).external["delivered"], "a single positive branch read is durable delivery evidence")
+        self.github.lagging_ref = first
+        for _ in range(2):
+            self.clock.now += 60
+            self.assertEqual(self.plan()["state"], "waiting")
+        self.assertEqual((self.push_count, self.checks_run, self.deploy(plan).failures), (pushes, checked, 0))
+        self.github.lagging_head = None
+        self.clock.now += 60
         self.assertEqual(self.plan()["state"], "waiting")
         checkpoint = self.deploy(plan).external
         self.assertEqual((checkpoint["head"], checkpoint["intended"], checkpoint["repairs"]), (repaired, None, 1))
@@ -371,12 +395,13 @@ class ForgeCheckTests(DeployStepTestCase):
     def test_a_push_that_never_landed_is_pushed_again_without_a_second_repair(self):
         plan, number, first = self.published()
         self.drop_push = True
-        self.assertEqual(self.plan()["state"], "failed")
+        self.assertEqual(self.plan()["state"], "waiting")
         self.assertEqual(self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"]), first)
         intended = self.deploy(plan).external["intended"]
         checked = list(self.checks_run)
-        self.clock.now += 3600
-        self.assertEqual(self.plan()["state"], "waiting")
+        for _ in range(engineer_update_deploy.REDELIVERY_POLLS + 1):
+            self.clock.now += 60
+            self.assertEqual(self.plan()["state"], "waiting")
         self.assertEqual(self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"]), intended)
         self.assertEqual(len(self.forge.commits(REPO, number)), 2, "the recorded repair is pushed, not made again")
         self.assertEqual(self.deploy(plan).external["repairs"], 1)
@@ -401,10 +426,11 @@ class ForgeCheckTests(DeployStepTestCase):
         with patch.object(engineer_update_deploy, "REPAIR_ROUNDS", 1):
             plan, number, first = self.published()
             self.drop_push = True
-            self.assertEqual(self.plan()["state"], "failed")
-            intended = self.deploy(plan).external["intended"]
-            self.clock.now += 3600
             self.assertEqual(self.plan()["state"], "waiting")
+            intended = self.deploy(plan).external["intended"]
+            for _ in range(engineer_update_deploy.REDELIVERY_POLLS + 1):
+                self.clock.now += 60
+                self.assertEqual(self.plan()["state"], "waiting")
             self.assertEqual(self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"]), intended)
             self.assertEqual(self.deploy(plan).external["repairs"], 1)
             self.assertEqual(len(self.forge.commits(REPO, number)), 2)
@@ -415,7 +441,7 @@ class ForgeCheckTests(DeployStepTestCase):
             original = engineer_update_deploy.Run.record
 
             def interrupt(run, checkpoint):
-                if checkpoint.intended is not None:
+                if checkpoint.pending is not None:
                     raise SystemExit("before recording intent")
                 return original(run, checkpoint)
 
@@ -446,6 +472,66 @@ class ForgeCheckTests(DeployStepTestCase):
         self.assertIsNone(external["repairing"])
         self.assertEqual(external["repairs"], 0)
         self.assertEqual(self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"]), head)
+
+    def test_final_local_repair_failure_does_not_override_a_later_green_remote(self):
+        plan, number, first = self.published()
+
+        def ruin_check(_prepared, _failures):
+            def change(tree):
+                (tree / "scripts/kit-files.txt").write_text("")
+            return change, "fix: fixture repair fails its local check"
+
+        self.repair = ruin_check
+        with patch.object(engineer_update_deploy, "REPAIR_ROUNDS", 1):
+            self.assertEqual(self.plan()["state"], "failed")
+            self.assertIsNone(self.deploy(plan).external["repairing"])
+            self.assertEqual(self.deploy(plan).external["repairs"], 1)
+            self.github.verdicts[first] = "success"
+            self.clock.now = self.deploy(plan).due
+            checked = list(self.checks_run)
+            self.assertEqual(self.plan()["state"], "waiting")
+            self.assertEqual(self.checks_run, checked)
+
+    def test_delivered_numbered_pull_blocks_after_bounded_lag_polls(self):
+        plan, number, first = self.published()
+        self.github.lagging_head = first
+        for _ in range(engineer_update_deploy.DELIVERY_POLLS):
+            result = self.plan()
+            self.clock.now += 60
+        self.assertEqual(result["state"], "blocked")
+        row = self.deploy(plan)
+        self.assertIn(f"#{number}", row.result["action"])
+        self.assertEqual(row.failures, 0)
+        self.assertTrue(row.external["delivered"])
+
+    def test_forge_retry_delay_is_persisted_without_a_failure(self):
+        plan, _, _ = self.published()
+        headers = Message()
+        headers["Retry-After"] = "75"
+        self.github.pull_error = (403, headers, b'{}')
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertEqual((self.deploy(plan).due, self.deploy(plan).failures), (self.clock.now + 75, 0))
+
+    def test_first_push_ref_404_does_not_repeat_preparation_or_charge_a_failure(self):
+        self.fx.clean_release()
+        self.deployment_remote()
+        self.github.missing_ref = True
+        plan = self.plan()["plan"]
+        row = self.deploy(plan)
+        self.assertEqual((row.state, row.failures), (StepState.WAITING, 0))
+        self.assertTrue(row.external["delivered"])
+        self.assertIn("missing", row.result["error"])
+        create = row.external["create_pull"]
+        checked = list(self.checks_run)
+        self.clock.now += 60
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertEqual((self.push_count, self.github.posts, self.checks_run), (1, 0, checked))
+        self.github.missing_ref = False
+        self.clock.now += 60
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertEqual((self.push_count, self.github.posts, self.checks_run), (1, 1, checked))
+        pull, = self.forge.pulls(REPO)
+        self.assertEqual({key: pull[key] for key in create}, create)
 
 
 class MergeVerificationTests(DeployStepTestCase):
@@ -647,21 +733,60 @@ class ProductionDeployTests(DeployStepTestCase):
         missing = PublicationCredentials("app", [REPO], "")
         unreadable = PublicationCredentials("token", [REPO], self.root / "missing")
         missing_app_files = PublicationCredentials("app", [REPO], self.root / "missing")
+
+        def preflight(credentials):
+            credentials.preflight(REPO)
+            return credentials.forge(REPO)
+
         for production, action in ((scoped, "outside the configured publication scope"),
                                    (self.production(), "publication credential"),
-                                   (self.production(lambda _: missing.forge(REPO)), "no publication credentials"),
+                                   (self.production(lambda _: preflight(missing)), "no publication credentials"),
                                    (self.production(lambda _: unreadable.forge(REPO)), "cannot read its forge credential"),
-                                   (self.production(lambda _: missing_app_files.forge(REPO)), "Could not read the GitHub App"),
+                                   (self.production(lambda _: preflight(missing_app_files)), "Could not read the GitHub App"),
                                    (self.production(unscoped), "outside the Engineer publication scope"),
                                    (self.production(self.deployment_forge, check_group=None),
                                     "install the Engineer check group ss-fleet-engineer-check")):
             with self.subTest(action=action):
                 result = self.plan_with(production)
                 self.assertEqual(result["state"], "blocked")
-                self.assertIn(action, self.deploy(result["plan"]).result["action"])
+                row = self.deploy(result["plan"])
+                self.assertIn(action, row.result["action"])
+                self.clock.now = max(self.clock.now, row.due)
         self.assertEqual(self.forge.pulls(REPO), [])
         self.assertEqual(self.checks_run, [], "local setup refusals block before running deployment checks")
         self.assertEqual(minted, [], "no token is requested for a repository outside the scope")
+
+    def test_correcting_invalid_app_metadata_resumes_the_same_plan(self):
+        from engineer_update_credentials import PublicationCredentials, app_credentials
+
+        self.fx.clean_release()
+        self.remote()
+        owner = REPO.split("/")[0]
+        metadata, key = (self.root / name for name in app_credentials(owner))
+        key.write_text("fixture key material\n")
+        metadata.touch()
+        for path in (metadata, key):
+            path.chmod(0o600)
+        credentials = PublicationCredentials("app", [REPO], self.root, mint=lambda *_args, **_kw: TOKEN)
+
+        def preflight(_):
+            credentials.preflight(REPO)
+            forge = credentials.forge(REPO)
+            forge._open = self.github.open
+            return forge
+
+        production = self.production(preflight)
+        for raw in ('{"installationId":' + '9' * 5000 + '}', '[' * 10000 + ']' * 10000):
+            metadata.write_text(raw)
+            blocked = self.plan_with(production)
+            self.assertEqual(blocked["state"], "blocked")
+            row = self.deploy(blocked["plan"])
+            self.assertIn("metadata JSON", row.result["action"])
+            self.assertEqual((row.due, row.failures, self.checks_run), (self.clock.now + 3600, 0, []))
+            self.clock.now = row.due
+        metadata.write_text('{"installationId":42,"clientId":"fixture"}')
+        self.assertEqual(self.plan_with(production), {"plan": blocked["plan"], "state": "waiting"})
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
 
 
 @dataclass(frozen=True)
@@ -690,7 +815,8 @@ class ProductionSelectionTests(unittest.TestCase):
 
     def production(self, outcome, repositories=frozenset({REPO})):
         self.seen = []
-        publication = SimpleNamespace(repositories=repositories, forge=lambda repo: SimpleNamespace(repository=repo))
+        publication = SimpleNamespace(repositories=repositories, forge=lambda repo: SimpleNamespace(repository=repo),
+                                      preflight=lambda repo: None)
         production = runner.Production(SimpleNamespace(runner=None), None, None, SimpleNamespace(path=None), None,
                                        "fleet", catalogue=GitHubReleases(), publication=publication, check_group=CHECK_GID,
                                        deploy_step=lambda forge, *_: ScriptedStep(forge, outcome, self.seen))
