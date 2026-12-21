@@ -9,6 +9,42 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_PROJECTS = ("subspace-framework", "subspace-desktop")
+PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
+
+
+def git(*args, stderr=None):
+    return subprocess.check_output(["git", *args], cwd=ROOT, stderr=stderr)
+
+
+def merged_main_paths(before, after):
+    """Use branch paths only when the pushed range demonstrably merged main."""
+    try:
+        bases = git("merge-base", "--all", "refs/remotes/origin/main", after,
+                    stderr=subprocess.PIPE).splitlines()
+        if len(bases) != 1:
+            return None
+        base = bases[0].decode("ascii")
+        if not git("rev-list", "-1", f"{before}..{base}", "--"):
+            return None  # The old tip already contained this much of main.
+        git("merge-base", "--is-ancestor", before, after)
+
+        own_range = (f"{before}..{after}", "--not", base, "--")
+        merges = git("rev-list", "--merges", "--parents", *own_range).decode("ascii")
+        parents = [line.split()[2:] for line in merges.splitlines()]
+        if [base] not in parents or any(len(side) != 1 for side in parents):
+            return None
+        # An unrecognised merge could be from a newer main than we know about.
+        for side in {side[0] for side in parents} - {base}:
+            git("merge-base", "--is-ancestor", side, base)
+
+        # Keep the whole branch diff and the paths touched by pushed branch
+        # commits, even if a later commit undid a change. For merges, compare
+        # with Git's automatic merge, not with either parent.
+        return git("diff", *PATH_DIFF, base, after, "--") + git(
+            "log", "--format=", "--no-show-signature", "--diff-merges=remerge", *PATH_DIFF, *own_range,
+        )
+    except subprocess.CalledProcessError:
+        return None
 
 
 def changed_paths():
@@ -19,11 +55,10 @@ def changed_paths():
         return sys.argv[1:]
     # Prek excludes deleted paths. Keep both sides of a rename so moving
     # code across projects checks both of them.
-    paths = subprocess.check_output(
-        ["git", "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", before, after, "--"],
-        cwd=ROOT,
-    )
-    return os.fsdecode(paths).split("\0")[:-1]
+    paths = merged_main_paths(before, after)
+    if paths is None:
+        paths = git("diff", *PATH_DIFF, before, after, "--")
+    return list(dict.fromkeys(os.fsdecode(paths).split("\0")[:-1]))
 
 
 def project_checks(paths):

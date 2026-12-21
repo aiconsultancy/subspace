@@ -112,51 +112,149 @@ class CheckPush(unittest.TestCase):
                     text=True,
                 )
 
+
+class PushHistory(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.env = {key: value for key, value in os.environ.items()
+                    if not key.startswith(("GIT_", "PRE_COMMIT_"))}
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        self.git("init", "-q", "-b", "main", "--template=")
+        self.git("commit", "-qm", "Base", "--allow-empty")
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", *args],
+            cwd=self.root, env=self.env, text=True, stderr=subprocess.PIPE,
+        ).strip()
+
+    def commit(self, path, text="example\n"):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        self.git("add", "--", path)
+        self.git("commit", "-qm", f"Update {path}")
+        return self.git("rev-parse", "HEAD")
+
+    def paths(self, before, *argv):
+        env = dict(self.env, PRE_COMMIT_TO_REF=self.git("rev-parse", "HEAD"))
+        if before is not None:
+            env["PRE_COMMIT_FROM_REF"] = before
+        with patch.dict(HOOK["changed_paths"].__globals__, {"ROOT": self.root}), patch.dict(
+            os.environ, env, clear=True
+        ), patch("sys.argv", [str(SCRIPT), *argv]):
+            return HOOK["changed_paths"]()
+
+    def merge_main(self, branch_path, *, origin="fresh"):
+        self.git("switch", "-qc", "feature")
+        before = self.commit(branch_path)
+        self.git("switch", "-q", "main")
+        if origin == "stale":
+            self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        main_path = "subspace-desktop/fixture.rs"
+        self.commit(main_path)
+        if origin == "fresh":
+            self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.git("merge", "-q", "--no-edit", "main")
+        return before, main_path
+
+    def test_installer_branch_does_not_run_desktop_checks_after_merging_main(self):
+        installer = "subspace-installer/fixture.sh"
+        before, _ = self.merge_main(installer)
+        paths = self.paths(before)
+        self.assertEqual(paths, [installer])
+        # Installer checks are run separately, not by the project router.
+        self.assertEqual(list(HOOK["project_checks"](paths)), [])
+
+    def test_branch_checks_only_its_projects_after_merging_main(self):
+        web = "subspace-web/fixture.ts"
+        before, _ = self.merge_main(web)
+        paths = self.paths(before)
+        self.assertEqual(paths, [web])
+        self.assertEqual(list(HOOK["project_checks"](paths)), [
+            ("subspace-web", ("mise", "run", "deps")),
+            ("subspace-web", ("mise", "run", "check")),
+        ])
+
+    def test_main_merge_keeps_pushed_edits_that_cancel_out(self):
+        before, _ = self.merge_main("subspace-web/fixture.ts")
+        file = "subspace-framework/fixture.rs"
+        self.commit(file)
+        self.git("rm", "--", file)
+        self.git("commit", "-qm", "Revert the fixture change")
+        self.assertCountEqual(self.paths(before), ["subspace-web/fixture.ts", file])
+
+    def test_main_merge_keeps_a_conflict_resolved_to_the_main_version(self):
+        file = "subspace-framework/fixture.rs"
+        web = "subspace-web/fixture.ts"
+        self.commit(file, "original version\n")
+        self.git("switch", "-qc", "feature")
+        self.commit(file, "feature version\n")
+        before = self.commit(web)
+        self.git("switch", "-q", "main")
+        self.commit(file, "main version\n")
+        self.commit("subspace-desktop/fixture.rs")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("merge", "-q", "--no-edit", "main")
+        self.git("checkout", "--theirs", "--", file)
+        self.git("add", "--", file)
+        self.git("commit", "-qm", "Resolve the main merge")
+        paths = self.paths(before)
+        self.assertCountEqual(paths, [web, file])
+        self.assertIn(("subspace-framework", ("mise", "run", "check")),
+                      list(HOOK["project_checks"](paths)))
+
+    def test_missing_origin_main_keeps_the_pushed_diff(self):
+        before, main_path = self.merge_main("subspace-web/fixture.ts", origin="missing")
+        self.assertEqual(self.paths(before), [main_path])
+
+    def test_stale_origin_main_keeps_the_pushed_diff(self):
+        before, main_path = self.merge_main("subspace-web/fixture.ts", origin="stale")
+        self.assertEqual(self.paths(before), [main_path])
+
+    def test_unrelated_origin_main_keeps_the_pushed_diff(self):
+        before, main_path = self.merge_main("subspace-web/fixture.ts")
+        unrelated = self.git("commit-tree", "HEAD^{tree}", "-m", "Unrelated main")
+        self.git("update-ref", "refs/remotes/origin/main", unrelated)
+        self.assertEqual(self.paths(before), [main_path])
+
+    def test_no_merge_keeps_the_pushed_diff(self):
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-qc", "feature")
+        before = self.commit("subspace-web/old.ts")
+        after = "subspace-framework/new.rs"
+        self.commit(after)
+        self.assertEqual(self.paths(before), [after])
+
+    def test_new_branch_uses_the_supplied_paths(self):
+        paths = ["subspace-web/fixture.ts", "subspace-desktop/docs/guide.md"]
+        self.assertEqual(self.paths(None, *paths), paths)
+        with patch.dict(os.environ, self.env, clear=True), patch("sys.argv", [str(SCRIPT), *paths]):
+            self.assertEqual(HOOK["changed_paths"](), paths)
+
     def test_pushed_diff_keeps_deleted_paths_and_both_sides_of_rename(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-
-            def git(*args):
-                return subprocess.check_output(
-                    ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
-                     "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
-                    cwd=root, env=env, text=True,
-                ).strip()
-
-            git("init", "-q")
-            deleted = root / "subspace-api" / "tests" / "removed.ts"
-            deleted_ios = root / "subspace-ios" / "docs" / "removed.md"
-            moved = root / "subspace-framework" / "guide.md"
-            destination = root / "subspace-desktop" / "guide.md"
-            for file in (deleted, deleted_ios, moved, destination):
-                file.parent.mkdir(parents=True, exist_ok=True)
-            deleted.write_text("export const removed = true;\n")
-            deleted_ios.write_text("# Removed iOS guide\n")
-            moved.write_text("# Guide\n")
-            git("add", ".")
-            git("commit", "-qm", "Before")
-            before = git("rev-parse", "HEAD")
-            deleted.unlink()
-            deleted_ios.unlink()
-            moved.rename(destination)
-            git("add", "-A")
-            git("commit", "-qm", "After")
-            after = git("rev-parse", "HEAD")
-            env.update(PRE_COMMIT_FROM_REF=before, PRE_COMMIT_TO_REF=after)
-            with patch.dict(HOOK["changed_paths"].__globals__, {"ROOT": root}), patch.dict(
-                os.environ, env, clear=True
-            ):
-                paths = HOOK["changed_paths"]()
-            self.assertCountEqual(paths, [
-                "subspace-api/tests/removed.ts", "subspace-ios/docs/removed.md",
-                "subspace-framework/guide.md",
-                "subspace-desktop/guide.md",
-            ])
-            self.assertIn(
-                ("subspace-ios", ("make", "lint-checks")),
-                self.checks(*paths),
-            )
+        deleted = "subspace-api/tests/removed.ts"
+        deleted_ios = "subspace-ios/docs/removed.md"
+        moved = "subspace-framework/guide.md"
+        destination = "subspace-desktop/guide.md"
+        for path in (deleted, deleted_ios, moved):
+            self.commit(path)
+        before = self.git("rev-parse", "HEAD")
+        for path in (deleted, deleted_ios):
+            (self.root / path).unlink()
+        (self.root / destination).parent.mkdir()
+        (self.root / moved).rename(self.root / destination)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "After")
+        paths = self.paths(before)
+        self.assertCountEqual(paths, [deleted, deleted_ios, moved, destination])
+        self.assertIn(("subspace-ios", ("make", "lint-checks")),
+                      list(HOOK["project_checks"](paths)))
 
 
 if __name__ == "__main__":
