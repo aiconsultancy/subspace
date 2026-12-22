@@ -1,10 +1,8 @@
 import { getRouteApi } from "@tanstack/react-router";
 
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
-import { ProblemState } from "@/components/patterns/ProblemState.tsx";
-import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { toApiError } from "@/lib/api/errors.ts";
-
+import { revisionSearch } from "@/lib/document-search.ts";
+import { EditableDocument } from "@/pages/documents/EditableDocument.tsx";
+import { DocumentPending } from "@/pages/documents/components/DocumentPending.tsx";
 import { CatalogueReturn } from "@/pages/documents/components/CatalogueReturn.tsx";
 
 import { ProjectDocumentContent } from "./ProjectDocumentContent.tsx";
@@ -22,6 +20,7 @@ export function ProjectDocumentPage() {
   const params = route.useParams();
   const key = params.projectKey.trim().toUpperCase();
   const { title } = route.useLoaderData();
+  const navigate = route.useNavigate();
   const search = route.useSearch();
   const page = useProjectDocumentPage(key, params.documentId, search.revision);
   const document = page.record;
@@ -34,37 +33,45 @@ export function ProjectDocumentPage() {
 
   if (document === undefined)
     return (
-      <>
-        <PageHeader title="Document" width="wide" />
-        <CatalogueReturn search={search} />
-        {page.document.error ? (
-          <ProblemState
-            error={toApiError(page.document.error)}
-            what="document"
-            onRetry={page.handleRetry}
-          />
-        ) : (
-          <Skeleton variant="block" height={320} label="Loading the document" />
-        )}
-      </>
+      <DocumentPending
+        kind="project"
+        search={search}
+        error={page.document.error}
+        onRetry={page.handleRetry}
+      />
     );
 
   return (
-    <>
-      <PageHeader
-        title={page.snapshot?.title ?? document.title}
-        description={projectDocumentDescription(
-          page.project?.name ?? key,
-          document,
-        )}
-        width="wide"
-      />
+    <EditableDocument
+      key={JSON.stringify([key, document.id, search.revision])}
+      kind="project"
+      documentId={document.id}
+      project={page.project}
+      latest={document}
+      revision={document.revisionNumber}
+      older={page.snapshot}
+      available={
+        document.archivedAt === null && page.requested.kind !== "invalid"
+      }
+      ready={
+        page.older === null || page.snapshot?.revisionNumber === page.older
+      }
+      onRefresh={page.handleRetry}
+      onPublished={() => {
+        void navigate({ search: revisionSearch(search), replace: true });
+      }}
+      title={page.snapshot?.title ?? document.title}
+      description={projectDocumentDescription(
+        page.project?.name ?? key,
+        document,
+      )}
+    >
       <CatalogueReturn search={search} />
       <ProjectDocumentContent
         projectKey={key}
         page={page}
         document={document}
       />
-    </>
+    </EditableDocument>
   );
 }

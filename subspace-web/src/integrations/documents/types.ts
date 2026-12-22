@@ -61,3 +61,18 @@ export type ProjectRevisionDetail = Json<"projectDocuments.revision">;
 
 export type RevisionApprovalEvidence =
   Json<"documents.revisionApprovalEvidence">["items"][number];
+
+export type DraftTarget =
+  operations["documentDrafts.readDraft"]["parameters"]["path"];
+
+export type DraftState = Json<"documentDrafts.readDraft">;
+
+export type SaveDraft =
+  operations["documentDrafts.saveDraft"]["requestBody"]["content"]["application/json"];
+
+export type DraftWrite =
+  | { readonly action: "save"; readonly body: SaveDraft }
+  | {
+      readonly action: "publish" | "discard";
+      readonly body: operations["documentDrafts.publishDraft"]["requestBody"]["content"]["application/json"];
+    };

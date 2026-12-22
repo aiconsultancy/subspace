@@ -3,7 +3,7 @@
  * the pages load the data, and `useTabTitle` reloads the route once it is
  * there.
  */
-import { documentKeys } from "@/integrations/documents/keys.ts";
+import { projectDocumentKey } from "@/integrations/documents/read-keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 
@@ -45,7 +45,7 @@ export function projectDocumentTitle(
   documentId: string,
 ) {
   const document = queryClient.getQueryData<ProjectDocument>(
-    documentKeys.projectDocument(projectKey.trim(), documentId),
+    projectDocumentKey(projectKey.trim(), documentId),
   );
 
   return document?.title ?? "Document";

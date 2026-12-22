@@ -4,6 +4,8 @@ import type { ApiClient } from "@/lib/api/client.ts";
 import type {
   CataloguePageQuery,
   DocumentRevision,
+  DraftTarget,
+  DraftWrite,
   ProjectDocumentSummary,
 } from "./types.ts";
 
@@ -181,4 +183,33 @@ export async function fetchRevisionApprovalEvidence(
   );
 
   return items;
+}
+
+const draftPath =
+  "/api/v1/projects/{project}/document-drafts/{kind}/{documentId}";
+
+export async function fetchDraft(
+  api: ApiClient,
+  path: DraftTarget,
+  signal: AbortSignal,
+) {
+  return api.unwrap(api.client.GET(draftPath, { params: { path }, signal }));
+}
+
+export async function writeDraft(
+  api: ApiClient,
+  path: DraftTarget,
+  write: DraftWrite,
+) {
+  if (write.action === "save")
+    return api.unwrap(
+      api.client.PUT(draftPath, { params: { path }, body: write.body }),
+    );
+
+  return api.unwrap(
+    api.client.POST(`${draftPath}/${write.action}`, {
+      params: { path },
+      body: write.body,
+    }),
+  );
 }

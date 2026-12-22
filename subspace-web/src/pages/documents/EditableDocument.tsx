@@ -1,0 +1,147 @@
+import { useState } from "react";
+
+import { Callout } from "@/components/patterns/Callout.tsx";
+import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
+import { PageHeader } from "@/components/patterns/PageHeader.tsx";
+import { Button } from "@/components/ui/button.tsx";
+
+import { DraftEditor } from "./DraftEditor.tsx";
+import { useDocumentDraft } from "./use-document-draft.ts";
+
+import type { ReactNode } from "react";
+import type { DraftTarget, SaveDraft } from "@/integrations/documents/types.ts";
+import type { Project } from "@/integrations/projects/types.ts";
+
+type Text = Pick<SaveDraft, "title" | "content">;
+
+interface EditableDocumentProps {
+  readonly title: string;
+  readonly description: string;
+  readonly project: Project | undefined;
+  readonly kind: DraftTarget["kind"];
+  readonly documentId: string;
+  readonly latest: Text;
+  readonly revision: number;
+  readonly older: Text | undefined;
+  readonly available: boolean;
+  readonly ready: boolean;
+  readonly onRefresh: () => void;
+  readonly onPublished: () => void;
+  readonly children: ReactNode;
+}
+
+/** The draft endpoint also checks access to every source of a shared document. */
+export function EditableDocument({
+  title,
+  description,
+  project,
+  kind,
+  documentId,
+  latest,
+  revision,
+  older,
+  available,
+  ready,
+  onRefresh,
+  onPublished,
+  children,
+}: EditableDocumentProps) {
+  const { query, write, enabled, denied } = useDocumentDraft(
+    project,
+    kind,
+    documentId,
+    available,
+  );
+
+  const [editing, setEditing] = useState(false);
+  const [restoreToken, setRestoreToken] = useState<string>();
+  const state = enabled && !denied ? query.data : undefined;
+  const restoring = older !== undefined;
+
+  if (editing && state)
+    return (
+      <DraftEditor
+        state={state}
+        latest={latest}
+        revision={revision}
+        restore={older}
+        refreshing={query.isFetching}
+        failed={query.isError}
+        onRetry={() => {
+          onRefresh();
+          void query.refetch();
+        }}
+        write={write}
+        onClose={() => {
+          setEditing(false);
+          write.reset();
+        }}
+        onPublished={() => {
+          setEditing(false);
+          onPublished();
+        }}
+      />
+    );
+
+  const editLabel = state?.draft ? "Resume draft" : "Edit document";
+  const label = restoring ? "Restore as draft" : editLabel;
+
+  return (
+    <>
+      <PageHeader
+        title={title}
+        description={description}
+        actions={
+          state && ready ? (
+            <Button
+              size="sm"
+              onClick={() => {
+                if (restoring && state.draft)
+                  setRestoreToken(state.draft.token);
+                else setEditing(true);
+              }}
+            >
+              {label}
+            </Button>
+          ) : undefined
+        }
+      />
+      {enabled && denied ? (
+        <Callout tone="info" className="mb-4">
+          Editing is unavailable. Check access and whether the source is
+          archived.
+        </Callout>
+      ) : null}
+      {enabled && !denied && query.isError ? (
+        <Callout tone="warning" className="mb-4">
+          Couldn’t load your private draft.{" "}
+          <Button
+            variant="link"
+            onClick={() => {
+              void query.refetch();
+            }}
+          >
+            Try again
+          </Button>
+        </Callout>
+      ) : null}
+      {children}
+      <ConfirmDialog
+        open={
+          restoreToken !== undefined && restoreToken === state?.draft?.token
+        }
+        question="Replace your private draft?"
+        description="Restoring this revision replaces your saved draft. The published document stays unchanged."
+        cancel="Cancel"
+        confirm="Replace draft"
+        onCancel={() => {
+          setRestoreToken(undefined);
+        }}
+        onConfirm={() => {
+          setRestoreToken(undefined);
+          setEditing(true);
+        }}
+      />
+    </>
+  );
+}

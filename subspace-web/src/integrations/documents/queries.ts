@@ -1,10 +1,12 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
+import { isApiError } from "@/lib/api/errors.ts";
 
 import {
   fetchApprovals,
   fetchDocument,
+  fetchDraft,
   fetchProjectDocument,
   fetchProjectDocuments,
   fetchProjectRevision,
@@ -16,6 +18,7 @@ import {
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
 
+import type { DraftTarget } from "./types.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 
 export function projectDocumentsQuery(api: ApiClient, projectKey: string) {
@@ -159,5 +162,35 @@ export function useRevisionApprovalEvidence(
     queryFn: async ({ signal }) =>
       fetchRevisionApprovalEvidence(api, reference, number ?? 0, signal),
     enabled: number !== null,
+  });
+}
+
+export function draftDenied(error: unknown) {
+  return isApiError(error) && [401, 403, 404, 410].includes(error.status);
+}
+
+/** Private to this session. Recheck the token when returning from another tab. */
+export function useDraft(path: DraftTarget, enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: documentKeys.draft(path),
+    queryFn: async ({ client, queryKey, signal }) => {
+      try {
+        return await fetchDraft(api, path, signal);
+      } catch (error) {
+        // A subsequent network failure must never reveal an earlier, refused draft.
+        if (!signal.aborted && draftDenied(error))
+          client
+            .getQueryCache()
+            .find({ queryKey })
+            ?.setState({ data: undefined, dataUpdatedAt: 0 });
+        throw error;
+      }
+    },
+    enabled,
+    gcTime: 0,
+    staleTime: 0,
+    retry: false,
   });
 }
