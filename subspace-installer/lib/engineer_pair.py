@@ -18,7 +18,7 @@ from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LI
                                  PAYLOAD_MANIFEST, STARGATE_INPUT, STARGATE_MIRROR, STARGATE_TREE,
                                  SUBSPACE_MIRROR, SUBSPACE_TREE)
 from engineer_scratch import Probe, bounded_scratch, installer_checks, named_checks, offline_path, run_check_group
-from engineer_systemd import command as systemd_command, pair_lifetime, run_transient
+from engineer_systemd import AppArmorProfile, command as systemd_command, pair_lifetime, run_transient
 from engineer_update_policy import InputPath, input_paths_from
 from fleet_validate import HTTPS_GIT_URL, linux_users
 from engineer_paths import UnsafePath, open_existing
@@ -27,6 +27,7 @@ import stargate_source
 
 LIB = Path(__file__).resolve().parent
 SHA256 = re.compile(r"[0-9a-f]{64}")
+PAIR_PROFILE = Path("/etc/apparmor.d") / AppArmorProfile.PAIR.value
 STAGING_TIMEOUT = 300
 PLAN_TIMEOUT = 180
 EFFECTIVE_SETTINGS_BYTES = 128 * 1024
@@ -180,9 +181,11 @@ def _phase(name, app, mounts, command, timeout, spawn, run, *, capture=None, mem
     # Give each process tree explicit cgroup limits before it enters the namespace.
     properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", f"MemoryMax={memory}", "PrivateNetwork=yes",
                   *pair_lifetime(app))
+    # Opt in only on hosts provisioned for restricted user namespaces. Do not retry unprofiled.
+    profile = AppArmorProfile.PAIR if PAIR_PROFILE.is_file() else None
     # Discard validation diagnostics and transport logs: these can quote inputs.
     outcome = run_transient("subspace-engineer-pair", properties, _sandbox(app, mounts, command, search_path=search_path),
-                            timeout, spawn=spawn, run=run, capture=capture)
+                            timeout, spawn=spawn, run=run, capture=capture, profile=profile)
     return CheckReceipt.of(name, outcome)
 
 
