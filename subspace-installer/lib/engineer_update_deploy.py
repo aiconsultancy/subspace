@@ -592,7 +592,7 @@ class Run:
             pull = self.publish()
         if isinstance(pull, Outcome):
             return pull
-        if pull.state == "merged" and verified is None:
+        if pull.state == "merged" and pull != verified:
             self.record(begin_observation(self.checkpoint, int(self.clock())))
             review = reconcile_publication(self.step.forge, self.checkpoint, self.history, self.deployment_head, pull=pull)
             self.record(review.checkpoint)
