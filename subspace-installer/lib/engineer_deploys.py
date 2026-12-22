@@ -333,6 +333,12 @@ def move(journal, deploy, state, via, cause="", control=None, phase=None, **colu
 def transition(db, id, state, expected=None, *, clock=time.time, **fields):
     """The executor's move of deploy id to state (a STEP or HONOUR edge), only from expected if given;
     DeployRefused otherwise. fields (FIELDS) are written with it."""
+    with writing(db, clock) as journal:
+        return transition_locked(journal, id, state, expected, **fields)
+
+
+def transition_locked(journal, id, state, expected, **fields):
+    db = journal.db
     state = S(state)
     if set(fields) - FIELDS:
         raise ValueError(f"Unknown deploy fields: {sorted(set(fields) - FIELDS)}")
@@ -341,13 +347,17 @@ def transition(db, id, state, expected=None, *, clock=time.time, **fields):
         columns["due"] = number(fields["due"], "due") or 0
     if "failure" in fields:
         columns["failure"] = fields["failure"] and Failure(fields["failure"]).value
-    with writing(db, clock) as journal:
-        deploy = one(db, "d.id=?", id)
-        if deploy is None:
-            raise LookupError(f"No deploy {id}")
-        if expected is not None and S(expected).value != deploy["state"]:
-            raise DeployRefused(f"Deploy {id} is {deploy['state']}, not {S(expected).value}")
-        return move(journal, deploy, state, STEP, **columns)
+    deploy = one(db, "d.id=?", id)
+    if deploy is None:
+        raise LookupError(f"No deploy {id}")
+    if expected is not None and S(expected).value != deploy["state"]:
+        raise DeployRefused(f"Deploy {id} is {deploy['state']}, not {S(expected).value}")
+    return move(journal, deploy, state, STEP, **columns)
+
+
+def decision_pointer(journal, deploy_id, value):
+    journal.db.execute("UPDATE deploys SET decision=?, updated=?, version=version+1 WHERE id=?",
+                       (encoded(value), journal.now(), deploy_id))
 
 
 def fleet_hold(journal):

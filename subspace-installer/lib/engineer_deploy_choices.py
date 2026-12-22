@@ -35,17 +35,13 @@ class Choice:
                 f"answer key {self.key} options {', '.join(options)}")
 
 
-def settle(db, choice, options, *, expected, state, failure=None, clock=time.time):
+def settle(db, choice, options, *, expected, state, clock=time.time, **fields):
     """The executor's terminal move and recovery offer are a single journal write."""
     state = deploys.S(state)
     if state not in (deploys.S.FAILED, deploys.S.RESTORED):
         raise deploys.DeployRefused("Only failed or restored deployments can ask a recovery question")
     with deploys.writing(db, clock) as journal:
-        row = deploys.one(db, "d.id=?", choice.deploy)
-        if not row or row["state"] != deploys.S(expected).value:
-            raise deploys.DeployRefused("Deployment moved before settlement")
-        fields = {} if failure is None else {"failure": deploys.Failure(failure).value}
-        run = deploys.move(journal, row, state, deploys.STEP, **fields)
+        run = deploys.transition_locked(journal, choice.deploy, state, expected, **fields)
         if not offer_locked(journal, choice, options):
             raise deploys.DeployRefused("Recovery choice does not match the ending attempt")
         return run
@@ -69,19 +65,14 @@ def offer_locked(journal, choice, options):
     previous = db.execute("SELECT key, options, disposition FROM deploy_decisions "
                           "WHERE deploy=? AND attempt=? AND target_digest=?", choice.identity()[:3]).fetchone()
     if previous:
-        return tuple(previous) == (choice.key, encoded(options), "open")
+        return tuple(previous[:2]) == (choice.key, encoded(options)) and previous[2] in ("open", "answered")
     # Keep any pre-ledger value for diagnosis. It is not an offer or an answer.
     db.execute("INSERT INTO deploy_decisions (deploy, attempt, target_digest, key, options, disposition, legacy_pointer) "
                "VALUES (?,?,?,?,?,'open',?)", (*choice.identity(), encoded(options), encoded(row["decision"])))
-    pointer(journal, choice, {"key": choice.key, "identifier": None})
+    deploys.decision_pointer(journal, choice.deploy, {"key": choice.key, "identifier": None})
     journal.write_observation("deploy decision", "requested", "recovery choice",
                               lambda run: printable(f"Engineer #{run}: {choice.report(options)}", deploys.REPORT_LIMIT))
     return True
-
-
-def pointer(journal, choice, value):
-    journal.db.execute("UPDATE deploys SET decision=?, updated=?, version=version+1 WHERE id=?",
-                       (encoded(value), journal.now(), choice.deploy))
 
 
 class NotOffered(ValueError):
@@ -125,7 +116,7 @@ def answer_local(db, choice, option, by, *, clock=time.time):
         db.execute("UPDATE deploy_decisions SET disposition='answered', answer=?, source='local', "
                    "answerer=?, answered=? WHERE deploy=? AND attempt=? AND target_digest=? AND key=?",
                    (option, by, journal.now(), *choice.identity()))
-        pointer(journal, choice, None)
+        deploys.decision_pointer(journal, choice.deploy, None)
         record(journal, choice, option, by, "accepted")
         return option
 

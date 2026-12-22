@@ -3,12 +3,14 @@
 
 import sqlite3
 import unittest
+import uuid
 from unittest.mock import patch
 
 from engineer_requests_test import Fixture, OPERATOR
 from engineer_deploys_test import CONFIG, selected
 import engineer_deploy_choices as choices
 import engineer_deploys as deploys
+import engineer_deploy_status as status
 from engineer_plans import digest, PlanState, PlanStore
 import engineer_requests as intake
 
@@ -16,7 +18,7 @@ import engineer_requests as intake
 class Decisions(Fixture):
     def setUp(self):
         super().setUp()
-        ops = patch.dict(intake.OPERATIONS, answer=intake.ANSWER)
+        ops = patch.dict(intake.OPERATIONS, intake.deploy_operations(), answer=intake.ANSWER)
         ops.start()
         self.addCleanup(ops.stop)
         self.db = sqlite3.connect(self.database)
@@ -52,6 +54,7 @@ class Decisions(Fixture):
         self.send()
         before = self.rows("SELECT count(*) FROM reports")[0][0]
         self.assertEqual(self.send()["answer"], "restore")
+        self.assertTrue(choices.offer(self.db, self.choice, self.options))
         for _ in range(2):
             self.assertEqual(self.send(option="leave-off")["answer"], "restore")
         self.assertEqual(self.rows("SELECT count(*) FROM reports"), [(before+1,)])
@@ -94,6 +97,26 @@ class Decisions(Fixture):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         self.assertIsNone(choices.current_answer(db, self.choice))
+
+    def test_socket_retry_retires_pending_choice_and_replay_preserves_next_attempt(self):
+        with self.db:
+            self.db.execute("UPDATE deploy_decisions SET decision_id='attached', identifier='D-00001-TEST'")
+        self.assertIn("D-00001-TEST", status.snapshot(self.db, CONFIG)["pendingDecisions"])
+        reply = self.handle({"op": "deploy-status", "id": self.choice.deploy}, 0)[1][-1]
+        self.assertEqual(reply["runs"][0]["choice"], self.choice.key)
+        frame = {"op": "deploy", "requestID": str(uuid.uuid4()), "plan": self.plan,
+                 "targetDigest": self.choice.target, "retry": True}
+        with patch.object(deploys, "read_inventory_config", return_value=CONFIG):
+            receipt = self.handle(frame, 0)[1][-1]
+            self.assertEqual(receipt["reply"], "deploy-admitted")
+            self.assertEqual(status.snapshot(self.db, CONFIG)["pendingDecisions"], [])
+            fresh = choices.Choice(self.choice.deploy, 2, self.choice.target, self.choice.key)
+            choices.settle(self.db, fresh, self.options, expected="queued", state="failed",
+                           verification={"healthy": False})
+            self.assertEqual(self.handle(frame, 0)[1][-1], receipt)
+        self.assertEqual(self.send()["reply"], "not-found")
+        self.assertEqual(self.send(attempt=2)["answer"], "restore")
+        self.assertEqual(deploys.get(self.db, id=fresh.deploy)["verification"], {"healthy": False})
 
     def test_cli_deploy_and_plan(self):
         with patch.object(intake.updates, "UPDATE_ENABLED", True):

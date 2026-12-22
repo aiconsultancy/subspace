@@ -91,7 +91,9 @@ def resume(_peer, frame):
 
 def record(row):
     """Keep installer inputs, free text, recovery data and evidence off the socket."""
-    return status.run(row, plan=row["plan"], scope=row["scope"], attempt=row["attempts"],
+    key = row["decision"].get("key") if isinstance(row["decision"], dict) else None
+    choice = key if isinstance(key, str) and re.fullmatch("[a-f0-9]{24}", key) else None
+    return status.run(row, choice=choice, plan=row["plan"], scope=row["scope"], attempt=row["attempts"],
                       targetDigest=digest(row["target"]), due=row["due"], updated=row["updated"],
                       pending=row["control"].get("request"))
 
