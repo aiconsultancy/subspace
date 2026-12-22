@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import engineer_update_deploy_test as fixtures
 from engineer_inventory import RunningRevision, running_revision
@@ -143,6 +144,28 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertEqual((base["components"]["subspace"]["commit"], base["deployment"]["commit"]), (installed, new_base))
         self.assert_replaced_publication(plan, old)
 
+    def test_a_refresh_interrupted_before_deploy_retires_the_old_publication_authority(self):
+        plan, old = self.published()
+        installed = self.fx.releases["1.0.1"]
+        pins = json.loads(self.shown("main", "pins.json"))
+        pins["subspace"].update(commit=installed, release=tag("1.0.1"))
+        new_base = self.fx.commit_files(self.deployment, {"pins.json": json.dumps(pins)}, "fixture: hand-deployed pair")
+        self.running = (installed, self.fx.st1)
+        interrupted = self.observed_production()
+
+        with patch.object(interrupted, "deploy", side_effect=SystemExit("stop before deployment preparation")):
+            with self.assertRaisesRegex(SystemExit, "stop before deployment preparation"):
+                self.run_production(interrupted)
+        self.assertEqual(fixtures.PlanStore(self.db).get(plan).base["deployment"]["commit"], new_base)
+        self.assertIs(self.deploy(plan).state, StepState.RUNNING)
+        self.assertEqual(self.deploy(plan).external, old, "the former PR still exists as journal history")
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
+
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "waiting"})
+        self.assert_replaced_publication(plan, old)
+        new = self.deploy(plan).external
+        self.assertEqual(git("rev-parse", f"{new['head']}^", cwd=self.deployment), new_base)
+
     def assert_new_release_supersedes(self, plan, old):
         candidate = self.fx.newer_release()
         new = self.run_production()
@@ -230,6 +253,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         with self.forge.worktree(REPO, "main") as work:
             git("revert", "--no-edit", merged, cwd=work)
             git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+            reverted = git("rev-parse", "HEAD", cwd=work)
 
         self.pair = done()
         deferred = self.run_production(stale)
@@ -248,6 +272,40 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertEqual(discovery, [fresh.snapshot.deployment_head])
         self.assertIn("no longer has the tested pins", self.deploy(plan).result["action"])
         self.assertIsNone(show(self.db, plan)["selected"])
+
+        candidate = self.fx.newer_release()
+        replacement = self.run_production()
+        self.assertNotEqual(replacement["plan"], plan)
+        self.assertEqual(replacement["state"], "waiting")
+        store = fixtures.PlanStore(self.db)
+        self.assertIs(store.get(plan).state, PlanState.SUPERSEDED)
+        self.assertIsNone(store.get(plan).selected)
+        self.assertEqual(self.deploy(plan).external, old)
+        newer = store.get(replacement["plan"])
+        self.assertEqual(newer.target["subspace"]["commit"], candidate)
+        self.assertEqual(newer.base["deployment"]["commit"], reverted)
+        self.assertEqual(len(self.forge.pulls(REPO)), 2, "only the newer release was published")
+
+    def test_removing_the_tested_helper_cannot_select_the_merge_even_with_its_pins(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "squash")
+        pins = self.shown(merged, "pins.json")
+        self.fx.commit_files(self.deployment, {fixtures.HELPER: None}, "fixture: withdraw the added helper")
+        self.assertEqual(self.shown("main", "pins.json"), pins)
+
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "blocked"})
+        self.assertTrue(self.deploy(plan).result["publicationObsolete"])
+        self.assertIsNone(show(self.db, plan)["selected"])
+
+    def test_unrelated_later_changes_do_not_withdraw_a_tested_merge(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "squash")
+        self.fx.commit_files(self.deployment, {"README.md": "Fixture documentation\n"}, "fixture: unrelated documentation")
+
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
+        self.assertEqual(show(self.db, plan)["selected"]["deployment"]["commit"], merged)
 
     def test_a_merge_removed_from_the_default_history_cannot_be_selected(self):
         plan, old = self.published()
@@ -353,6 +411,8 @@ class EvidenceTests(unittest.TestCase):
     def test_an_intent_needs_its_input_digest_engineer_branch_base_and_exact_head(self):
         valid = Checkpoint("b" * 64, branch="engineer/pins-fixture", base="main", intended="a" * 40).wire()
         self.assertIsNotNone(Checkpoint.intent(valid))
+        self.assertIsNotNone(Checkpoint.for_generation(valid, "b" * 64))
+        self.assertIsNone(Checkpoint.for_generation(valid, "c" * 64))
         for bad in ({"branch": "main"}, {"intended": "HEAD"}, {"base": None}, {"pull": False}, {"inputs": "legacy"}):
             with self.subTest(bad=bad):
                 self.assertIsNone(Checkpoint.intent({**valid, **bad}))

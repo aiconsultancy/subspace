@@ -250,7 +250,8 @@ class PrivateDeploymentPinTests(DeployStepTestCase):
         # The merged deployment already holds the update: the same step selects it as it is and publishes nothing.
         plan = SimpleNamespace(id=first["plan"], target=self.resolve(self.base),
                                base={**self.base, "deployment": {"repository": REPO, "commit": merged}})
-        outcome = self.deploy_step()(plan, selected, SimpleNamespace(previous=None, save=None))
+        generation = engineer_update_deploy.publication_generation(plan, selected)
+        outcome = self.deploy_step()(plan, selected, engineer_update_deploy.DeploymentContext(generation))
         self.assertEqual((outcome.state, outcome.selected["deployment"]),
                          (StepState.DONE, {"repository": REPO, "commit": merged}))
         self.assertTrue(outcome.result["unchanged"])

@@ -385,10 +385,7 @@ class Production:
                      adopt_deployment=self.adopt_deployment,
                      confirm_deployment=self.confirm_deployment if self.snapshot else None)
 
-    def adopt_deployment(self, plan, external):
-        intent = Checkpoint.intent(external)
-        if intent is None:
-            return None
+    def adopt_deployment(self, plan, intent: Checkpoint):
         forge = self._publication_inputs(plan.base["deployment"]["repository"], "deployment")
         return None if isinstance(forge, Outcome) else intent.identify(forge)
 

@@ -25,6 +25,7 @@ request on the next run: never repaired or counted again, and delivered again if
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, replace
+import os
 from pathlib import Path
 import re
 
@@ -92,13 +93,18 @@ class Checkpoint:
             pull = forge.publication(self.branch, self.base).find(self.intended)
         except ForgeError:
             return None
-        return replace(self, head=pull.commit, pull=pull.number, intended=None).wire() if pull is not None else None
+        return replace(self, head=pull.commit, pull=pull.number, intended=None) if pull is not None else None
 
     @classmethod
     def closed_unmerged(cls, external, result):
         """The planner may replace this publication, but a retry can still follow it if reopened."""
         return (cls.published(external) and cls.published(result) and result["pull"] == external["pull"]
                 and result.get("closedWithoutMerge") is True)
+
+    @classmethod
+    def obsolete(cls, external, result):
+        return (cls.published(external) and cls.published(result) and result["pull"] == external["pull"]
+                and result.get("publicationObsolete") is True)
 
     @classmethod
     def resume(cls, external, inputs):
@@ -113,8 +119,38 @@ class Checkpoint:
         replaced = ({"branch": previous.branch, "pull": previous.pull},) if previous.pull is not None else ()
         return cls(inputs, superseded=(*previous.superseded, *replaced)[-SUPERSEDED:])
 
+    @classmethod
+    def for_generation(cls, external, generation):
+        candidate = cls.resume(external, generation)
+        record = candidate.wire()
+        return candidate if cls.published(record) else cls.intent(record)
+
     def wire(self):
         return {**asdict(self), "superseded": list(self.superseded)}
+
+
+def publication_generation(plan, selected):
+    """Use the original plan base (before adapting its repository name for the forge)."""
+    return digest(["deployment-publication", plan.id, plan.base, plan.target, selected])
+
+
+@dataclass(frozen=True)
+class PublicationDecision:
+    """Permission to follow just this plan's checkpoint, for its exact publication inputs."""
+    plan_id: int
+    checkpoint: Checkpoint
+
+    def applies(self, plan_id, generation):
+        return self.plan_id == plan_id and self.checkpoint.inputs == generation
+
+
+@dataclass(frozen=True)
+class DeploymentContext:
+    generation: str
+    external: dict | None = None
+    save: Callable[[dict], bool] | None = None
+    deployment_head: str | None = None
+    publication: PublicationDecision | None = None
 
 
 def brief(receipt):
@@ -190,7 +226,7 @@ class DeployRepoStep:
     scratch: Path
     repair: Callable[[Prepared, tuple], tuple[Callable[[Path], None], str] | None] | None = None
 
-    def __call__(self, plan, selected, context):
+    def __call__(self, plan, selected, context: DeploymentContext):
         deployment = plan.base.get("deployment") or {}
         repository, base = deployment.get("repository"), deployment.get("commit")
         if repository != self.forge.repository or not (isinstance(base, str) and COMMIT_SHA.fullmatch(base)):
@@ -200,16 +236,12 @@ class DeployRepoStep:
             move, settings = move_for(plan, selected), settings_for(selected)
         except DeployRepoError as error:
             return Outcome(StepState.BLOCKED, {"action": str(error)})
-        inputs = digest([repository, base, [list(pin) for pin in move], sorted([list(path), value]
-                                                                            for path, value in settings.items())])
-        bound = getattr(context, "publication", None)
-        stored = bound if bound is not None else context.previous.external if context.previous is not None else None
-        checkpoint = Checkpoint.resume(stored, inputs)
-        if bound is not None and checkpoint.pull != bound["pull"]:
-            return Outcome(StepState.BLOCKED, {"action": "the bound deployment publication has different inputs; "
-                                                        "prove a fresh baseline before preparing another one"})
-        run = Run(self, repository, base, move, settings, checkpoint, context.save,
-                  getattr(context, "deployment_head", None))
+        bound = context.publication
+        if bound is not None and not bound.applies(plan.id, context.generation):
+            return Outcome(StepState.WAITING, {"action": "recheck the deployment publication against a fresh baseline"})
+        stored = context.external
+        checkpoint = bound.checkpoint if bound is not None else Checkpoint.resume(stored, context.generation)
+        run = Run(self, repository, base, move, settings, checkpoint, context.save, context.deployment_head)
         try:
             outcome = run.advance()
         except RetryableStoreError:
@@ -375,19 +407,33 @@ class Run:
             if not (same_tree and same_files):
                 return Outcome(StepState.BLOCKED, {**reference, "action": "the merged deployment commit is not the tested "
                                                                         "update landed on its base; review it"})
-            if problem := self.current_merge(objects, merged, head, reference):
+            if problem := self.current_merge(objects, onto, merged, head, reference):
                 return problem
         return done(reference, selected={"deployment": {"repository": self.repository, "commit": merged}})
 
-    def current_merge(self, objects, merged, tested, reference):
+    def current_merge(self, objects, onto, merged, tested, reference):
         tip = default_tip(self.step.forge)
         if not tip or (self.deployment_head is not None and self.deployment_head != tip):
             return Outcome(StepState.WAITING, {**reference, "action": REFRESH_HEAD})
         if not objects("cat-file", "-e", f"{tip}^{{commit}}").ok:
             return Outcome(StepState.WAITING, {**reference, "action": "fetch the current deployment default HEAD"})
-        if not objects("merge-base", "--is-ancestor", merged, tip).ok:
-            return Outcome(StepState.BLOCKED, {**reference, "action": "the deployment merge is no longer on the default branch"})
-        if not objects("diff", "--quiet", "--no-ext-diff", "--no-textconv", tested, tip, "--", PINS, FLEET_INPUTS).ok:
-            return Outcome(StepState.BLOCKED, {**reference, "action": "the default branch no longer has the tested pins "
-                                                                    "and fleet inputs; review the later changes"})
+        ancestry = objects("merge-base", "--is-ancestor", merged, tip)
+        if ancestry.returncode == 1:
+            return obsolete(reference, "the deployment merge is no longer on the default branch")
+        if not ancestry.ok:
+            return Outcome(StepState.WAITING, {**reference, "action": "verify the current deployment default ancestry"})
+        changed = objects("diff", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "-z",
+                          onto, merged, "--", binary=True)
+        if not changed.ok or (changed.stdout and not changed.stdout.endswith(b"\0")):
+            return Outcome(StepState.WAITING, {**reference, "action": "verify the paths changed by the deployment merge"})
+        paths = list(dict.fromkeys((PINS, FLEET_INPUTS, *map(os.fsdecode, changed.stdout.split(b"\0")[:-1]))))
+        same = objects("--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--no-textconv", tested, tip, "--", *paths)
+        if same.returncode == 1:
+            return obsolete(reference, "the default branch no longer has the tested pins, fleet inputs or other deployment changes")
+        if not same.ok:
+            return Outcome(StepState.WAITING, {**reference, "action": "verify the tested paths at the deployment default HEAD"})
         return None
+
+
+def obsolete(reference, action):
+    return Outcome(StepState.BLOCKED, {**reference, "publicationObsolete": True, "action": action})

@@ -38,7 +38,7 @@ from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import CacheBusy, SourceCache, Store  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
-from engineer_update_deploy import DeployRepoStep, Run  # noqa: E402
+from engineer_update_deploy import DeploymentContext, DeployRepoStep, Run  # noqa: E402
 from engineer_update_fixture import AMBIENT_PROXY, FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
 from engineer_updates import Baseline, Outcome as PlannerOutcome, done  # noqa: E402
 
@@ -424,7 +424,7 @@ class InputTests(unittest.TestCase):
         pin = {"commit": "1" * 40}
         plan = SimpleNamespace(base={"deployment": {**pin, "repository": forge.repository}}, target={})
         step = DeployRepoStep(forge, self.fail, Path("/fixture"))
-        context = SimpleNamespace(previous=None, save=self.fail)
+        context = DeploymentContext("fixture", save=self.fail)
         with patch.object(Run, "advance", side_effect=error):
             return step(plan, {"components": dict.fromkeys(("subspace", "stargate"), pin)}, context)
 

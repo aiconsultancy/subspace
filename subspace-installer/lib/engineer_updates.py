@@ -25,11 +25,13 @@ from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 import fcntl
+from functools import partial
 import json
 from pathlib import Path
 import sqlite3
 import sys
 import time
+from typing import TYPE_CHECKING
 
 from engineer_compare import bounded_record, compare
 from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
@@ -40,6 +42,9 @@ from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, St
 from engineer_repository_lease import RetryableStoreError
 from engineer_update_policy import Reason, preserve_defaults
 from fleet_validate import COMMIT_SHA
+
+if TYPE_CHECKING:
+    from engineer_update_deploy import Checkpoint, DeploymentContext, PublicationDecision
 
 LOCK = "updates.lock"
 BACKOFF = (3600, 6 * 3600)  # after a failed step; then it waits until what it reads changes
@@ -84,8 +89,6 @@ class StepContext:
     previous: Step
     store: PlanStore
     save: Callable[[dict], bool] | None = None
-    deployment_head: str | None = None
-    publication: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -117,9 +120,9 @@ class Steps:
     effective: Callable[[dict, dict, dict], Outcome]  # (base, candidate revisions, answers) -> settings or question
     pair_test: Callable[[dict], Outcome]  # selected -> the pair test's receipts
     integrate: Callable[[object, str, StepContext], Outcome] | None = None
-    deploy_repo: Callable[[object, dict, StepContext], Outcome] | None = None  # (plan, selected, context)
+    deploy_repo: Callable[[object, dict, "DeploymentContext"], Outcome] | None = None
     deployment_head: str | None = None  # freshly surveyed, never taken from the plan's baseline
-    adopt_deployment: Callable[[object, dict], dict | None] | None = None  # read-only lookup of a saved intent
+    adopt_deployment: Callable[[object, "Checkpoint"], "Checkpoint | None"] | None = None
     confirm_deployment: Callable[[dict], str | None] | None = None  # last read before selecting a deployment
 
 
@@ -199,11 +202,12 @@ class Planner:
     def check(self, scope, baseline: Baseline):
         """Plan the scope's newest candidate and advance its plan in flight: {"plan", "state"}, or no plan."""
         active = self.store.active(scope)
-        publication = self.recorded_publication(active, baseline)
+        obsolete = self.obsolete_publication(active)
+        publication = None if obsolete else self.recorded_publication(active, baseline)
         try:
             fresh = baseline.fresh()
         except UnprovedBaseline:
-            if publication is None:
+            if publication is None and not obsolete:
                 raise
             fresh = None  # No scope-level discovery, invalidation or new work without fresh inputs.
 
@@ -213,11 +217,16 @@ class Planner:
             plan = self.store.promote(scope)
         if plan is None:
             return {"plan": None, "state": None}
-        bound = publication if active is not None and plan.id == active.id else None
+        bound = publication if publication is not None and plan.id == publication.plan_id else None
         base = plan.base if bound is not None else fresh
         if installed is not None and all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
             return self.supersede(plan)
-        if plan.base == base and self.store.queued(scope) and self.replaceable(plan):
+        if obsolete and not self.store.queued(scope):
+            if plan.state is not PlanState.BLOCKED:
+                self.store.transition(plan, PlanState.BLOCKED,
+                                      report=lambda run_id: self.report(run_id, plan, PlanState.BLOCKED))
+            return {"plan": plan.id, "state": PlanState.BLOCKED.value}
+        if self.store.queued(scope) and (obsolete or (plan.base == base and self.replaceable(plan))):
             ended = self.supersede(plan)
             if fresh is None:
                 return ended  # Leave the replacement queued until its own installation can be proved.
@@ -244,19 +253,29 @@ class Planner:
             self.store.promote(scope)
         return {"plan": plan.id, "state": plan.state.value, **({"action": action} if action else {})}
 
-    def recorded_publication(self, plan, baseline):
-        from engineer_update_deploy import STEP, Checkpoint  # The deploy step imports the Outcome seam here.
+    def recorded_publication(self, plan, baseline) -> "PublicationDecision | None":
+        from engineer_update_deploy import STEP, Checkpoint, PublicationDecision, publication_generation
+
+        if plan is None or not plan.base.get("deployment"):
+            return None
+        steps = {step.name: step for step in self.store.steps(plan.id)}
+        deploy = steps.get(STEP)
+        if not deploy or deploy.external is None or STEP not in self.wanted(plan, steps):
+            return None  # A refresh invalidates the earlier input proofs before a new publication can bind.
+        generation = publication_generation(plan, self.deployment_inputs(plan, steps))
+        checkpoint = Checkpoint.for_generation(deploy.external, generation)
+        if checkpoint is None or not baseline.proves(plan.base):
+            return None
+        if checkpoint.pull is None and self.steps.adopt_deployment:
+            checkpoint = self.steps.adopt_deployment(plan, checkpoint)
+        return (PublicationDecision(plan.id, checkpoint) if checkpoint is not None and checkpoint.pull is not None
+                and checkpoint.inputs == generation else None)
+
+    def obsolete_publication(self, plan):
+        from engineer_update_deploy import STEP, Checkpoint
 
         deploy = self.store.step(plan.id, STEP) if plan and plan.base.get("deployment") else None
-        if not deploy or not (Checkpoint.published(deploy.external) or Checkpoint.intent(deploy.external)):
-            return None
-        if not baseline.proves(plan.base):
-            return None
-        if Checkpoint.published(deploy.external):
-            return deploy.external
-        adopt = self.steps.adopt_deployment
-        adopted = adopt(plan, deploy.external) if adopt else None
-        return adopted if Checkpoint.published(adopted) else None
+        return deploy is not None and Checkpoint.obsolete(deploy.external, deploy.result)
 
     def discover(self, scope, base):
         """Discover and queue only against the fresh scope baseline."""
@@ -299,7 +318,7 @@ class Planner:
         line = f"Engineer #{run_id}: update plan {plan.id} for {plan.scope} is {state.value}; next: {hint}"
         return "".join(char if char.isprintable() else " " for char in line)[:LINE_LIMIT]
 
-    def advance(self, plan, *, publication=None):
+    def advance(self, plan, *, publication: "PublicationDecision | None" = None):
         """Run due steps in order until one is not done: (the plan's state, its selected inputs when READY)."""
         while True:
             wanted = self.wanted(plan, {step.name: step for step in self.store.steps(plan.id)})
@@ -308,7 +327,9 @@ class Planner:
             pending = next((name for name in wanted if steps[name].state is not StepState.DONE), None)
             if pending is None:
                 return PlanState.READY, self.selected(plan, steps)
-            outcome = self.run(plan, pending, wanted[pending], steps, publication=publication)
+            perform = (partial(self.perform_deployment, publication=publication) if pending == "deploy-repo"
+                       else self.perform)
+            outcome = self.run(plan, pending, wanted[pending], steps, perform)
             if outcome is None:  # Not due: still backing off, or settled by a concurrent run.
                 return self.waiting(pending, steps[pending].state), None
             if outcome.state is not StepState.DONE:
@@ -425,15 +446,15 @@ class Planner:
                 selected["settings"] = part["settings"]
         return selected
 
-    def run(self, plan, name, inputs, steps, *, publication=None):
+    def run(self, plan, name, inputs, steps, perform):
         """Claim the step, perform it and settle it for exactly those inputs; None if it was not startable."""
         claim = self.store.start_step(plan.id, name, inputs)
         if claim is None:
             return None
         try:
             context = StepContext(name, inputs, claim.token, steps[name], self.store, lambda external: self.store.checkpoint_step(
-                plan.id, name, inputs, external, claim=claim.token), self.steps.deployment_head, publication)
-            outcome = self.perform(plan, context, steps)
+                plan.id, name, inputs, external, claim=claim.token))
+            outcome = perform(plan, context, steps)
         except DecisionsUnavailable as error:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": error_text(error)})
         except RetryableStoreError as error:
@@ -473,17 +494,23 @@ class Planner:
             return outcome
         if stage == "decide":
             return self.decide(plan, question_from(steps["effective"].result["question"]))
-        if stage == "deploy-repo":
-            if self.steps.deploy_repo is None:
-                return Outcome(StepState.BLOCKED, {"action": "configure deployment repository updates"})
-            outcome = self.steps.deploy_repo(plan, self.deployment_inputs(plan, steps), context)
-            if outcome.state is StepState.DONE:
-                deployment = (outcome.selected or {}).get("deployment", {})
-                if not selected_revision(deployment, plan.base["deployment"]["repository"]):
-                    return Outcome(StepState.BLOCKED, {"action": "verify the merged deployment revision"})
-                return replace(outcome, selected={"deployment": deployment})
-            return outcome
         return replace(self.steps.pair_test(self.selected(plan, steps)), selected=None)
+
+    def perform_deployment(self, plan, context, steps, *, publication: "PublicationDecision | None"):
+        from engineer_update_deploy import DeploymentContext, publication_generation
+
+        if self.steps.deploy_repo is None:
+            return Outcome(StepState.BLOCKED, {"action": "configure deployment repository updates"})
+        selected = self.deployment_inputs(plan, steps)
+        deploy = DeploymentContext(publication_generation(plan, selected), context.previous.external, context.save,
+                                   self.steps.deployment_head, publication)
+        outcome = self.steps.deploy_repo(plan, selected, deploy)
+        if outcome.state is StepState.DONE:
+            deployment = (outcome.selected or {}).get("deployment", {})
+            if not selected_revision(deployment, plan.base["deployment"]["repository"]):
+                return Outcome(StepState.BLOCKED, {"action": "verify the merged deployment revision"})
+            return replace(outcome, selected={"deployment": deployment})
+        return outcome
 
     def decide(self, plan, question):
         """Ask once, find the answer: a standing answer, a local one, or the Decisions API's."""
