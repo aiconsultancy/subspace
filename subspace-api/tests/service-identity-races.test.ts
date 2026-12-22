@@ -425,15 +425,18 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
   test("while off, an administrator can reassign but loses that right on demotion under lock", async () => {
     const { agentId } = await enrolled("Engineer-demotion");
     const next = await person("Elowen");
+    const local = await signedInPerson(tenant, api, "Morwen", [adminRole]);
     await finished(spawnDisable());
     const assign = (assigneeId: string) =>
-      api.call(`/api/v1/service-identities/${agentId}/assignee`, admin, "PUT", { assigneeId });
+      api.call(`/api/v1/service-identities/${agentId}/assignee`, local.token, "PUT", {
+        assigneeId,
+      });
     expect((await assign(next)).status).toBe(200);
     await hold("update");
-    const pending = assign(adminId);
+    const pending = assign(local.id);
     try {
       await waitingOnLocks(1, 0);
-      await holder.query("UPDATE users SET token_role = 'member' WHERE id = $1", [adminId]);
+      await holder.query("UPDATE users SET token_role = 'member' WHERE id = $1", [local.id]);
     } finally {
       await release();
     }

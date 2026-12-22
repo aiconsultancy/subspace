@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { isAdministrator, type Member } from "../../identity";
+import { isAdministrator, type Member, usesTokenRoles } from "../../identity";
 import { problem } from "../../problems";
 import type { DecisionRecord } from "../decision-reads/contract";
 import { requireProjectContributor } from "../initiative-access/policy";
@@ -60,9 +60,8 @@ export function validateAssignee(
       );
     if ((yield* store.authorisation.mode(actor)) === "scoped") {
       // A token role can outlive the deployment setting that made it authoritative.
-      const tokenRoles = actor.roleSource === "token" || actor.roleSource === "lowerOfBoth";
       const candidate =
-        tokenRoles && person.tokenRole ? { ...person, role: person.tokenRole } : person;
+        usesTokenRoles(actor) && person.tokenRole ? { ...person, role: person.tokenRole } : person;
       const scope = yield* store.authorisation.load(candidate, undefined, "scoped");
       if (project.initiativeId || !isAdministrator(candidate)) {
         const eligible = yield* Effect.result(requireProjectContributor(scope, project));
