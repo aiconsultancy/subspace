@@ -2,7 +2,6 @@
 
 import json
 import re
-import time
 import uuid
 
 import engineer_deploy_status as status
@@ -24,52 +23,74 @@ def fingerprint(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
 
 
-def decode(peer, frame):
-    op = frame["op"]
+def arguments(frame, *fields):
+    require(frame.keys() <= {"op", *fields})
     args = {k: v for k, v in frame.items() if k != "op"}
     if "key" in args:
         require(fingerprint(args["key"]))
     if "rollout" in args:
         checked_name(args["rollout"])
-    if op == "deploy":
-        require(args.keys() <= {"plan", "targetDigest", "components", "rollout", "retry", "now"})
-        require(valid_request_number(args["plan"]) and fingerprint(args["targetDigest"]))
-        for flag in ("now", "retry"):
-            require(type(args.get(flag, False)) is bool)
-        if "components" in args:
-            names = args["components"]
-            require(isinstance(names, list) and names and all(isinstance(n, str) for n in names))
-        args["target_digest"] = args.pop("targetDigest")
-    elif op == "deploy-status":
-        if "after" in args:
-            require(args.keys() == {"rollout", "after"} and valid_request_number(args["after"]))
-        else:
-            require(len(args) == 1 and args.keys() <= {"id", "rollout", "key"})
-        if "id" in args:
-            require(valid_request_number(args["id"]))
-    elif op == "check-now":
-        require(not args)
-    elif op == "repair":
-        require(args.keys() <= {"target", "requestID"})
-        key = args["requestID"]
-        require(isinstance(key, str))
-        target = args.get("target")
-        require("target" not in args or target is not None)
-        return Request(peer.channel, str(uuid.UUID(key)), "Check health and repair faults.", target)
-    elif op == "defer":
-        require(args.keys() <= {"key", "until", "reason"})
-        require(valid_text(args["reason"], deploys.REASON_LIMIT))
-        if "until" in args:
-            require(valid_request_number(args["until"]))
-    else:
-        require(op == "resume" and args.keys() <= {"key"})
     return args
+
+
+def request_id(args):
+    key = args.pop("requestID")
+    require(isinstance(key, str))
+    return str(uuid.UUID(key))
+
+
+def deploy(_peer, frame):
+    args = arguments(frame, "requestID", "plan", "targetDigest", "components", "rollout", "retry", "now")
+    require(valid_request_number(args["plan"]) and fingerprint(args["targetDigest"]))
+    for flag in ("now", "retry"):
+        require(type(args.get(flag, False)) is bool)
+    if "components" in args:
+        names = args["components"]
+        require(isinstance(names, list) and names and all(isinstance(n, str) for n in names))
+    args["target_digest"] = args.pop("targetDigest")
+    args["request_id"] = request_id(args)
+    return args
+
+
+def selector(_peer, frame):
+    args = arguments(frame, "rollout", "after", "key", "id")
+    if "after" in args:
+        require(args.keys() == {"rollout", "after"} and valid_request_number(args["after"]))
+    else:
+        require(len(args) == 1)
+    if "id" in args:
+        require(valid_request_number(args["id"]))
+    return args
+
+
+def no_args(_peer, frame):
+    return arguments(frame)
+
+
+def repair(peer, frame):
+    args = arguments(frame, "target", "requestID")
+    target = args.get("target")
+    require("target" not in args or target is not None)
+    return Request(peer.channel, request_id(args), "Check health and repair faults.", target)
+
+
+def defer(_peer, frame):
+    args = arguments(frame, "key", "reason", "until")
+    require(valid_text(args["reason"], deploys.REASON_LIMIT))
+    if "until" in args:
+        require(valid_request_number(args["until"]))
+    return args
+
+
+def resume(_peer, frame):
+    return arguments(frame, "key")
 
 
 def record(row):
     """Keep installer inputs, free text, recovery data and evidence off the socket."""
     return status.run(row, plan=row["plan"], scope=row["scope"], attempt=row["attempts"],
-                      targetDigest=digest(row["target"]), due=row["due"], updated=row["updated"])
+                      targetDigest=digest(row["target"]), due=row["due"], updated=row["updated"],
+                      pending=row["control"].get("request"))
 
 
 def lookup(db, limit, **args):
@@ -79,8 +100,7 @@ def lookup(db, limit, **args):
             raise UnknownRun
         rows = [row]
     else:
-        rows = deploys.reading(db, time.time, "d.rollout=? AND d.id>?",
-                               args["rollout"], args.get("after", 0), limit=33)
+        rows = deploys.runs_for_rollout(db, **args, limit=33)
     runs = []
     for row in rows:
         item = record(row)
@@ -114,7 +134,7 @@ def release(db, **args):
 
 
 def submit(db, **args):
-    number, key, reused = deploys.submit(db, **args)
+    number, key, reused = deploys.submit_local(db, **args)
     return {"id": number, "key": key, "reused": reused}
 
 
@@ -151,6 +171,7 @@ def verbs(parsers, handler, number, request_id):
         return parser
 
     deploy = verb("deploy")
+    deploy.add_argument("--request-id", dest="requestID", type=request_id)
     deploy.add_argument("plan", type=number)
     deploy.add_argument("targetDigest")
     deploy.add_argument("--components", nargs="+")

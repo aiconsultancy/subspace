@@ -29,6 +29,8 @@ class Controls(socket_tests.Fixture):
             self.args = dict(plan=plan.id, targetDigest=digest(selected()), rollout="wave")
 
     def send(self, op, **args):
+        if op == "deploy":
+            args.setdefault("requestID", str(uuid.uuid4()))
         frame = {"op": op, **args}
         messages = self.handle(frame, 0)[1]
         self.assertEqual(messages[0], {"reply": "ready"})
@@ -76,7 +78,7 @@ class Controls(socket_tests.Fixture):
         self.assertEqual(self.send("deploy-status", id=run["id"])["runs"][0]["state"], "held")
 
     def test_granted_requester_can_check_but_cannot_control_installation(self):
-        for frame in ({"op": "deploy", **self.args}, {"op": "resume"}, {"op": "defer", "reason": "hold"}):
+        for frame in ({"op": "deploy", **self.args, "requestID": str(uuid.uuid4())}, {"op": "resume"}, {"op": "defer", "reason": "hold"}):
             self.assertEqual(self.handle(frame)[1][-1], {"reply": "not-authorised"})
         self.assertEqual(self.handle({"op": "check-now"})[1][-1]["reply"], "check-admitted")
         self.assertEqual(self.handle({"op": "repair"})[1][-1]["reply"], "invalid")
@@ -94,8 +96,22 @@ class Controls(socket_tests.Fixture):
         self.assertNotIn("after", rest)
         self.assertEqual([r["id"] for r in page["runs"] + rest["runs"]], list(range(1, 36)))
 
+    def test_replay_of_superseded_request_does_not_displace_new_target(self):
+        token = str(uuid.uuid4())
+        first = self.send("deploy", requestID=token, **self.args)
+        with closing(sqlite3.connect(self.database)) as db:
+            plans = PlanStore(db)
+            inputs = selected("b" * 40)
+            plan = plans.create("second", inputs, {})
+            self.assertTrue(plans.transition(plans.get(plan.id), PlanState.READY, selected=inputs))
+        second = self.send("deploy", plan=plan.id, targetDigest=digest(inputs))
+        self.assertEqual(self.send("deploy", requestID=token, **self.args), first)
+        self.assertEqual(self.send("deploy", requestID=token, **self.args, now=True)["reply"], "control-refused")
+        self.assertEqual(self.send("deploy-status", id=second["id"])["runs"][0]["state"], "queued")
+        self.assertEqual(self.send("deploy-status", id=first["id"])["runs"][0]["state"], "superseded")
+
     def test_waiting_refusal_and_audit(self):
-        with patch.object(controls.deploys, "submit", side_effect=controls.deploys.DeployWaiting):
+        with patch.object(controls.deploys, "submit_local", side_effect=controls.deploys.DeployWaiting):
             reply = self.send("deploy", sudoUser="example-user", **self.args)
             self.assertEqual(reply["reply"], "supersede-requested")
             self.assertIn("local:0:root:sudo=example-user", socket_tests.sys.stderr.getvalue())
@@ -106,11 +122,12 @@ class Controls(socket_tests.Fixture):
     def test_cli_and_response_bound(self):
         with patch.object(intake.updates, "UPDATE_ENABLED", True):
             parser = intake.parser()
-        args = parser.parse_args(["deploy", "1", self.args["targetDigest"], "--now", "--rollout", "wave"])
+        key = str(uuid.uuid4())
+        args = parser.parse_args(["deploy", "--request-id", key, "1", self.args["targetDigest"], "--now", "--rollout", "wave"])
         with patch.object(intake, "exchange_or_retry", return_value=(intake.Reply.INVALID, None)) as exchange:
             with self.assertRaises(SystemExit):
                 args.handler(args)
-            exchange.assert_called_once_with({"op": "deploy", **self.args, "now": True, "retry": False})
+            exchange.assert_called_once_with({"op": "deploy", **self.args, "requestID": key, "now": True, "retry": False})
         self.send("deploy", **self.args)
         with patch.object(intake, "MAX_FRAME", 160):
             self.assertEqual(self.send("deploy-status", rollout="wave"), {"reply": "unavailable"})

@@ -257,7 +257,7 @@ REASK = Operation("reask", False, decode_reask, request_reask,
 def deploy_operations():
     import engineer_deploy_requests as controls
 
-    def operation(name, action, success, parse_body, *, admin):
+    def operation(name, decoder, action, success, parse_body, *, admin):
         def decode(peer, frame):
             channel = peer.channel
             if admin and "sudoUser" in frame:
@@ -265,7 +265,7 @@ def deploy_operations():
                 if not isinstance(sudo, str) or not LINUX_USER.fullmatch(sudo):
                     raise ValueError("Invalid sudo user")
                 channel += f":sudo={sudo}"
-            return peer.uid == ADMINISTRATOR or not admin, channel, controls.decode(peer, frame)
+            return peer.uid == ADMINISTRATOR or not admin, channel, decoder(peer, frame)
 
         def handle_control(journal, query):
             allowed, channel, args = query
@@ -299,12 +299,12 @@ def deploy_operations():
         return (Reply.REPAIR if kind == Reply.ADMITTED else kind), body
 
     return {op.name: op for op in (
-        operation("deploy", controls.submit, Reply.DEPLOY, controls.deployed, admin=True),
-        operation("deploy-status", read_runs, Reply.DEPLOY_STATUS, controls.records, admin=False),
-        operation("check-now", controls.check, Reply.CHECK, controls.checked, admin=False),
-        Operation("repair", True, controls.decode, repair, {Reply.REPAIR: admitted, Reply.REUSED: bare}),
-        operation("defer", controls.hold, Reply.DEFER, bare, admin=True),
-        operation("resume", controls.release, Reply.RESUME, bare, admin=True),
+        operation("deploy", controls.deploy, controls.submit, Reply.DEPLOY, controls.deployed, admin=True),
+        operation("deploy-status", controls.selector, read_runs, Reply.DEPLOY_STATUS, controls.records, admin=False),
+        operation("check-now", controls.no_args, controls.check, Reply.CHECK, controls.checked, admin=False),
+        Operation("repair", True, controls.repair, repair, {Reply.REPAIR: admitted, Reply.REUSED: bare}),
+        operation("defer", controls.defer, controls.hold, Reply.DEFER, bare, admin=True),
+        operation("resume", controls.resume, controls.release, Reply.RESUME, bare, admin=True),
     )}
 
 
@@ -586,13 +586,13 @@ def deploy_control(args):
     request["op"] = args.verb
     if args.verb in ("deploy", "defer", "resume") and os.environ.get("SUDO_USER"):
         request["sudoUser"] = os.environ["SUDO_USER"]
-    if args.verb == "repair":
+    if args.verb in ("deploy", "repair"):
         request.setdefault("requestID", str(uuid.uuid4()))
     kind, body = exchange_or_retry(request)
     if kind in REFUSALS:
         sys.exit(REFUSALS[kind])
     if kind is Reply.RETRY:
-        hint = " Retry with --request-id " + request["requestID"] if args.verb == "repair" else ""
+        hint = " Retry with --request-id " + request["requestID"] if "requestID" in request else ""
         sys.exit("Engineer control unconfirmed." + hint)
     if kind is Reply.REPAIR:
         body = {"id": body}
