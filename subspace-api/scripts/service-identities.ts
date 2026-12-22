@@ -8,6 +8,8 @@ import { openSqlite } from "../src/db/sqlite";
 import { databaseSelection } from "../src/db/settings";
 import {
   disableServiceIdentities,
+  retirementStatus,
+  retireServiceIdentities,
   serviceSwitchFailure,
   type ServiceSwitchStore,
   serviceSwitchStatus,
@@ -22,6 +24,8 @@ const usage = `Use: service-identities.ts status | disable | enable
   disable   turn service identities off, revoke every service key and deactivate every
             service identity, in one transaction; a retry records nothing new. A missing
             switch row is put back off, everything is retired, and it exits 1
+  retirement-status    read the locked switch state and retirement receipt
+  retire ID PRIOR      deployment controller only, while fenced; PRIOR is a receipt or -
   enable    refused in this release
 
 Keep service identities off unless every older or unverified API listener is proven unable
@@ -42,7 +46,7 @@ if (name === "enable") {
   console.error(refusedEnable);
   process.exit(2);
 }
-if (name !== "status" && name !== "disable") {
+if (name !== "status" && name !== "disable" && name !== "retire" && name !== "retirement-status") {
   console.error(usage);
   process.exit(2);
 }
@@ -70,6 +74,21 @@ const advice = {
   disable: "It was put back off and every service identity retired; check how it went missing.",
 };
 try {
+  if (name === "retire" || name === "retirement-status") {
+    const [, , , id, prior] = process.argv;
+    if (name === "retire" && (process.argv.length !== 5 || !id || !prior)) {
+      console.error(usage);
+      process.exit(2);
+    }
+    const result =
+      name === "retire"
+        ? await run((store) =>
+            retireServiceIdentities(store, id!, prior === "-" ? null : prior!, new Date()),
+          )
+        : await run(retirementStatus);
+    console.log(JSON.stringify(result));
+    process.exit(0);
+  }
   const result =
     name === "status"
       ? await run(serviceSwitchStatus)
@@ -81,6 +100,10 @@ try {
     process.exitCode = 1;
   }
 } catch (error) {
+  if (name === "retire" || name === "retirement-status") {
+    console.error("Service retirement unavailable");
+    process.exit(1);
+  }
   console.error(
     `service-identities ${name} failed: ${error instanceof Error ? error.message : "see the database settings"}`,
   );

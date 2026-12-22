@@ -190,6 +190,14 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     expect(command("status").output).toMatchObject({ enabled: true, active: 0, activeKeys: 0 });
   });
 
+  test("retirement serialises the previous receipt and revokes before acknowledging", async () => {
+    await enableServiceIdentitiesForTest(env());
+    const key = agentKey();
+    await seed("Engineer-receipt", key);
+    exerciseRetirement(env());
+    expect(await decisions(key)).toBe(401);
+  }, 30000);
+
   test("older code's writes to a service identity fail, and its deactivation sticks", async () => {
     await enableServiceIdentitiesForTest(env());
     const key = agentKey();
@@ -400,6 +408,30 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
   });
 });
 
+function exerciseRetirement(database: Record<string, string>) {
+  const receipt = "a".repeat(32);
+  const next = "b".repeat(32);
+  const status = () => serviceIdentitiesCommand("retirement-status", database);
+  const retire = (id: string, previous: string) =>
+    serviceIdentitiesCommand("retire", database, [id, previous]);
+  const start = status();
+  expect(start).toMatchObject({
+    exit: 0,
+    output: { enabled: true, active: 1, activeKeys: 1, receipt: null },
+  });
+  expect(retire(receipt, next).exit).toBe(1);
+  expect(status()).toEqual(start);
+  const off = retire(receipt, "-");
+  expect(off).toMatchObject({
+    exit: 0,
+    output: { enabled: false, active: 0, activeKeys: 0, receipt },
+  });
+  expect(retire(receipt, "-")).toEqual(off);
+  expect(retire(next, "-").exit).toBe(1);
+  expect(status()).toEqual(off);
+  expect(retire(next, receipt)).toMatchObject({ exit: 0, output: { receipt: next } });
+}
+
 describe("service identity rollout on SQLite", () => {
   const seed = (stack: Awaited<ReturnType<typeof sqliteServiceStack>>, key = agentKey()) =>
     seedServiceIdentityForTest(stack.env, {
@@ -409,6 +441,21 @@ describe("service identity rollout on SQLite", () => {
       projectId: stack.own,
       createdById: stack.owner.id,
     });
+
+  test("retirement checks prior receipt and revokes a live service key in SQLite", async () => {
+    const stack = await sqliteServiceStack();
+    try {
+      const key = agentKey();
+      await seed(stack, key);
+      await enableServiceIdentitiesForTest(stack.env);
+      exerciseRetirement(stack.env);
+      expect(
+        (await stack.request("/decisions", await agentToken(key, stack.audience))).status,
+      ).toBe(401);
+    } finally {
+      await stack.close();
+    }
+  }, 30000);
 
   test("bearer sign-in needs the switch, lifecycle writes refuse, and older writers are guarded", async () => {
     const stack = await sqliteServiceStack();

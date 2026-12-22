@@ -39,6 +39,19 @@ export function serviceSwitchStoreSqlite(tx: SqliteTransaction): ServiceSwitchSt
         .onConflictDoNothing()
         .returning({ id: serviceIdentitySwitch.id })
         .pipe(Effect.map((rows) => rows.length > 0)),
+    receipt: () =>
+      tx
+        .select({ receipt: serviceIdentitySwitch.retirementReceipt })
+        .from(serviceIdentitySwitch)
+        .where(eq(serviceIdentitySwitch.id, 1))
+        .pipe(Effect.map(([row]) => row?.receipt)),
+    recordRetirement: (id) =>
+      Effect.asVoid(
+        tx
+          .update(serviceIdentitySwitch)
+          .set({ retirementReceipt: id })
+          .where(eq(serviceIdentitySwitch.id, 1)),
+      ),
     turnOff: (at) =>
       Effect.asVoid(
         tx

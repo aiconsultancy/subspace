@@ -1904,6 +1904,16 @@ refuses incompatible writes from an older API.
     "active", "activeKeys"}`, with `{"available": false}` on a database
     without the switch. When the switch's row is missing, `enabled` is
     `null` and it exits 1: such a database is neither on nor retired.
+  - The deployment controller uses `retirement-status` for a locked
+    observation including the last receipt. Under the deployment lease,
+    database binding and any required pause it can run `retire ID PRIOR`.
+    Both IDs are 32 lowercase hexadecimal characters. Use `-` for no prior
+    receipt. The command checks the previous receipt and records the new
+    one in the same transaction as revocation. A retry of the same ID
+    succeeds only while the switch and all service identities and keys
+    remain off. A receipt alone cannot establish the deployment binding
+    or authorise an older listener. These commands require the receipt
+    migration and leave enrolment disabled after retirement.
   - `enable` is refused in this release (exit 2), whatever its arguments:
     see the activation boundary below. Turning service identities on needs
     proof this release cannot yet validate.

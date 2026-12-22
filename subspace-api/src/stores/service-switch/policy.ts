@@ -34,6 +34,8 @@ export interface ServiceSwitchStore {
    * `repairRow`; absence after repair is an error.
    */
   readonly lockSwitch: () => Query<boolean | undefined>;
+  readonly receipt: () => Query<string | null | undefined>;
+  readonly recordRetirement: (id: string) => Query<void>;
   readonly turnOff: (at: Date) => Query<void>;
   /**
    * Locks every organisation (`lockOrganisations`), after the switch and before any agent or key:
@@ -183,3 +185,53 @@ export const serviceSwitchFailure = (result: ServiceSwitchStatus | ServiceSwitch
   ("enabled" in result && result.enabled === null) || "restoredSwitchRow" in result
     ? "the service identity switch row is missing"
     : undefined;
+
+/** Called only under the deployment controller's lease, binding and optional pause fence.
+ * The database serialises switch changes and records the exact intent with the revocations.
+ * This receipt alone never proves that an old listener can start. */
+export const retirementStatus = (store: ServiceSwitchStore) =>
+  Effect.gen(function* () {
+    if (!(yield* store.available()) || (yield* store.lockSwitch()) === undefined)
+      return yield* Effect.die(new Error("Missing identity switch"));
+    const status = yield* serviceSwitchStatus(store);
+    const receipt = yield* store.receipt();
+    if (
+      !status.available ||
+      status.enabled === null ||
+      receipt === undefined ||
+      (receipt !== null && !/^[0-9a-f]{32}$/u.test(receipt))
+    )
+      return yield* Effect.die(new Error("Invalid retirement state"));
+    return { ...status, receipt };
+  });
+
+export const retireServiceIdentities = (
+  store: ServiceSwitchStore,
+  id: string,
+  previous: string | null,
+  at: Date,
+) =>
+  Effect.gen(function* () {
+    if (
+      !/^[0-9a-f]{32}$/u.test(id) ||
+      id === previous ||
+      (previous !== null && !/^[0-9a-f]{32}$/u.test(previous))
+    )
+      return yield* Effect.die(new Error("Invalid retirement intent"));
+    const start = yield* retirementStatus(store);
+    if (start.receipt !== id) {
+      if (start.receipt !== previous)
+        return yield* Effect.die(new Error("Retirement receipt changed"));
+      yield* disableServiceIdentities(store, at);
+      yield* store.recordRetirement(id);
+    }
+    const result = yield* retirementStatus(store);
+    if (
+      result.receipt !== id ||
+      result.enabled !== false ||
+      result.active !== 0 ||
+      result.activeKeys !== 0
+    )
+      return yield* Effect.die(new Error("Retirement not confirmed"));
+    return result;
+  });

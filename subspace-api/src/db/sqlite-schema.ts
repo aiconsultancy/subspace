@@ -2731,6 +2731,7 @@ export const serviceIdentitySwitch = sqliteTable(
   {
     id: integer().notNull(),
     enabled: bool("enabled").notNull().default(false),
+    retirementReceipt: text("retirement_receipt"),
     changedAt: timestamp("changed_at").notNull().default(epochMilliseconds),
   },
   (t) => [
