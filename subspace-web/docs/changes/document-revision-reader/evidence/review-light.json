@@ -1,0 +1,8 @@
+{
+  "title": "Project document revision history",
+  "crop": [196, 60, 1360, 790],
+  "panels": [
+    { "image": "project-light-before.png" },
+    { "image": "project-light-after.png" }
+  ]
+}

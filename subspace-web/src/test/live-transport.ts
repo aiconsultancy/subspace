@@ -29,6 +29,11 @@ export function liveTestTransport() {
     transport,
     /** The project keys the newest connection watches. */
     watched: () => streams.at(-1)?.projectKeys ?? [],
+    decisionChanged: () => {
+      streams
+        .at(-1)
+        ?.onEvent({ event: "decisionChanged", data: "{}", id: null });
+    },
     evidenceChanged: (projectKey: string) => {
       streams.at(-1)?.onEvent({
         event: "projectEvidenceChanged",

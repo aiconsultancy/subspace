@@ -24,10 +24,11 @@ export function DocumentSplit({
 }: DocumentSplitProps) {
   const shown = shownRevision(
     document,
-    page.snapshot.data,
-    page.revisions.data,
+    page.older === null ? undefined : page.selected,
+    page.entries,
   );
 
+  const issue = page.visibleIssue;
   const content = shown.content.trim();
 
   return (
@@ -37,7 +38,7 @@ export function DocumentSplit({
           reference={reference}
           document={document}
           shown={shown}
-          issue={page.issue.data}
+          issue={issue}
         />
         {shown.number === document.revision ? null : (
           <OlderRevisionNotice
@@ -52,6 +53,8 @@ export function DocumentSplit({
           latest={document.revision}
           review={page.review}
           approvals={page.approvals}
+          history={page.history}
+          projectKey={issue?.projectKey ?? null}
         />
         <article aria-label={shown.title} className={panelClass}>
           {content === "" ? (
@@ -68,7 +71,7 @@ export function DocumentSplit({
         shown={shown.number}
         latest={document.revision}
         revisions={page.revisions}
-        issue={page.issue.data}
+        issue={issue}
       />
     </div>
   );

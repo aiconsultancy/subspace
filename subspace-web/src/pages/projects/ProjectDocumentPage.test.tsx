@@ -165,3 +165,75 @@ describe("a project document", () => {
     ).resolves.toBeInTheDocument();
   });
 });
+
+describe("project document revision history", () => {
+  it("reads a selected revision with its author and date, and returns to the latest", async () => {
+    const user = userEvent.setup();
+    await renderApp(`${architecture}?revision=2`);
+
+    const article = await screen.findByRole("article", {
+      name: "Platform API architecture draft",
+    });
+
+    expect(article).toHaveTextContent(
+      "The design for billing exports is still open.",
+    );
+    await expect(
+      screen.findByText(/Revision 2 of 3 · Rui Barros/u),
+    ).resolves.toHaveTextContent("26 Nov 2026");
+
+    const history = within(
+      screen.getByRole("complementary", { name: "Revisions" }),
+    );
+
+    expect(history.getByRole("link", { name: "Revision 2" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    await user.click(history.getByRole("link", { name: "Revision 1" }));
+    await expect(
+      screen.findByText(/Revision 1 of 3 · Author unavailable/u),
+    ).resolves.toHaveTextContent("20 Nov 2026");
+    await user.click(
+      screen.getByRole("link", { name: "Read revision 3, the latest" }),
+    );
+    await expect(
+      screen.findByRole("article", { name: "Platform API architecture" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("says when a revision is unavailable and hides the current document body", async () => {
+    await renderApp(`${architecture}?revision=9`);
+
+    await expect(
+      screen.findByRole("heading", { name: "Revision 9 isn’t available" }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Read revision 3, the latest" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("article", { name: "Platform API architecture" }),
+    ).toBeNull();
+  });
+
+  it("clears a selected snapshot when its read is refused", async () => {
+    const { services } = await renderApp(`${architecture}?revision=2`);
+    await screen.findByRole("article", {
+      name: "Platform API architecture draft",
+    });
+
+    server.use(
+      http.get(
+        "*/api/v1/projects/:project/documents/:documentId/revisions/2",
+        () => HttpResponse.json({}, { status: 403 }),
+      ),
+    );
+    await services.queryClient.invalidateQueries();
+
+    await expect(
+      screen.findByRole("heading", { name: "Not allowed" }),
+    ).resolves.toBeVisible();
+    expect(screen.queryByRole("article")).toBeNull();
+  });
+});

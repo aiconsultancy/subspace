@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 
 import { Callout } from "@/components/patterns/Callout.tsx";
+import { revisionSearch } from "@/lib/document-search.ts";
 
 export interface OlderRevisionNoticeProps {
   readonly reference: string;
@@ -20,6 +21,7 @@ export function OlderRevisionNotice({
       <Link
         to="/documents/$reference"
         params={{ reference }}
+        search={(previous) => revisionSearch(previous)}
         activeOptions={{ exact: true }}
         className="rounded-sm font-semibold text-strong underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring"
       >

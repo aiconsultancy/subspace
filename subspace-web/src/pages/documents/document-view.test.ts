@@ -40,7 +40,8 @@ describe("reading ?revision=", () => {
     ["0", { kind: "invalid", text: "0" }],
     ["03", { kind: "invalid", text: "03" }],
     ["-1", { kind: "invalid", text: "-1" }],
-    ["1234567890", { kind: "invalid", text: "1234567890" }],
+    ["2147483647", { kind: "number", number: 2_147_483_647 }],
+    ["2147483648", { kind: "invalid", text: "2147483648" }],
     ["abc", { kind: "invalid", text: "abc" }],
   ])("reads %s", (value, expected) => {
     expect(parseRevision(value)).toStrictEqual(expected);

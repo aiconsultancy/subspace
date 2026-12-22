@@ -60,6 +60,8 @@ export function useCataloguePage() {
     list,
     denied,
     data: denied ? undefined : list.data,
+    query: params.q,
+    cursor: params.cursor,
     paged: params.cursor !== undefined,
     handleProjectChange: (key: string) => {
       void navigate({

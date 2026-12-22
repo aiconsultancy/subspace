@@ -28,7 +28,10 @@ describe("Documents", () => {
       name: /^Session storage design/u,
     });
 
-    expect(result).toHaveAttribute("href", "/documents/PLAT-DOC-4?revision=5");
+    expect(result).toHaveAttribute(
+      "href",
+      "/documents/PLAT-DOC-4?catalogueProject=PLAT&catalogueQ=session+storage&revision=5",
+    );
     expect(screen.queryByRole("link", { name: /^Session API/u })).toBeNull();
     await user.click(result);
     await screen.findByRole("heading", { name: "PLAT-DOC-4", level: 1 });

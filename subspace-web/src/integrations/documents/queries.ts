@@ -7,8 +7,11 @@ import {
   fetchDocument,
   fetchProjectDocument,
   fetchProjectDocuments,
+  fetchProjectRevision,
+  fetchProjectRevisions,
   fetchReviewStatus,
   fetchRevision,
+  fetchRevisionApprovalEvidence,
   fetchRevisions,
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
@@ -105,5 +108,56 @@ export function useApprovals(reference: string, issueId: string | null) {
     queryKey: documentKeys.approvals(reference, issueId ?? ""),
     queryFn: async () => fetchApprovals(api, issueId ?? ""),
     enabled: issueId !== null,
+  });
+}
+
+export function useProjectRevisions(
+  project: string,
+  documentId: string,
+  enabled: boolean,
+) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: [
+      ...documentKeys.projectDocument(project, documentId),
+      "revisions",
+    ],
+    queryFn: async ({ signal }) =>
+      fetchProjectRevisions(api, project, documentId, signal),
+    enabled,
+  });
+}
+
+export function useProjectRevision(
+  project: string,
+  documentId: string,
+  number: number | null,
+) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: [
+      ...documentKeys.projectDocument(project, documentId),
+      "revision",
+      number,
+    ],
+    queryFn: async ({ signal }) =>
+      fetchProjectRevision(api, project, documentId, number ?? 0, signal),
+    enabled: number !== null,
+  });
+}
+
+export function useRevisionApprovalEvidence(
+  reference: string,
+  number: number | null,
+) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: [...documentKeys.approvalEvidence(reference), number],
+    queryFn: async ({ signal }) =>
+      fetchRevisionApprovalEvidence(api, reference, number ?? 0, signal),
+    enabled: number !== null,
   });
 }
