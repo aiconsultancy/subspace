@@ -331,7 +331,7 @@ class Production:
             return result
 
         with self.cache.persistent_work_store(repository, path, pins=[(repository, base)],
-                                              recover_locks=True) as store, ExitStack() as stack:
+                                              recover_locks=True, deployment=True) as store, ExitStack() as stack:
             sources = {name: stack.enter_context(self.cache.work_store(
                 entry["repository"], pins=[(entry["repository"], entry["commit"])])).path
                 for name, entry in selected["components"].items()}

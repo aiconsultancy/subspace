@@ -307,7 +307,7 @@ class SourceCache:
             yield WorkStore(dest, self.local_objects(dest))
 
     @contextmanager
-    def persistent_work_store(self, repo, into, *, pins=(), recover_locks=False):
+    def persistent_work_store(self, repo, into, *, pins=(), recover_locks=False, deployment=False):
         """Refresh and lend a persistent destination under its own lock, without rebuilding an owned store.
 
         An update-owned destination may request abandoned-lock cleanup. The survey and rollout designation use
@@ -321,6 +321,8 @@ class SourceCache:
                 with self.work_store(repo, pins=pins) as fetched:
                     try:
                         destination.prepare_destination(into, recover_locks=recover_locks)
+                        if deployment:
+                            destination.recover_legacy_history(into, fetched)
                         destination.refresh_destination(into, fetched)
                     except OSError as error:
                         raise StoreUnavailable("Could not use the destination Git store") from error
@@ -397,7 +399,6 @@ class SourceCache:
 
     def refresh_destination(self, into, mirror):
         """Copy from work_store's verified full mirror while both repositories are leased."""
-        self.recover_legacy_history(into, mirror)
         # Prune the mirror only. Input pins, preparation owners and Engineer branches outlive source caches.
         # Git must delete a stale parent ref before creating its replacement child; --atomic cannot do both.
         for namespace, flag in ((MIRROR_REFS, "--prune"), (INPUT_REFS, "--atomic")):
@@ -413,7 +414,7 @@ class SourceCache:
     def fetch_from_mirror(self, into, source, flags, *refs):
         local = tuple((f"protocol.{scheme}.allow", "never") for scheme in self.schemes if scheme != "file")
         return self.fetch(into, "--quiet", *flags, "--no-tags", "--refmap=", "--", str(source),
-                          *refs, config=(*local, ("protocol.file.allow", "always")),
+                          *refs, config=(*local, ("protocol.file.allow", "always"), ("protocol.version", "2")),
                           timeout=MIRROR_TIMEOUT)
 
     def recover_legacy_history(self, into, mirror):

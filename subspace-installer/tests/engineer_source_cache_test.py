@@ -94,7 +94,7 @@ class SourceCacheTests(unittest.TestCase):
             git("cat-file", "-e", ancestor, cwd=dest)
         with patch.object(self.cache, "runner", wraps=run) as commands:
             for _ in range(2):
-                with self.cache.persistent_work_store(repo.as_uri(), dest) as store:
+                with self.cache.persistent_work_store(repo.as_uri(), dest, deployment=True) as store:
                     result = store.objects("rev-list", "--parents", "-n", "1", second)
                     self.assertEqual(result.stdout.strip().split(), [second, first])
                     result = store.objects("rev-list", "--parents", "-n", "1", first)
@@ -114,7 +114,7 @@ class SourceCacheTests(unittest.TestCase):
 
         other = self.unrelated_remote()
         self.cache.refresh_deployment(other.as_uri())
-        with self.cache.persistent_work_store(other.as_uri(), dest) as store:
+        with self.cache.persistent_work_store(other.as_uri(), dest, deployment=True) as store:
             self.assertEqual(store.objects("rev-parse", "--is-shallow-repository").stdout.strip(), "false")
         self.assert_legacy_refs(dest, first, unpublished)
 
@@ -123,7 +123,7 @@ class SourceCacheTests(unittest.TestCase):
         git("reset", "--quiet", "--hard", first, cwd=repo)
         git("commit", "--quiet", "--allow-empty", "-m", "Replacement release", cwd=repo)
         with self.assertRaisesRegex(RepositoryNeedsRepair, second) as refused:
-            with self.cache.persistent_work_store(repo.as_uri(), dest):
+            with self.cache.persistent_work_store(repo.as_uri(), dest, deployment=True):
                 self.fail("lent a store with a missing shallow boundary")
         self.assertEqual(refused.exception.destination, dest)
         self.assertIn("restore their source history", str(refused.exception))
@@ -135,7 +135,7 @@ class SourceCacheTests(unittest.TestCase):
         other = self.unrelated_remote()
         self.cache.refresh_deployment(other.as_uri())
         with self.assertRaises(RepositoryNeedsRepair) as refused:
-            with self.cache.persistent_work_store(other.as_uri(), dest):
+            with self.cache.persistent_work_store(other.as_uri(), dest, deployment=True):
                 self.fail("lent a store with boundaries from another repository")
         self.assertIn(first, str(refused.exception))
         self.assertIn(second, str(refused.exception))
@@ -148,7 +148,7 @@ class SourceCacheTests(unittest.TestCase):
         with patch("engineer_source_cache.read_trusted", return_value=reader), \
                 patch.object(self.cache, "runner", wraps=run) as commands:
             with self.assertRaisesRegex(RepositoryNeedsRepair, reason) as refused:
-                with self.cache.persistent_work_store(repo.as_uri(), dest):
+                with self.cache.persistent_work_store(repo.as_uri(), dest, deployment=True):
                     self.fail("lent a destination with unproved shallow metadata")
         self.assertEqual(refused.exception.destination, dest)
         self.assertFalse(any("--unshallow" in call.args[0] for call in commands.call_args_list))
@@ -174,10 +174,10 @@ class SourceCacheTests(unittest.TestCase):
 
         with patch.object(self.cache, "runner", side_effect=unavailable):
             with self.assertRaisesRegex(RetryableStoreError, "verify shallow boundaries"):
-                with self.cache.persistent_work_store(repo.as_uri(), dest):
+                with self.cache.persistent_work_store(repo.as_uri(), dest, deployment=True):
                     self.fail("lent a destination after a failed query")
         self.assertCountEqual((dest / "shallow").read_text().splitlines(), [first, second])
-        with self.cache.persistent_work_store(repo.as_uri(), dest):
+        with self.cache.persistent_work_store(repo.as_uri(), dest, deployment=True):
             self.assertFalse((dest / "shallow").exists())
         self.assert_legacy_refs(dest, first, unpublished)
 
@@ -193,10 +193,20 @@ class SourceCacheTests(unittest.TestCase):
 
         with patch.object(self.cache, "runner", side_effect=refuse):
             with self.assertRaisesRegex(RetryableStoreError, "Could not recover shallow history"):
-                with self.cache.persistent_work_store(repo.as_uri(), dest):
+                with self.cache.persistent_work_store(repo.as_uri(), dest, deployment=True):
                     self.fail("lent the store after a failed recovery")
         self.assertEqual(len(seen), 1)
         self.assertCountEqual((dest / "shallow").read_text().splitlines(), [first, second])
+        self.assert_legacy_refs(dest, first, unpublished)
+
+    def test_shallow_fork_does_not_run_deployment_recovery(self):
+        repo, dest, _, first, _, unpublished = self.legacy_deployment()
+        before = (dest / "shallow").read_bytes()
+        with patch.object(SourceCache, "recover_legacy_history", side_effect=AssertionError):
+            with self.assertRaisesRegex(RepositoryNeedsRepair, "history is still shallow"):
+                with self.cache.persistent_work_store(repo.as_uri(), dest, recover_locks=True):
+                    self.fail("lent a shallow fork")
+        self.assertEqual((dest / "shallow").read_bytes(), before)
         self.assert_legacy_refs(dest, first, unpublished)
 
     def test_fork_store_requires_full_destination_history_without_legacy_recovery(self):

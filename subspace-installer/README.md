@@ -3408,6 +3408,14 @@ snapshot. The updater uses `deployment.git`, which must have full history and
 can hold unpublished Engineer branches and input pins. A failed repository
 probe is not evidence that an intent or stamp can be cleared.
 
+After an upgrade, offline inventory for a remote deployment repository
+reports unknown pins until the first successful survey fills the new snapshot.
+
+Shallow boundaries apply to the entire object database. A commit outside
+today's branches can still be an input to a recorded plan or become reachable
+again on the next refresh. Removing old survey refs cannot prove that all
+parents are present. Keep the boundaries until Git restores the history.
+
 On upgrade, the updater can clear old shallow boundaries in `deployment.git`
 from the verified local mirror under the repository lock. If the mirror lacks
 a boundary, the updater names the store and missing commits and refuses to use
