@@ -81,7 +81,7 @@ from enum import Enum
 from typing import NamedTuple
 
 from engineer_config import check_inventory
-from engineer_deploy_check import Outcome, checked, require_expected, sample_time, stamp
+from engineer_deploy_check import Outcome, checked, require_expected, stamp
 from engineer_deploy_executor import DIGEST, frozen, plain, write_set
 from engineer_deploy_model import DeployState
 from engineer_deploy_proof_reader import Check, Deploy, PlanRow, Refusal, Snapshot
@@ -126,7 +126,7 @@ class InstalledDeployment(NamedTuple):
     repository: str
     commit: str
     at: int
-    components: dict | None = None
+    components: dict
 
 
 class Gathered(NamedTuple):
@@ -234,7 +234,7 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
     used = {entry["name"]: entry["at"] for entry in record["checks"]}  # Complete: every expected check is there.
 
     def fresh(value, limit):
-        return sample_time(value, request.requested, limit) and now - value <= max_age
+        return stamp(value) is not None and request.requested < value <= limit and now - value <= max_age
 
     if sample is not None:
         pin = deploy.target["deployment"]
@@ -243,11 +243,12 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
         if (type(sample.repository) is not str or type(sample.commit) is not str
                 or remote_key(sample.repository) != remote_key(pin["repository"]) or sample.commit != pin["commit"]):
             return Reason.PIN_MISMATCH
-        if sample.components is not None:
-            for name, commit in pins.items():
-                repo = deploy.target["components"][name]["repository"]
-                if sample.components.get(name) != (remote_key(repo), commit):
-                    return Reason.PIN_MISMATCH
+        if type(sample.components) is not dict:
+            return Reason.EVIDENCE_MISSING
+        for name, commit in pins.items():
+            repo = deploy.target["components"][name]["repository"]
+            if sample.components.get(name) != (remote_key(repo), commit):
+                return Reason.PIN_MISMATCH
         if not fresh(sample.at, used["revisions"]):
             return Reason.EVIDENCE_STALE
     evidence = [(gathered.checks, {name: used[name] for name in expected}),

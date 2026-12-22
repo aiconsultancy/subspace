@@ -24,7 +24,7 @@ SCAN = SimpleNamespace(endpoints={API_CHECK: True, GATEWAY_CHECK: True})
 DEPLOY_TABLES = ("deploys", "deploy_steps", "deploy_controls", "release_failures", "status")
 
 
-class CheckFixture(unittest.TestCase):
+class Settle(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -57,8 +57,6 @@ class CheckFixture(unittest.TestCase):
     def report(self):
         return self.db.execute("SELECT message, state FROM reports WHERE run=?", (self.run,)).fetchone()
 
-
-class Settle(CheckFixture):
     def test_a_healthy_result_is_saved_once_on_the_checks_own_run(self):
         before = self.tables(*DEPLOY_TABLES, "runs")
         self.assertIs(self.settle(), Outcome.SETTLED)
@@ -430,94 +428,6 @@ class Settle(CheckFixture):
         self.assertIs(self.settle(), Outcome.SETTLED)
         self.assertEqual(self.tables(*DEPLOY_TABLES), before)
 
-
-class LockedCommit(sqlite3.Connection):
-    """A connection whose COMMIT finds the journal locked, as a busy writer would leave it."""
-
-    def execute(self, sql, *args):
-        if sql == "COMMIT":
-            raise sqlite3.OperationalError("database is locked")
-        return super().execute(sql, *args)
-
-
-class CollectedSamples(CheckFixture):
-    def collection(self, gathered=1050, verification=None):
-        """A synthetic collector's batch: its result and when each sample was gathered (after the request at 1000)."""
-        verification = self.verify() if verification is None else verification
-        return check.Collected(verification, {
-            "checks": {entry["name"]: gathered for entry in verification["checks"]},
-            "pins": dict.fromkeys(verification["revisions"], gathered)})
-
-    def collect(self, batch=None, db=None, expected=None):
-        return check.settle_collected(db or self.db, self.check, lambda: batch or self.collection(), clock=self.clock,
-                                       expected=check.expected_checks(sites=()) if expected is None else expected)
-
-    def stored(self):
-        return self.tables("deploy_checks", "reports", "runs", "status")
-
-    def test_the_settlement_it_committed_hands_back_its_request_and_only_its_batch(self):
-        batch = self.collection()
-        outcome, handed = self.collect(batch)
-        self.assertIs(outcome, Outcome.SETTLED)
-        saved = status.check_result(self.db, self.check)
-        self.assertEqual((handed.check, handed.run, handed.requested), (self.check, self.run, 1000))
-        self.assertEqual(handed.verification, saved["verification"])
-        self.assertEqual(handed.samples, batch.samples)
-        batch.samples["checks"]["api"] = 1099  # The caller's own object: the hand-back is a copy.
-        self.assertEqual(handed.samples["checks"]["api"], 1050)
-        self.assertEqual(self.report(), (f"Engineer #{self.run}: deploy check {self.check} healthy", "queued"))
-        columns = [row[1] for row in self.db.execute("PRAGMA table_info(deploy_checks)")]
-        self.assertEqual(columns, ["id", "requested", "run", "at", "verification"], "no schema added")
-        self.assertNotIn("1050", self.db.execute("SELECT verification FROM deploy_checks").fetchone()[0],
-                         "the samples are never stored")
-        self.assertEqual(self.collect(), (Outcome.ALREADY, None), "settled: nothing handed back again")
-
-    def test_a_losing_batch_for_the_same_request_is_never_handed_back(self):
-        other = sqlite3.connect(self.path)
-        self.addCleanup(other.close)
-        winning = self.collection(gathered=1060)
-        handed = []
-
-        def racing():
-            found = self.collection(gathered=1070)  # The same values, collected separately.
-            handed.append(check.settle_collected(other, self.check, lambda: winning, clock=self.clock,
-                                                  expected=check.expected_checks(sites=())))
-            return found
-        outcome = check.settle_collected(self.db, self.check, racing, clock=self.clock,
-                                          expected=check.expected_checks(sites=()))
-        self.assertEqual(outcome, (Outcome.ALREADY, None))
-        self.assertIs(handed[0][0], Outcome.SETTLED)
-        self.assertEqual(handed[0][1].samples["checks"]["api"], 1060, "only the winner's batch")
-        self.assertEqual(status.check_result(self.db, self.check)["verification"], handed[0][1].verification)
-
-    def test_no_hand_back_and_nothing_written_unless_this_call_commits(self):
-        good = self.collection()
-        stale_samples = {**good.samples, "checks": {**good.samples["checks"], "api": 1000}}  # not after the request
-        late_samples = {**good.samples, "pins": {"subspace": 1101}}  # after the revisions check that used it
-        cases = [check.Collected(good.verification, stale_samples), check.Collected(good.verification, late_samples),
-                 check.Collected(good.verification, {**good.samples, "checks": {"api": 1050}}),  # checks missing
-                 check.Collected(good.verification, {**good.samples, "pins": {"other": 1050}}),
-                 check.Collected(good.verification, {**good.samples, "extra": {}}),
-                 check.Collected(good.verification, {**good.samples, "pins": {"subspace": True}}),
-                 check.Collected({**good.verification, "at": 900}, good.samples),  # an older result
-                 check.Collected({"healthy": True}, good.samples)]
-        before = self.stored()
-        for batch in cases:
-            with self.subTest(batch=batch):
-                outcome, handed = self.collect(batch)
-                self.assertIn(outcome, (Outcome.INVALID, Outcome.STALE))
-                self.assertIsNone(handed)
-                self.assertEqual(self.stored(), before)
-        for raising in (lambda: (_ for _ in ()).throw(OSError("collector down")), lambda: good.verification):
-            with self.subTest(collect=raising):
-                outcome = check.settle_collected(self.db, self.check, raising, clock=self.clock,
-                                                  expected=check.expected_checks(sites=()))
-                self.assertEqual(outcome, (Outcome.UNAVAILABLE, None), "no batch, or not a Collected one")
-        locked = sqlite3.connect(self.path, factory=LockedCommit)
-        self.addCleanup(locked.close)
-        self.assertEqual(self.collect(good, db=locked), (Outcome.LOCKED, None), "a commit that fails")
-        self.assertEqual(self.stored(), before)
-        self.assertIs(self.collect(good)[0], Outcome.SETTLED, "the same batch, committed")
 
 if __name__ == "__main__":
     unittest.main()
