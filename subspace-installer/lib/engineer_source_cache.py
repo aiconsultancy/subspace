@@ -404,10 +404,11 @@ class SourceCache:
             copied = self.fetch_from_mirror(into, mirror.path, (flag,), f"+{namespace}*:{namespace}*")
             if not copied.ok:
                 raise StoreUnavailable(f"Could not copy into the destination Git store: Git exit {copied.returncode}")
-        try:
-            self.require_full_history(into)
-        except FetchError as error:
-            raise RepositoryNeedsRepair(into, "full history is not proved; preserve refs and restore complete history") from error
+        probe = self.git(into, "rev-parse", "--is-shallow-repository")
+        if not probe.ok or probe.stdout.strip() not in ("true", "false"):
+            raise RetryableStoreError("Could not verify destination history; retry the refresh")
+        if probe.stdout.strip() == "true":
+            raise RepositoryNeedsRepair(into, "history is still shallow; preserve refs and restore complete history")
 
     def fetch_from_mirror(self, into, source, flags, *refs):
         local = tuple((f"protocol.{scheme}.allow", "never") for scheme in self.schemes if scheme != "file")
@@ -428,7 +429,7 @@ class SourceCache:
         # A no-walk listing emits only commit IDs; a missing object or a non-commit cannot match its input ID.
         query = mirror.objects("rev-list", "--no-walk=unsorted", "--ignore-missing", "--end-of-options", *boundaries, "--")
         if not query.ok:
-            raise RepositoryNeedsRepair(into, "could not verify shallow boundaries in the local mirror")
+            raise RetryableStoreError("Could not verify shallow boundaries in the local mirror")
         present = set(query.stdout.splitlines())
         missing = [commit for commit in boundaries if commit not in present]
         if missing:
@@ -439,7 +440,7 @@ class SourceCache:
                                         "restore their source history or preserve refs and reconcile before rebuilding")
         recovered = self.fetch_from_mirror(into, mirror.path, ("--unshallow", "--no-write-fetch-head"), *boundaries)
         if not recovered.ok:
-            raise RepositoryNeedsRepair(into, "could not recover shallow history from the verified local mirror")
+            raise RetryableStoreError("Could not recover shallow history from the verified local mirror")
 
     @contextmanager
     def fetching(self, repo, store=Store.ANCESTRY):

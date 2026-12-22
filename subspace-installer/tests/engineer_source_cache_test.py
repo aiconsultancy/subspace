@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_git import Result, Terminated, run  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
-from engineer_repository_lease import RepositoryNeedsRepair  # noqa: E402
+from engineer_repository_lease import RepositoryNeedsRepair, RetryableStoreError  # noqa: E402
 from engineer_source_cache import MIRROR_TIMEOUT, UPDATE_STORE, SourceCache  # noqa: E402
 
 
@@ -164,6 +164,23 @@ class SourceCacheTests(unittest.TestCase):
         self.assert_recovery_refused_without_fetch(repo, dest, "legacy shallow metadata is malformed",
                                                    ("not a commit\n", None))
 
+    def test_a_transient_mirror_query_failure_retries_without_repair(self):
+        repo, dest, _, first, second, unpublished = self.legacy_deployment()
+
+        def unavailable(args, env, **kwargs):
+            if "--no-walk=unsorted" in args:
+                return Result(1, "", "fixture mirror timeout")
+            return run(args, env, **kwargs)
+
+        with patch.object(self.cache, "runner", side_effect=unavailable):
+            with self.assertRaisesRegex(RetryableStoreError, "verify shallow boundaries"):
+                with self.cache.persistent_work_store(repo.as_uri(), dest):
+                    self.fail("lent a destination after a failed query")
+        self.assertCountEqual((dest / "shallow").read_text().splitlines(), [first, second])
+        with self.cache.persistent_work_store(repo.as_uri(), dest):
+            self.assertFalse((dest / "shallow").exists())
+        self.assert_legacy_refs(dest, first, unpublished)
+
     def test_refuses_to_lend_the_store_when_unshallow_fails(self):
         repo, dest, _, first, second, unpublished = self.legacy_deployment()
         seen = []
@@ -175,10 +192,9 @@ class SourceCacheTests(unittest.TestCase):
             return run(args, *values, **options)
 
         with patch.object(self.cache, "runner", side_effect=refuse):
-            with self.assertRaisesRegex(RepositoryNeedsRepair, "could not recover shallow history") as refused:
+            with self.assertRaisesRegex(RetryableStoreError, "Could not recover shallow history"):
                 with self.cache.persistent_work_store(repo.as_uri(), dest):
                     self.fail("lent the store after a failed recovery")
-        self.assertEqual(refused.exception.destination, dest)
         self.assertEqual(len(seen), 1)
         self.assertCountEqual((dest / "shallow").read_text().splitlines(), [first, second])
         self.assert_legacy_refs(dest, first, unpublished)
@@ -198,7 +214,7 @@ class SourceCacheTests(unittest.TestCase):
         cache = SourceCache(self.store, verify, schemes=("file",))
         with cache.persistent_work_store(repo.as_uri(), dest, recover_locks=True, pins=[(repo.as_uri(), head)]):
             self.assertEqual(len(probes), 1)
-        with self.assertRaisesRegex(RepositoryNeedsRepair, "full history is not proved"):
+        with self.assertRaisesRegex(RetryableStoreError, "Could not verify destination history"):
             with cache.persistent_work_store(repo.as_uri(), dest, recover_locks=True, pins=[(repo.as_uri(), head)]):
                 self.fail("lent a fork with unproved history")
 
