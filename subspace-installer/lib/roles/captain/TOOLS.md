@@ -78,6 +78,8 @@ expensive hook runs. A branch that merged `main` is heavy. If unsure, treat
 it as heavy and use `fleet-job`. Never wrap anything in a raw flock on
 `/opt/subspace-fleet`, and keep every hook and check either way.
 
+$build_protocol
+
 1. Prepare the checkout and pin the head first. Crew ask their captain.
    $build_admission
 2. Before starting, check `uptime`, `nproc`, `free -h` and the ship's

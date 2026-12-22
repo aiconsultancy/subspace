@@ -3592,62 +3592,22 @@ hierarchy (cgroup v2), which Ubuntu 24.04 and Debian 12 use.
 ### Scheduling heavy checks
 
 Captains and crew share a [build procedure](lib/roles/captain/TOOLS.md#shared-build-capacity).
-They run each heavy check, build or suite with `fleet-job run`, and each
-ordinary heavy Git push with `fleet-job push --remote REMOTE` from a clean
-checkout of the pinned branch at that head. Run
-`git remote get-url --push --all REMOTE` and require exactly one URL, which
-must be the approved push URL. `refs/heads/BRANCH` must be the approved
-destination. If either check fails, use the repository's approved
-publication route instead. See [Fleet jobs](#fleet-jobs). A configured
-signed-publication route stays as it is, with its heavy checks scheduled the
-same way.
-`skipped (already-landed)` proves only the remote SHA, not that the checks
-passed. After `checkout-changed-during-push`, verify the remote SHA for the
-pushed ref. Rerun the required checks for the pinned head in a clean
-checkout, using `fleet-job run` if they are heavy.
+The installer renders its admission and recovery rules for the fleet's
+`sharedBuildCapacity` policy from one block (`build_protocol` in
+[`BUILD_CAPACITY`](lib/roles.py)) into both that procedure and the rear
+admiral's skill, so read them there rather than here. Heavy checks, builds,
+suites and pushes run through [`fleet-job`](#fleet-jobs), so each is in the
+ledger the rear admiral reads with `fleet-job status`. Light checks, known
+to be cheap end to end, take no lock; if unsure, work is heavy. Nothing is
+wrapped in a raw flock on `/opt/subspace-fleet`, and every hook and check
+still runs.
 
-`sharedBuildCapacity` in `fleet.json` defaults to `"coordinated"`. The rear
-admiral grants slots for heavy work on the VM. Only the active grant holder
-launches. A place on the fleet command waitlist is not a grant. Each grant
-names the holder, order and next check-in, even before launch is confirmed.
-A grant may cover several of the holder's jobs, but submit each only after
-the previous job's end is confirmed. Automatic queueing returns with the
-SUB-181 reliability work (to-do 82dcef20), once losing the supervisor stops
-the workload.
-`--wait` waits for the lock, not for a grant or for queue order. Exit 75 on
-contention is not an admission check.
-
-Post the job ID in the grant thread as soon as it is known. Use
-`fleet-job status` to confirm the start and end. Name the granted job's
-ID in the slot release. Normally release the slot on its ended record, not
-an empty Running list. If the record is missing from text status, check
-`fleet-job status --json --since HOURS` with a wider window before concluding
-there is no record. For `interrupted (supervisor-gone)`, other uncertain
-endings or a launch without a record, the named captain or operator must
-confirm the workload has stopped before release. The rear admiral cannot
-inspect processes. If the job has no record, confirm that no workload is
-running and no pending launcher or supervisor can still start it. If no
-job ID was issued, identify the grant instead.
-Account for every job covered by the grant before promoting the next
-waitlisted ship. If the job has no record, say whether it never started or
-has stopped. If status reports a fleet lock holder outside the ledger, the
-rear admiral asks the ships which job holds it.
-
-Light checks take no fleet lock and do not go through `fleet-job`: work known
-to be cheap end to end, such as targeted tests, lint or a single test module.
-A push is light only when the repository's pre-push routing, where it has
-one, selects no project checks for that exact update and no other expensive
-hook runs. If unsure, treat it as heavy. Nothing is wrapped in a raw flock
-on `/opt/subspace-fleet`, and every hook and check still runs.
-
-Set `sharedBuildCapacity` to **flock** on a Linux fleet to use the lock for
-routine heavy foreground jobs. Captains and crew check host and engine
-headroom, then run the approved command through `fleet-job`, which by default
-waits for the lock and shows as waiting meanwhile. With `--no-wait` it exits 75
-instead: keep working on light tasks and retry at the next check-in. The rear
-admiral handles conflicts and persistent pressure. Each operator must maintain
-the same lock path across the fleet. Reduce parallel build workers when
-several linkers could exhaust a ship's memory allowance.
+`"sharedBuildCapacity": "coordinated"`, the default, has the rear admiral
+grant one active slot at a time in fleet command. Set
+`"sharedBuildCapacity": "flock"` on a Linux fleet to let the lock itself
+authorise routine heavy foreground jobs, with no chat grants. Each operator
+must maintain the same lock path across the fleet. Reduce parallel build
+workers when several linkers could exhaust a ship's memory allowance.
 
 ### How the installer sizes them
 

@@ -21,6 +21,8 @@ another ship. A different ship alone cannot establish isolation.
 
 ## Shared build capacity
 
+$build_protocol
+
 $build_rear
 
 ## Provider quota
