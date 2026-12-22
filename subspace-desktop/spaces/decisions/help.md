@@ -191,7 +191,9 @@ Use **Change assignment** in the inspector to choose an eligible person or
 **Open to eligible people**. The assigned person, the primary issue owner,
 the project lead and administrators can change an ordinary proposal's
 assignment when they can edit work in the project. Named document approvals
-use their configured approvers.
+use their configured approvers. **Any can approve** means one named person
+can sign off the revision. **All must approve** means every named reviewer
+must sign off.
 
 The recording officer or an authorised administrator can use **Withdraw
 proposal** and enter a reason. Withdrawn proposals remain visible with their

@@ -86,7 +86,7 @@ Use
 
 Use **New milestone** to add a milestone. Each milestone offers editing, moving and deleting. **Mark as done** completes it manually. **Reopen** is available for a manually completed milestone whose issues do not still complete it.
 
-Use **Edit project** in Overview to change the project's details. With the Subspace API, the same editor opens in **Settings → Projects**. Use **Approvals** to add model review requirements and turn on human approval for individual document types. An agent's new revision goes to Decisions automatically. A person reviews that exact revision before the issue starts or is marked ready for agents. The Design switch applies to frontend issues and requires screenshot evidence.
+Use **Edit project** in Overview to change the project's details. With the Subspace API, the same editor opens in **Settings → Projects**. Use **Approvals** to add model review requirements and turn on human approval for individual document types. An agent's new revision goes to Decisions automatically. A person reviews that exact revision before the issue starts or is marked ready for agents. Enable **Frontend Design approval** to require screenshot evidence for frontend issues. Choose **Any named reviewer** and add the people who may approve. One approval is enough. Turn on **Human approval** in the Design row only if the rule should apply to every Design document.
 
 Use **Issue workflow** on an existing project to edit statuses, estimates and cycles. Each workflow section has its own save action.
 

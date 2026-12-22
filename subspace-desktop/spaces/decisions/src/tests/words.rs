@@ -183,3 +183,29 @@ fn proposals_use_their_creation_date_and_permission_instead_of_an_outcome() {
     item.status = DecisionStatus::Accepted;
     assert_eq!(super::page_date(&item, date), "Decided on 1 January 2001");
 }
+
+#[test]
+fn the_assignment_names_every_reviewer_and_the_rule() {
+    let mut item = fixtures::item("d1");
+    item.required_approvers = Some(
+        serde_json::from_value(serde_json::json!([
+            {"userId":"a","displayName":"Ada","available":true,"kind":"human"},
+            {"userId":"b","displayName":"Grace","available":true,"kind":"human"}
+        ]))
+        .unwrap(),
+    );
+    assert_eq!(
+        super::assignment(&item).as_deref(),
+        Some("Any can approve: Ada, Grace")
+    );
+    item.approval_progress = Some(
+        serde_json::from_value(serde_json::json!({
+            "mode":"all","approvers":["a","b"],"approvedBy":[],"ruleVersion":"v1"
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        super::assignment(&item).as_deref(),
+        Some("All must approve: Ada, Grace")
+    );
+}

@@ -2,6 +2,9 @@
 //! without a window. Several repeat the Issues Space's
 //! `decision/words.rs` and `listing.rs`, which this Space may not depend on.
 
+mod assignment;
+
+pub(crate) use assignment::{assignment, reviewers};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -300,19 +303,6 @@ pub(crate) fn project_of(item: &DecisionListItem, projects: &[Project]) -> Strin
     } else {
         label
     }
-}
-
-pub(crate) fn assignment(item: &DecisionListItem) -> Option<String> {
-    if let Some(approver) = &item.required_approver {
-        return Some(format!("Required approver: {}", approver.display_name));
-    }
-    if let Some(person) = &item.assignee {
-        return Some(format!("Assigned to {}", person.display_name));
-    }
-    (item.status == DecisionStatus::Proposed
-        && item.can_reassign.is_some()
-        && item.assignee_id.is_none())
-    .then(|| "Open to eligible people".to_owned())
 }
 
 /// A row's spoken name: the title, then the facts its lanes show.
