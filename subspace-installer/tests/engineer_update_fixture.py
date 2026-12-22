@@ -546,7 +546,7 @@ class LocalTransport(Forge):
 
     def reply(self, method, path, *, query=None, data=None):
         if path == "":
-            return {"default_branch": self.default_name}
+            return {"default_branch": self.default_name, "full_name": self.repository, "id": 101}
         if path.startswith("/git/ref/heads/"):
             branch = unquote(path.rsplit("/", 1)[-1])
             sha = self.local.ref(self.repo, branch)

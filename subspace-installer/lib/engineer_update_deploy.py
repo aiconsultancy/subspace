@@ -35,7 +35,7 @@ from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag,
                             PublicationPrerequisite, PushRejected, ReconciliationUnavailable, RetryableForgeError,
                             Unconfirmed, VisibilityLag, require_commit)
 from engineer_plan_model import StepState
-from engineer_plans import digest, encoded
+from engineer_plans import PlanStore, digest, encoded
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation
 from engineer_updates import (Outcome, bound_reconciliation, done, error_text, forge_outcome, reconciliation_left,
                               start_reconciliation)
@@ -255,7 +255,7 @@ class DeployRepoStep:
         except (ValueError, TypeError):
             return Outcome.blocked({"action": "Reconcile the deployment publication history before changing its inputs"},
                                    stored, operator=True)
-        run = Run(self, repository, base, move, settings, checkpoint, context.save, clock)
+        run = Run(self, repository, base, move, settings, checkpoint, context.save, clock, plans)
         try:
             if context.previous is not None and context.previous.attempts == 0:
                 run.reset_refusal()
@@ -296,6 +296,7 @@ class Run:
     checkpoint: Checkpoint
     save: Callable[[dict], bool] | None = None
     clock: Callable[[], float] = time.time
+    plans: PlanStore | None = None
 
     def record(self, checkpoint):
         """Keep checkpoint, saved to the journal under the step's claim before anything is pushed for it."""
@@ -513,12 +514,14 @@ class Run:
         try:
             if checkpoint.pull is None:
                 def reserve_create():
+                    if self.plans is None:
+                        raise CreateRejected("Publication requires a persistent plan store")
                     self.within_budget()
                     self.update_pending(create_attempted=True)
 
                 pull = publication.bind(pending.intended, lambda: self.create_message(pending.intended, store),
                                         delivered=pending.delivered, remember=self.remember_pull,
-                                        observing_create=pending.create_attempted,
+                                        observing_create=pending.create_attempted, plans=self.plans,
                                         before_create=reserve_create,
                                         retry_create=lambda: self.update_pending(create_attempted=False))
             else:

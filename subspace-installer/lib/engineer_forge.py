@@ -351,6 +351,15 @@ class Forge:
         return github_json(self.repository, method, path, token=self._authenticated_token(), opener=self._open,
                            query=query, data=data, require_unpaginated=require_unpaginated)
 
+    def repository_id(self):
+        """Identify the repository independently of its mutable owner and name."""
+        row = self._request("GET", "")
+        identity = field(row, "id")
+        if (type(identity) is not int or not 0 < identity < 2**63
+                or str(field(row, "full_name")).lower() != self.repository.lower()):
+            raise ForgeError("GitHub did not confirm the publication repository identity")
+        return identity
+
     def default_branch(self):
         """GitHub's reported default branch, apart from the publication naming policy: _main is fine. Only compared,
         or quoted into a path whose ref echo _branch_head checks."""
@@ -628,7 +637,7 @@ class Publication:
         return self.bind(commit, lambda: (title, body), delivered=delivered, remember=remember)
 
     def bind(self, commit, message, *, delivered=False, remember=None, observing_create=False,
-             before_create=None, retry_create=None):
+             before_create=None, retry_create=None, plans=None):
         """Both consumers must use the all-state branch lookup before any POST, regardless of their checkpoint flags.
 
         An ambiguous POST can outlive a temporarily empty listing: the reservation forbids another create until
@@ -639,6 +648,7 @@ class Publication:
             if observing_create:
                 raise CreateLag("The pull request is not yet visible after an unconfirmed create")
             self._admit_new()
+            identity = self.forge.repository_id() if plans is not None else None
             if (existing := self.find(commit, delivered=delivered, remember=remember)) is not None:
                 return existing
             # The create API takes a branch name; read the ref after the final lookup.
@@ -650,16 +660,23 @@ class Publication:
             title, body = message()
             if before_create is not None:
                 before_create()
-            try:
-                number = self._create(title, body)
-            except RateLimited:
+            if plans is not None and not plans.reserve_create(identity, self.branch):
+                raise CreateRejected("A previous plan already attempted this pull request. Reconcile it on GitHub.")
+
+            def refused():
+                if plans is not None:
+                    plans.release_create(identity, self.branch)
                 if retry_create is not None:
                     retry_create()
+
+            try:
+                number = self._create(title, body)
+            except (RateLimited, CreateRejected):
+                refused()
                 raise
             except (Unconfirmed, HTTPFailure) as error:
                 if isinstance(error, HTTPFailure) and error.code != 422:
-                    if retry_create is not None:
-                        retry_create()  # A definite non-validation HTTP refusal is not lost delivery.
+                    refused()  # A definite non-validation HTTP refusal is not lost delivery.
                     raise
                 try:
                     pull = self._find(remember)  # Typed retryable reads keep their original delay.

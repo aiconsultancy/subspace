@@ -66,7 +66,7 @@ class FakeForge:
         elif endpoint in self.replies:
             value = self.replies[endpoint]
         elif endpoint == "":
-            value = {"default_branch": self.default_branch}
+            value = {"default_branch": self.default_branch, "id": 81, "full_name": REPO}
         elif endpoint == BRANCH_REF:
             if self.branch_commit is None:
                 raise HTTPError(request.full_url, 404, TOKEN, None, None)
@@ -156,6 +156,46 @@ class ForgeTests(unittest.TestCase):
 
     def create(self):
         return self.forge.publication(BRANCH, "main").find_or_create(SHA, "Fixture update", "Engineer-Plan: 42")
+
+    def test_replacement_plan_cannot_create_again_even_after_repository_rename(self):
+        for successor in (REPO, "example-org/renamed"):
+            with self.subTest(repository=successor), tempfile.TemporaryDirectory() as root:
+                fake = FakeForge()
+                path = Path(root) / "plans.sqlite"
+                db = sqlite3.connect(path)
+                try:
+                    store = PlanStore(db)
+                    store.create("fixture", {"target": "first"}, {})
+                    publication = Forge(REPO, TOKEN, opener=fake.open).publication(BRANCH, "main")
+                    publication.bind(SHA, lambda: ("title", "body"), plans=store)
+                finally:
+                    db.close()
+                # A closed PR is omitted from both of the successor's all-state lookups.
+                fake.row = None
+                db = sqlite3.connect(path)
+                try:
+                    store = PlanStore(db)
+                    store.create("fixture", {"target": "replacement"}, {})
+                    with patch.object(sys.modules[__name__], "REPO", successor):
+                        publication = Forge(successor, TOKEN, opener=fake.open).publication(BRANCH, "main")
+                        with self.assertRaisesRegex(CreateRejected, "previous plan"):
+                            publication.bind(SHA, lambda: ("title", "body"), plans=store)
+                    self.assertEqual(fake.calls.count(("POST", "/pulls")), 1)
+                    self.assertTrue(store.reserve_create(82, BRANCH))
+                    self.assertTrue(store.reserve_create(81, BRANCH + "-other"))
+                finally:
+                    db.close()
+
+    def test_invalid_repository_id_never_reaches_post(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        store = PlanStore(db)
+        for identity in (None, True, 0, "81", 2**63):
+            with self.subTest(identity=identity):
+                self.fake.replies[""] = {"default_branch": "main", "id": identity, "full_name": REPO}
+                with self.assertRaisesRegex(ForgeError, "repository identity"):
+                    self.forge.publication(BRANCH, "main").bind(SHA, lambda: ("title", "body"), plans=store)
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
 
     def test_create_recovers_lost_response_and_reuses_the_pr_even_after_merge(self):
         self.fake.lose_reply = True

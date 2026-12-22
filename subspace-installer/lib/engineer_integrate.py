@@ -229,7 +229,8 @@ class StepRepair:
 class ForgePublication:
     """Use the already authorised forge adapter; this adapter never approves or merges a PR."""
 
-    def __init__(self, forge, mirror, fork, runner=run):
+    def __init__(self, forge, mirror, fork, runner=run, *, plans=None):
+        self.plans = plans
         if remote_key(fork.repository) != remote_key(f"https://github.com/{forge.repository}.git"):
             raise IntegrationError("The forge does not belong to the recorded fork repository")
         self.forge, self.mirror, self.runner = forge, mirror, runner
@@ -297,7 +298,7 @@ class ForgePublication:
             record(delivered=True)
         try:
             return self.pull.bind(commit, lambda: (title, body), delivered=True, remember=remember,
-                                  observing_create=checkpoint.create_attempted,
+                                  observing_create=checkpoint.create_attempted, plans=self.plans,
                                   before_create=lambda: reserve(create_attempted=True),
                                   retry_create=lambda: record(create_attempted=False))
         except (BranchMissing, BranchMoved):
@@ -767,7 +768,7 @@ class Integrator:
                                          repair_paths=tuple(prepared["repairPaths"]))
                     outcome = replace(outcome, state=StepState.WAITING)
             else:
-                publication = ForgePublication(self.forge, self.mirror, fork, runner=self.runner)
+                publication = ForgePublication(self.forge, self.mirror, fork, runner=self.runner, plans=context.store)
                 if checkpoint.phase is Phase.PUBLISH:
                     if checkpoint.refused is not None and context.previous.attempts == 0:
                         # Attempts can reset on unrelated inputs. An attempted POST is still reserved.

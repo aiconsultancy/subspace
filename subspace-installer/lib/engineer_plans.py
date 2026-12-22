@@ -74,7 +74,7 @@ ALLOWED = {**{state: frozenset(PlanState) - {PlanState.QUEUED, state} for state 
 
 STARTABLE = (StepState.PENDING, StepState.WAITING, StepState.FAILED, StepState.BLOCKED)
 ANSWER_ORDER = ("table", "plan_answer_order")
-READ_OBJECTS = tuple(item for item in PLAN_OBJECTS if item != ANSWER_ORDER)
+READ_OBJECTS = tuple(item for item in PLAN_OBJECTS if item not in (ANSWER_ORDER, ("table", "publication_creates")))
 UNFINISHED_PLANS = f"SELECT id FROM update_plans WHERE {UNFINISHED_SQL}"
 RUNNING_CLAIM = ("plan=:plan AND step=:step AND input_digest=:digest AND state='running' AND EXISTS "
                  "(SELECT 1 FROM plan_step_claims WHERE plan=:plan AND step=:step AND token=:claim) "
@@ -246,6 +246,17 @@ class PlanStore:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             yield self.db
+
+    def reserve_create(self, repository_id, branch):
+        """Keep a single create attempt across plan replacement and repository renames."""
+        with self.write() as db:
+            return db.execute("INSERT INTO publication_creates(repository_id, branch) VALUES (?, ?) "
+                              "ON CONFLICT DO NOTHING", (repository_id, branch)).rowcount == 1
+
+    def release_create(self, repository_id, branch):
+        """Only a definite refusal permits another attempt. An empty listing never does."""
+        with self.write() as db:
+            db.execute("DELETE FROM publication_creates WHERE repository_id=? AND branch=?", (repository_id, branch))
 
     def _plans(self, clause, *args):
         cursor = self.db.cursor()

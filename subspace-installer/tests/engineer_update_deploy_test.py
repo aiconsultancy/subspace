@@ -85,7 +85,7 @@ class LocalGitHub:
         path, query = url.path.removeprefix(f"/repos/{REPO}"), parse_qs(url.query)
         self.requests.append((request.method, path))
         if path == "":
-            value = {"default_branch": self.default_branch} if self.default_branch is not None else {}
+            value = {"default_branch": self.default_branch, "full_name": REPO, "id": 102} if self.default_branch is not None else {}
         elif path.startswith("/git/ref/heads/"):
             branch = unquote(path.removeprefix("/git/ref/heads/"))
             sha = None if self.missing_ref else self.lagging_ref or self.forge.ref(REPO, branch)
