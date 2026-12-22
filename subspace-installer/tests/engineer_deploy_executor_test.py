@@ -245,7 +245,15 @@ class Driver(unittest.TestCase):
         broken["components"]["subspace"]["commit"] = "not-a-commit"
         unknown_repository = selected()
         unknown_repository["components"]["subspace"]["repository"] = "example-oss/subspace"
-        cases = {"empty": {}, "commit": broken, "repository": unknown_repository,
+        for invalid in ({}, {"components": {}}):
+            for scope in (None, ["irc"]):
+                with self.subTest(invalid=invalid, scope=scope):
+                    self.setUp()
+                    with self.assertRaises(deploys.DeployRefused):
+                        self.submit(self.ready(invalid), components=scope)
+                    self.assertIsNone(deploys.active(self.db))
+                    self.untouched()
+        cases = {"commit": broken, "repository": unknown_repository,
                  "only shared": {"components": {"irc": selected()["components"]["irc"]}},
                  "settings shape": {**selected(), "settings": ["not", "an", "object"]},
                  "generated root": {**selected(), "settings": {"members.extra": "x"}},

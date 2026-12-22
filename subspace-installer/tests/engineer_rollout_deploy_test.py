@@ -165,6 +165,15 @@ class Harness(unittest.TestCase):
 
 
 class KeyTest(Harness):
+    def test_inconsistent_executor_owner_blocks_the_rollout(self):
+        irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
+        fleet = self.fleets(shared=irc)
+        for owner in ("fleet-a", 123):
+            fleet["fleet-a"].config["shared"] = {"irc": owner}
+            self.round()
+            self.assertIsNone(self.document())
+            self.assertFalse(self.all_rows("fleet-a"))
+
     def test_selected_pipeline_cannot_be_applied_as_a_local_component(self):
         pipeline = ({"component": "irc", "kind": "pipeline"},)
         fleet = self.fleets(shared=pipeline)

@@ -71,7 +71,7 @@ class DeployPort(Protocol):
         """Call authorised inside the admission transaction before enqueue. Return None if revoked.
         The final successful exchange check admits the turn. A later halt cannot retract work already admitted."""
 
-    def matches_scope(self, fleet, selected, local): ...
+    def matches_scope(self, fleet, selected, local, hosts): ...
     def get(self, db, key=None, id=None): ...
     def check_now(self, db): ...  # (run id, result id): admitted; the run's verification is the result
     def snapshot(self, db): ...
@@ -286,8 +286,10 @@ class Rollouts:
         return (waves, shared, plan) if plan is not None and self.matches_scope(plan, shared) else None
 
     def matches_scope(self, plan, shared):
-        local = fleet_local(plan.selected, self.bound(shared))["components"]
-        return self.deploy.matches_scope(self.settings.fleet, selected_names(plan), frozenset(local))
+        bound = self.bound(shared)
+        local = fleet_local(plan.selected, bound)["components"]
+        hosts = {item["component"]: item["host"] for item in bound if item["kind"] == SharedKind.VM.value}
+        return self.deploy.matches_scope(self.settings.fleet, selected_names(plan), frozenset(local), hosts)
 
     def fresh(self, fleet, rollout):
         """fleet's own status for rollout, published within stale_seconds, else None."""
@@ -495,7 +497,14 @@ class Rollouts:
         holder = lease.get("holder") == self.settings.fleet
         prior = self.store.find(document["key"]) if holder else None
         retry_final = prior is not None and prior.state in FINAL
-        if document and (not holder or (lease.get("expires", 0) <= self.now() and not retry_final)):
+        claiming = document and (not holder or (lease.get("expires", 0) <= self.now() and not retry_final))
+        adopting = lease.get("adopting") is True
+        if (claiming or adopting) and self.settings.fleet == self.settings.coordinator and document["state"] not in FINAL:
+            bound = self.bound_plan(document["key"])
+            if bound is not None and self.plans.get(bound).state is PlanState.SUPERSEDED:
+                self.rollout_for(document, version=read.version)
+                return
+        if claiming:
             if document.get("state") in FINAL:
                 if self.settings.fleet != self.settings.coordinator:
                     return
@@ -510,11 +519,6 @@ class Rollouts:
                     return
                 trusted = self.trusted(document)
                 if not trusted:
-                    # Only a locally identified withdrawn plan permits replacement without adoption.
-                    bound = self.bound_plan(document["key"])
-                    if (self.settings.fleet == self.settings.coordinator and bound is not None
-                            and self.plans.get(bound).state is PlanState.SUPERSEDED):
-                        self.rollout_for(document, version=read.version)
                     return
                 claimed = {"holder": self.settings.fleet, "adopting": True, "expires": self.now() + self.settings.lease_seconds}
                 if self.publish_bound(trusted[2], {**document, "lease": claimed}, read.version,
@@ -532,12 +536,6 @@ class Rollouts:
                     self.complete_canary(prior)
         # A crash can separate a successful lease write from the local import.
         # Repeat that import before acting until publication clears the marker.
-        adopting = lease.get("adopting") is True
-        if adopting and self.settings.fleet == self.settings.coordinator:
-            bound = self.bound_plan(document["key"])
-            if bound is not None and self.plans.get(bound).state is PlanState.SUPERSEDED:
-                self.rollout_for(document, version=read.version)
-                return
         rollout = self.rollout_for(document, adopt=adopting, version=read.version)
         if rollout is None or not self.still_ready(rollout.plan, rollout.target_digest):
             return
@@ -604,7 +602,7 @@ class Rollouts:
             if document and key == document["key"]:
                 break
             if not self.matches_scope(plan, shared):
-                break
+                continue
             if fleet_local(plan.selected, shared)["components"]:
                 return plan, key, waves, shared
         return None
