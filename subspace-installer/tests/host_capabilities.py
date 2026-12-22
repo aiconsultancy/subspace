@@ -1,5 +1,10 @@
 """Probes for permissions some hosts refuse a test's own account, so a test that needs one skips there, with a reason
-that starts with SKIP_PREFIX so suite reports can count these skips apart from the others.
+that starts with SKIP_PREFIX ("host capability: ").
+
+Nothing in this repository counts that prefix. It is for whoever reads a suite's output, a reviewer or a fleet's
+full-suite summary, to tell these skips, which a host that grants the permission runs, from the others. The hosted
+workflow (.github/workflows/installer-host-capabilities.yml) relies on REQUIRED and on running its tests by ID, not
+on the prefix.
 
 Each probe reports a refusal only when the host denies the permission (EPERM). Any other failure reports the
 capability as present, so the test runs and fails as it would without the probe. With REQUIRED set in the environment
