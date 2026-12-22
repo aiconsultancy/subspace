@@ -115,7 +115,7 @@ class ProductionFixture(unittest.TestCase):
         base's by default)."""
         remote = self.fixture.subspace_oss
         text = git("show", f"{on or self.fixture.base}:{RUNTIME}", cwd=remote)
-        return self.fixture.commit_files(remote, {RUNTIME: f"ENGINEER_INTERFACE = {interface!r}\n" + text},
+        return self.fixture.commit_files(remote, {RUNTIME: text + f"\nENGINEER_INTERFACE = {interface!r}\n"},
                                          f"fixture: a runtime declaring {interface}")
 
     def pair(self, sources, inputs, scratch, **kwargs):
@@ -444,41 +444,27 @@ def validate(config, *args, **kwargs):
         return production.effective({"components": {"subspace": {"repository": repo, "commit": base}}},
                                     {"subspace": {"repository": repo, "commit": candidate}}, {})
 
-    def test_every_effective_evaluation_of_a_comparison_is_made_the_bases_way(self):
-        # Position 20 and thermo N1: the mode is decided once, by the base. Both revisions are the upgrade from the
-        # installed fleet when the base declares --installed; a base from before it makes both fresh installs, so no
-        # default differs by mode alone; and a candidate that cannot follow the base's mode blocks.
-        upgrading = self.declaring(INSTALLED)
-        outcome = self.compare(upgrading, upgrading)
-        self.assertIs(outcome.state, StepState.DONE, outcome)
-        self.assertEqual(self.installed, [self.inputs.fleet, self.inputs.fleet])
-        self.assertEqual((outcome.result["mode"], outcome.selected["upgrade"]), ("upgrade", True))
-        self.installed.clear()
-        outcome = self.compare(self.fixture.base, upgrading)
-        self.assertIs(outcome.state, StepState.DONE, outcome)
-        self.assertEqual(self.installed, [None, None], "the first upgrade after --installed: both fresh installs")
-        self.assertEqual((outcome.result["mode"], outcome.selected["upgrade"]), ("fresh", False))
-        self.installed.clear()
-        outcome = self.compare(upgrading, self.fixture.base)
-        self.assertIs(outcome.state, StepState.BLOCKED, outcome)
-        self.assertEqual(outcome.result, {"action": "the candidate revision cannot be evaluated as the upgrade the "
-                                                    "installed revision was"})
+    def test_legacy_base_still_requires_a_candidate_upgrade(self):
+        upgrading, legacy = self.declaring(INSTALLED), self.declaring()
+        for prior, expected in ((upgrading, self.inputs.fleet), (legacy, None)):
+            self.installed.clear()
+            outcome = self.compare(prior, upgrading)
+            self.assertIs(outcome.state, StepState.DONE, outcome)
+            self.assertEqual(self.installed, [expected, self.inputs.fleet])
+            self.assertEqual((outcome.result["mode"], outcome.selected["upgrade"]), ("upgrade", True))
+            self.assertIs(self.compare(prior, legacy).state, StepState.BLOCKED)
 
-    def test_every_revalidation_is_made_the_bases_way_too(self):
-        # Thermo F3: a changed default is kept by revalidating the candidate with it set: in the base's mode, the
-        # upgrade from the installed fleet or a fresh install, every time.
-        changed = self.fixture.default_change_release()
-        candidate = self.declaring(INSTALLED, on=changed)
-        for base, expected in ((self.declaring(INSTALLED), self.inputs.fleet), (self.fixture.base, None)):
-            with self.subTest(upgrade=expected is not None):
-                self.installed.clear()
-                outcome = self.compare(base, candidate)
-                self.assertIs(outcome.state, StepState.DONE, outcome)
-                self.assertGreaterEqual(len(self.installed), 3, "the base, the candidate and its revalidations")
-                self.assertEqual(self.installed, [expected] * len(self.installed))
-                self.assertEqual(outcome.selected["settings"], {"stargate.exampleTimeout": 30})
+    def test_every_revalidation_uses_the_installed_snapshot(self):
+        candidate = self.declaring(INSTALLED, on=self.fixture.default_change_release())
+        for base, expected in ((self.declaring(INSTALLED), self.inputs.fleet), (self.declaring(), None)):
+            self.installed.clear()
+            outcome = self.compare(base, candidate)
+            self.assertIs(outcome.state, StepState.DONE, outcome)
+            self.assertGreaterEqual(len(self.installed), 3)
+            self.assertEqual(self.installed, [expected] + [self.inputs.fleet] * (len(self.installed) - 1))
+            self.assertEqual(outcome.selected["settings"], {"stargate.exampleTimeout": 30})
 
-    def test_a_base_that_cannot_report_its_settings_is_upgraded_once_by_hand(self):
+    def test_an_unreported_base_points_to_the_inputs_and_sandbox(self):
         # Sol P2, Opus P3-2: a base from before this report cannot give an address in an egress setting, so its
         # effective-config fails; the step says what to do rather than only that it could not verify.
         failing = self.effective
@@ -487,17 +473,28 @@ def validate(config, *args, **kwargs):
         outcome = self.compare(self.fixture.base, self.declaring(INSTALLED))
         self.assertIs(outcome.state, StepState.BLOCKED)
         self.assertEqual(outcome.result, {"action": runner.UNREPORTED_BASE})
-        self.assertIn("upgrade it once by hand", runner.UNREPORTED_BASE)
+        self.assertIn("sandbox", runner.UNREPORTED_BASE)
 
     def test_a_separately_staged_installed_fleet_is_the_upgrades_baseline(self):
         # Sol P2: the operator's installed.json, when staged beside the fixture fleet, is what --installed gets.
-        installed = {"irc": {"auth": "certificate"}}
+        installed = {"irc": {"auth": "certificate", "certificateBundle": "/etc/example/irc.pem"}}
         wire = {key: value for key, value in self.inputs.wire().items() if key != "installedIsFixture"}
         inputs = runner.UpdateInputs.from_json({**wire, "installed": installed})
-        self.assertEqual(inputs.wire()["installed"], installed, "it is in the projection, and so its digest")
-        upgrading = self.declaring(INSTALLED)
-        self.assertIs(self.compare(upgrading, upgrading, inputs).state, StepState.DONE)
-        self.assertEqual(self.installed, [installed, installed])
+        self.assertEqual(inputs.wire()["installed"], installed)
+        seen = []
+
+        def capture(sources, pair, scratch, **kwargs):
+            seen.append((pair.config, pair.installed))
+            return self.pair(sources, pair, scratch, **kwargs)
+
+        production = self.production(pair_runner=capture)
+        production.inputs = inputs
+        components = {"subspace": {"repository": self.fixture.subspace_oss.as_uri(), "commit": self.fixture.base},
+                      "stargate": {"repository": self.fixture.stargate_oss.as_uri(), "commit": self.fixture.st1}}
+        outcome = production.effective({"components": components}, components, {})
+        self.assertIs(outcome.state, StepState.DONE, outcome)
+        self.assertIn("question", outcome.result)
+        self.assertEqual(seen, [(installed, installed), (inputs.fleet, installed)])
 
     def test_the_projection_needs_an_installed_fleet_or_a_declaration_that_the_fixture_is_one(self):
         wire = {key: value for key, value in self.inputs.wire().items() if key != "installedIsFixture"}

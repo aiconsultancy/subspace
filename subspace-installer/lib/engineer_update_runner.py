@@ -48,10 +48,8 @@ from stargate_pin import release_pattern
 from stargate_source import StargateSelection, file_digest
 
 NAMES = ("subspace", "stargate")
-# A base that cannot report its effective settings: one from before this Engineer's report (which cannot give an
-# address in an egress setting, for example) is upgraded once by hand.
-UNREPORTED_BASE = ("the installed revision cannot report its effective settings offline; if it predates the "
-                   "Engineer's effective-config report, upgrade it once by hand")
+UNREPORTED_BASE = ("check the installed snapshot, sandbox and effective-config support before retrying "
+                   "the installed revision")
 PROJECTION = "update-check-inputs.json"
 ROOT = frozenset({0})
 
@@ -62,6 +60,10 @@ def read_object(path, owners):
     if not isinstance(result, dict):
         raise ValueError("An update input could not be verified")
     return result
+
+
+class MissingBaseline(ValueError):
+    """Fixed operator guidance safe to include in a unit log."""
 
 
 @dataclass(frozen=True)
@@ -89,8 +91,8 @@ class UpdateInputs:
             raise ValueError("A trusted compatibility projection with fixture inputs and a pinned Bun is required")
         if not (isinstance(data.get("installed"), dict)) ^ (data.get("installedIsFixture") is True) or (
                 "installed" in data and "installedIsFixture" in data):
-            raise ValueError("Stage installed.json, the installed fleet an upgrade starts from, or declare "
-                             "installedIsFixture in options.json: one of them")
+            raise MissingBaseline("Republish compatibility inputs with either installed.json or "
+                                  "installedIsFixture set to true in options.json")
         patterns, branches = data.get("tagPatterns", {}), data.get("forkBranches", {})
         if any(not isinstance(items, dict) or not items.keys() <= set(NAMES) for items in (patterns, branches)):
             raise ValueError("Update tag patterns and fork branches must name supported components")
@@ -249,37 +251,31 @@ class Production:
                 return self.effective_runner(store.path, entry["commit"], inputs, self.scratch, spawn=supervisor,
                                              run=privileged)
 
-        # One mode for the comparison, the base's: the upgrade from the installed fleet, or, for a base from before
-        # --installed, a fresh install. The candidate and every revalidation follow it, so no default differs by
-        # mode alone.
-        before = evaluate(base["components"]["subspace"], config, installed)
+        # Older bases can only report the configuration as installed. Never use that
+        # limitation to substitute a fresh install for the candidate upgrade.
+        before = evaluate(base["components"]["subspace"], installed, installed)
         if before is None:
             return Outcome.blocked({"action": UNREPORTED_BASE}, operator=False)
-        snapshot = installed if before.upgrade else None
-        mode = "upgrade" if before.upgrade else "fresh"
-        candidate = evaluate(target["subspace"], config, snapshot)
-        if candidate is None:
-            return Outcome.blocked({"action": "the candidate revision cannot report its effective settings "
-                                               "offline"}, operator=False)
-        if candidate.upgrade != before.upgrade:
-            return Outcome.blocked({"action": f"the candidate revision cannot be evaluated as the {mode} "
-                                               "the installed revision was"}, operator=False)
+        candidate = evaluate(target["subspace"], config, installed)
+        if candidate is None or not candidate.upgrade:
+            return Outcome.blocked({"action": "verify the candidate as an upgrade from the installed fleet"},
+                                   operator=False)
 
         def revalidate(edited):
-            evaluated = evaluate(target["subspace"], edited, snapshot)
-            return None if evaluated is None or evaluated.upgrade != before.upgrade else evaluated.settings
+            evaluated = evaluate(target["subspace"], edited, installed)
+            return evaluated.settings if evaluated is not None and evaluated.upgrade else None
 
         # The candidate's validate() reads the edited inputs, so its report says where each setting is set.
         outcome = kept_defaults(before.settings, candidate.settings, config, revalidate, candidate.input_paths)
-        outcome = replace(outcome, result={**outcome.result, "mode": mode},
-                          selected={**(outcome.selected or {}), "upgrade": before.upgrade})
+        outcome = replace(outcome, result={**outcome.result, "mode": "upgrade"},
+                          selected={**(outcome.selected or {}), "upgrade": True})
         paths = outcome.result["remaining"]
         if not paths:
             return outcome
         # The planner supplies the integrated fork revisions here, not the upstream source candidates.
         selection = outcome.selected or {}
         candidate_inputs = {"components": target, "settings": selection.get("settings", {}),
-                            "upgrade": before.upgrade}
+                            "upgrade": True}
         # An answer is about these two options, not a later installation or a rebuilt integration.
         pair_key = digest([base, candidate_inputs])
         question = Question(Reason.BEHAVIOUR_CHOICE, self.scope, "Keep the current tested pair",
@@ -294,7 +290,7 @@ class Production:
         if answer == "prepare":
             return outcome  # The planner's pair-test checks the selected candidate, not the question again.
         pairs = {name: self.pair(option) for name, option in
-                 (("installed", {**base, "upgrade": before.upgrade}), ("candidate", candidate_inputs))}
+                 (("installed", {**base, "upgrade": before.upgrade, "current": True}), ("candidate", candidate_inputs))}
         if not all(pair.state is StepState.DONE for pair in pairs.values()):
             # Each option's receipts are kept, reasons included, so the plan says why one did not pass.
             return Outcome.blocked({"action": "both options must pass pair checks before asking",
@@ -314,7 +310,9 @@ class Production:
             pin = StargateSelection(stargate["repository"], stargate["commit"], release)
             sources = PairSources(subspace["commit"], pin, *mirrors, Path(self.inputs.bun), self.inputs.bun_digest,
                                   Path(self.inputs.bun_cache))
-            inputs = PlanInputs(with_settings(self.inputs.fleet, selected.get("settings", {})),
+            config = (self.inputs.installed_fleet if selected.get("current") else
+                      with_settings(self.inputs.fleet, selected.get("settings", {})))
+            inputs = PlanInputs(config,
                                 self.inputs.fixture_secrets,
                                 installed=self.inputs.installed_fleet if selected.get("upgrade") else None)
             receipts = self.pair_runner(sources, inputs, self.scratch.path, state_dir=self.state,
@@ -582,7 +580,7 @@ def main(argv=None):
             config = check_inventory(read_object(ENGINEER_CONFIG, ROOT))
             path = Path(config["stateDir"]) / "engineer.sqlite3"
             print(json.dumps(read_plan(path, args.plan)))
-    except CatalogueError as error:
+    except (CatalogueError, MissingBaseline) as error:
         parser.exit(1, f"Engineer update operation unavailable: {error}\n")
     except (OSError, RuntimeError, sqlite3.Error, TypeError, KeyError, ValueError) as error:
         parser.exit(1, f"Engineer update operation unavailable ({type(error).__name__}).\n")

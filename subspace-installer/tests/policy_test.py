@@ -193,7 +193,7 @@ class EffectiveConfigTests(unittest.TestCase):
                          "needs the merge-base commit's installer in this clone's history")
     def test_the_merge_base_installer_cannot_report_an_egress_address(self):
         # Sol P2, Opus P3-2: the installer before this report cannot give an address in agentEgress, so a fleet
-        # with one blocks with UNREPORTED_BASE, which says to upgrade it once by hand.
+        # with one blocks with UNREPORTED_BASE and points to offline verification.
         config, private = self.featured()
         config["agentEgress"] = ["10.30.0.0/24:443"]
         with tempfile.TemporaryDirectory() as directory:
