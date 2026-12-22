@@ -516,6 +516,30 @@ for (const engine of ["sqlite", "postgres"] as const) {
           allMet: false,
           items: [{ revision: 2, status: "proposed" }],
         });
+
+        const evidence = (revision: number) =>
+          `/documents/${document.reference}/revisions/${revision}/human-approval-evidence`;
+        expect(await json(200, lead, evidence(1))).toMatchObject({
+          items: [
+            {
+              decisionId: approved.id,
+              currentStatus: "proposed",
+              outcomes: [
+                {
+                  answer: "changesRequested",
+                  answeredByUserId: lead.id,
+                  revisionNotes: "Review the evidence.",
+                },
+                { answer: "approved", answeredByUserId: lead.id },
+              ],
+            },
+          ],
+          nextCursor: null,
+        });
+        expect(await json(200, lead, evidence(2))).toMatchObject({
+          items: [{ currentStatus: "proposed", outcomes: [] }],
+        });
+        await json(404, lead, evidence(3));
       });
     },
   );
