@@ -4,11 +4,22 @@ import { sqliteReadSnapshot } from "./db/sqlite";
 import { onBackend } from "./db/selected";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
+import { readableProjectIds } from "./initiative-policy";
 import { lockInitiativeWrites } from "./organisation-lock";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem } from "./problems";
 import { Person } from "./projects";
 import { reviewKinds } from "./schema";
+import {
+  RevisionApprovalEvidence,
+  revisionApprovalEvidenceWith,
+} from "./stores/document-approval-evidence/policy";
+import { approvalEvidenceReads } from "./stores/document-approval-evidence/queries";
+import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
+import {
+  readableProjectIdsSqlite,
+  sqliteInitiativeAuthorisation,
+} from "./stores/initiative-access/sqlite";
 import type { DocumentReadStore } from "./stores/document-reads/contract";
 import {
   docDto,
@@ -127,6 +138,56 @@ export function listDocumentRevisions(
   );
 }
 
+export function listRevisionApprovalEvidence(
+  member: Member,
+  reference: string,
+  number: number,
+  query: { readonly limit?: number; readonly cursor?: string },
+) {
+  return onBackend({
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          Effect.gen(function* () {
+            const policy = yield* postgresInitiativeAuthorisation(tx).scoped(member);
+            return yield* revisionApprovalEvidenceWith(
+              documentReadStorePostgres(tx, member),
+              approvalEvidenceReads(
+                (statement) => tx.execute(statement, "objects"),
+                member.organisationId,
+                policy ? readableProjectIds(member, policy) : undefined,
+              ),
+              member,
+              reference,
+              number,
+              query,
+            );
+          }),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          Effect.gen(function* () {
+            const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
+            return yield* revisionApprovalEvidenceWith(
+              documentReadStoreSqlite(tx, member),
+              approvalEvidenceReads(
+                (statement) => tx.all(statement),
+                member.organisationId,
+                policy ? readableProjectIdsSqlite(member, policy) : undefined,
+              ),
+              member,
+              reference,
+              number,
+              query,
+            );
+          }),
+        ),
+      ),
+  });
+}
+
 export function createDocument(
   member: Member,
   reference: string,
@@ -237,6 +298,16 @@ export const documentGroup = HttpApiGroup.make("documents")
       success: Revision,
       error: endpointErrors,
     }),
+    HttpApiEndpoint.get(
+      "revisionApprovalEvidence",
+      "/documents/:reference/revisions/:number/human-approval-evidence",
+      {
+        params: { ...params, number: Version },
+        query: PageQuery,
+        success: RevisionApprovalEvidence,
+        error: endpointErrors,
+      },
+    ),
   )
   .prefix(versionedApi)
   .middleware(BearerAuth)
@@ -291,6 +362,13 @@ export const documentHandlers = (
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
           listDocumentRevisions(member, params.reference, query),
+        ),
+      ),
+    )
+    .handle("revisionApprovalEvidence", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          listRevisionApprovalEvidence(member, params.reference, params.number, query),
         ),
       ),
     )
