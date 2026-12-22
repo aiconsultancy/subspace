@@ -341,6 +341,20 @@ class PlanStore:
                        "WHERE scope=? AND state=? AND base<>?",
                        (PlanState.SUPERSEDED.value, self.now(), scope, PlanState.READY.value, encoded(base)))
 
+    def withdraw_ready(self, plan, reason):
+        """Retire the exact READY version whose deployment was proved withdrawn, preserving selection history."""
+        if plan.state is not PlanState.READY or not reason:
+            return False
+        with self.write() as db:
+            changed = db.execute("UPDATE update_plans SET state=?, version=version+1, updated=? "
+                                 "WHERE id=? AND state=? AND version=?",
+                                 (PlanState.SUPERSEDED.value, self.now(), plan.id,
+                                  PlanState.READY.value, plan.version)).rowcount
+            if changed:
+                self.report(plan.id, plan.scope, PlanState.SUPERSEDED,
+                            lambda run: f"Engineer #{run}: update plan {plan.id} was withdrawn: {reason}")
+            return bool(changed)
+
     def refresh_base(self, plan, base):
         """Under updates.lock, keep the target and external references. The compare digest invalidates later work."""
         with self.write() as db:
