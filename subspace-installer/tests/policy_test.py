@@ -4172,7 +4172,18 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
             marker.mkdir()
             with self.assertRaisesRegex(Invalid, "--fixture-host"):
                 self.main("plan", None, *args, "--fixture-host")
-            text, probed = self.main("plan", None, *args, "--offline", "--fixture-host")
+            with self.assertRaisesRegex(Invalid, "--fixture-host"):
+                self.main("plan", None, *args[1:], "--offline", "--fixture-host")
+            with self.assertRaisesRegex(Invalid, "--fixture-host"):
+                self.main("plan", None, *args, "--offline", "--fixture-host", "--secrets-dir", str(self.work))
+            with patch.object(runtime.web, "check_listeners") as listeners, \
+                    patch.object(runtime, "snapshot_file_inputs") as snapshot:
+                with self.assertRaisesRegex(AssertionError, "read host credentials"):
+                    self.main("plan", None, *args, "--offline")
+                listeners.assert_called_once()
+                snapshot.assert_called_once()
+            text, probed = self.main("plan", None, *args, "--offline", "--fixture-host",
+                                     "--installed", str(self.work / "fleet.json"))
             self.assertIn("Not verified in the pair sandbox", text)
             self.assertIn("sessions.example.com", text)
             self.assertEqual(probed, [])

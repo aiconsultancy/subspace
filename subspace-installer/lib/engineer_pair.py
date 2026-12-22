@@ -107,11 +107,11 @@ def _synthetic_etc(directory, users):
     """Resolve only root and the named synthetic accounts."""
     accounts = sorted(set(users) - {"root"})
     if len(accounts) > 1024:
-        raise ValueError("Too many synthetic Engineer requester accounts")
+        raise ValueError("Too many synthetic fleet accounts")
     directory.mkdir(mode=0o755)
     ids = list(enumerate(accounts, 40000))
     (directory / "passwd").write_text("root:x:0:0:root:/root:/bin/sh\n" + "".join(
-        f"{user}:x:{uid}:{uid}:Fixture requester:/nonexistent:/usr/sbin/nologin\n" for uid, user in ids))
+        f"{user}:x:{uid}:{uid}:Fixture account:/nonexistent:/usr/sbin/nologin\n" for uid, user in ids))
     (directory / "group").write_text("root:x:0:\n" + "".join(f"{user}:x:{uid}:\n" for uid, user in ids))
     (directory / "nsswitch.conf").write_text("passwd: files\ngroup: files\nhosts: files\n")
 
@@ -361,19 +361,22 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         (plan_app / "plan").mkdir(mode=0o700, parents=True)
         _write_inputs(plan_app, pair_inputs(inputs, selected))
         shutil.copyfile(app / PAYLOAD_MANIFEST, plan_app / PAYLOAD_MANIFEST)
+        declared = interface(subspace)
+        offline, upgrade = OFFLINE in declared, inputs.installed is not None
+        fixture = offline and FIXTURE_HOST in declared
         accounts = root / "plan-etc"
         users = linux_users(inputs.config.get("engineer", {}).get("requestUsers", []), "engineer.requestUsers")
-        operators = linux_users(inputs.config.get("operatorUsers", []), "operatorUsers")
+        operators = linux_users(inputs.config.get("operatorUsers", []), "operatorUsers") if fixture else []
         _synthetic_etc(accounts, users + operators)
         _no_sudo_grants(accounts)
         plan_mounts = ((subspace, BOOTSTRAP), (stargate, STARGATE_INPUT), (accounts, "/etc"))
-        declared = interface(subspace)
-        offline, upgrade = OFFLINE in declared, inputs.installed is not None
         if upgrade and PLAN_INSTALLED not in declared:
             plan = CheckReceipt.not_run("installer-plan", PLAN_NOT_UPGRADE)
         else:
-            command = _plan_command(offline, upgrade, offline and FIXTURE_HOST in declared)
+            command = _plan_command(offline, upgrade, fixture_host=fixture)
             plan = _phase("installer-plan", plan_app, plan_mounts, command, PLAN_TIMEOUT, spawn, run)
+            if fixture and plan.outcome == "exited" and plan.exit_code == 0:
+                plan = replace(plan, reason="Synthetic host. Verify files, listeners and credentials on the fleet VM.")
         if not offline and plan.outcome == "exited" and plan.exit_code != 0:
             # Never retried with network: the receipt says why a plan that needed it could not pass here.
             plan = replace(plan, reason=PLAN_NOT_OFFLINE)
