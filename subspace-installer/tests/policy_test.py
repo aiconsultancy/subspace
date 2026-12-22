@@ -2321,7 +2321,7 @@ class CaptainPolicyTests(unittest.TestCase):
                         self.assertIn("systemPackages", text)
                         self.assertEqual(text.count("### Shared build capacity"), 1)
                         self.assertIn("memory.events", text)
-                        self.assertIn("fleet-job run --label", text)
+                        self.assertIn("fleet-job run --no-wait --label", text)
                         self.assertIn("CARGO_BUILD_JOBS=2", text)
                         self.assertEqual(text.count("### Fresh independent reviews"), 1)
                         self.assertIn('"--standalone"', text)
@@ -2341,55 +2341,51 @@ class CaptainPolicyTests(unittest.TestCase):
         def flat(text):
             return " ".join(text.split())
 
-        # The admission and recovery rules, from the one block each policy renders into every role's guide.
-        rules = {
-            "coordinated": (
-                "The rear admiral grants one active slot at a time in a fleet command thread, unless the operator "
-                "provides independent capacity.",
-                "A captain requests a slot with the job, pinned head and expected duration.",
-                "Each grant names the holder, order and next check-in, even before launch is confirmed.",
-                "Only the active grant holder launches. A place on the fleet command waitlist is not a grant.",
-                "Exit 75 on contention is not an admission check, and `--wait` waits for the lock, not for a grant or "
-                "for queue order.",
-                "A grant may cover several of the holder's jobs, but submit each only after the previous job's end is "
-                "confirmed.",
-                "Automatic queueing returns with the SUB-181 reliability work (to-do 82dcef20), once losing the "
-                "supervisor stops the workload. Until then, launch without `--wait`.",
-                "The holder runs each job through `fleet-job` with a label naming the job and head.",
-                "Crew send the job ID to their captain as soon as it is known, and the captain posts it in the grant "
-                "thread.",
-                "The rear admiral confirms each start and end from `fleet-job status`, not from the captain's turn, "
-                "and cannot inspect processes.",
-                "If a record is missing from text status, check `fleet-job status --json --since HOURS` with a wider "
-                "window before concluding there is no record.",
-                "**One gate.** Before submitting or retrying another job under the same grant, and before releasing "
-                "the grant, the named captain or the operator resolves any uncertain ending, such as "
-                "`interrupted (supervisor-gone)`, by confirming the workload has stopped. If there is no record, "
-                "confirm both that no workload is running and that no launcher or supervisor can still start it.",
-                "The slot release names the granted job's ID and follows its ended record, never an empty Running "
-                "list. If the job has no record, the release names the grant and follows the named captain's or the "
-                "operator's confirmation in the grant thread that no workload is running and none can start.",
-                "Account for every job covered by the grant before the next waitlisted ship is promoted.",
-                "The captain posts one result in the grant thread: the outcome, the failed step if any and the pushed "
-                "head. If the job has no record, say whether it never started or has stopped.",
-            ),
-            "flock": (
-                "There are no chat grants: acquiring the shared lock authorises a routine heavy run.",
-                "`fleet-job` waits for a busy fleet lock by default. Until SUB-181 to-do 82dcef20 lands, use "
-                "`--no-wait` and keep pending work out of the tool's queue: if a job exits 75 on contention, continue "
-                "light work and retry at your next check-in.",
-                "**Fleet-wide stop.** Until SUB-181 to-do 82dcef20 lands, an abnormal ending such as "
-                "`interrupted (supervisor-gone)` suspends lock-only admission for the whole fleet, as the lock is then "
-                "free to every ship while the workload may survive.",
-                "The owning captain reports it in fleet command; crew tell their captain.",
-                "No ship starts a heavy job until that captain or the operator posts in fleet command that the "
-                "workload has stopped and, if there is no record, that no workload is running and no launcher or "
-                "supervisor can still start it. This is a stop, not a grant.",
-                "Before every heavy launch, check `fleet-job status` for an abnormal ending with no such post; crew "
-                "ask their captain.",
-                "Crew send the job ID to their captain as soon as it is known.",
-            ),
-        }
+        # The admission and recovery rules, from the one coordinated block both policies render into every role's
+        # guide. Until SUB-181 to-do 82dcef20 lands, flock adds only an interim note before it.
+        rules = (
+            "The rear admiral grants one active slot at a time in a fleet command thread, unless the operator "
+            "provides independent capacity.",
+            "A captain requests a slot with the job, pinned head and expected duration.",
+            "Each grant names the holder, order and next check-in, even before launch is confirmed.",
+            "Only the active grant holder launches. A place on the fleet command waitlist is not a grant.",
+            "Exit 75 on contention is not an admission check, and `--wait` waits for the lock, not for a grant or "
+            "for queue order.",
+            "A grant may cover several of the holder's jobs, but submit each only after the previous job's end is "
+            "confirmed.",
+            "Automatic queueing returns with the SUB-181 reliability work (to-do 82dcef20), once losing the "
+            "supervisor stops the workload. Until then, launch with `--no-wait`.",
+            "The holder runs each job through `fleet-job` with a label naming the job and head.",
+            "Crew send the job ID to their captain as soon as it is known, and the captain posts it in the grant "
+            "thread.",
+            "The rear admiral confirms each start and end from `fleet-job status`, not from the captain's turn, "
+            "and cannot inspect processes.",
+            "If a record is missing from text status, check `fleet-job status --json --since HOURS` with a wider "
+            "window before concluding there is no record.",
+            "**One gate.** Before submitting or retrying another job under the same grant, and before releasing "
+            "the grant, the named captain or the operator resolves any uncertain ending, such as "
+            "`interrupted (supervisor-gone)`, by confirming the workload has stopped; even after a normal ending, "
+            "the holder checks that no detached (`setsid`) descendant of the previous job survives. If there is no "
+            "record, confirm both that no workload is running and that no launcher or supervisor can still start "
+            "it.",
+            "The slot release names the granted job's ID and follows its ended record, never an empty Running "
+            "list. If the job has no record, the release names the grant and follows the named captain's or the "
+            "operator's confirmation in the grant thread that no workload is running and none can start.",
+            "Account for every job covered by the grant before the next waitlisted ship is promoted.",
+            "The captain posts one result in the grant thread: the outcome, the failed step if any and the pushed "
+            "head. If the job has no record, say whether it never started or has stopped.",
+        )
+        interim = (
+            "Until SUB-181 to-do 82dcef20 lands, heavy jobs on a flock fleet are admitted exactly as under the "
+            "coordinated policy, by the rules below: by the rear admiral's grant, one at a time, and released on "
+            "the job's ended record.",
+            "When 82dcef20 lands, lock-only admission returns under flock, and so does automatic queueing of a "
+            "holder's own jobs.",
+        )
+        # Under either policy no document says the lock alone admits a run today, or keeps the fleet-wide stop.
+        retired = ("There are no chat grants", "acquiring the shared lock authorises",
+                   "authorises the run without a chat grant", "Fleet-wide stop", "suspends lock-only admission",
+                   "This is a stop, not a grant", "abnormal-ending rule")
         # The command examples and each role's own actions, outside the block.
         steps = (
             "Light checks take no fleet lock and do not go through `fleet-job`. Light means known to be cheap end "
@@ -2399,15 +2395,15 @@ class CaptainPolicyTests(unittest.TestCase):
             "checks for that exact update and no other expensive hook runs.",
             "A branch that merged `main` is heavy. If unsure, treat it as heavy and use `fleet-job`.",
             "Never wrap anything in a raw flock on `/opt/subspace-fleet`, and keep every hook and check either way.",
-            "`fleet-job run --label check:desktop-1a2b3c4 -- make check`, with `CARGO_BUILD_JOBS=2` exported to cap "
-            "build workers.",
+            "`fleet-job run --no-wait --label check:desktop-1a2b3c4 -- make check`, with `CARGO_BUILD_JOBS=2` "
+            "exported to cap build workers.",
             "Crew add `--crew ID`. `--ship-lock NAME` takes a lock local to your ship.",
             "`git remote get-url --push --all REMOTE` and require exactly one URL, which must be the approved push "
             "URL.",
             "`refs/heads/BRANCH` must be the approved destination.",
             "If either check fails, use the repository's approved publication route instead.",
             "Otherwise, from a clean checkout of the pinned branch at that head, run "
-            "`fleet-job push --remote REMOTE --repo KEY --branch BRANCH --head SHA`.",
+            "`fleet-job push --no-wait --remote REMOTE --repo KEY --branch BRANCH --head SHA`.",
             "Leave that checkout alone until the push ends: a changed checkout is recorded as failed.",
             "`skipped (already-landed)` proves only the remote SHA, not that the checks passed.",
             "After `checkout-changed-during-push`, verify the remote SHA for the pushed ref.",
@@ -2415,9 +2411,9 @@ class CaptainPolicyTests(unittest.TestCase):
             "heavy.",
             "An approved alternate route, such as a configured signed-publication route, stays as it is, and its "
             "heavy checks enter the ledger the same way: run them for the pinned head with "
-            "`fleet-job run --label check:NAME` before publishing, or wrap an approved shell command in "
-            "`fleet-job run --label push:NAME --`, as long as it does not itself call `fleet-job`, which is refused "
-            "inside a job. `--signed` is refused for now.",
+            "`fleet-job run --no-wait --label check:NAME` before publishing, or wrap an approved shell command in "
+            "`fleet-job run --no-wait --label push:NAME --`, as long as it does not itself call `fleet-job`, which "
+            "is refused inside a job. `--signed` is refused for now.",
             "Keep normal hooks and all checks, and never use `--no-verify`.",
             "`--timeout SECONDS` limits only the wait for the locks, not the run.",
             "A waiter that times out or is stopped exits 75 as `left-queue`, and a busy ship or checkout lock acts "
@@ -2425,46 +2421,28 @@ class CaptainPolicyTests(unittest.TestCase):
             "A job can also exit 75 itself, so check its state in `fleet-job status`.",
             "A job outlives the shell that started it: before retrying, check `fleet-job status` for the earlier one.",
         )
-        captain_steps = {
-            "coordinated": (
-                "The captain requests a slot in fleet command and waits for the grant, by the admission rules above.",
-                "Launch only under the active grant, with a label naming the job and head",
-                "A busy lock under a grant means the slot is not free: do not add `--wait`.",
-                "Crew report the holder to their captain, who posts it from `fleet-job status` in the grant thread "
-                "and waits for the rear admiral. Without a grant, keep to light work.",
-                "Pass the one gate above before the next job or the release. Crew report the result to their captain, "
-                "who posts it in the grant thread.",
-            ),
-            "flock": (
-                "Acquiring the shared lock authorises the run without a chat grant. Attempt the lock only when ready "
-                "to start and the fleet-wide stop above is clear.",
-                "Add `--no-wait` for now, by the rules above: a busy lock then refuses the job at once with exit 75.",
-                "Report the outcome and the job ID in the task hand-back or regular check-in.",
-            ),
-        }
-        rear_steps = {
-            "coordinated": (
-                "Never grant a ship waiting for a review, quota or worker.",
-                "If a holder misses the check-in, check `fleet-job status` and ask the named captain or operator "
-                "before reassigning.",
-            ),
-            "flock": (
-                "Handle priority conflicts, recurring contention and suspected abandoned jobs.",
-                "Check `fleet-job status` and actual activity before intervening.",
-            ),
-        }
+        captain_steps = (
+            "The captain requests a slot in fleet command and waits for the grant, by the admission rules above.",
+            "Launch only under the active grant, with a label naming the job and head",
+            "A busy lock under a grant means the slot is not free: do not add `--wait`.",
+            "Crew report the holder to their captain, who posts it from `fleet-job status` in the grant thread "
+            "and waits for the rear admiral. Without a grant, keep to light work.",
+            "Pass the one gate above before the next job or the release. Crew report the result to their captain, "
+            "who posts it in the grant thread.",
+        )
+        rear_steps = (
+            "Never grant a ship waiting for a review, quota or worker.",
+            "If a holder misses the check-in, check `fleet-job status` and ask the named captain or operator "
+            "before reassigning.",
+        )
         rear_shared = (
             "`--json` gives the full report within the `--since HOURS` window.",
             "If status says the fleet lock is held by a job outside the ledger, ask each ship which job holds it.",
         )
         # Each rule lives in the block only: its key phrases appear in no role's own text.
-        block_only = {"coordinated": ("**One gate.**", "never an empty Running list",
-                                      "no launcher or supervisor can still start it"),
-                      "flock": ("**Fleet-wide stop.**", "suspends lock-only admission", "This is a stop, not a grant",
-                                "no launcher or supervisor can still start it")}
-        missing_start = {"coordinated": "pass the one gate in **Shared build capacity** before retrying or releasing",
-                         "flock": "follow the fleet-wide stop in **Shared build capacity** before retrying or "
-                                  "starting another heavy job."}
+        block_only = ("**One gate.**", "never an empty Running list", "no launcher or supervisor can still start it",
+                      "descendant of the previous job survives")
+        missing_start = "pass the one gate in **Shared build capacity** before retrying or releasing the slot."
 
         def section(text, level, title="Shared build capacity"):
             heading = f"{'#' * level} {title}\n"
@@ -2501,73 +2479,86 @@ class CaptainPolicyTests(unittest.TestCase):
                 if line.strip():
                     self.assertTrue(line.startswith("   "), f"step 3 continuation is not indented: {line!r}")
 
-        modes = ("coordinated", "flock")
-        # Policy selection: each block states its own policy's rules, nothing else, and none of the other's.
-        for mode, other in zip(modes, reversed(modes), strict=True):
-            block = flat(roles.BUILD_CAPACITY[mode]["build_protocol"])
-            for sentence in rules[other]:
-                if sentence not in rules[mode]:
-                    self.assertNotIn(sentence, block)
-            for sentence in rules[mode]:
-                self.assertIn(sentence, block)
-                block = block.replace(sentence, "", 1)
-            self.assertRegex(block, rf"^\*\*Admission and recovery under the {mode} policy\.\*\*[\s-]*$")
-        for mode, other in zip(modes, reversed(modes), strict=True):
+        coordinated = roles.BUILD_CAPACITY["coordinated"]
+        flock = roles.BUILD_CAPACITY["flock"]
+        # One source: flock renders every coordinated value and adds only the interim note before the shared block.
+        self.assertEqual({key: value for key, value in flock.items() if key != "build_protocol"},
+                         {key: value for key, value in coordinated.items() if key != "build_protocol"})
+        self.assertTrue(flock["build_protocol"].endswith("\n\n" + coordinated["build_protocol"]))
+        note = flat(flock["build_protocol"][:-len(coordinated["build_protocol"])])
+        for sentence in interim:
+            self.assertIn(sentence, note)
+            note = note.replace(sentence, "", 1)
+        self.assertEqual(note.strip(), "**Interim rule under the flock policy.**")
+        # The shared block states its rules and nothing else.
+        block = flat(coordinated["build_protocol"])
+        self.assertNotIn("Interim rule", block)
+        for sentence in rules:
+            self.assertIn(sentence, block)
+            block = block.replace(sentence, "", 1)
+        self.assertRegex(block, r"^\*\*Admission and recovery under the coordinated policy\.\*\*[\s-]*$")
+        for mode in ("coordinated", "flock"):
             with self.subTest(mode=mode):
-                block, foreign = (roles.BUILD_CAPACITY[name]["build_protocol"] for name in (mode, other))
+                block = roles.BUILD_CAPACITY[mode]["build_protocol"]
                 cfg = captain_fleet(sharedBuildCapacity=mode)
                 rear, captain, solo = cfg["members"]
                 docs = roles.role_documents(cfg, captain, None, Path("/h"))
                 solo_docs = roles.role_documents(cfg, solo, None, Path("/h"))
                 rear_docs = roles.role_documents(cfg, rear, None, Path("/h"))
-                self.assertIn(missing_start[mode], flat(docs["skills"]["fleet-captain"]))
-                self.assertNotIn(missing_start[other], flat(docs["skills"]["fleet-captain"]))
+                self.assertIn(missing_start, flat(docs["skills"]["fleet-captain"]))
+                for person in cfg["members"]:
+                    rendered = flat(json.dumps(roles.role_documents(cfg, person, None, Path("/h"))))
+                    for phrase in retired:
+                        self.assertNotIn(phrase, rendered, person["id"])
                 for text in (docs["skills"]["fleet-captain"], docs["skills"]["fleet-crew"], docs["claudePrompt"],
                              solo_docs["skills"]["fleet-captain"], solo_docs["claudePrompt"]):
                     body = section(text, 3)
                     # Placement: once, after the light-checks rule and before the numbered steps.
                     self.assertEqual(body.count(block), 1)
-                    self.assertNotIn(foreign, body)
+                    self.assertEqual("Interim rule under the flock policy" in body, mode == "flock")
+                    # The grant rule reaches both policies' guides.
+                    self.assertIn("Only the active grant holder launches.", flat(body))
                     self.assertLess(body.index("Light checks take no fleet lock"), body.index(block))
                     self.assertLess(body.index(block), body.index("\n1. Prepare the checkout"))
                     outside = body.replace(block, "")
                     assert_step_three_layout(outside)
                     self.assertEqual(raw_lock_commands(body), [])
+                    # Every runnable launch example says --no-wait, valid under both policies.
+                    launches = re.findall(r"`(fleet-job (?:run|push) -[^`]*)`", outside)
+                    self.assertGreaterEqual(len(launches), 4)
+                    for launch in launches:
+                        self.assertIn("--no-wait", launch)
                     guide = flat(outside)
-                    for phrase in block_only[mode]:
+                    for phrase in block_only:
                         self.assertNotIn(phrase, guide)
                     self.assertIn("memory.pressure", guide)
                     self.assertIn("$HOME/.local/state/subspace/handoffs", text)
-                    for sentence in steps:
+                    for sentence in (*steps, *captain_steps):
                         self.assertIn(sentence, guide)
-                    for sentence in captain_steps[mode]:
-                        self.assertIn(sentence, guide)
-                    for sentence in captain_steps[other]:
-                        self.assertNotIn(sentence, guide)
                 for text in (rear_docs["skills"]["fleet-rear-admiral"], rear_docs["claudePrompt"]):
                     body = section(text, 2)
                     # Placement: the block opens the section, and the rear admiral's own actions follow it.
                     self.assertTrue(body.lstrip("\n").startswith(block + "\n"))
                     self.assertEqual(body.count(block), 1)
-                    self.assertNotIn(foreign, body)
+                    self.assertIn("Only the active grant holder launches.", flat(body))
                     self.assertEqual(raw_lock_commands(body), [])
                     guide = flat(body.replace(block, ""))
-                    for phrase in block_only[mode]:
+                    for phrase in block_only:
                         self.assertNotIn(phrase, guide)
-                    for sentence in rear_shared:
+                    for sentence in (*rear_shared, *rear_steps):
                         self.assertIn(sentence, guide)
-                    for sentence in rear_steps[mode]:
-                        self.assertIn(sentence, guide)
-                    for sentence in rear_steps[other]:
-                        self.assertNotIn(sentence, guide)
-        # The README points to the block rather than repeating it.
+        # The README points to the block rather than repeating it, and says flock admits by grant for now.
         readme = Path(__file__).resolve().parents[1] / "README.md"
         body = section(readme.read_text(), 3, "Scheduling heavy checks")
         self.assertIn("(lib/roles/captain/TOOLS.md#shared-build-capacity)", body)
         self.assertIn("`build_protocol`", body)
         self.assertIn('`"sharedBuildCapacity": "flock"`', body)
+        self.assertIn("Until SUB-181 to-do 82dcef20 lands, though, a flock fleet admits heavy jobs exactly as a "
+                      "coordinated one, by the rear admiral's grant, one at a time, as the block's interim note says; "
+                      "lock-only admission and automatic queueing of a holder's own jobs return with it.", flat(body))
+        self.assertNotIn("no chat grants", flat(body))
         self.assertEqual(raw_lock_commands(body), [])
-        for sentence in (*rules["coordinated"], *rules["flock"]):
+        for sentence in (*rules, *interim):
             self.assertNotIn(sentence, flat(body))
         self.assertEqual(captain_fleet()["sharedBuildCapacity"], "coordinated")
         with self.assertRaisesRegex(Invalid, "shared build capacity policy"):

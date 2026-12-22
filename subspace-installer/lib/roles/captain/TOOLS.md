@@ -92,8 +92,8 @@ $build_protocol
    stop limits. Defer extra reviews and cap build workers at the source.
 3. Run each heavy check, build or suite through `fleet-job`, so the fleet
    sees it in the job ledger. For example,
-   `fleet-job run --label check:desktop-1a2b3c4 -- make check`, with
-   `CARGO_BUILD_JOBS=2` exported to cap build workers.
+   `fleet-job run --no-wait --label check:desktop-1a2b3c4 -- make check`,
+   with `CARGO_BUILD_JOBS=2` exported to cap build workers.
    Put options before `--` and substitute the approved command. Crew add
    `--crew ID`. `--ship-lock NAME` takes a lock local to your ship.
    For an ordinary heavy Git push, run `git remote get-url --push --all REMOTE`
@@ -101,7 +101,7 @@ $build_protocol
    `refs/heads/BRANCH` must be the approved destination. If either check
    fails, use the repository's approved publication route instead. Otherwise,
    from a clean checkout of the pinned branch at that head, run
-   `fleet-job push --remote REMOTE --repo KEY --branch BRANCH --head SHA`.
+   `fleet-job push --no-wait --remote REMOTE --repo KEY --branch BRANCH --head SHA`.
    Leave that checkout alone until the push ends: a changed checkout is
    recorded as failed. `skipped (already-landed)` proves only the remote
    SHA, not that the checks passed. After `checkout-changed-during-push`,
@@ -110,10 +110,11 @@ $build_protocol
    heavy. A captain that delegates coding has its crew run the
    push. An approved alternate route, such as a configured signed-publication
    route, stays as it is, and its heavy checks enter the ledger the same
-   way: run them for the pinned head with `fleet-job run --label check:NAME`
-   before publishing, or wrap an approved shell command in
-   `fleet-job run --label push:NAME --`, as long as it does not itself call
-   `fleet-job`, which is refused inside a job. `--signed` is refused for now.
+   way: run them for the pinned head with
+   `fleet-job run --no-wait --label check:NAME` before publishing, or wrap an
+   approved shell command in `fleet-job run --no-wait --label push:NAME --`,
+   as long as it does not itself call `fleet-job`, which is refused inside a
+   job. `--signed` is refused for now.
    Keep normal hooks and all checks, and never use `--no-verify`. The fleet
    lock only coordinates participants on the same filesystem.
    $build_lock

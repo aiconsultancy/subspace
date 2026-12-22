@@ -372,14 +372,14 @@ ISSUE_EVIDENCE = {
 }
 
 
-BUILD_CAPACITY = {
-    "coordinated": {
-        "build_captain": "Coordinate with the rear\nadmiral before dispatch and release the slot when the job ends.",
-        "build_missing_start": "and pass the one gate in **Shared build capacity**\n"
-                               "   before retrying or releasing the slot.",
-        # The admission and recovery rules, rendered once into the captain and crew guide and once into the rear
-        # admiral's skill; the other values hold only each role's own actions around it.
-        "build_protocol": """**Admission and recovery under the coordinated policy.** The rear admiral
+# The admission and recovery rules and each role's own actions: the single source for both policies.
+COORDINATED_BUILD_CAPACITY = {
+    "build_captain": "Coordinate with the rear\nadmiral before dispatch and release the slot when the job ends.",
+    "build_missing_start": "and pass the one gate in **Shared build capacity**\n"
+                           "   before retrying or releasing the slot.",
+    # The admission and recovery rules, rendered once into the captain and crew guide and once into the rear
+    # admiral's skill; the other values hold only each role's own actions around it.
+    "build_protocol": """**Admission and recovery under the coordinated policy.** The rear admiral
 grants one active slot at a time in a fleet command thread, unless the
 operator provides independent capacity.
 
@@ -393,7 +393,7 @@ operator provides independent capacity.
 - A grant may cover several of the holder's jobs, but submit each only
   after the previous job's end is confirmed. Automatic queueing returns
   with the SUB-181 reliability work (to-do 82dcef20), once losing the
-  supervisor stops the workload. Until then, launch without `--wait`.
+  supervisor stops the workload. Until then, launch with `--no-wait`.
 - The holder runs each job through `fleet-job` with a label naming the job
   and head. Crew send the job ID to their captain as soon as it is known,
   and the captain posts it in the grant thread.
@@ -404,7 +404,9 @@ operator provides independent capacity.
 - **One gate.** Before submitting or retrying another job under the same
   grant, and before releasing the grant, the named captain or the operator
   resolves any uncertain ending, such as `interrupted (supervisor-gone)`,
-  by confirming the workload has stopped. If there is no record, confirm
+  by confirming the workload has stopped; even after a normal ending, the
+  holder checks that no detached (`setsid`) descendant of the previous job
+  survives. If there is no record, confirm
   both that no workload is running and that no launcher or supervisor can
   still start it.
 - The slot release names the granted job's ID and follows its ended
@@ -416,18 +418,18 @@ operator provides independent capacity.
 - The captain posts one result in the grant thread: the outcome, the failed
   step if any and the pushed head. If the job has no record, say whether it
   never started or has stopped.""",
-        "build_admission": "The captain requests a slot in fleet command and waits for the grant,\n"
-                           "   by the admission rules above. Never occupy a slot while waiting for a\n"
-                           "   worker, quota, review or dependency.",
-        "build_lock": "Launch only under the active grant, with a label naming the job and\n"
-                      "   head, such as `check:desktop-1a2b3c4`.",
-        "build_busy": "A busy lock under a grant means the slot is not free: do not add\n"
-                      "   `--wait`. Crew report the holder to their captain, who posts it from\n"
-                      "   `fleet-job status` in the grant thread and waits for the rear admiral.\n"
-                      "   Without a grant, keep to light work.",
-        "build_handoff": "Pass the one gate above before the next job or the release. Crew report\n"
-                         "   the result to their captain, who posts it in the grant thread.",
-        "build_rear": """Sequence heavy builds, full suites, database runs and expensive hooked
+    "build_admission": "The captain requests a slot in fleet command and waits for the grant,\n"
+                       "   by the admission rules above. Never occupy a slot while waiting for a\n"
+                       "   worker, quota, review or dependency.",
+    "build_lock": "Launch only under the active grant, with a label naming the job and\n"
+                  "   head, such as `check:desktop-1a2b3c4`.",
+    "build_busy": "A busy lock under a grant means the slot is not free: do not add\n"
+                  "   `--wait`. Crew report the holder to their captain, who posts it from\n"
+                  "   `fleet-job status` in the grant thread and waits for the rear admiral.\n"
+                  "   Without a grant, keep to light work.",
+    "build_handoff": "Pass the one gate above before the next job or the release. Crew report\n"
+                     "   the result to their captain, who posts it in the grant thread.",
+    "build_rear": """Sequence heavy builds, full suites, database runs and expensive hooked
 pushes on a shared VM by these rules. Use request order among ready ships.
 Never grant a ship waiting for a review, quota or worker. Read
 `fleet-job status`; `--json` gives the full report within the
@@ -436,46 +438,21 @@ outside the ledger, ask each ship which job holds it. If a holder misses
 the check-in, check `fleet-job status` and ask the named captain or
 operator before reassigning. Arrange an approved runner for recurring
 pressure and report the failed step.""",
-    },
-    "flock": {
-        "build_captain": "Run routine heavy jobs through `fleet-job`, under the shared host lock.",
-        "build_missing_start": "and follow the fleet-wide stop in\n"
-                               "   **Shared build capacity** before retrying or starting another heavy job.",
-        "build_protocol": """**Admission and recovery under the flock policy.** There are no chat
-grants: acquiring the shared lock authorises a routine heavy run.
+}
+# Until SUB-181 to-do 82dcef20 lands, a flock fleet admits heavy jobs exactly as a coordinated one: only this note,
+# rendered right before the shared block, differs.
+FLOCK_INTERIM = """**Interim rule under the flock policy.** Until SUB-181 to-do 82dcef20
+lands, heavy jobs on a flock fleet are admitted exactly as under the
+coordinated policy, by the rules below: by the rear admiral's grant, one
+at a time, and released on the job's ended record. When 82dcef20 lands,
+lock-only admission returns under flock, and so does automatic queueing
+of a holder's own jobs.
 
-- `fleet-job` waits for a busy fleet lock by default. Until SUB-181 to-do
-  82dcef20 lands, use `--no-wait` and keep pending work out of the tool's
-  queue: if a job exits 75 on contention, continue light work and retry at
-  your next check-in.
-- **Fleet-wide stop.** Until SUB-181 to-do 82dcef20 lands, an abnormal
-  ending such as `interrupted (supervisor-gone)` suspends lock-only
-  admission for the whole fleet, as the lock is then free to every ship
-  while the workload may survive. The owning captain reports it in fleet
-  command; crew tell their captain. No ship starts a heavy job until that
-  captain or the operator posts in fleet command that the workload has
-  stopped and, if there is no record, that no workload is running and no
-  launcher or supervisor can still start it. This is a stop, not a grant.
-- Before every heavy launch, check `fleet-job status` for an abnormal
-  ending with no such post; crew ask their captain.
-- Crew send the job ID to their captain as soon as it is known.""",
-        "build_admission": "Acquiring the shared lock authorises the run without a chat grant.\n"
-                           "   Attempt the lock only when ready to start and the fleet-wide stop\n"
-                           "   above is clear.",
-        "build_lock": "Add `--no-wait` for now, by the rules above: a busy lock then refuses\n"
-                      "   the job at once with exit 75.",
-        "build_busy": "Continue light work and retry at your next check-in.",
-        "build_handoff": "Let the job release the lock when it ends. Report the outcome and the\n"
-                         "   job ID in the task hand-back or regular check-in.",
-        "build_rear": """Captains and crew run routine heavy work through `fleet-job`, under the
-shared host lock. Read `fleet-job status` for the running, waiting and
-recently ended jobs; `--json` gives the full report within the
-`--since HOURS` window. Handle priority conflicts, recurring contention and
-suspected abandoned jobs. Check `fleet-job status` and actual activity
-before intervening. If status says the fleet lock is held by a job outside
-the ledger, ask each ship which job holds it. Arrange an approved runner if
-the host cannot support the required checks.""",
-    },
+"""
+BUILD_CAPACITY = {
+    "coordinated": COORDINATED_BUILD_CAPACITY,
+    "flock": {**COORDINATED_BUILD_CAPACITY,
+              "build_protocol": FLOCK_INTERIM + COORDINATED_BUILD_CAPACITY["build_protocol"]},
 }
 
 

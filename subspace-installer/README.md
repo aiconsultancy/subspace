@@ -3603,11 +3603,15 @@ wrapped in a raw flock on `/opt/subspace-fleet`, and every hook and check
 still runs.
 
 `"sharedBuildCapacity": "coordinated"`, the default, has the rear admiral
-grant one active slot at a time in fleet command. Set
-`"sharedBuildCapacity": "flock"` on a Linux fleet to let the lock itself
-authorise routine heavy foreground jobs, with no chat grants. Each operator
-must maintain the same lock path across the fleet. Reduce parallel build
-workers when several linkers could exhaust a ship's memory allowance.
+grant one active slot at a time in fleet command. On a Linux fleet,
+`"sharedBuildCapacity": "flock"` is meant to let the lock itself admit
+routine heavy foreground jobs. Until SUB-181 to-do 82dcef20 lands, though,
+a flock fleet admits heavy jobs exactly as a coordinated one, by the rear
+admiral's grant, one at a time, as the block's interim note says; lock-only
+admission and automatic queueing of a holder's own jobs return with it.
+Each operator must maintain the same lock path across the fleet. Reduce
+parallel build workers when several linkers could exhaust a ship's memory
+allowance.
 
 ### How the installer sizes them
 
