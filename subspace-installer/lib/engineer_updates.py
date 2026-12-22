@@ -34,9 +34,9 @@ import time
 from typing import TYPE_CHECKING, Literal
 
 from engineer_compare import bounded_record, compare
-from engineer_decisions import (Answer, Closed, DecisionMissing, DecisionsUnavailable, InvalidDecision, Option, Pending,
+from engineer_decisions import (Answer, Closed, CreateUncertain, DecisionMissing, DecisionsUnavailable, InvalidDecision, Option, Pending,
                                 ProposalRefused, Question, attached, decide_step, decision_body, ensure, poll,
-                                question_record, verified_proposal)
+                                question_record, recover_candidate, verified_proposal)
 from engineer_forge import (RECONCILIATION_SECONDS, CreateRejected, CredentialUnavailable, HTTPFailure,
                             PublicationPrerequisite, PublicationScopeError, PushRejected, ReconciliationUnavailable,
                             RetryableForgeError)
@@ -815,15 +815,12 @@ class Planner:
             client = self.decisions.client
             scope = digest([client.base, body["projectId"]])
             history = self.store.proposal_history(context.name, scope)
-            identity = next((old["decision"] for old in history if old.get("verified")), None)
-            identifier = decision.identifier if identity == decision.decision_id else None
-            floor = 1
-            if identity is None:
-                found = self.propose(plan, context, body, question, history, scope)
-                identity, identifier, floor = found.id, found.identifier, found.version
-            for old in history:
-                if old.get("decision") == identity:
-                    floor = max(floor, old.get("version", 1))
+            found = recover_candidate(client, body["projectId"], question, history)
+            if found is None:
+                found = self.propose(plan, context, body, question, scope)
+            identity, identifier, floor = found.id, found.identifier, found.version
+            if identifier is None and identity == decision.decision_id:
+                identifier = decision.identifier
 
             def observe(row):
                 nonlocal found, external
@@ -842,9 +839,14 @@ class Planner:
                 raise DecisionsUnavailable("Lost claim before decision attachment")
             decision = self.store.decision(plan.id, key)
         except ProposalRefused as error:
-            self.store.save_proposal(plan.id, context, scope, {})
+            self.store.refuse_proposal(plan.id, context, scope, error.status)
             action = refusal_action(error.status, error.problem)
-            return Outcome(StepState.WAITING, {**record, "error": error_text(error), "action": action}, {}, retry_after=60)
+            return Outcome(StepState.WAITING, {**record, "error": error_text(error), "action": action}, retry_after=60)
+        except CreateUncertain as error:
+            if retry := self.store.offer_reask(plan.id, context, scope):
+                record = {**record, "reask": retry}
+            return Outcome(StepState.WAITING, {**record, "error": error_text(error),
+                                               "action": "verify the earlier proposal or answer locally"})
         except DecisionsUnavailable as error:
             return Outcome(StepState.WAITING, {**record, "error": error_text(error), "action": "retry or answer locally"})
         except InvalidDecision as error:
@@ -860,7 +862,9 @@ class Planner:
         assert isinstance(result, Answer)
         return recorded(result.option, f"decisions:{decision.identifier or decision.decision_id}", external)
 
-    def propose(self, plan, context, body, question, history, scope):
+    def propose(self, plan, context, body, question, scope):
+        reask = self.store.authorised_reask(plan.id, context, scope)
+
         def reserve():
             # A scoped tag match wins. Only check old unscoped IDs when a POST would otherwise follow.
             # An edited attachment can veto a duplicate but must never override the current answer.
@@ -870,12 +874,17 @@ class Planner:
                 except DecisionMissing:
                     continue
                 raise InvalidDecision("Check the existing decision whose question tag is missing")
-            intent = {"creating": int(self.clock()), "scope": scope}
-            if not self.store.save_proposal(plan.id, context, scope, intent):
-                raise DecisionsUnavailable("Lost claim before proposing")
+            if not self.store.reserve_proposal(plan.id, context, scope, reask):
+                raise DecisionsUnavailable("Proposal no longer authorised")
 
-        may_create = not any("creating" in old or "decision" in old for old in history)
-        return attached(ensure(self.decisions.client, question, body, before_send=reserve, may_create=may_create))
+        may_create = reask is not None or self.store.may_send_first(context.name, scope)
+        row = ensure(self.decisions.client, question, body, before_send=reserve, may_create=may_create)
+        try:
+            return attached(row)
+        except InvalidDecision:
+            if not self.store.save_proposal(plan.id, context, scope, None):
+                raise DecisionsUnavailable("Lost claim before recording a malformed match")
+            raise
 
 
 def check(db, steps, *, scope, baseline: Baseline, state_dir, decisions=None, clock=time.time):

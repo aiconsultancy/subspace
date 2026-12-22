@@ -22,6 +22,7 @@ from dataclasses import asdict, fields
 from enum import Enum
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import sqlite3
@@ -70,6 +71,7 @@ class Reply(str, Enum):
     REUSED = "reused"
     NOT_FOUND = "not-found"
     ANSWERED = "answered"
+    REASKED = "reask-recorded"
     UPDATE_QUEUED = "update-queued"
     UPDATE_UNCONFIRMED = "update-unconfirmed"
 
@@ -155,22 +157,46 @@ def answered(body):
     return body["answer"]
 
 
-def decode_answer(peer, frame):
-    """(channel, admitted, plan, key, option) of a local answer to an update decision, when the Decisions API cannot
-    take it. The channel is the caller (local:UID:account) and, from the root-run client, the sudo user who ran it:
-    only root's answer is admitted, so that name is as trustworthy as root."""
-    import engineer_decisions  # Only answers need update preparation's modules, which ship with it (PR 13).
+def decode_decision(peer, frame):
+    """Only root may act. Attribute a sudo invocation to the user of the root-run client."""
+    import engineer_decisions
 
-    plan, key, option = frame.get("plan"), frame.get("key"), frame.get("option")
+    plan, key = frame.get("plan"), frame.get("key")
     sudo = frame.get("sudoUser")
     if not valid_request_number(plan) or not isinstance(key, str) or not engineer_decisions.KEY.fullmatch(key):
         raise ValueError("Invalid decision")
-    if not isinstance(option, str) or not engineer_decisions.OPTION_ID.fullmatch(option):
-        raise ValueError("Invalid option")
     if sudo is not None and (not isinstance(sudo, str) or not LINUX_USER.fullmatch(sudo)):
         raise ValueError("Invalid sudo user")
     channel = f"{peer.channel}:sudo={sudo}" if sudo else peer.channel
-    return channel, peer.uid == ADMINISTRATOR, plan, key, option
+    return channel, peer.uid == ADMINISTRATOR, plan, key
+
+
+def decode_answer(peer, frame):
+    import engineer_decisions
+
+    decision = decode_decision(peer, frame)
+    option = frame.get("option")
+    if not isinstance(option, str) or not engineer_decisions.OPTION_ID.fullmatch(option):
+        raise ValueError("Invalid option")
+    return (*decision, option)
+
+
+def decode_reask(peer, frame):
+    attempt = frame.get("attempt")
+    if not isinstance(attempt, str) or not re.fullmatch("[0-9a-f]{32}", attempt):
+        raise ValueError("Invalid proposal attempt")
+    return (*decode_decision(peer, frame), attempt)
+
+
+def request_reask(journal, query):
+    from engineer_plans import PlanStore
+
+    channel, admitted, plan, key, attempt = query
+    if not admitted:
+        return Reply.NOT_AUTHORISED, {}
+    if not PlanStore(journal.db).request_reask(plan, key, attempt, channel):
+        return Reply.NOT_FOUND, {}
+    return Reply.REASKED, {}
 
 
 def answer_decision(journal, query):
@@ -212,6 +238,12 @@ OPERATIONS = {op.name: op for op in (
 # answer_verb. Its single short IMMEDIATE transaction is the plan store's own, so it takes no request write slot.
 ANSWER = Operation("answer", False, decode_answer, answer_decision,
                    {Reply.ANSWERED: answered, Reply.NOT_FOUND: bare, Reply.NOT_AUTHORISED: bare})
+
+
+REASK = Operation("reask", False, decode_reask, request_reask,
+                  {Reply.REASKED: bare, Reply.NOT_FOUND: bare, Reply.NOT_AUTHORISED: bare})
+if updates.UPDATE_ENABLED:
+    OPERATIONS.update(answer=ANSWER, reask=REASK)
 
 
 def replies(operation):
@@ -463,6 +495,13 @@ def parser():
     status.set_defaults(handler=lookup)
     update = verbs.add_parser("update-check", help="ask the Engineer to prepare an update")
     update.set_defaults(handler=update_check)
+    if updates.UPDATE_ENABLED:
+        answer_verb(verbs)
+        retry = verbs.add_parser("reask", help="permit one more proposal after checking the earlier send")
+        retry.add_argument("plan", type=request_number)
+        retry.add_argument("key")
+        retry.add_argument("attempt", help="the reask value in the waiting step result")
+        retry.set_defaults(handler=send_reask)
     return top
 
 
@@ -519,6 +558,18 @@ def lookup(args):
         print(json.dumps(receipt_body(receipt)))
         return
     sys.exit(REFUSALS.get(kind, "Engineer request status unavailable; try again."))
+
+
+def send_reask(args):
+    sudo = os.environ.get("SUDO_USER")
+    kind, _ = exchange_or_retry({"op": "reask", "plan": args.plan, "key": args.key, "attempt": args.attempt,
+                                **({"sudoUser": sudo} if sudo else {})})
+    if kind is Reply.REASKED:
+        print("Recorded. The planner will check for an existing proposal before sending.")
+        return
+    if kind is Reply.NOT_FOUND:
+        sys.exit("This attempt is no longer eligible. Inspect the waiting step.")
+    sys.exit(REFUSALS.get(kind, "Re-ask not confirmed. Inspect the waiting step before retrying."))
 
 
 def send_answer(args):
