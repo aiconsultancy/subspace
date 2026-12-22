@@ -120,6 +120,7 @@ test.each([false, true])(
 test.each([
   ["a DDL lock timed out", "ddl", 100, true, ["200ms", "200ms"]],
   ["the retry window is too short", "ddl", 2000, true, []],
+  ["a foreign key could be waiting on its parent", "foreign", 100, false, []],
   ["the failed statement has no unambiguous target", "unknown", 100, false, []],
   ["the application journal timed out", "journal", 100, false, []],
   ["Drizzle's journal timed out", "drizzle", 100, false, []],
@@ -132,7 +133,15 @@ test.each([
       /ALTER TABLE ONLY public\.agent_credentials\s+ADD/iu.test(stmt),
     );
     expect(ddl).toBeDefined();
-    const failed = failure === "unknown" ? first!.sql[0] : ddl;
+    const failed =
+      failure === "unknown"
+        ? first!.sql[0]
+        : failure === "foreign"
+          ? first!.sql.find((stmt) =>
+              /ALTER TABLE ONLY public\.agent_credentials\s+ADD.*FOREIGN KEY/iu.test(stmt),
+            )
+          : ddl;
+    expect(failed).toBeDefined();
     const stop = new Error("fixture finished before a second DDL attempt");
     const configured: unknown[] = [];
     let attempts = 0,
@@ -220,6 +229,42 @@ test.each([
     expect(locks).toBe(expected.length ? 1 : 0);
   },
 );
+
+test("the diagnostic deadline closes a connection stuck in a masked BEGIN", async () => {
+  let starts = 0;
+  let closed = false;
+  const dialect = new PgDialect();
+  const db = {
+    execute: (query: SQL) =>
+      Effect.succeed(
+        dialect.sqlToQuery(query).sql.includes("pg_try_advisory_xact_lock")
+          ? [{ acquired: false }]
+          : [],
+      ),
+    transaction: (work: (tx: unknown) => Effect.Effect<unknown, unknown>) =>
+      Effect.suspend(() =>
+        ++starts === 1
+          ? work(db)
+          : Effect.uninterruptible(Effect.repeat(Effect.sleep(10), { until: () => closed })),
+      ),
+  };
+  const error = await Effect.runPromise(
+    Effect.flip(
+      migratePostgres(db as never, {
+        retrySeconds: 0,
+        admission: {
+          firstDeadline: performance.now() + 1000,
+          close: Effect.sync(() => {
+            closed = true;
+          }),
+        },
+      }),
+    ),
+  );
+  expect(error).toBeInstanceOf(MigrationLocksBusy);
+  expect(starts).toBe(2);
+  expect(closed).toBe(true);
+});
 
 test.each(["checkout", "activity", "advisory"])(
   "admission expires before DDL on a stalled %s",

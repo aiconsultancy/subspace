@@ -604,6 +604,11 @@ and both API ports (including loopback), and refuses to migrate if it sees
 any other client session in the target database. This is a pre-check,
 not a fence against reconnects. All API instances on every host that can
 access the database must stay stopped until the migration completes.
+Start a single migrator before scaling out. A second migrator retries the
+advisory lock only within its retry budget and exits with status 4 if the
+first still owns the lock. Retry after the first completes. A migration
+that has already started its DDL can run beyond that budget.
+
 With a limited migration role, PostgreSQL can hide the backend type of
 sessions owned by other roles. The check then refuses role-owned sessions,
 including workers such as `pg_cron`, but ignores hidden role-less processes.

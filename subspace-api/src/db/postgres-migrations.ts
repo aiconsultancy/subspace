@@ -167,6 +167,10 @@ const alterTable = new RegExp(
 
 /** Use only the target of an unambiguous ALTER TABLE; other forms keep the short wait. */
 function alterTarget(statement: string) {
+  // A foreign key can wait on the referenced relation. Never probe a
+  // second table based on the name at the start of such a statement.
+  if (/\b(?:REFERENCES|FOREIGN\s+KEY|INHERIT|PARTITION|USING\s+INDEX)\b|;\s*\S/iu.test(statement))
+    return undefined;
   return alterTable
     .exec(statement)
     ?.slice(1)
@@ -175,7 +179,7 @@ function alterTarget(statement: string) {
     .join(".");
 }
 
-function letAutovacuumYield(db: Db, target: string, deadline: number) {
+function letAutovacuumYield(db: Db, target: string, deadline: number, close: Effect.Effect<void>) {
   const probe = db.transaction((tx) =>
     Effect.gen(function* () {
       yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
@@ -227,7 +231,9 @@ function letAutovacuumYield(db: Db, target: string, deadline: number) {
   );
   return Effect.suspend(() => {
     const remaining = deadline - performance.now();
-    return remaining > 1 ? probe.pipe(Effect.timeout(remaining), Effect.ignore) : Effect.void;
+    return remaining > 100
+      ? withAdmission(deadline, close, () => Effect.ignore(probe))
+      : Effect.void;
   });
 }
 
@@ -330,6 +336,9 @@ export function migratePostgres(
           return true;
         }),
       );
+    // Production runs on a dedicated CLI connection. Test fixtures can borrow
+    // a pool, where the owner alone can close the transport on interruption.
+    const close = admission?.close ?? Effect.void;
     let deadline: number | undefined;
     const firstDeadline =
       admission?.firstDeadline ?? initialMigrationAdmissionDeadline(retrySeconds);
@@ -339,7 +348,7 @@ export function migratePostgres(
     let backoff = 100;
     while (deadline === undefined || performance.now() + admissionMargin <= deadline) {
       const result = yield* Effect.result(
-        withAdmission(deadline ?? firstDeadline, admission?.close ?? Effect.void, migrateOnce),
+        withAdmission(deadline ?? firstDeadline, close, migrateOnce),
       );
       let blockedTarget: string | undefined;
       // The outer transaction has rolled back all DDL, journal writes and partial locks.
@@ -353,14 +362,16 @@ export function migratePostgres(
       deadline ??= now + retrySeconds * 1000;
       // This is the application's own migration statement, not a session SQL lookup.
       // Exclude the guard and both our and Drizzle's migration history queries.
-      if (blockedTarget) yield* letAutovacuumYield(db, blockedTarget, deadline);
+      if (blockedTarget) yield* letAutovacuumYield(db, blockedTarget, deadline, close);
       const remaining = deadline - performance.now();
       if (remaining <= admissionMargin) break;
       const delay = backoff * (0.5 + Math.random() * 0.5);
       yield* Effect.sleep(Math.min(delay, remaining / 2));
       backoff = Math.min(backoff * 2, 4000);
     }
-    const sampled = yield* Effect.result(sampleLockHolders(db).pipe(Effect.timeout("3 seconds")));
+    const sampled = yield* Effect.result(
+      withAdmission(performance.now() + 3000, close, () => sampleLockHolders(db)),
+    );
     return yield* Effect.fail(
       new MigrationLocksBusy(Result.isSuccess(sampled) ? sampled.success : undefined),
     );
