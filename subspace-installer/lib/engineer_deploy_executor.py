@@ -67,16 +67,13 @@ import engineer_deploys as deploys
 from engineer_deploy_model import ENDING, REQUESTABLE, DeployState, Failure, StepState
 from engineer_plan_model import PlanState
 from engineer_plans import digest
-from engineer_update_policy import GENERATED_ROOTS, REDACTED
 from fleet_validate import COMMIT_SHA, Invalid
-from git_source import remote_key
 
 S = DeployState
 PASSES = 12  # store reads in one advance; each pass moves the deploy or returns
 ENTRY = re.compile(r"[0-9a-f]{16}")
 GENERATION = re.compile(r"[A-Za-z0-9_-]{8,64}")
 STORE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]{7,199}")  # a recovery-store ID: no path, host or URL
-SETTING = re.compile(r"[A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64}){0,15}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 ARTEFACTS = 16
 FAILED, DEFERRED = "failed", "deferred"  # what follows an unwind
@@ -164,19 +161,6 @@ def plain(value, pattern):
     return type(value) is str and pattern.fullmatch(value) is not None
 
 
-def pinned(value):
-    return (isinstance(value, dict) and plain(value.get("commit"), COMMIT_SHA)
-            and type(value.get("repository")) is str and remote_key(value["repository"]) is not None)
-
-
-def redacted(value):
-    if isinstance(value, dict):
-        return any(redacted(child) for child in value.values())
-    if isinstance(value, list):
-        return any(redacted(child) for child in value)
-    return value == REDACTED
-
-
 def admitted(db, deploy, config):
     """The deploy's WriteSet from its still-ready plan, its target and the settings (the module docstring), or None."""
     row = db.execute("SELECT state, selected FROM update_plans WHERE id=?", (deploy["plan"],)).fetchone() if (
@@ -199,17 +183,11 @@ def write_set(deploy, config, target_digest):
     read; the key is checked against it, so the target is not encoded again."""
     target, scope = deploy["target"], deploy["scope"]
     try:
-        if scope != "fleet" or not isinstance(target, dict) or set(target) - {"components", "deployment", "settings"}:
+        if scope != "fleet" or not deploys.valid_target(target):
             return None
         fleet, shared = deploys.settings(config)
-        components, settings = target.get("components"), target.get("settings", {})
-        if (not isinstance(components, dict) or not components or not isinstance(settings, dict)
-                or "deployment" in target and not pinned(target["deployment"])
-                or not all(plain(name, SETTING) and name.split(".")[0] not in GENERATED_ROOTS and not redacted(value)
-                           for name, value in settings.items())
-                or not all(pinned(pin) for pin in components.values())
-                or deploys.deploy_key(fleet, scope, target_digest, excluded=shared.keys() & components.keys())
-                != deploy["key"]):
+        components, settings = target["components"], target.get("settings", {})
+        if deploys.deploy_key(fleet, scope, target_digest, excluded=shared.keys() & components.keys()) != deploy["key"]:
             return None
     except (deploys.DeployRefused, ValueError, TypeError):
         return None

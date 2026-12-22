@@ -262,9 +262,10 @@ class Driver(unittest.TestCase):
         for name, inputs in cases.items():
             with self.subTest(name):
                 self.setUp()
-                deploy_id, _ = self.submit(self.ready(inputs))
-                self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-                self.assertEqual(self.get(deploy_id)["failure"], "config")
+                active, _ = self.submit()
+                with self.assertRaises(deploys.DeployRefused):
+                    self.submit(self.ready(inputs))
+                self.assertEqual(deploys.active(self.db)["id"], active)
                 self.untouched()
         for name in ("withdrawn plan", "settings drift", "shared scope"):
             with self.subTest(name):
@@ -659,7 +660,7 @@ class Driver(unittest.TestCase):
             with self.subTest(artefacts=artefacts):
                 self.setUp()
                 self.config = {**CONFIG, "components": {name: {} for name in (*WRITTEN, *extra)}}
-                deploy_id, _ = self.submit(self.ready(selected(extra=extra)))
+                deploy_id, _ = self.submit(self.ready(selected(extra=extra)), config=self.config)
                 self.capture.shape = {**shape, "artefacts": shape["artefacts"][:artefacts]}
                 writes = WriteSet(tuple(sorted((*WRITTEN, *extra))), True, ("engineer.example",))
                 record = {"handle": shape["handle"], "revisions": dict.fromkeys(writes.components, "b" * 40),

@@ -25,7 +25,7 @@ from engineer_rollout_model import RolloutState, TargetState  # noqa: E402
 
 S, D = RolloutState, DeployState
 LIB = Path(__file__).resolve().parents[1] / "lib"
-SELECTED = {"components": {name: {"repository": f"example-oss/{name}", "commit": commit}
+SELECTED = {"components": {name: {"repository": f"https://github.com/example-oss/{name}", "commit": commit}
                            for name, commit in (("subspace", "a" * 40), ("stargate", "b" * 40), ("irc", "c" * 40))}}
 DIGEST = digest(SELECTED)
 PREVIOUS = {"subspace": "0" * 40, "stargate": "1" * 40, "irc": "2" * 40}
@@ -263,7 +263,7 @@ class AcceptanceTest(Harness):
 class WaitTest(Harness):
     def busy(self, fleet, until=D.APPLYING):
         """Another deploy on fleet's VM, of another ready plan, that has got as far as until."""
-        other = {"components": {"subspace": {"repository": "example-oss/subspace", "commit": "e" * 40}}}
+        other = {"components": {"subspace": {"repository": "https://github.com/example-oss/subspace", "commit": "e" * 40}}}
         plans = PlanStore(fleet.db, self.clock)
         plan = plans.create("operator-fix", other, {})
         plans.transition(plan, PlanState.READY, selected=other)

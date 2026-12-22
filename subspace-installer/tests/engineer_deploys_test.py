@@ -31,7 +31,7 @@ TO_APPLYING = (S.QUIESCING, S.CAPTURING, S.APPLYING)
 
 
 def selected(commit="a" * 40):
-    return {"components": {name: {"repository": f"example-oss/{name}", "commit": commit}
+    return {"components": {name: {"repository": f"https://github.com/example-oss/{name}", "commit": commit}
                            for name in ("subspace", "irc", "hub", "api")}}
 
 

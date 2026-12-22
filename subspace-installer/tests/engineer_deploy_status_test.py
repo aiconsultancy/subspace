@@ -27,7 +27,7 @@ LEAKS = ("https://", "git.internal.example.com", "fixture-secret")
 
 
 def selected(commit):
-    return {"components": {name: {"repository": f"example-oss/{name}", "commit": commit} for name in ("subspace", "irc")}}
+    return {"components": {name: {"repository": f"https://github.com/example-oss/{name}", "commit": commit} for name in ("subspace", "irc")}}
 
 
 class Snapshot(unittest.TestCase):

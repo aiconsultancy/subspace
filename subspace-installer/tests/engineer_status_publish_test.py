@@ -352,7 +352,7 @@ class Gathered(unittest.TestCase):
     def test_a_journal_gives_the_snapshot_plan_and_reports_read_only(self):
         Journal(self.db, self.clock)
         plans = PlanStore(self.db, self.clock)
-        selected = {"components": {"subspace": {"repository": "example-oss/subspace", "commit": "a" * 40}}}
+        selected = {"components": {"subspace": {"repository": "https://github.com/example-oss/subspace", "commit": "a" * 40}}}
         plan = plans.create("fleet", selected, {})
         self.assertTrue(plans.transition(plans.get(plan.id), PlanState.READY, selected=selected))
         deploy, key, _ = deploys.submit(self.db, plan.id, digest(selected), config=self.config, clock=self.clock)
