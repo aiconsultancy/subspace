@@ -300,6 +300,11 @@ saved in this browser under `localStorage` `subspace.comments.order`
 (`newest` or `oldest`; newest until one is chosen). Details:
 [the change record](docs/changes/comment-order/README.md).
 
+To move a conversation out of **Active**, choose **Archive thread** on
+its first comment. In **Archived**, use **Restore thread** to bring it
+back with its replies and resolution status. See
+[archiving issue conversations](docs/changes/archive-conversations/README.md).
+
 ## Decision outcomes
 
 Open a decision to see its **Outcome**, including the selected option or

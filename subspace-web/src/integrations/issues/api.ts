@@ -437,13 +437,14 @@ async function fetchReplies(
 export async function fetchThreads(
   api: ApiClient,
   reference: string,
+  archived = false,
 ): Promise<readonly Thread[]> {
   const { items: roots } = await collectPages(async (page) =>
     api.unwrap(
       api.client.GET("/api/v1/issues/{reference}/comments", {
         params: {
           path: { reference },
-          query: page,
+          query: archived ? { ...page, archived: "true" } : page,
         },
       }),
     ),
@@ -597,6 +598,20 @@ export async function editComment(
     api.client.PUT("/api/v1/issues/{reference}/comments/{commentId}", {
       params: { path: { reference, commentId: comment.id } },
       body: { body, version: comment.version },
+    }),
+  );
+}
+
+export async function setThreadArchive(
+  api: ApiClient,
+  reference: string,
+  root: Pick<Comment, "id" | "version">,
+  archived: boolean,
+) {
+  return api.unwrap(
+    api.client.PATCH("/api/v1/issues/{reference}/comments/{commentId}", {
+      params: { path: { reference, commentId: root.id } },
+      body: { archived, version: root.version },
     }),
   );
 }

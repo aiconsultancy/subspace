@@ -1,6 +1,9 @@
 /** Identity types, picked from the generated API schema. */
 import type { components, operations } from "@/lib/api/generated/schema.d.ts";
 
+/** The capability for reading and moving archived issue threads. */
+export const issueThreadArchiveFeature = "issueThreadArchive";
+
 /** `GET /api/v1/me`. */
 export type Me =
   operations["identity.me"]["responses"][200]["content"]["application/json"];
