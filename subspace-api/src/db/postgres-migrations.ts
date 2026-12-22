@@ -302,9 +302,9 @@ export function migratePostgres(
     const migrateOnce = (admit: Effect.Effect<void, MigrationLocksBusy>) =>
       db.transaction((tx) =>
         Effect.gen(function* () {
-        // Also bound the idle read itself. A timeout rolls back the attempt and
-        // the next attempt checks clients again before ever taking the advisory lock.
-        yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
+          // Also bound the idle read itself. A timeout rolls back the attempt and
+          // the next attempt checks clients again before ever taking the advisory lock.
+          yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
           // Check before looking for the advisory lock, on every attempt. This
           // is not a fence against reconnects; all API instances must stay stopped.
           if (requireIdle) yield* requireIdleDatabase(tx);
