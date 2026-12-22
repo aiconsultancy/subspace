@@ -567,6 +567,57 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         git("update-ref", "refs/heads/main", first.base["deployment"]["commit"], cwd=self.deployment)
         return first, merged
 
+    def test_recheck_after_confirmation_before_ready(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "squash")
+        original = fixtures.PlanStore.transition
+
+        def stop(store, current, state, *args, **kwargs):
+            if state is PlanState.READY:
+                raise SystemExit("before ready")
+            return original(store, current, state, *args, **kwargs)
+
+        with patch.object(fixtures.PlanStore, "transition", stop), self.assertRaises(SystemExit):
+            self.run_production()
+        self.revert_merge(merged)
+        self.assertNotEqual(self.run_production()["state"], "ready")
+        self.assertFalse(fixtures.PlanStore(self.db).ready_for_scope("fleet"))
+
+    def test_healthy_selection_does_not_park_a_later_release(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "squash")
+        self.assertEqual(self.run_production()["state"], "ready")
+        store = fixtures.PlanStore(self.db)
+        prior = store.get(plan)
+        base = {**prior.base, "deployment": {**prior.base["deployment"], "commit": merged}}
+        production = self.observed_production()
+        with patch.object(production, "fresh_base", return_value=base):
+            self.run_production(production)
+            self.assertIsNone(store.active("fleet"))
+            newer = self.fx.newer_release()
+            result = self.run_production(production)
+            self.assertEqual(store.get(result["plan"]).target["subspace"]["commit"], newer)
+        self.assertIs(store.get(plan).state, PlanState.READY)
+
+    def test_new_target_cannot_hide_a_withdrawn_ready_selection(self):
+        previous, _ = self.ready_then_reset_default()
+        self.fx.newer_release()
+        self.run_production()
+        self.assertIs(fixtures.PlanStore(self.db).get(previous.id).state, PlanState.SUPERSEDED)
+
+    def test_operator_can_restore_access_without_resetting_a_fresh_plan(self):
+        production = self.observed_production()
+        with patch.object(production, "_publication_inputs", return_value=Outcome.blocked(
+                {"action": "provide credentials"}, operator=True)):
+            first = self.run_production(production)
+        self.assertEqual(first["state"], "blocked")
+        self.assertNotEqual(self.deploy(first["plan"]).due, HELD)
+        self.clock.now = self.deploy(first["plan"]).due
+        self.assertEqual(self.run_production()["state"], "waiting")
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
+
     def test_ready_withdrawal_to_the_exact_original_base_holds_the_same_target(self):
         previous, merged = self.ready_then_reset_default()
         store = fixtures.PlanStore(self.db)

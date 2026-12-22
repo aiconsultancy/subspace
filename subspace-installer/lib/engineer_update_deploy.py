@@ -218,10 +218,13 @@ class PublicationReview:
     pull: Pull | None = None  # A complete read can establish that a create not yet sent has no PR.
     action: str | None = None
     retry_after: int = 60
+    prerequisite: PublicationPrerequisite | None = None
 
     def outcome(self, now):
         checkpoint = self.checkpoint
         external = checkpoint.wire()
+        if self.prerequisite is not None:
+            return replace(forge_outcome(self.prerequisite, "deployment"), external=external)
         if self.state is PublicationState.WITHDRAWN:
             return publication_hold("PublicationWithdrawn", f"{self.action}; reconcile the pull request or reset the plan",
                                     external, {"pull": self.pull.number, "testedHead": self.pull.commit,
@@ -319,6 +322,12 @@ def reconcile_publication(forge, checkpoint, history, surveyed, *, pull=None, se
                 return PublicationReview(PublicationState.RECONCILED, replace(checkpoint, pending=None))
             state, action = merge_currentness(objects, pull, tip)
         return PublicationReview(state, observed if state is PublicationState.RETRY else checkpoint, pull, action)
+    except PublicationPrerequisite as error:
+        # Preserve write evidence but let the operator repair access outside the observation budget.
+        pending = observed.pending
+        if pending:
+            observed = replace(observed, pending=replace(pending, reconcile_started=None, reconcile_passes=0))
+        return PublicationReview(PublicationState.RETRY, observed, prerequisite=error)
     except (ForgeError, FetchError, RetryableStoreError, StoreNeedsReconciliation, StoreUnavailable, OSError) as error:
         return unverified(f"Verify the deployment pull request: {error_text(error)}", getattr(error, "retry_after", 60))
 
@@ -349,7 +358,7 @@ def publication_access_failure(context: DeploymentContext, access: Outcome):
     stored = context.external or context.evidence
     checkpoint = Checkpoint.load(stored)
     if access.state is not StepState.WAITING or not (checkpoint.pending or checkpoint.head or context.selected_commit):
-        return publication_hold("PublicationAccessUnproved", f"{action}; verify access or reset the plan", stored)
+        return replace(access, external=stored)
     if not (checkpoint.pending or checkpoint.head):
         checkpoint = replace(checkpoint, head=context.selected_commit)
     now = int(context.clock())
@@ -474,7 +483,7 @@ class DeployRepoStep:
                 if context.mode == "confirm" and evidence.pull is not None else None)
         if context.history is None:
             return publication_hold("PublicationIdentityUnproved", "Verify the deployment history or reset the plan")
-        if not has_publication(checkpoint):
+        if not has_publication(checkpoint) and checkpoint.pending is None:
             checkpoint = Checkpoint(generation, head=commit)
         now = int(context.clock())
         review = observe_publication(self.forge, checkpoint, context.history, context.deployment_head,

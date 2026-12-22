@@ -281,6 +281,8 @@ class Planner:
             unproved = error
             fresh = None  # No scope-level discovery, invalidation or new work without fresh inputs.
 
+        if self.steps.guarded_deployment:
+            self.review_ready_scope(scope, fresh)
         installed = self.discover(scope, fresh) if fresh is not None else None
         plan = self.store.active(scope)
         if plan is None and fresh is not None:
@@ -317,7 +319,8 @@ class Planner:
         if plan.base != base:
             self.store.refresh_base(plan, base)
             may_select = True
-        self.store.recover_running(plan.id)
+        # A saved DONE confirmation is only valid in the check that observed it.
+        self.store.recover_running(plan.id, confirmation=CONFIRM_DEPLOYMENT if self.steps.guarded_deployment else None)
         state, selected, report = self.advance_with_report(self.store.get(plan.id), may_select=may_select,
                                                           may_create=fresh == base)
         plan = self.store.get(plan.id)  # Evaluation moves the version: transition from what is stored now.
@@ -362,12 +365,40 @@ class Planner:
         prior = self.store.step(predecessor.id, "deploy-repo")
         operation = partial(self.perform_deployment, mode="withdrawal", prior=prior,
                             selected=predecessor.selected, may_select=False, may_create=False, source=predecessor)
-        outcome = self.run(plan, name, inputs, {name: step}, operation)
-        if outcome is not None and outcome.withdraw and self.store.get(predecessor.id) == predecessor:
-            self.store.withdraw_ready(predecessor, outcome.withdraw)
+        outcome = self.run(plan, name, inputs, {name: step}, operation,
+                           predecessor=predecessor if predecessor.state is PlanState.READY else None)
         report = (outcome.result if outcome is not None else step.result) or {}
+        if report.get("reason") == "PublicationAlreadySelected":
+            return self.supersede(self.store.get(plan.id))
         state = self.waiting(name, outcome.state if outcome is not None else step.state)
         return self.finish(self.store.get(plan.id), state, action=report.get("action"), reason=report.get("reason"))
+
+    def review_ready_scope(self, scope, base):
+        """Check older READY selections even when discovery names a different release.
+
+        This read-only sweep never creates a plan, repairs a branch or treats a failed read as withdrawal.
+        The matching target uses the journalled successor for uncertain observations.
+        """
+        from engineer_update_deploy import DeploymentContext
+        for prior in self.store.ready_for_scope(scope):
+            deployment = (prior.selected or {}).get("deployment")
+            if not deployment or not self.steps.deploy_repo:
+                continue
+            if base and any(prior.base.get(key) != base.get(key) for key in ("settingsDigest", "components", "forks")):
+                self.store.withdraw_ready(prior, "the installed baseline changed")
+                continue
+            step = self.store.step(prior.id, "deploy-repo")
+            if not step or not step.external:
+                continue
+            context = DeploymentContext(mode="withdrawal", guarded=True, may_select=False, may_create=False,
+                                        clock=self.store.now, deployment_head=self.steps.deployment_head,
+                                        evidence=step.external, selected_commit=deployment["commit"])
+            try:
+                result = self.steps.deploy_repo(prior, prior.selected, context)
+            except (RetryableStoreError, OSError):
+                continue
+            if result.withdraw:
+                self.store.withdraw_ready(prior, result.withdraw)
 
     def discover(self, scope, base):
         """Discover and queue only against the fresh scope baseline."""
@@ -553,7 +584,7 @@ class Planner:
                     selected["upgrade"] = part["upgrade"]
         return selected
 
-    def run(self, plan, name, inputs, steps, perform):
+    def run(self, plan, name, inputs, steps, perform, *, predecessor=None):
         """Claim the step, perform it and settle it for exactly those inputs; None if it was not startable."""
         claim = self.store.start_step(plan.id, name, inputs)
         if claim is None:
@@ -578,7 +609,8 @@ class Planner:
         if outcome.hold or name == "deploy-repo" and (outcome.result or {}).get("reason") == "ReconciliationUnavailable":
             due = HELD  # Do not back off again after a durable observation budget is exhausted.
         self.store.finish_step(plan.id, name, inputs, outcome.state, outcome.result, outcome.external, due,
-                               claim=claim.token, selected=outcome.selected, charged=charged)
+                               claim=claim.token, selected=outcome.selected, charged=charged,
+                               withdrawal=(predecessor, outcome.withdraw) if predecessor and outcome.withdraw else None)
         return outcome
 
     def perform(self, plan, context, steps):
