@@ -7,10 +7,7 @@ import { writeProblem } from "@/lib/api/messages.ts";
 import type { SettingsChange } from "@/integrations/initiatives/settings.ts";
 import type { Initiative } from "@/integrations/initiatives/types.ts";
 
-export function useInitiativeDraft<T extends object>(
-  initiative: Initiative,
-  change: (version: number, draft: T) => SettingsChange,
-) {
+export function useInitiativeDraft<T extends object>(initiative: Initiative) {
   const write = useInitiativeSettingsChange(initiative.id);
 
   const [draft, setDraft] = useState<{ version: number; values: T } | null>(
@@ -29,10 +26,10 @@ export function useInitiativeDraft<T extends object>(
     });
   }
 
-  function save() {
+  function save(change: (version: number) => SettingsChange) {
     if (!draft || write.isPending || stale || conflict) return;
 
-    write.mutate(change(draft.version, draft.values), {
+    write.mutate(change(draft.version), {
       onSuccess: () => {
         setDraft(null);
       },

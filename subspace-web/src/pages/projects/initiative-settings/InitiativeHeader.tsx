@@ -8,6 +8,7 @@ import { useIdentity } from "@/integrations/identity/queries.ts";
 import { ChannelsEditor } from "./ChannelsEditor.tsx";
 import { DetailsEditor } from "./DetailsEditor.tsx";
 import { InitiativeArchive } from "./InitiativeArchive.tsx";
+import { canManageInitiative } from "./permissions.ts";
 
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 
@@ -21,11 +22,7 @@ export function InitiativeHeader({
   const [visited, setVisited] = useState(false);
   const admin = me.kind === "human" && me.isAdmin;
 
-  const canManage =
-    admin ||
-    (me.kind === "human" &&
-      me.initiativeAccessMode === "organisation" &&
-      me.userId === initiative.ownerId);
+  const canManage = canManageInitiative(me, initiative);
 
   const editable = !initiative.archived && !initiative.ancestorArchived;
   const archivedParent = initiative.path.find(({ archived }) => archived);

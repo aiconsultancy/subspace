@@ -1,6 +1,9 @@
 import { HttpResponse, http } from "msw";
 
-import { possibleParents } from "@/lib/initiative-hierarchy.ts";
+import {
+  initiativeStatuses,
+  possibleParents,
+} from "@/lib/initiative-hierarchy.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 import { accessMode, signedInPerson } from "@/mocks/scope.ts";
@@ -16,7 +19,6 @@ import type { MockInitiativeEdit } from "./admin.ts";
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 
 const endpoint = "*/api/v1/initiatives/:id";
-const statuses = ["planned", "active", "completed", "canceled"] as const;
 
 export function checkMockInitiativeWrite(
   id: string,
@@ -93,7 +95,7 @@ function editFields(
   }
 
   if (status !== undefined) {
-    const valid = statuses.find((value) => value === status);
+    const valid = initiativeStatuses.find((value) => value === status);
 
     if (!valid) return null;
     edit.status = valid;

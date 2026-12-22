@@ -16,13 +16,7 @@ export function ChannelsEditor({
 }) {
   const id = useId();
 
-  const draft = useInitiativeDraft<{ channels: string }>(
-    initiative,
-    (version, values) => ({
-      kind: "channels",
-      body: { ...values, version },
-    }),
-  );
+  const draft = useInitiativeDraft<{ channels: string }>(initiative);
 
   const channels = draft.values?.channels ?? initiative.channels;
 
@@ -33,7 +27,11 @@ export function ChannelsEditor({
         onSubmit={(event) => {
           event.preventDefault();
 
-          if (channels !== initiative.channels) draft.save();
+          if (channels !== initiative.channels)
+            draft.save((version) => ({
+              kind: "channels",
+              body: { channels, version },
+            }));
         }}
       >
         <FormField id={id} label="Channels">

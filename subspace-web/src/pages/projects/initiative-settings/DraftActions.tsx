@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 
 import type { ReactNode } from "react";
+import type { useInitiativeDraft } from "./use-initiative-draft.ts";
 
 export function DraftActions({
   draft,
@@ -9,16 +10,17 @@ export function DraftActions({
   latest,
   blocked = false,
 }: {
-  readonly draft: {
-    values: object | undefined;
-    pending: boolean;
-    saved: boolean;
-    conflict: boolean;
-    error: string | null;
-    stale: boolean;
-    keep: () => void;
-    discard: () => void;
-  };
+  readonly draft: Pick<
+    ReturnType<typeof useInitiativeDraft>,
+    | "values"
+    | "pending"
+    | "saved"
+    | "conflict"
+    | "error"
+    | "stale"
+    | "keep"
+    | "discard"
+  >;
   readonly label: string;
   readonly latest: ReactNode;
   readonly blocked?: boolean;

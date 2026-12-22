@@ -7,6 +7,7 @@ import { isApiError } from "@/lib/api/errors.ts";
 
 import { initiativeKeys } from "./keys.ts";
 
+import type { QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
   ChannelUpdate,
@@ -66,19 +67,28 @@ async function writeSettings(
 }
 
 /** Each settings surface shares the initiative's version with channels and membership. */
+export async function refreshInitiativeSettings(
+  queryClient: QueryClient,
+  id: string,
+  repositoryChanged = false,
+) {
+  const affected = [
+    initiativeKeys.all,
+    adminKeys.roster(id),
+    identityKeys.all,
+    projectKeys.directory,
+    ...(repositoryChanged ? [projectKeys.perProject] : []),
+  ];
+
+  await Promise.all(
+    affected.map(async (queryKey) =>
+      queryClient.invalidateQueries({ queryKey }),
+    ),
+  );
+}
+
 export function useInitiativeSettingsChange(id: string) {
   const { api, sessionResets, queryClient } = useServices();
-
-  const refresh = async () => {
-    await Promise.all(
-      [
-        initiativeKeys.all,
-        adminKeys.roster(id),
-        identityKeys.all,
-        projectKeys.directory,
-      ].map(async (queryKey) => queryClient.invalidateQueries({ queryKey })),
-    );
-  };
 
   return useSessionMutation(sessionResets, {
     mutationFn: async (change: SettingsChange) =>
@@ -94,7 +104,7 @@ export function useInitiativeSettingsChange(id: string) {
             : { ...current, channels: saved.channels, version: saved.version };
         },
       );
-      await refresh();
+      await refreshInitiativeSettings(queryClient, id);
     },
     onError: async (error) => {
       if (
@@ -102,7 +112,7 @@ export function useInitiativeSettingsChange(id: string) {
         isApiError(error, "forbidden") ||
         isApiError(error, "notFound")
       )
-        await refresh();
+        await refreshInitiativeSettings(queryClient, id);
     },
   });
 }

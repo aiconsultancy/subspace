@@ -259,12 +259,17 @@ export function applyMockInitiativeEdit(
 ) {
   const index = initiativeTree.findIndex((entry) => entry.id === id);
   const item = initiativeTree[index];
-  const roster = rosters.get(id);
 
-  if (!item || !roster) return;
+  if (!item) return;
 
   initiativeTree[index] = { ...item, ...change };
-  roster.version += 1;
+  bumpMockInitiativeVersion(id);
+}
+
+export function bumpMockInitiativeVersion(id: string) {
+  const roster = rosters.get(id);
+
+  if (roster) roster.version += 1;
 }
 
 export function mockInitiativeMemberIds(id: string) {

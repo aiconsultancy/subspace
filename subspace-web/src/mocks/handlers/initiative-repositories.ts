@@ -5,11 +5,12 @@ import { initiativeIds } from "@/mocks/fixtures/people.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 import { onMockReset } from "@/mocks/state.ts";
 
-import { applyMockInitiativeEdit, mockInitiativeDetail } from "./admin.ts";
+import { bumpMockInitiativeVersion, mockInitiativeDetail } from "./admin.ts";
 import {
   archivedBranch,
   checkMockInitiativeWrite,
 } from "./initiative-settings.ts";
+import { projects } from "./project-store.ts";
 
 const endpoint = "*/api/v1/initiatives/:id/repositories";
 const linkedRepository = "example/platform-api";
@@ -64,8 +65,10 @@ function changeRepository(
 
   if (
     enable === null &&
-    id === initiativeIds.platform &&
-    repository === linkedRepository
+    repository === linkedRepository &&
+    projects.some(
+      (project) => project.key === "PLAT" && project.initiativeId === id,
+    )
   )
     return problem(409, "Remove the repository from its projects first.");
 
@@ -74,7 +77,7 @@ function changeRepository(
   if (enable === null) items.delete(repository);
   else items.set(repository, enable);
   repositories.set(id, items);
-  applyMockInitiativeEdit(id, {});
+  bumpMockInitiativeVersion(id);
 
   return catalogue(id, detail.version + 1);
 }

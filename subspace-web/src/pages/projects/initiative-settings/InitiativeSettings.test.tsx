@@ -5,7 +5,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
-import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
+import { initiativeIds } from "@/mocks/fixtures/people.ts";
 import {
   applyMockInitiativeEdit,
   mockInitiativeDetail,
@@ -127,20 +127,48 @@ describe("initiative settings", () => {
     expect(screen.queryByRole("textbox", { name: "Channels" })).toBeNull();
   });
 
-  it("allows an organisation-mode owner to edit details but keeps channel configuration for admins", async () => {
+  it("lets an organisation-mode owner archive and restore their initiative", async () => {
     const user = userEvent.setup();
-    const detail = mockInitiativeDetail(platform);
-    server.use(
-      http.get(endpoint, () =>
-        HttpResponse.json({ ...detail, ownerId: people.rui.id }),
-      ),
-    );
-    await renderApp(path, { persona: "contributor", api: "organisation" });
-
+    await renderApp(`/projects?initiative=${initiativeIds.mobile}`, {
+      persona: "owner",
+      api: "organisation",
+    });
     await openSettings(user);
-    expect(
-      screen.getByRole("textbox", { name: "Initiative name" }),
-    ).toBeVisible();
     expect(screen.queryByRole("textbox", { name: "Channels" })).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Fleets and repositories" }),
+    ).toBeNull();
+
+    await user.click(
+      screen.getByRole("button", { name: "Archive initiative" }),
+    );
+    await user.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: "Archive initiative",
+      }),
+    );
+    await screen.findByText("Archived branch", { exact: true });
+
+    await user.click(
+      screen.getByRole("button", { name: "Restore initiative" }),
+    );
+    await user.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: "Restore initiative",
+      }),
+    );
+    await expect(
+      screen.findByRole("textbox", { name: "Initiative name" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("keeps a scoped owner on the read-only view", async () => {
+    await renderApp(`/projects?initiative=${initiativeIds.mobile}`, {
+      persona: "owner",
+    });
+    await screen.findByRole("heading", { name: "Mobile client", level: 1 });
+    expect(
+      screen.queryByRole("button", { name: "Initiative settings" }),
+    ).toBeNull();
   });
 });

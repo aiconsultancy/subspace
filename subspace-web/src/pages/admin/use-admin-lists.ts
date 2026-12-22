@@ -10,7 +10,7 @@ import { usePeople } from "@/integrations/people/queries.ts";
  */
 export function useAdminLists() {
   const identity = useIdentity();
-  const initiatives = useInitiatives(true);
+  const initiatives = useInitiatives({ fresh: true });
   const people = usePeople();
 
   useAdminLiveRefresh();

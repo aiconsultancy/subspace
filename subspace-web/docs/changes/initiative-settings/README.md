@@ -9,7 +9,8 @@ Administrators can save the initiative's channel text under **Channel settings**
 Save details and channels separately. If the initiative changes while you edit,
 compare the latest values with your draft. Choose **Keep my edits** to confirm
 your draft against those values, then save. **Discard edits** keeps the latest
-saved values.
+saved values. Details, channels and repository settings share the same version,
+so a channel or repository save also asks you to review an open details draft.
 
 **Fleets and repositories** opens the selected initiative in **Initiatives
 and access**. Use its catalogue to add a repository or set its fleet checkout
@@ -19,6 +20,8 @@ Archiving makes an initiative and its branch read-only. In **Projects**,
 open **Archived initiatives**, choose an initiative and restore it from
 **Initiative settings**. Restore an archived parent before restoring an
 initiative underneath it.
+Administrators can archive and restore initiatives. In organisation access
+mode, the initiative's owner can also archive and restore it.
 
 ## Fixture comparisons
 

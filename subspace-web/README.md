@@ -91,7 +91,7 @@ See the [design screenshots change record](docs/changes/screenshot-rounds/README
 Open an initiative from the main menu and choose **Initiative settings**.
 Administrators can edit its details, parent and channels, and can open its
 fleet and repository settings. In organisation access mode, the initiative
-owner can also edit its details and parent. Find archived initiatives under
+owner can also edit its details and parent, archive it and restore it. Find archived initiatives under
 **Projects** to restore them. See the [initiative settings change record](docs/changes/initiative-settings/README.md).
 
 ## Project settings

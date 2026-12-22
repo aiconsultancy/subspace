@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 
-import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
+import { initiativeDailyUpdatesKey } from "@/integrations/initiatives/page-keys.ts";
 import {
   useInitiative,
   useInitiatives,
@@ -20,7 +20,6 @@ import { useTabTitle } from "./use-tab-title.ts";
 export function useInitiativePage(initiativeId: string, tabTitle: string) {
   const queryClient = useQueryClient();
   const directory = useProjectDirectory();
-  const initiatives = useInitiatives();
   const detail = useInitiative(initiativeId);
 
   const unavailable =
@@ -32,9 +31,9 @@ export function useInitiativePage(initiativeId: string, tabTitle: string) {
   const archived =
     initiative?.archived === true || initiative?.ancestorArchived === true;
 
-  const fullTree = useInitiatives(false, true, archived);
+  const initiatives = useInitiatives({ includeArchived: archived });
 
-  const list = (archived ? fullTree.data : undefined) ?? initiatives.data ?? [];
+  const list = initiatives.data ?? [];
 
   const projects = (directory.data ?? []).filter(
     (project) =>
@@ -45,16 +44,13 @@ export function useInitiativePage(initiativeId: string, tabTitle: string) {
 
   const rowProgress = useProjectRows(projects, () => {
     void queryClient.invalidateQueries({
-      queryKey: initiativeKeys.dailyUpdates(initiativeId),
+      queryKey: initiativeDailyUpdatesKey(initiativeId),
     });
   });
 
   useTabTitle("/_shell/projects/", tabTitle, initiative?.name ?? "Projects");
 
-  const loaded =
-    initiative !== undefined &&
-    directory.data !== undefined &&
-    initiatives.data !== undefined;
+  const loaded = initiative !== undefined && directory.data !== undefined;
 
   return {
     initiative,
@@ -67,10 +63,7 @@ export function useInitiativePage(initiativeId: string, tabTitle: string) {
       ? null
       : (detail.error ?? directory.error ?? initiatives.error),
     refreshFailed:
-      detail.isRefetchError ||
-      directory.isRefetchError ||
-      initiatives.isRefetchError ||
-      (archived && fullTree.isError),
+      detail.isRefetchError || directory.isRefetchError || initiatives.isError,
     handleRetry: () => {
       void directory.refetch();
       void initiatives.refetch();

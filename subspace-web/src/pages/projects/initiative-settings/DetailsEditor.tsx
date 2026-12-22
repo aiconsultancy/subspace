@@ -5,14 +5,15 @@ import { Panel } from "@/components/patterns/Panel.tsx";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input.tsx";
 import { useInitiatives } from "@/integrations/initiatives/queries.ts";
 import { humanise } from "@/lib/format/statuses.ts";
-import { possibleParents } from "@/lib/initiative-hierarchy.ts";
+import {
+  initiativeStatuses,
+  possibleParents,
+} from "@/lib/initiative-hierarchy.ts";
 
 import { DraftActions } from "./DraftActions.tsx";
 import { useInitiativeDraft } from "./use-initiative-draft.ts";
 
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
-
-const statuses = ["planned", "active", "completed", "canceled"] as const;
 
 const fields = [
   "name",
@@ -44,12 +45,9 @@ export function DetailsEditor({
   readonly initiative: InitiativeDetail;
 }) {
   const id = useId();
-  const directory = useInitiatives(true, true);
+  const directory = useInitiatives({ fresh: true, includeArchived: true });
 
-  const draft = useInitiativeDraft<Edits>(initiative, (version, values) => ({
-    kind: "details",
-    body: { ...changesTo(initiative, values), version },
-  }));
+  const draft = useInitiativeDraft<Edits>(initiative);
 
   const current = { ...initiative, ...draft.values };
   const parents = possibleParents(initiative, directory.data ?? []);
@@ -60,13 +58,14 @@ export function DetailsEditor({
 
   const parentChanged = current.parentId !== initiative.parentId;
 
-  const invalidParent =
-    parentChanged &&
+  const parentUnavailable =
     current.parentId !== null &&
     !parents.some(({ id: candidate }) => candidate === current.parentId);
 
-  const noChanges =
-    Object.keys(changesTo(initiative, draft.values ?? {})).length === 0;
+  const invalidParent = parentChanged && parentUnavailable;
+
+  const changes = changesTo(initiative, draft.values ?? {});
+  const noChanges = Object.keys(changes).length === 0;
 
   function latest(field: (typeof fields)[number]) {
     if (field === "parentId")
@@ -88,7 +87,11 @@ export function DetailsEditor({
         onSubmit={(event) => {
           event.preventDefault();
 
-          if (!invalidParent && !noChanges && current.name.trim()) draft.save();
+          if (!invalidParent && !noChanges && current.name.trim())
+            draft.save((version) => ({
+              kind: "details",
+              body: { ...changes, version },
+            }));
         }}
       >
         <fieldset
@@ -116,11 +119,8 @@ export function DetailsEditor({
               }}
             >
               <option value="">Top level</option>
-              {current.parentId &&
-              !parents.some(
-                ({ id: candidate }) => candidate === current.parentId,
-              ) ? (
-                <option value={current.parentId} disabled>
+              {parentUnavailable ? (
+                <option value={current.parentId ?? ""} disabled>
                   {existingParent?.name ?? "Unavailable parent"}
                 </option>
               ) : null}
@@ -153,14 +153,14 @@ export function DetailsEditor({
               id={`${id}-status`}
               value={current.status}
               onChange={(event) => {
-                const status = statuses.find(
+                const status = initiativeStatuses.find(
                   (value) => value === event.target.value,
                 );
 
                 if (status) draft.edit({ status });
               }}
             >
-              {statuses.map((status) => (
+              {initiativeStatuses.map((status) => (
                 <option key={status} value={status}>
                   {humanise(status)}
                 </option>

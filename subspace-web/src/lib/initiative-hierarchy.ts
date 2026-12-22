@@ -1,5 +1,12 @@
 import type { Initiative } from "@/integrations/initiatives/types.ts";
 
+export const initiativeStatuses = [
+  "planned",
+  "active",
+  "completed",
+  "canceled",
+] as const;
+
 /** Keep the whole branch within the API's five levels, including archived descendants. */
 export function possibleParents(
   initiative: Initiative,
