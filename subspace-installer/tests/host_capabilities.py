@@ -28,7 +28,7 @@ def _granted(granted, permission):
         raise HostCapabilityRefused(f"{SKIP_PREFIX}this host refuses {permission}, which {REQUIRED}=1 requires")
     return granted
 
-BWRAP = Path("/usr/bin/bwrap")
+BWRAP = Path("/usr/bin/bwrap")  # engineer_pair._sandbox starts this path; the pair runner tests use this one
 NO_LOOPBACK = "RTM_NEWADDR: Operation not permitted"
 
 

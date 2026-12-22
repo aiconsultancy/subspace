@@ -34,7 +34,7 @@ import stargate_source  # noqa: E402
 REPO = "https://example.test/fixture/stargate.git"
 SUBSPACE = "a" * 40
 STARGATE = "b" * 40
-BWRAP = Path("/usr/bin/bwrap")
+BWRAP = host_capabilities.BWRAP
 
 
 def engineer_fixture():
@@ -422,7 +422,7 @@ class PairTests(unittest.TestCase):
                 runtime.parent.mkdir(parents=True)
                 runtime.write_text(runtime_text)
                 return client(argv, **options)
-            commands.append(command[command.index("--", command.index("/usr/bin/bwrap")) + 1:])
+            commands.append(command[command.index("--", command.index(str(BWRAP))) + 1:])
             marker = command[command.index("-c") + 2]
             report = json.dumps({"settings": {"irc": {}}, "secretLengths": [],
                                  "inputPaths": {"protectedBranches": {"input": ["githubPolicy", "protectedBranches"],
