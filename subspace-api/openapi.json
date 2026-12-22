@@ -49224,7 +49224,7 @@
             }
           }
         },
-        "description": "An organisation administrator registers a certificate with an Ed25519 or ECDSA P-256 key as one of the agent's key credentials, with scopes api, irc or both. 409 when the certificate is already registered, or was revoked in this organisation.",
+        "description": "An organisation administrator registers a certificate with an Ed25519 or ECDSA P-256 key as one of the agent's key credentials, with scopes api, irc or both; a service identity's keys have the scope decisions alone, and no other key may. 409 when the certificate is already registered, was revoked in this organisation, or its scopes do not fit the agent.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -50001,6 +50001,63 @@
           },
           "required": true
         }
+      }
+    },
+    "/api/v1/service-identities": {
+      "post": {
+        "tags": [
+          "serviceIdentities"
+        ],
+        "operationId": "serviceIdentities.enrolServiceIdentity",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BearerUnauthorised"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem403",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem403"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Problem409",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem409"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Problem500",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem500"
+                }
+              }
+            }
+          }
+        },
+        "description": "Service identity enrolment is unavailable in this release. Returns 409 for an organisation administrator and 403 for anyone else."
       }
     },
     "/api/v1/pairing": {
@@ -57244,7 +57301,8 @@
               "type": "string",
               "enum": [
                 "api",
-                "irc"
+                "irc",
+                "decisions"
               ]
             }
           },
@@ -57471,7 +57529,8 @@
               "type": "string",
               "enum": [
                 "api",
-                "irc"
+                "irc",
+                "decisions"
               ]
             }
           },
@@ -57806,7 +57865,8 @@
               "type": "string",
               "enum": [
                 "api",
-                "irc"
+                "irc",
+                "decisions"
               ]
             },
             "minItems": 1,
@@ -57979,7 +58039,8 @@
               "type": "string",
               "enum": [
                 "api",
-                "irc"
+                "irc",
+                "decisions"
               ]
             }
           },
@@ -58087,7 +58148,8 @@
               "type": "string",
               "enum": [
                 "api",
-                "irc"
+                "irc",
+                "decisions"
               ]
             },
             "minItems": 1,
@@ -66621,6 +66683,9 @@
     },
     {
       "name": "enrolment"
+    },
+    {
+      "name": "serviceIdentities"
     },
     {
       "name": "pairing"

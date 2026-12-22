@@ -47,6 +47,8 @@ export type ApprovalDocument = {
 
 export type ApprovalReads = {
   readonly canReadTarget: (policy: InitiativePolicy, target: Target["target"]) => Query<boolean>;
+  /** Set for a service identity's reads, which never see a document or design approval. */
+  readonly hidesApprovals?: boolean;
   readonly currentDocument: (
     projectId: string,
     approval: Target,
@@ -109,11 +111,12 @@ export function requiredApproverWith(
 }
 
 export function canReadDecisionApproval(
-  reads: Pick<ApprovalReads, "canReadTarget">,
+  reads: Pick<ApprovalReads, "canReadTarget" | "hidesApprovals">,
   policy: InitiativePolicy | null,
   choices: Proposal["choices"],
 ) {
   const approval = approvalTarget(choices);
+  if (approval && reads.hidesApprovals) return Effect.succeed(false);
   return policy && approval ? reads.canReadTarget(policy, approval.target) : Effect.succeed(true);
 }
 

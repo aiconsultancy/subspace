@@ -22,6 +22,8 @@ export function keyTokenStoreSqlite(db: SqliteDatabase): KeyTokenStore {
         .innerJoin(schema.organisations, query.organisationJoin)
         .leftJoin(schema.fleets, query.fleetJoin)
         .leftJoin(schema.ships, query.shipJoin)
+        .leftJoin(schema.serviceAgents, query.serviceJoin)
+        .leftJoin(schema.serviceIdentitySwitch, query.switchJoin)
         .where(query.where(fingerprint))
         .limit(2),
     findRevokedCredentials: (fingerprint) =>
@@ -32,6 +34,8 @@ export function keyTokenStoreSqlite(db: SqliteDatabase): KeyTokenStore {
         .innerJoin(schema.organisations, query.organisationJoin)
         .leftJoin(schema.fleets, query.fleetJoin)
         .leftJoin(schema.ships, query.shipJoin)
+        .leftJoin(schema.serviceAgents, query.serviceJoin)
+        .leftJoin(schema.serviceIdentitySwitch, query.switchJoin)
         .where(query.revoked(fingerprint))
         .limit(2),
     claim: (claim) => claimTokenSqlite(db, claim),

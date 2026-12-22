@@ -15,6 +15,7 @@ import { sqliteReadSnapshot } from "./db/sqlite";
 import { AgentRank, CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
+import { ServiceAccess } from "./service-access";
 import { endpointErrors } from "./problems";
 import { decisionStatuses, evidenceKinds } from "./schema";
 import {
@@ -505,7 +506,7 @@ export const decisionGroup = HttpApiGroup.make("decisions")
       query: Query,
       success: pageOf(Decision),
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
     HttpApiEndpoint.get("decisionCounts", "/decisions/counts", {
       query: CountQuery,
       success: DecisionCounts,
@@ -515,7 +516,7 @@ export const decisionGroup = HttpApiGroup.make("decisions")
       params: { id: DecisionRef },
       success: Detail,
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
     HttpApiEndpoint.put("updateDecision", "/decisions/:id", {
       params: { id: DecisionRef },
       payload: DecisionEdit,
@@ -549,7 +550,7 @@ export const decisionGroup = HttpApiGroup.make("decisions")
       payload: NewDecision,
       success: Detail.pipe(HttpApiSchema.status(201)),
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
   )
   .prefix(versionedApi)
   .middleware(BearerAuth)

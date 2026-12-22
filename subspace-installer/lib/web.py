@@ -588,20 +588,24 @@ def owned(address):
     return True
 
 
-def listening():
+def listening(*, strict=False):
     """TCP listeners as (address, port, process name or None, uid or None), from ss."""
     try:
         output = subprocess.run(["ss", "-H", "-ltnpe"], check=True, capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
-        raise Invalid("Cannot list the listening sockets with ss to check the sites' addresses.") from None
+        raise Invalid("Cannot list the listening sockets with ss.") from None
     found = []
     for line in output.splitlines():
         columns = line.split()
-        if len(columns) < 4:
+        if len(columns) < 4 or (strict and columns[0] != "LISTEN"):
+            if strict:
+                raise Invalid("Unrecognised TCP listener output from ss.")
             continue
         host, _, number = columns[3].rpartition(":")
         host = host.strip("[]").split("%", 1)[0]
-        if not number.isdigit():
+        if not number.isdigit() or (strict and not host):
+            if strict:
+                raise Invalid("Unrecognised TCP listener port from ss.")
             continue
         name = re.search(r'users:\(\("([^"]+)"', line)
         uid = re.search(r"\buid:(\d+)", line)

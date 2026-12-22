@@ -2,7 +2,8 @@ import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
 import type { DecisionCommentInput } from "../../decision-comments";
 import { isAdministrator, type Member } from "../../identity";
-import { validatedMentionsWith } from "../../mentions";
+import { newMentionIds, validatedMentionsWith } from "../../mentions";
+import { confirmStanding } from "../../people";
 import { cursorAfter, cursorAnchor, encodeCursor, readCursor } from "../../paging";
 import { problem } from "../../problems";
 import { dateTime, dateTimeOrNull } from "../../validation";
@@ -22,7 +23,10 @@ export type CommentChange =
   | { action: "edit"; version: number; body: string }
   | { action: "remove"; version: number };
 
-export type CommentStore = Pick<DecisionWriteStore, "decision" | "authorisation" | "audit"> &
+export type CommentStore = Pick<
+  DecisionWriteStore,
+  "decision" | "authorisation" | "audit" | "recheck"
+> &
   ReturnType<typeof decisionCommentStatements<EffectDrizzleQueryError>> & {
     mentionPeople: (ids: string[]) => Query<readonly Member[]>;
   };
@@ -135,11 +139,16 @@ export function createDecisionCommentWith(
   payload: typeof DecisionCommentInput.Type,
 ) {
   return Effect.gen(function* () {
+    // A service identity's standing and credential under the lock; for every other caller the
+    // write transaction's `currentActor` has already read their membership again.
+    if (member.service) yield* confirmStanding(store.recheck, member);
     const decision = yield* requireDecision(store, member, reference, true);
     const scope = { org: member.organisationId, decisionId: decision.id };
     const root = payload.parentCommentId?.toLowerCase() ?? null;
     if (root) yield* requireRoot(yield* requireComment(store, scope, root), true);
     const body = payload.body.trim();
+    if (member.service && newMentionIds(body).length)
+      return yield* Effect.fail(problem(403, "A service identity cannot mention people."));
     const mentionUserIds = yield* validatedMentionsWith(store.mentionPeople, body);
     const id = crypto.randomUUID();
     yield* store.insert(scope, id, member.id.toLowerCase(), body, root);

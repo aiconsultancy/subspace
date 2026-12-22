@@ -8,6 +8,7 @@ import {
 import { isAdministrator, type Member } from "../../identity";
 import { problem, validationProblem } from "../../problems";
 import { dateTime, dateTimeOrNull } from "../../validation";
+import { serviceIdentitiesDisabled } from "../service-switch/refusal";
 import type { CredentialEdits, CredentialRow, CredentialStore } from "./contract";
 
 export interface AddCredential {
@@ -60,11 +61,19 @@ const activeConflict = () => problem(409, "This certificate is already registere
  * transaction, which holds the organisation's lock and has checked that the member belongs to it.
  * A certificate that is active anywhere, or was revoked in this organisation, is refused (409): a
  * fingerprint names one active credential, because a token names no organisation, and a revoked
- * key stays revoked.
+ * key stays revoked. This release refuses service-identity key registration and refuses the
+ * reserved `decisions` scope on any other key (409).
  */
 export function registerCertificate(edits: CredentialEdits, values: CertificateRegistration) {
   return Effect.gen(function* () {
     const { certificate } = values;
+    const scopes = [...new Set(values.scopes)].sort();
+    if (yield* edits.isServiceAgent(values.organisationId, values.userId))
+      return yield* Effect.fail(serviceIdentitiesDisabled());
+    if (scopes.includes("decisions"))
+      return yield* Effect.fail(
+        problem(409, "Only a service identity's key has the scope decisions."),
+      );
     if (yield* edits.activeCredential(certificate.fingerprint))
       return yield* Effect.fail(activeConflict());
     if (yield* edits.revokedInOrganisation(values.organisationId, certificate.fingerprint))
@@ -78,7 +87,7 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
       algorithm: certificate.algorithm,
       certificate: certificate.pem,
       publicKey: certificate.publicKey,
-      scopes: [...new Set(values.scopes)].sort(),
+      scopes,
       label: values.label ?? null,
       createdById: values.createdById ?? null,
       enrolmentTokenId: values.enrolmentTokenId ?? null,
@@ -120,30 +129,29 @@ export function addCredentialWith(
   return Effect.gen(function* () {
     yield* adminOnly(member);
     const certificate = yield* readCertificate(payload.certificate);
-    return yield* store.transaction(
-      (tx) =>
-        Effect.gen(function* () {
-          if (!(yield* tx.agentExists(member.organisationId, agentId)))
-            return yield* Effect.fail(agentNotFound());
-          const row = yield* registerCertificate(tx, {
-            organisationId: member.organisationId,
-            userId: agentId,
-            certificate,
-            scopes: payload.scopes,
-            label: payload.label,
-            createdById: member.id,
-          });
-          yield* tx.audit(member, {
-            action: "agentCredentialAdded",
-            entityType: "AgentCredential",
-            entityId: row.id,
-            summary: "Added a key credential to an agent.",
-            changes: { agentId, fingerprint: row.fingerprint, scopes: row.scopes },
-          });
-          return credentialDto(row);
-        }),
-      member.organisationId,
-    );
+    const organisationId = member.organisationId;
+    const add = (tx: CredentialEdits) =>
+      Effect.gen(function* () {
+        if (!(yield* tx.agentExists(organisationId, agentId)))
+          return yield* Effect.fail(agentNotFound());
+        const row = yield* registerCertificate(tx, {
+          organisationId,
+          userId: agentId,
+          certificate,
+          scopes: payload.scopes,
+          label: payload.label,
+          createdById: member.id,
+        });
+        yield* tx.audit(member, {
+          action: "agentCredentialAdded",
+          entityType: "AgentCredential",
+          entityId: row.id,
+          summary: "Added a key credential to an agent.",
+          changes: { agentId, fingerprint: row.fingerprint, scopes: row.scopes },
+        });
+        return credentialDto(row);
+      });
+    return yield* store.transaction(add, organisationId);
   });
 }
 

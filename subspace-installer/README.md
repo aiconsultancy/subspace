@@ -2111,12 +2111,24 @@ run, in one-off API containers that publish no port:
    `drizzle.__drizzle_migrations`, and changes nothing.
 2. If the database lacks any of the API's migrations, an empty database
    included, setup stops before the API starts, unless this run has
-   `--migrate`. Then it applies them in one transaction, under the API's
+   `--migrate`. Before writing the schema, setup stops the old API service
+   and verifies the container is stopped and neither API port, including the
+   loopback agent listener, is listening. If it cannot verify that, it
+   refuses to migrate. It also checks the target PostgreSQL for other client
+   sessions before schema writes. If any remain it reports their application
+   names, addresses and start times when visible, and refuses. This does not
+   prevent anyone connecting after the check: every API instance on every
+   host must stay stopped until migration completes. Then setup applies
+   migrations in one transaction, under the API's
    migration lock, and starts the API only if they succeed. A failed
    migration is rolled back. After the transaction commits, the API's
    migration step also gives every person without a username one, in short
    transactions of their own; it fills in only missing usernames, and a rerun
    finishes an interrupted one.
+
+If the PostgreSQL lock retry budget expires, let readers, backups or vacuum
+finish and rerun setup with `--migrate`. Setup leaves the old API stopped;
+do not change role privileges for lock contention.
 
 `--migrate` applies to that run only. An upgrade whose API brings new
 migrations stops at the check until you back the database up and run setup

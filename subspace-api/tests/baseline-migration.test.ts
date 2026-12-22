@@ -42,14 +42,14 @@ test("SQLite installs the baseline and later migrations, and upgrades legacy dat
     using legacy = new Sqlite(old);
     legacy.exec(seedOrganisation);
     expect(
-      (await Effect.runPromise(sqliteMigrationStatus(old, sqliteMigrationsFolder))).pending,
+      (await Effect.runPromise(sqliteMigrationStatus(old, sqliteMigrationsFolder))).pending.length,
     ).toBeGreaterThan(1);
     for (let attempt = 0; attempt < 2; attempt++)
       await Effect.runPromise(migrateSqlite(old, sqliteMigrationsFolder));
     expect(legacy.query(organisations).all()).toEqual([{ external_id: "fixture-before-baseline" }]);
     expect(legacy.query(countReceipts("__drizzle_migrations")).get()).toEqual({ count: 1 });
     expect(await Effect.runPromise(sqliteMigrationStatus(old, sqliteMigrationsFolder))).toEqual({
-      pending: 0,
+      pending: [],
       unknown: 0,
     });
     using clean = new Sqlite(fresh.path, { readonly: true });

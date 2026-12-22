@@ -6,6 +6,7 @@ import { agentReadsSqlite, publishingAgentEditsSqlite } from "../agent-catalogue
 import { recordAuditSqlite } from "../audit/sqlite";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { placeShipSqlite } from "../ship-placement/sqlite";
+import { credentialReadsSqlite } from "../credential-management/sqlite";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -21,7 +22,7 @@ export function agentAdministrationEditsSqlite(
   return {
     ...publishingAgentEditsSqlite(tx, accessChanged),
     reads: (organisationId) => agentReadsSqlite(tx, organisationId),
-    lockOrganisation: () => Effect.void,
+    isServiceAgent: credentialReadsSqlite(tx).isServiceAgent,
     signupProvider: (organisationId) =>
       tx
         .select({ provider: sqlite.organisations.provider })
@@ -82,7 +83,7 @@ export function agentAdministrationEditsSqlite(
 export function agentAdministrationSqlite(activity: SqliteIssueActivity): AgentAdministrationStore {
   const accessChanged = activity.publishAccessChanged;
   return {
-    transaction: (work) =>
+    transaction: (_organisationId, work) =>
       activity.db.transaction((tx) => work(agentAdministrationEditsSqlite(tx, accessChanged))),
   };
 }

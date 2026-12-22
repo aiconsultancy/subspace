@@ -47,6 +47,8 @@ type Reader = Pick<SqliteDatabase, "all" | "select">;
 const maker = alias(users, "decision_maker");
 const projectJoin = (organisationId: string) => decisionQueries(schema, organisationId).projectJoin;
 const actorJoin = (organisationId: string) => decisionQueries(schema, organisationId).actorJoin;
+const queries = (member: DecisionScope) =>
+  decisionQueries(schema, member.organisationId, member.service?.projectId);
 
 function joinedDecisionsSqlite(db: Reader, organisationId: string) {
   return db
@@ -82,7 +84,7 @@ export function linkedIssuesSqlite(
   return Effect.gen(function* () {
     // The pinned PostgreSQL image orders identifiers bytewise.
     const rows = yield* db.all<DecisionIssueLink & { decisionId: string }>(
-      decisionQueries(schema, member.organisationId).linkedIssues(
+      queries(member).linkedIssues(
         ids,
         policy ? inArray(issues.projectId, readableProjectIdsSqlite(member, policy)) : undefined,
         sql`${issues.identifier} collate binary`,
@@ -102,7 +104,7 @@ function relatedSummariesSqlite(
   return ids.length
     ? Effect.map(
         db.all<DecisionSummaryRow>(
-          decisionQueries(schema, member.organisationId).relatedSummaries(
+          queries(member).relatedSummaries(
             ids,
             policy
               ? inArray(decisions.projectId, readableProjectIdsSqlite(member, policy))
@@ -141,7 +143,7 @@ function decisionConditionsSqlite(
 ) {
   const { tag, search } = plan;
   return and(
-    decisionQueries(schema, member.organisationId).filter(
+    queries(member).filter(
       plan,
       visibleProjectFilter(policy, projects.id, projects.initiativeId),
       policy ? inArray(issues.projectId, readableProjectIdsSqlite(member, policy)) : undefined,
@@ -169,7 +171,7 @@ export function rowDataSqlite(
   policy: InitiativePolicy | null = null,
 ) {
   return joinedDecisionsSqlite(db, member.organisationId).where(
-    decisionQueries(schema, member.organisationId).reference(
+    queries(member).reference(
       reference,
       project,
       visibleProjectFilter(policy, projects.id, projects.initiativeId),
@@ -326,7 +328,7 @@ function revisionsSqlite(
     const rows = yield* db
       .select()
       .from(decisionRevisions)
-      .where(decisionQueries(schema, member.organisationId).revisions(current.id))
+      .where(queries(member).revisions(current.id))
       .orderBy(decisionRevisions.number);
     return { current, rows: revisionHistory(current, rows) };
   });
@@ -344,7 +346,7 @@ export function listRevisionsSqlite(
         const access = yield* loadAccessSqlite(tx, member);
         const { row, links, related } = yield* currentDecisionProjection(tx, member, access, id);
         const current = yield* decisionViewWith(access, row, links, related);
-        const baseWhere = decisionQueries(schema, member.organisationId).revisions(current.id);
+        const baseWhere = queries(member).revisions(current.id);
         return yield* paginateRevisionsWith(
           member,
           current,
@@ -388,7 +390,7 @@ function visibleIssueIdsSqlite(
   if (!ids.length) return Effect.succeed(new Set<string>());
   return db
     .all<{ id: string }>(
-      decisionQueries(schema, member.organisationId).visibleIssueIds(
+      queries(member).visibleIssueIds(
         ids,
         policy ? inArray(issues.projectId, readableProjectIdsSqlite(member, policy)) : undefined,
       ),

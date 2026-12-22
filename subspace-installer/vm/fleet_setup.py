@@ -77,6 +77,7 @@ import runtime  # noqa: E402
 import stargate_source  # noqa: E402
 import standard_channels  # noqa: E402
 import toolchains  # noqa: E402
+import web  # noqa: E402
 INPUTS = Path("/root/fleet")
 # One guided setup at a time (setup_lock).
 SETUP_LOCK = Path("/run/subspace-setup.lock")
@@ -155,6 +156,11 @@ SECRET_OWNER = 0  # root
 DATABASE_CA = "/etc/subspace/database-ca.pem"
 # The exit code of the API's `scripts/migrate.ts --check` when the database lacks migrations the API needs.
 MIGRATIONS_PENDING = 3
+MIGRATIONS_LOCK_BUSY = 4
+MIGRATIONS_INVALID_CONFIGURATION = 5
+MIGRATIONS_CLIENTS_PRESENT = 6
+MIGRATION_RETRY_SETTING = "SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS"
+DEFAULT_MIGRATION_RETRY_SECONDS = 300  # Matches the API's default and Compose environment.
 # The fleet's toolchains as the person confirmed them, each with where it came from, beside answers.json: what
 # fleet.json's toolchains and systemPackages are written from, the repositories detection has proposed from, what
 # was declined, and a proposal waiting for an answer.
@@ -3388,9 +3394,20 @@ def replace_tree(source, target, *ignored):
     staging.rename(target)
 
 
+def api_migration_retry_seconds(environment):
+    # Compose gives the process environment precedence over api.env. A blank
+    # value uses the Compose default; write the validated decimal to api.env.
+    value = os.environ.get(MIGRATION_RETRY_SETTING, environment.get(MIGRATION_RETRY_SETTING, ""))
+    value = value or str(DEFAULT_MIGRATION_RETRY_SECONDS)
+    require(re.fullmatch(r"[1-9][0-9]{0,3}", value) and int(value) <= 1800,
+            f"Invalid PostgreSQL migration configuration: {MIGRATION_RETRY_SETTING} must be an integer from 1 to 1800. The API was not stopped.")
+    return int(value)
+
+
 def api_up(answers, secret_store, hook, mode, migrate=False):
     """Start the API on this VM with the api.env of the run's ApiMode (mode, select's), never api.env reread now,
     overlaid with only setup's connection values and secrets, and its IRC hook."""
+    retry_seconds = api_migration_retry_seconds(mode.environment)
     source = PAYLOAD / "subspace-api"
     require((source / "compose.yaml").is_file(), "The payload has no subspace-api/compose.yaml.")
     web = PAYLOAD / "subspace-web"
@@ -3414,6 +3431,7 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
     # Setup's own values first, in their order, over any earlier ones; then the rest of the run's api.env.
     merged = dict(connection)
     merged.update((key, value) for key, value in mode.environment.items() if key not in connection)
+    merged[MIGRATION_RETRY_SETTING] = str(retry_seconds)
     listener = mode.listener
     for key in API_IRC_HOOK_SETTINGS:  # The checked hook decision replaces any earlier one.
         merged.pop(key, None)
@@ -3437,6 +3455,9 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
         return
     # Give host-side AgentsView loopback access only when it uses this PostgreSQL.
     # The isolation rules also restrict access by local UID.
+    # Probes still mark the service healthy early. Leave five minutes for DDL
+    # work and a separate margin for dependencies to become ready.
+    start_period = retry_seconds + 300
     write_private(INPUTS / "api.override.yaml", "\n".join([
         "services:",
         "  postgres:",
@@ -3445,6 +3466,8 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
         "    restart: unless-stopped",
         "  api:",
         "    restart: unless-stopped",
+        "    healthcheck:",
+        f"      start_period: {start_period}s",
         "    ports: !override",
         f'      - "{LOOPBACK}:{API_PORT}:3000"',
         *([f'      - "{LOOPBACK}:{AGENT_API_PORT}:{AGENT_API_PORT}"'] if listener else []),
@@ -3452,7 +3475,7 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
         "",
     ]))
     say("building and starting the Subspace API and PostgreSQL (loopback only)")
-    compose("up", "--detach", "--wait", "--wait-timeout", "300", "--build")
+    compose("up", "--detach", "--wait", "--wait-timeout", str(start_period + 60), "--build")
 
 
 def web_source():
@@ -3553,8 +3576,19 @@ def external_schema(answers, migrate):
                 "never migrates a database it did not create unless asked: back it up, give the role in "
                 f"{path} the privileges the installer README lists ('An existing PostgreSQL'), and run setup "
                 "again with --migrate.")
+        stop_api_for_migration()
         say("applying the API's database migrations to the existing PostgreSQL (--migrate)")
-        if compose(*one_off, check=False):
+        migrated = compose(*one_off, "--require-idle", check=False)
+        if migrated == MIGRATIONS_LOCK_BUSY:
+            raise SetupError("The PostgreSQL migration lock retry budget expired (see above). Let readers, "
+                             "backups or vacuum finish, ensure older API writers are stopped, and rerun setup "
+                             "with --migrate. Do not change role privileges for a lock timeout.")
+        if migrated == MIGRATIONS_INVALID_CONFIGURATION:
+            raise SetupError(f"Invalid PostgreSQL migration configuration (see above). Correct {MIGRATION_RETRY_SETTING} and rerun setup with --migrate.")
+        if migrated == MIGRATIONS_CLIENTS_PRESENT:
+            raise SetupError("The target PostgreSQL still has other client sessions (see above). No database migration "
+                             "was run. Stop every API instance on every host and disconnect other clients before rerunning --migrate.")
+        if migrated:
             raise SetupError("The migrations failed (see above); a failed schema migration is rolled back. The "
                              f"role in {path} needs CREATE on the database and the right to create and alter "
                              "the API's tables (installer README, 'An existing PostgreSQL').")
@@ -3564,6 +3598,23 @@ def external_schema(answers, migrate):
                          "private CA) and its role's privileges.")
     elif migrate:
         say("the existing PostgreSQL already has every migration this API needs; nothing to apply")
+
+
+def stop_api_for_migration():
+    """Stop the API container and check both host listeners before an external schema write."""
+    say("stopping the Subspace API before migrating the existing PostgreSQL")
+    try:
+        compose("stop", "api")
+        output = compose("ps", "--all", "--format", "json", "api", capture=True)
+        # Compose versions emit either an array or one JSON object per line.
+        containers = json.loads(output) if output.startswith("[") else [json.loads(line) for line in output.splitlines()]
+        require(isinstance(containers, list) and all(isinstance(row, dict) and row.get("Service") == "api"
+                and row.get("State") in {"created", "exited", "dead"} for row in containers),
+                "the API service still has a non-stopped or unrecognised container")
+        for _, port, _, _ in web.listening(strict=True):
+            require(port not in {API_PORT, AGENT_API_PORT}, f"a TCP listener remains on API port {port}")
+    except (SetupError, fleet_validate.Invalid, OSError, ValueError, TypeError) as error:
+        raise SetupError(f"Cannot verify that the old API stopped; no database migration was run: {error}.") from None
 
 
 def api_healthy():

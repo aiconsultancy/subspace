@@ -1,12 +1,11 @@
 import { Effect } from "effect";
 import { approvalTarget, validateChoices } from "../../decision-choices";
 import { approveDesign, approveDocument, requestDesignChanges } from "../../decision-constants";
-import type { NewDecision } from "../../decisions";
 import { type Member, memberKind } from "../../identity";
 import { problem } from "../../problems";
 import { isUuid, today } from "../../validation";
 import { currentApprovalDocument } from "../decision-access/policy";
-import type { DecisionWriteStore, ProjectRow } from "./contract";
+import type { DecisionWriteStore, NewDecisionInput, ProjectRow } from "./contract";
 import { auditDecision, saveRevision } from "./revisions";
 import { chatExpiry, statusFields } from "./answer-fields";
 import {
@@ -16,8 +15,9 @@ import {
   validateAssignee,
 } from "./proposal-routing";
 import { predecessor, supersede, supersedePendingApprovalsWith } from "./supersession";
+import { type CreationRules, serviceProposalRules, type WantedAssignee } from "./creation-rules";
 
-export type NewDecisionInput = typeof NewDecision.Type;
+export type { NewDecisionInput } from "./contract";
 
 function resolveMaker(store: DecisionWriteStore, member: Member, input: NewDecisionInput) {
   return Effect.gen(function* () {
@@ -98,18 +98,30 @@ function resolveMaker(store: DecisionWriteStore, member: Member, input: NewDecis
   });
 }
 
+/** The rules of `creation-rules.ts`: a service identity's, or everyone else's. */
+function creationRules(store: DecisionWriteStore, member: Member): CreationRules {
+  return member.service
+    ? serviceProposalRules(store, member, member.service)
+    : {
+        admit: () => Effect.void,
+        maker: (input) => resolveMaker(store, member, input),
+        assignee: (requested) => Effect.succeed({ requested }),
+      };
+}
+
 function initialAssignment(
   store: DecisionWriteStore,
   member: Member,
   project: Pick<ProjectRow, "id" | "initiativeId">,
-  fields: Pick<NewDecisionInput, "assigneeId" | "primaryIssueId">,
+  fields: Pick<NewDecisionInput, "primaryIssueId">,
+  { requested, fallback }: WantedAssignee,
   links: readonly string[],
   ordinaryProposal: boolean,
 ) {
   return Effect.gen(function* () {
     const ids = [...new Set(links.map((id) => id.toLowerCase()))];
     if (!ordinaryProposal) {
-      if (fields.primaryIssueId || fields.assigneeId)
+      if (fields.primaryIssueId || requested)
         return yield* Effect.fail(problem(400, "Only ordinary proposals have an assignment."));
       return {};
     }
@@ -120,8 +132,8 @@ function initialAssignment(
       fields.primaryIssueId,
       !!member.agentRank,
     );
-    const assigneeId = member.agentRank && primary ? primary.ownerId : fields.assigneeId;
-    if (member.agentRank && (fields.assigneeId !== undefined || (primary && !assigneeId)))
+    const assigneeId = member.agentRank && primary ? primary.ownerId : (fallback ?? requested);
+    if (member.agentRank && (requested !== undefined || (primary && !assigneeId)))
       return yield* Effect.fail(
         problem(400, "Link an issue with a human owner and let the API assign the decision."),
       );
@@ -137,8 +149,10 @@ export function createDecisionWith(
 ) {
   return Effect.gen(function* () {
     yield* store.lockIssues();
+    const rules = creationRules(store, member);
+    yield* rules.admit(input);
     const { issueIds, chatAnswerWindowMinutes, primaryIssueId, assigneeId, ...fields } = input;
-    const provenance = yield* resolveMaker(store, member, input);
+    const provenance = yield* rules.maker(input);
     const project = yield* store.project(fields.projectId);
     if (!project) return yield* Effect.fail(problem(404, "Project not found."));
     yield* store.authorisation.requireProjectWrite(member, project);
@@ -188,7 +202,8 @@ export function createDecisionWith(
       store,
       member,
       project,
-      { primaryIssueId, assigneeId },
+      { primaryIssueId },
+      yield* rules.assignee(assigneeId, project),
       linkedIssueIds,
       status === "proposed" && !approval,
     );

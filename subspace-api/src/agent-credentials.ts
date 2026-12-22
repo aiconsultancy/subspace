@@ -7,15 +7,12 @@ import { CurrentMember, type Member } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
 import {
-  credentialEditsPostgres,
   credentialReadsPostgres,
   credentialStorePostgres,
 } from "./stores/credential-management/postgres";
 import {
   addCredentialWith,
-  type CertificateRegistration,
   listCredentialsWith,
-  registerCertificate,
   revokeCredentialWith,
 } from "./stores/credential-management/policy";
 import type { CredentialStore } from "./stores/credential-management/contract";
@@ -51,13 +48,6 @@ const NewCredential = Schema.Struct({
 /** The active credential with a fingerprint, in any organisation, if there is one. */
 export const activeCredential = (db: Db, fingerprint: string) =>
   credentialReadsPostgres(db).activeCredential(fingerprint);
-
-/**
- * Registers a certificate as a credential of an agent, or of a person's device, in the caller's
- * PostgreSQL transaction. See `registerCertificate` for the refusals.
- */
-export const insertCredential = (db: Db, values: CertificateRegistration) =>
-  registerCertificate(credentialEditsPostgres(db), values);
 
 const params = { agentId: Uuid };
 
@@ -97,7 +87,7 @@ export const agentCredentialGroup = HttpApiGroup.make("agentCredentials")
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      "An organisation administrator registers a certificate with an Ed25519 or ECDSA P-256 key as one of the agent's key credentials, with scopes api, irc or both. 409 when the certificate is already registered, or was revoked in this organisation.",
+      "An organisation administrator registers a certificate with an Ed25519 or ECDSA P-256 key as one of the agent's key credentials, with scopes api, irc or both; a service identity's keys have the scope decisions alone, and no other key may. 409 when the certificate is already registered, was revoked in this organisation, or its scopes do not fit the agent.",
     ),
     HttpApiEndpoint.delete("revokeAgentCredential", "/agents/:agentId/credentials/:credentialId", {
       params: { ...params, credentialId: Uuid },

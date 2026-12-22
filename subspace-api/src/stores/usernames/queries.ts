@@ -7,7 +7,10 @@ import type * as sqlite from "../../db/sqlite-schema";
 import type { RetiredHolder, UsernameRecord } from "./contract";
 import { canonicalName } from "./rules";
 
-type Tables = Pick<typeof postgres | typeof sqlite, "users" | "retiredUsernames" | "fleets">;
+type Tables = Pick<
+  typeof postgres | typeof sqlite,
+  "users" | "retiredUsernames" | "fleets" | "serviceAgents"
+>;
 
 type HeldNames = {
   readonly username: string | null;
@@ -40,6 +43,7 @@ export function usernameQueries<S extends Tables>(
   const users = column(tables, "users");
   const retired = column(tables, "retiredUsernames");
   const fleets = column(tables, "fleets");
+  const serviceAgents = column(tables, "serviceAgents");
   const username = nameKey(users.username);
   const nick = nameKey(users.agentIrcNick);
   const displayName = nameKey(users.displayName);
@@ -57,10 +61,14 @@ export function usernameQueries<S extends Tables>(
     recordOf: (org: string, subject: string) =>
       read<UsernameRecord>(sql`
         select ${users.id} as "id", ${users.version} as "version",
-          ${users.username} as "username", ${users.agentRank} as "agentRank"
+          ${users.username} as "username", ${users.agentRank} as "agentRank",
+          exists (
+            select 1 from ${tables.serviceAgents}
+            where ${and(eq(serviceAgents.organisationId, users.organisationId), eq(serviceAgents.userId, users.id))}
+          ) as "service"
         from ${tables.users}
         where ${and(eq(users.organisationId, org), eq(users.subject, subject))}
-      `).pipe(Effect.map(([row]) => row)),
+      `).pipe(Effect.map(([row]) => row && { ...row, service: Boolean(row.service) })),
     nameHeldByAnother: (org: string, key: string, userId: string) =>
       exists(sql`
         select ${users.id} from ${tables.users}

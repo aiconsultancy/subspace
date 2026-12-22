@@ -440,7 +440,8 @@ export const agentCredentials = pgTable(
     certificate: text().notNull(),
     /** The certificate's public key as SPKI PEM. */
     publicKey: text("public_key").notNull(),
-    scopes: text({ enum: ["api", "irc"] })
+    /** `decisions` is a service identity's, alone (`CredentialScope`). */
+    scopes: text({ enum: ["api", "irc", "decisions"] })
       .array()
       .notNull(),
     label: text(),
@@ -492,7 +493,7 @@ export const agentCredentials = pgTable(
     check("agent_credentials_algorithm", sql`${table.algorithm} in ('EdDSA', 'ES256')`),
     check(
       "agent_credentials_scopes",
-      sql`cardinality(${table.scopes}) between 1 and 2 and ${table.scopes} <@ array['api', 'irc']::text[]`,
+      sql`cardinality(${table.scopes}) between 1 and 2 and ${table.scopes} <@ array['api', 'irc', 'decisions']::text[] and (cardinality(${table.scopes}) = 1 or not 'decisions' = any(${table.scopes}))`,
     ),
   ],
 );
@@ -2281,4 +2282,58 @@ export const pullRequestActivity = pgTable(
       foreignColumns: [pullRequests.organisationId, pullRequests.id],
     }).onDelete("cascade"),
   ],
+);
+
+/**
+ * A service identity: an agent an administrator enrolled for one installation service, such as
+ * the Chief Engineer, that may use only the decisions of one project. Its agent row has the rank
+ * `crew`, no ship and a key credential; this row is what confines it (`service-identity.ts`).
+ */
+export const serviceAgents = pgTable(
+  "service_agents",
+  {
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    /** The person its decisions are assigned to unless a linked issue's owner takes them. */
+    assigneeId: uuid("assignee_id").notNull(),
+    createdById: uuid("created_by_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.assigneeId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.createdById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+/**
+ * The installation's service identity switch: one row, migrated off. Nothing in this release turns
+ * it on: that needs proof that no older or unverified API listener can serve this database or its
+ * copies (the API README's "Enabling service identities, and rolling back"). While it is off, no
+ * service identity is enrolled, reactivated or given a key, and no service key signs in;
+ * `scripts/service-identities.ts disable` retires any that exist.
+ */
+export const serviceIdentitySwitch = pgTable(
+  "service_identity_switch",
+  {
+    id: integer().primaryKey(),
+    enabled: boolean().notNull().default(false),
+    changedAt: timestamp("changed_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [check("service_identity_switch_one", sql`${t.id} = 1`)],
 );
