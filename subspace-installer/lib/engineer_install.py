@@ -493,8 +493,8 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel, update=None, check_
 
     common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
               f"Environment=PATH={ENGINEER_PATH}"]
-    # Source readers may load this optional Git credential. With an empty fallback, revocation after render does
-    # not prevent a later survey or update from running without the credential.
+    # systemd rejects an empty SetCredential value in a unit file. Git ignores a blank line, so a survey
+    # or update can still run without credentials after the optional file is removed.
     survey = []
     credential = etc / "engineer/git-credentials"
     if os.path.lexists(credential):
@@ -510,7 +510,7 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel, update=None, check_
             print(f"subspace-fleet: warning: the Chief Engineer's survey runs without its Git credential {credential}: "
                   f"{why or 'it disappeared'}.", file=sys.stderr)
         else:
-            survey += [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
+            survey += [f"LoadCredential=git-credentials:{credential}", r"SetCredential=git-credentials:\n"]
 
     def service(description, verb, *extra):
         return "\n".join(["[Unit]", f"Description=Subspace Chief Engineer{description}", "StartLimitIntervalSec=0", "",
