@@ -334,7 +334,9 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
       expect(repairing.query).toMatch(/from "organisations".*for no key update/iu);
       const other = rows.find((row) => row.pid !== repairing.pid);
       expect(other.blockers).toEqual([repairing.pid]);
-      expect(other.query).toMatch(/insert into "service_identity_switch"/iu);
+      expect(other.query).toMatch(
+        /insert into service_identity_switch \(id, enabled, changed_at\)/iu,
+      );
     } finally {
       await release();
     }
