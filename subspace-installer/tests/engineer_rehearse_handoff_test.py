@@ -38,6 +38,25 @@ class HandoffTests(unittest.TestCase):
             marker=self.root / "marker", lock=self.root / "lock", out=self.root / "evidence", state=self.root / "state")
         self.enterContext(patch("engineer_integrate.installer_checks", return_value=()))
 
+    @staticmethod
+    def owner():
+        return "tester", os.getuid()
+
+    def test_a_mirror_the_engineer_does_not_own_is_refused_before_anything_changes(self):
+        for owner, repo, expect in ((("ss-fleet-engineer", os.getuid() + 1), None, "must be a directory owned by "
+                                     f"ss-fleet-engineer (uid {os.getuid() + 1}), not uid {os.getuid()}"),
+                                    (self.owner(), "https://example.com/subspace.git", "must be a file:// mirror"),
+                                    (self.owner(), url(self.root / "missing"), "is missing")):
+            with self.subTest(repo=repo or "owned by another"), \
+                    patch("engineer_acceptance_update.require_disposable") as disposable, \
+                    self.assertRaises(SystemExit) as refused:
+                args = SimpleNamespace(**{**vars(self.args), **({"subspace_repo": repo} if repo else {})})
+                handoff.rehearse(args, run=None, clock=lambda: 0, prepare=self.prepare, owner=lambda: owner)
+            self.assertIn(expect, str(refused.exception))
+            self.assertIn("not under /root", str(refused.exception))
+            self.assertEqual(disposable.call_count, 0)
+            self.assertFalse(self.args.state.exists() or self.args.out.exists())
+
     def prepare(self, _args, _state):
         def verify(_path, _state_dir):
             return self.scratch
@@ -65,9 +84,14 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(evidence["resolutions"][-1]["matches"])
         self.assertIn("forge (pull request lifecycle)", evidence["rehearsal"]["standIns"])
 
-    def test_root_hands_the_state_over_and_the_planner_runs_in_a_child_as_the_engineer(self):
-        state, became = self.root / "state", self.root / "became"
+    def test_root_hands_over_an_empty_state_and_the_child_makes_the_fork_after_the_switch(self):
+        state, became, forked = self.root / "state", self.root / "became", self.root / "forked"
         state.mkdir()
+        make_fork = handoff.make_fork
+
+        def recording(*args):
+            forked.write_text(f"{os.getpid()} {became.exists()}")
+            return make_fork(*args)
 
         class Engineer:
             name, owned = "ss-fleet-engineer", []
@@ -79,11 +103,13 @@ class HandoffTests(unittest.TestCase):
                 became.write_text(f"{os.getpid()} {os.umask(0o077):o}")
 
         engineer = Engineer()
-        evidence = handoff.handoff(self.args, state, **{**self.prepare(self.args, state), "engineer": engineer})
+        with patch.object(handoff, "make_fork", recording):
+            evidence = handoff.handoff(self.args, state, **{**self.prepare(self.args, state), "engineer": engineer})
         self.assertEqual(handoff.integrate_step(evidence)["state"], "done")
-        self.assertEqual(engineer.owned, [(state, True, True)])  # the fork and forge exist before the hand-over
+        self.assertEqual(engineer.owned, [(state, False, False)])  # root hands over an empty state: no Git as root
         pid, umask = became.read_text().split()
         self.assertNotEqual(int(pid), os.getpid())
+        self.assertEqual(forked.read_text(), f"{pid} True")  # the fork is made in the child, after it became
         self.assertEqual(umask, "77")
         self.assertEqual((state / "engineer.sqlite3").stat().st_mode & 0o077, 0)
         self.assertFalse(any(self.scratch.path.iterdir()))  # the cache was a temporary directory in the scratch
@@ -137,7 +163,7 @@ class HandoffTests(unittest.TestCase):
     def test_without_the_disposable_marker_nothing_is_made(self):
         errors = StringIO()
         with redirect_stderr(errors):
-            code = handoff.rehearse(self.args, run=None, clock=lambda: 0, prepare=self.prepare)
+            code = handoff.rehearse(self.args, run=None, clock=lambda: 0, prepare=self.prepare, owner=self.owner)
         self.assertEqual(code, 1)
         self.assertIn("disposable VM marker", errors.getvalue())
         self.assertFalse(self.args.state.exists())
@@ -146,7 +172,7 @@ class HandoffTests(unittest.TestCase):
         self.args.scratch = self.root / "scratch"
         with patch("engineer_acceptance_update.require_disposable") as disposable, \
                 self.assertRaises(SystemExit) as refused:
-            handoff.rehearse(self.args, run=None, clock=lambda: 0, prepare=self.prepare)
+            handoff.rehearse(self.args, run=None, clock=lambda: 0, prepare=self.prepare, owner=self.owner)
         self.assertIn(f"must be the Engineer's update scratch, {UPDATE_SCRATCH}", str(refused.exception))
         self.assertEqual(disposable.call_count, 0)
         self.assertFalse(self.args.state.exists() or self.args.out.exists())
@@ -157,7 +183,7 @@ class HandoffTests(unittest.TestCase):
 
         output = StringIO()
         with patch("engineer_acceptance_update.require_disposable"), redirect_stdout(output):
-            code = handoff.rehearse(self.args, run=run, clock=lambda: 0, prepare=self.prepare)
+            code = handoff.rehearse(self.args, run=run, clock=lambda: 0, prepare=self.prepare, owner=self.owner)
         self.assertEqual(code, 0, output.getvalue())
         line = json.loads(output.getvalue().splitlines()[0])
         self.assertEqual((line["integrate"], line["pulls"]), ("done", 1))

@@ -20,15 +20,17 @@ Scratch is the Engineer's own update scratch, engineer_model.UPDATE_SCRATCH (/va
 its dedicated tmpfs): --scratch defaults to it and any other path is refused before anything changes, because the
 Engineer shares a check export with its check group (share_check_export) only under that scratch.
 
-The planner runs as the Engineer, as the update unit runs it (User=ss-fleet-engineer, its initgroups plus
-SupplementaryGroups=ss-fleet-engineer-check, UMask=0077). Root makes the fork and the local forge in the rehearsal's
-state directory and hands that directory to the Engineer. A forked child then takes the Engineer's uid, gid and exact
-groups and runs check() through integrate, with its source cache in a temporary directory under the scratch, as
-check_installation does. Its checks and privileged commands escalate through sudo -n, as in production, so a guest
-whose Engineer has no sudo rule fails up front. The child reads the mirrors and may import from the source archive,
-so both must be readable by the Engineer (so not under /root). It closes every descriptor of root's (the acceptance
-lock, the evidence) but 0, 1, 2 and its result pipe before it becomes the Engineer, and writes only its own state and
-scratch; root writes the evidence and handoff.json.
+Everything that touches Git runs as the Engineer, as the update unit runs the planner (User=ss-fleet-engineer, its
+initgroups plus SupplementaryGroups=ss-fleet-engineer-check, UMask=0077). Git refuses a repository another account
+owns, and no trust override is added, so the --subspace-repo and --stargate-repo mirrors must be file:// mirrors owned
+by ss-fleet-engineer: the throwaway Subspace copy holding the synthetic tag too (cp -a, then chown -R). Root checks
+that before anything changes, makes a fresh state directory and hands it to the Engineer, and nothing more. A forked
+child closes every descriptor of root's (the acceptance lock, the evidence) but 0, 1, 2 and its result pipe, takes
+the Engineer's uid, gid and exact groups, and then makes the fork and the local forge in that state and runs check()
+through integrate, with its source cache in a temporary directory under the scratch, as check_installation does. Its
+checks and privileged commands escalate through sudo -n, as in production, so a guest whose Engineer has no sudo rule
+fails up front. The child may import from the root-owned source archive, which must be readable by the Engineer. It
+writes only its own state and scratch; root writes inputs.json, handoff.json and the evidence from its JSON result.
 
 The candidate is rarely a tagged release, so name a synthetic release tag for it (--synthetic-release-tag, matching
 the stable pattern subspace-desktop-vX.Y.Z and newer than every other such tag in the mirror). Create that tag only in
@@ -48,8 +50,9 @@ SCOPE = "subspace+stargate"
 LABEL = {"standIns": ["release-catalogue", "baseline", "forge (pull request lifecycle)"],
          "skipped": ["effective", "decide", "pair-test", "deploy-repo"]}
 RUNS = 16
-NEEDS = ("the guest needs the ss-fleet-engineer account and check group, the Engineer's sudoers rule, and the mirrors "
-         "and source archive readable by ss-fleet-engineer (so not under /root)")
+NEEDS = ("the guest needs the ss-fleet-engineer account and check group, the Engineer's sudoers rule, file:// mirrors "
+         "owned by ss-fleet-engineer (the Subspace copy with the synthetic tag included, so not under /root), and the "
+         "root-owned source archive readable by ss-fleet-engineer")
 CHECKS = ('{"checks": [{"name": "bash-syntax", "run": ["bash", "-n", "subspace-installer/install.sh"], '
           '"timeoutSeconds": 60, "network": false}]}\n')
 
@@ -209,22 +212,57 @@ def as_engineer(engineer, state, work):
     return json.loads(data)
 
 
+def mirror_owner():
+    """The Engineer's account name and uid, which must own the mirrors."""
+    import pwd
+
+    from engineer_model import ENGINEER_USER
+
+    try:
+        return ENGINEER_USER, pwd.getpwnam(ENGINEER_USER).pw_uid
+    except KeyError:
+        sys.exit(f"engineer-rehearse-handoff: no {ENGINEER_USER} account: {NEEDS}")
+
+
+def require_owned_mirrors(args, owner):
+    """Refuse, before anything changes, a mirror that is not a file:// repository owned by the Engineer: Git, run as
+    the Engineer with no trust override, would refuse it later."""
+    from pathlib import Path
+    from urllib.parse import unquote, urlsplit
+
+    name, uid = owner
+    for repo in (args.subspace_repo, args.stargate_repo):
+        parts = urlsplit(repo)
+        if parts.scheme != "file" or parts.netloc not in ("", "localhost"):
+            sys.exit(f"engineer-rehearse-handoff: {repo} must be a file:// mirror owned by {name}: {NEEDS}")
+        path = Path(unquote(parts.path))
+        for directory in (path, *([path / ".git"] if os.path.lexists(path / ".git") else [])):
+            try:
+                info = os.lstat(directory)
+            except OSError:
+                sys.exit(f"engineer-rehearse-handoff: the mirror {directory} is missing: {NEEDS}")
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+                sys.exit(f"engineer-rehearse-handoff: the mirror {directory} must be a directory owned by {name} "
+                         f"(uid {uid}), not uid {info.st_uid}: {NEEDS}")
+
+
 def handoff(args, state, *, cache_for, check_runner, check_group, verify_scratch, clock, engineer):
-    """Make the fork as root, then run the planner as the Engineer until integrate:subspace settles: the
-    evidence."""
+    """Hand the fresh state to the Engineer, then, as the Engineer, make the fork and the local forge and run the
+    planner until integrate:subspace settles: the evidence."""
     # Everything the child runs is imported here, by root: the Engineer need not read the source archive.
     import engineer_integrate, engineer_inventory_fixture, engineer_plans, engineer_rehearse_update  # noqa: F401
     import engineer_update_runner, engineer_updates, git_source, sqlite3, unittest.mock  # noqa: F401
     from engineer_update_fixture import LocalForge, LocalTransport
 
-    fork, head = make_fork(state, args.subspace_repo, args.installed[0])
-    local = LocalForge(state / "forge", {fork: state / "private-fork.git"})
+    def engineer_part():
+        fork, head = make_fork(state, args.subspace_repo, args.installed[0])
+        local = LocalForge(state / "forge", {fork: state / "private-fork.git"})
+        return plan(args, state, fork, head, local, LocalTransport(local, fork), cache_for=cache_for,
+                    check_runner=check_runner, check_group=check_group, verify_scratch=verify_scratch, clock=clock)
+
     if engineer is not None:
         engineer.own(state)
-    return as_engineer(engineer, state, lambda: plan(args, state, fork, head, local, LocalTransport(local, fork),
-                                                     cache_for=cache_for, check_runner=check_runner,
-                                                     check_group=check_group, verify_scratch=verify_scratch,
-                                                     clock=clock))
+    return as_engineer(engineer, state, engineer_part)
 
 
 def plan(args, state, fork, head, local, transport, *, cache_for, check_runner, check_group, verify_scratch, clock):
@@ -278,7 +316,7 @@ def integrate_step(summary):
     return next((step for step in summary.get("steps", []) if step["name"] == "integrate:subspace"), {})
 
 
-def rehearse(args, *, run, clock, prepare):
+def rehearse(args, *, run, clock, prepare, owner=mirror_owner):
     """Prove the VM disposable, then rehearse the handoff under the acceptance lock into an Evidence."""
     import json
     from pathlib import Path
@@ -292,6 +330,7 @@ def rehearse(args, *, run, clock, prepare):
     if not args.yes:
         sys.exit("engineer-rehearse-handoff: the rehearsal changes the VM: pass --yes")
     require_engineer_scratch(args.scratch, "engineer-rehearse-handoff")
+    require_owned_mirrors(args, owner())
     try:
         require_disposable(args.marker)
         with interrupt_on_termination(), acceptance_lock(args.lock), \
