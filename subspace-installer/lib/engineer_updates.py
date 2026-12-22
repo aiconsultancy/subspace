@@ -46,12 +46,11 @@ from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, St
 from engineer_repository_lease import RetryableStoreError
 from engineer_update_policy import Reason, preserve_defaults, refusal_action
 from fleet_validate import COMMIT_SHA
-from git_source import remote_key
+from engineer_plan_history import NAMES, changed_installation, history_key, recorded_revision
 
 if TYPE_CHECKING:
     from engineer_update_deploy import DeploymentContext
 
-NAMES = ("subspace", "stargate")
 LOCK = "updates.lock"
 BACKOFF = (3600, 6 * 3600)  # after a failed step; then it waits until what it reads changes
 HELD = 2 ** 62
@@ -76,6 +75,7 @@ class Outcome:
     block: Literal["operator", "refusal"] | None = None
     hold: bool = False
     withdraw: str | None = None
+    confirmed_tip: bool = False  # Only a reconciled READY merge at the surveyed deployment tip.
 
     def __post_init__(self):
         if (self.state is StepState.BLOCKED) != (self.block is not None):
@@ -250,26 +250,6 @@ def selected_revision(entry, repository):
             and COMMIT_SHA.fullmatch(entry["commit"]))
 
 
-def recorded_revision(entry, repository):
-    key = remote_key(repository)
-    return (key is not None and isinstance(entry, dict) and remote_key(entry.get("repository")) == key
-            and isinstance(entry.get("commit"), str) and COMMIT_SHA.fullmatch(entry["commit"]))
-
-
-def history_key(prior):
-    """Only complete, canonical evidence can authorise another publication of the same target."""
-    base, selected = prior.base, prior.selected
-    if not all(isinstance(s, dict) and isinstance(s.get("components"), dict)
-               and s["components"].keys() == set(NAMES) for s in (base, selected)):
-        return None
-    for name in (*NAMES, "deployment"):
-        old, new = (s.get(name) if name == "deployment" else s["components"][name] for s in (base, selected))
-        repo = old.get("repository") if isinstance(old, dict) else None
-        if not recorded_revision(old, repo) or not recorded_revision(new, repo):
-            return None
-    return remote_key(base["deployment"]["repository"])
-
-
 class UnprovedRevision(ValueError):
     """The planner cannot use this step's revision as a checked candidate."""
 
@@ -311,7 +291,8 @@ class Planner:
         if plan is None:
             if unproved is not None:
                 if rolling and baseline.proves(rolling.base):
-                    return self.discover_during_rollout(rolling)
+                    self.discover(scope, rolling.base, rolling=rolling)
+                    return {"plan": rolling.id, "state": rolling.state.value, "rolling": True}
                 raise unproved
             return {"plan": None, "state": None}
         predecessor = self.review_predecessor(plan)
@@ -464,35 +445,6 @@ class Planner:
         state = self.waiting(name, outcome.state if outcome is not None else step.state)
         return self.finish(self.store.get(plan.id), state, action=report.get("action"), reason=report.get("reason"))
 
-    @staticmethod
-    def changed_installation(prior, base):
-        old_key = history_key(prior) if base else None
-        if old_key is None:
-            return False
-        if base.get("deployment"):
-            new_key = remote_key(base["deployment"]["repository"])
-            if new_key is None:
-                return False
-            if old_key != new_key:
-                return True
-        if any(prior.base.get(key) != base.get(key) for key in ("settingsDigest", "forks")):
-            return True
-        old = prior.base["components"]
-        if old.keys() != base["components"].keys():
-            return True
-        for name, entry in base["components"].items():
-            if entry == old[name]:
-                continue
-            applied = prior.selected["components"][name]
-            if not recorded_revision(applied, entry["repository"]):
-                return True
-            if (entry["commit"] == old[name]["commit"] or entry["commit"] != applied["commit"]
-                    or entry.get("branch") != old[name].get("branch")):
-                return True
-            if name in base.get("forks", {}) and entry.get("incorporatedUpstream") != prior.target.get(name, {}).get("commit"):
-                return True
-        return False
-
     def review_ready_scope(self, scope, base):
         """Check older READY selections even when discovery names a different release.
 
@@ -510,27 +462,13 @@ class Planner:
                 if context is not None:
                     observed = self.steps.deploy_repo(prior, prior.selected, context)
                     reason = observed.withdraw
-                    outcome = (observed.result or {}).get("reason")
-                    if (not reason and rolling is None and outcome == "PublicationAlreadySelected"
-                            and not context.unchanged and context.selected_commit == self.steps.deployment_head):
+                    if not reason and rolling is None and observed.confirmed_tip:
                         rolling = prior
-                    if outcome == "PublicationIdentityUnproved":
+                    if (observed.result or {}).get("reason") == "PublicationIdentityUnproved":
                         reason = "unproved deployment identity; verify the installation and reset the plan"
             if reason:
                 self.store.withdraw_ready(prior, reason)
         return rolling
-
-    def discover_during_rollout(self, prior):
-        """A rechecked merge at the surveyed tip can support discovery, never preparation.
-
-        Keep the original release and fork provenance until the normal fresh inventory
-        path can promote and rebase a queued target on the installed selection.
-        """
-        target = self.steps.resolve(prior.base)
-        if target and all(recorded_revision(target[name], prior.target[name]["repository"]) for name in NAMES):
-            if any(target[name]["commit"] != prior.target[name]["commit"] for name in NAMES):
-                self.store.create(prior.scope, target, prior.base, defer=True)
-        return {"plan": prior.id, "state": prior.state.value}
 
     def withdrawal_inputs(self, prior, base):
         from engineer_update_deploy import DeploymentContext
@@ -538,7 +476,7 @@ class Planner:
         if not deployment or not self.steps.deploy_repo:
             return None, None
         invalid = "the recorded deployment selection is incomplete; verify the installation and reset the plan"
-        if self.changed_installation(prior, base):
+        if changed_installation(prior, base):
             return "the installed baseline changed", None
         step = self.deployment_receipt(prior)
         if step is None:
@@ -549,22 +487,27 @@ class Planner:
                                     selected_commit=deployment["commit"])
         return None, context
 
-    def discover(self, scope, base):
-        """Discover and queue only against the fresh scope baseline."""
+    def discover(self, scope, base, *, rolling=None):
+        """For a proved rollout only queue new releases. Promotion requires a fresh installed base."""
         if not self.steps.guarded_deployment:
             self.store.invalidate_ready(scope, base)
         try:
             target = self.steps.resolve(base)
         except Exception:
-            if self.store.active(scope) is None:
+            if rolling is None and self.store.active(scope) is None:
                 raise
             target = None  # The pinned release can still progress through a discovery outage.
         installed = {name: entry.get("incorporatedUpstream") or entry["commit"] for name, entry in base["components"].items()}
         if target is not None and any(entry["commit"] != installed.get(name) for name, entry in target.items()):
+            if rolling is not None:
+                if (all(recorded_revision(target[name], rolling.target[name]["repository"]) for name in NAMES)
+                        and any(target[name]["commit"] != rolling.target[name]["commit"] for name in NAMES)):
+                    self.store.create(scope, target, base, defer=True)
+                return installed
             # An invalidated build remains immutable. Distinguish the replacement from its historical target.
             previous = self.store.find(scope, target)
             while self.steps.guarded_deployment and previous and (previous.selected or {}).get("deployment"):
-                if previous.state is PlanState.SUPERSEDED and self.changed_installation(previous, base):
+                if previous.state is PlanState.SUPERSEDED and changed_installation(previous, base):
                     # An installation change needs a full new comparison, independent of the old PR's status.
                     target = {name: {**entry, "retestOf": previous.id} for name, entry in target.items()}
                     previous = self.store.find(scope, target)
