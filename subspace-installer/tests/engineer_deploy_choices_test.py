@@ -29,7 +29,7 @@ class Decisions(Fixture):
         self.choice = choices.Choice(number, 1, digest(selected()), "a"*24)
         self.options = ["restore", "leave-off"]
         self.assertFalse(choices.offer(self.db, self.choice, self.options))
-        deploys.transition(self.db, number, deploys.S.FAILED, recovery_choice=(self.choice, self.options))
+        choices.settle(self.db, self.choice, self.options, expected="queued", state="failed")
         self.frame = {"op": "answer", "deploy": number, "attempt": 1, "key": self.choice.key,
                       "targetDigest": self.choice.target, "option": "restore", "sudoUser": "example-user"}
 
@@ -68,6 +68,15 @@ class Decisions(Fixture):
         self.assertEqual(self.send(attempt=2, option="leave-off")["answer"], "leave-off")
         self.assertEqual(self.rows("SELECT disposition, answer FROM deploy_decisions ORDER BY attempt"),
                          [("stale", None), ("answered", "leave-off")])
+
+    def test_invalid_offer_rolls_back_the_transition_and_both_reports(self):
+        number, _, _ = deploys.submit(self.db, self.plan, digest(selected()), retry=True, config=CONFIG)
+        before = self.rows("SELECT run FROM reports ORDER BY run")
+        with self.assertRaises(deploys.DeployRefused):
+            choices.settle(self.db, self.choice, self.options, expected="queued", state="failed")
+        self.assertEqual(self.rows("SELECT run FROM reports ORDER BY run"), before)
+        self.assertEqual(deploys.get(self.db, id=number)["state"], "queued")
+        self.assertEqual(self.rows("SELECT disposition FROM deploy_decisions"), [("stale",)])
 
     def test_cli_deploy_and_plan(self):
         with patch.object(intake.updates, "UPDATE_ENABLED", True):

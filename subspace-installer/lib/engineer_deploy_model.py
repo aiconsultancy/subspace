@@ -92,6 +92,8 @@ DEPLOY_SCHEMA = ("""CREATE TABLE IF NOT EXISTS deploys (
     deploy INTEGER NOT NULL REFERENCES deploys(id), step TEXT NOT NULL, state TEXT NOT NULL, evidence TEXT,
     receipt TEXT, started INTEGER, finished INTEGER,
     PRIMARY KEY (deploy, step)
+)""", """CREATE TABLE IF NOT EXISTS deploy_submissions (
+    request_id TEXT PRIMARY KEY, intent TEXT NOT NULL, receipt TEXT NOT NULL
 )""", """CREATE TABLE IF NOT EXISTS release_failures (
     target_digest TEXT PRIMARY KEY, failures INTEGER NOT NULL, last_deploy INTEGER, next_allowed INTEGER NOT NULL,
     reason TEXT
@@ -112,5 +114,5 @@ DEPLOY_SCHEMA = ("""CREATE TABLE IF NOT EXISTS deploys (
     id INTEGER PRIMARY KEY, requested INTEGER NOT NULL, run INTEGER NOT NULL, at INTEGER, verification TEXT
 )""")
 EXPECTED_OBJECTS = (("table", "deploys"), ("index", "deploys_rollout"), ("index", "active_deploy"),
-                    ("table", "deploy_steps"), ("table", "release_failures"), ("table", "deploy_controls"),
+                    ("table", "deploy_submissions"), ("table", "deploy_steps"), ("table", "release_failures"), ("table", "deploy_controls"),
                     ("table", "deploy_checks"), ("table", "deploy_decisions"), ("table", "deploy_answers"))

@@ -72,11 +72,21 @@ class Reply(str, Enum):
     NOT_FOUND = "not-found"
     ANSWERED = "answered"
     REASKED = "reask-recorded"
+    DEPLOY = "deploy-admitted"
+    DEPLOY_STATUS = "deploy-records"
+    WAITING = "supersede-requested"
+    REFUSED = "control-refused"
+    CHECK = "check-admitted"
+    REPAIR = "repair-admitted"
+    DEFER = "deferred"
+    RESUME = "resumed"
     UPDATE_QUEUED = "update-queued"
     UPDATE_UNCONFIRMED = "update-unconfirmed"
 
 
-REFUSALS = {Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid request or oversized body",
+REFUSALS = {Reply.WAITING: "Supersession requested. Check deployment status before submitting again.",
+            Reply.REFUSED: "Deployment control refused. Check the plan, target and active deployment.",
+            Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid request or oversized body",
             Reply.UNAVAILABLE: "Engineer request unavailable.",
             Reply.REUSED: "That request ID was already used for other text. Send it without --request-id.",
             Reply.NOT_FOUND: "Request not found"}
@@ -262,7 +272,63 @@ ANSWER = Operation("answer", False, decode_answer, answer_decision,
 
 REASK = Operation("reask", False, decode_reask, request_reask,
                   {Reply.REASKED: bare, Reply.NOT_FOUND: bare, Reply.NOT_AUTHORISED: bare})
+
+
+def deploy_operations():
+    import engineer_deploy_requests as controls
+
+    def operation(name, decoder, action, success, parse_body, *, admin):
+        def decode(peer, frame):
+            channel = peer.channel
+            if admin and "sudoUser" in frame:
+                sudo = frame.pop("sudoUser")
+                if not isinstance(sudo, str) or not LINUX_USER.fullmatch(sudo):
+                    raise ValueError("Invalid sudo user")
+                channel += f":sudo={sudo}"
+            return peer.uid == ADMINISTRATOR or not admin, channel, decoder(peer, frame)
+
+        def handle_control(journal, query):
+            allowed, channel, args = query
+            if not allowed:
+                return Reply.NOT_AUTHORISED, {}
+            try:
+                body = action(journal.db, **args)
+                result = (Reply.WAITING, {"id": body["waiting"]}) if "waiting" in body else (success, body)
+            except controls.UnknownRun:
+                return Reply.NOT_FOUND, {}
+            except controls.deploys.DeployRefused:
+                return Reply.REFUSED, {}
+            except (OSError, ValueError, LookupError):
+                return Reply.UNAVAILABLE, {}
+            if admin:
+                print(f"Engineer {name} by {channel} {result[0].value} "
+                      f"key={result[1].get('key', args.get('key', 'fleet'))}", file=sys.stderr, flush=True)
+            return result
+
+        allowed = {success: parse_body, Reply.NOT_FOUND: bare, Reply.NOT_AUTHORISED: bare, Reply.REFUSED: bare}
+        if name == "deploy":
+            allowed[Reply.WAITING] = admitted
+        return Operation(name, False, decode, handle_control, allowed)
+
+    def read_runs(db, **args):
+        return controls.lookup(db, MAX_FRAME, **args)
+
+    def repair(journal, request):
+        kind, body = submit_request(journal, request)
+        return (Reply.REPAIR if kind == Reply.ADMITTED else kind), body
+
+    return {op.name: op for op in (
+        operation("deploy", controls.deploy, controls.submit, Reply.DEPLOY, controls.deployed, admin=True),
+        operation("deploy-status", controls.selector, read_runs, Reply.DEPLOY_STATUS, controls.records, admin=False),
+        operation("check-now", controls.no_args, controls.check, Reply.CHECK, controls.checked, admin=False),
+        Operation("repair", True, controls.repair, repair, {Reply.REPAIR: admitted, Reply.REUSED: bare}),
+        operation("defer", controls.defer, controls.hold, Reply.DEFER, bare, admin=True),
+        operation("resume", controls.resume, controls.release, Reply.RESUME, bare, admin=True),
+    )}
+
+
 if updates.UPDATE_ENABLED:
+    OPERATIONS.update(deploy_operations())
     OPERATIONS.update(answer=ANSWER, reask=REASK)
 
 
@@ -516,6 +582,8 @@ def parser():
     update = verbs.add_parser("update-check", help="ask the Engineer to prepare an update")
     update.set_defaults(handler=update_check)
     if updates.UPDATE_ENABLED:
+        import engineer_deploy_requests
+        engineer_deploy_requests.verbs(verbs, deploy_control, request_number, request_id)
         answer_verb(verbs)
         retry = verbs.add_parser("reask", help="permit one more proposal after checking the earlier send")
         retry.add_argument("plan", type=request_number)
@@ -530,6 +598,28 @@ def exchange_or_retry(request):
         return exchange(request)
     except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
         return Reply.RETRY, None
+
+
+def deploy_control(args):
+    request = {k: v for k, v in vars(args).items() if k not in ("handler", "verb") and v is not None}
+    request["op"] = args.verb
+    if args.verb in ("deploy", "defer", "resume") and os.environ.get("SUDO_USER"):
+        request["sudoUser"] = os.environ["SUDO_USER"]
+    kind, body = exchange_or_retry(request)
+    if kind is Reply.WAITING:
+        sys.exit(f"Supersession requested. Check deploy-status --id {body} before submitting again.")
+    if kind in REFUSALS:
+        sys.exit(REFUSALS[kind])
+    if kind is not Reply.RETRY:
+        if kind is Reply.REPAIR:
+            body = {"id": body}
+        try:
+            print(json.dumps({"reply": kind.value, **(body or {})}), flush=True)
+            return
+        except (OSError, KeyboardInterrupt):
+            pass
+    hint = " Retry with --request-id " + request["requestID"] if "requestID" in request else ""
+    sys.exit("Engineer control unconfirmed." + hint)
 
 
 def update_check(_args):

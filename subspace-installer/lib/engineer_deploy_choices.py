@@ -35,6 +35,22 @@ class Choice:
                 f"answer key {self.key} options {', '.join(options)}")
 
 
+def settle(db, choice, options, *, expected, state, failure=None, clock=time.time):
+    """The executor's terminal move and recovery offer are a single journal write."""
+    state = deploys.S(state)
+    if state not in (deploys.S.FAILED, deploys.S.RESTORED):
+        raise deploys.DeployRefused("Only failed or restored deployments can ask a recovery question")
+    with deploys.writing(db, clock) as journal:
+        row = deploys.one(db, "d.id=?", choice.deploy)
+        if not row or row["state"] != deploys.S(expected).value:
+            raise deploys.DeployRefused("Deployment moved before settlement")
+        fields = {} if failure is None else {"failure": deploys.Failure(failure).value}
+        run = deploys.move(journal, row, state, deploys.STEP, **fields)
+        if not offer_locked(journal, choice, options):
+            raise deploys.DeployRefused("Recovery choice does not match the ending attempt")
+        return run
+
+
 def offer(db, choice, options, *, clock=time.time):
     """Offer the same options on replay. A stale executor may never ask for the new attempt."""
     with deploys.writing(db, clock, housekeeping=False) as journal:
