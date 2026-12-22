@@ -6,6 +6,8 @@ from engineer_deploy_check import Outcome, Settlement, checked, transact
 from engineer_deploy_proof_reader import Refusal, read
 from engineer_deploy_scope_verify import Gathered, InstalledDeployment, Proof, Reason, admission, evaluate, validate
 import engineer_installed_pins as installed
+from engineer_survey import collect_snapshot
+from engineer_verify import verify
 from git_source import remote_key
 
 
@@ -21,6 +23,22 @@ class Collected(NamedTuple):
     verification: dict
     checks: dict[str, int]  # sample times
     pins: dict[str, int]  # running revision sample times
+
+
+def collect_fresh(config, host, target, *, scan, migrations, sites, signin, round_trip, clock):
+    """Call inside settle_and_prove under the installation lock. All callbacks probe on demand.
+
+    Use the start of this batch as a conservative lower bound for every sample. Time spent
+    fetching or probing counts against max_age. Never reuse the periodic survey on failure.
+    """
+    started = int(clock())
+    snapshot, failure = collect_snapshot(config, host)
+    if failure is not None:
+        raise OSError("deployment repository unavailable")
+    result = verify(target, inventory=snapshot, scan=scan(), migrations=migrations, sites=sites,
+                    signin=signin, round_trip=round_trip, clock=clock)
+    return Collected(result, {entry["name"]: started for entry in result["checks"]},
+                     dict.fromkeys(result["revisions"], started))
 
 
 def settle_and_prove(db, *, deploy, held, config, request, expected, collect, observe, drift, max_age, clock,

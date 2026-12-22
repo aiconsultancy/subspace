@@ -27,6 +27,7 @@ from engineer_model import API_CHECK, GATEWAY_CHECK  # noqa: E402
 from engineer_plan_model import PlanState  # noqa: E402
 from engineer_plans import VALUE_LIMIT, digest, encoded  # noqa: E402
 import engineer_installed_pins as installed  # noqa: E402
+from engineer_inventory import InventorySnapshot  # noqa: E402
 import engineer_verify  # noqa: E402
 
 A, B = "a" * 40, "b" * 40
@@ -153,6 +154,30 @@ class Prove(unittest.TestCase):
                 self.db, deploy=3, held=self.held, config=self.config, request=ADMITTED, expected=EXPECTED,
                 collect=collect or batch, drift=DRIFT, max_age=300, clock=lambda: now,
                 capture=capture, observe=lambda: receipt.components if observed is None else observed)
+
+    def test_fresh_collection_cannot_reuse_a_failed_fetch_or_retime_old_samples(self):
+        receipt = self.pending_batch()
+        report = inventory({"subspace": A})
+        report["components"]["subspace"]["runningRevision"] = None
+        sample = InventorySnapshot(report, {"subspace": SimpleNamespace(payload_commit=A)})
+        scan = mock.Mock(return_value=SCAN)
+
+        def collect():
+            return rechecks.collect_fresh(self.config, host, {"subspace": A}, scan=scan,
+                                          migrations=lambda: (True, "applied"), sites=lambda: (),
+                                          signin=lambda: True, round_trip=lambda: True, clock=clock)
+
+        host = object()
+        clock = mock.Mock(side_effect=[GATHERED, REQUESTED, AT, GATHERED, AT])
+        with mock.patch.object(rechecks, "collect_snapshot", side_effect=[
+                (sample, "fetch failed"), (sample, None), (sample, None)]) as survey:
+            self.assertIs(self.recheck(receipt, collect).outcome, Outcome.UNAVAILABLE)
+            scan.assert_not_called()
+            self.assertIs(self.recheck(receipt, collect).outcome, Reason.EVIDENCE_STALE)
+            self.assertIsNone(self.snapshot().check.verification)
+            self.assertIsInstance(self.recheck(receipt, collect).verdict, Proof)
+            self.assertEqual(survey.call_args_list, [mock.call(self.config, host)] * 3)
+            self.assertEqual(scan.call_count, 2)
 
     def test_recheck_uses_only_the_committing_collection_and_local_receipt(self):
         receipt = self.pending_batch()
