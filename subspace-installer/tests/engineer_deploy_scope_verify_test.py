@@ -144,7 +144,7 @@ class Prove(unittest.TestCase):
         return installed.decode(installed.record(selected))
 
     def recheck(self, receipt, collect=None, now=AT, observed=None):
-        def batch():
+        def batch(_config, _pins, _clock):
             return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
 
         capture = mock.Mock(return_value=receipt)
@@ -155,29 +155,30 @@ class Prove(unittest.TestCase):
                 collect=collect or batch, drift=DRIFT, max_age=300, clock=lambda: now,
                 capture=capture, observe=lambda: receipt.components if observed is None else observed)
 
-    def test_fresh_collection_cannot_reuse_a_failed_fetch_or_retime_old_samples(self):
-        receipt = self.pending_batch()
-        report = inventory({"subspace": A})
-        report["components"]["subspace"]["runningRevision"] = None
-        sample = InventorySnapshot(report, {"subspace": SimpleNamespace(payload_commit=A)})
-        scan = mock.Mock(return_value=SCAN)
-
-        def collect():
-            return rechecks.collect_fresh(self.config, host, {"subspace": A}, scan=scan,
-                                          migrations=lambda: (True, "applied"), sites=lambda: (),
-                                          signin=lambda: True, round_trip=lambda: True, clock=clock)
-
-        host = object()
-        clock = mock.Mock(side_effect=[GATHERED, REQUESTED, AT, GATHERED, AT])
-        with mock.patch.object(rechecks, "collect_snapshot", side_effect=[
-                (sample, "fetch failed"), (sample, None), (sample, None)]) as survey:
-            self.assertIs(self.recheck(receipt, collect).outcome, Outcome.UNAVAILABLE)
-            scan.assert_not_called()
-            self.assertIs(self.recheck(receipt, collect).outcome, Reason.EVIDENCE_STALE)
-            self.assertIsNone(self.snapshot().check.verification)
-            self.assertIsInstance(self.recheck(receipt, collect).verdict, Proof)
-            self.assertEqual(survey.call_args_list, [mock.call(self.config, host)] * 3)
-            self.assertEqual(scan.call_count, 2)
+    def test_fresh_collection_uses_only_admitted_pins_and_preserves_negative_samples(self):
+        for commit, verdict in ((A, Proof), (None, Reason.UNKNOWN)):
+            with self.subTest(commit=commit):
+                receipt = self.pending_batch()
+                report = inventory({"subspace": A, "api": B})
+                report["components"]["api"]["status"] = "drift"
+                report["components"]["subspace"]["runningRevision"] = None
+                sample = InventorySnapshot(report, {"subspace": SimpleNamespace(payload_commit=commit)})
+                scan = mock.Mock(return_value=SCAN)
+                collect = rechecks.FreshChecks(object(), scan, lambda: (True, "applied"), lambda: (),
+                                               lambda: True, lambda: True)
+                with mock.patch.object(rechecks, "collect_snapshot", side_effect=[
+                        (sample, "fetch failed"), (sample, None)]) as survey:
+                    self.assertIs(self.recheck(receipt, collect).outcome, Outcome.UNAVAILABLE)
+                    scan.assert_not_called()
+                    self.assertIsNone(self.snapshot().check.verification)
+                    result = self.recheck(receipt, collect)
+                    self.assertEqual(survey.call_args_list, [mock.call(self.config, collect.host)] * 2)
+                    scan.assert_called_once_with()
+                if verdict is Proof:
+                    self.assertIsInstance(result.verdict, Proof)
+                else:
+                    self.assertIs(result.verdict, verdict)
+                self.assertIsNotNone(self.snapshot().check.verification)
 
     def test_recheck_uses_only_the_committing_collection_and_local_receipt(self):
         receipt = self.pending_batch()
@@ -212,7 +213,7 @@ class Prove(unittest.TestCase):
     def test_drift_while_probing_rolls_back_the_settlement(self):
         receipt = self.pending_batch()
 
-        def move():
+        def move(_config, _pins, _clock):
             self.store("UPDATE deploys SET state='recovering' WHERE id=3")
             return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
 
@@ -222,7 +223,7 @@ class Prove(unittest.TestCase):
     def test_stale_negative_check_cannot_consume_the_request(self):
         receipt = self.pending_batch()
 
-        def failed():
+        def failed(_config, _pins, _clock):
             return Collected(self.verification(signin=lambda: False), dict.fromkeys(EXPECTED, REQUESTED),
                              {"subspace": AT})
 
@@ -247,7 +248,7 @@ class Prove(unittest.TestCase):
     def test_json_boolean_changed_to_integer_cannot_pass_locked_admission(self):
         receipt = self.pending_batch()
 
-        def move():
+        def move(_config, _pins, _clock):
             self.store("UPDATE deploys SET target=json_set(target, '$.upgrade', 1) WHERE id=3")
             return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
 
@@ -257,7 +258,7 @@ class Prove(unittest.TestCase):
     def test_wrong_deployment_cannot_spend_even_a_failed_check(self):
         receipt = self.pending_batch()
 
-        def failed():
+        def failed(_config, _pins, _clock):
             return Collected(self.verification(signin=lambda: False), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
 
         self.assertIs(self.recheck(receipt._replace(commit=B), failed).outcome, Reason.PIN_MISMATCH)
@@ -273,7 +274,7 @@ class Prove(unittest.TestCase):
             clock.return_value = GATHERED + 301
             return receipt.components
 
-        def collect():
+        def collect(_config, _pins, _clock):
             at = int(clock())
             return Collected(self.verification(at=at), dict.fromkeys(EXPECTED, at), {"subspace": at})
 
@@ -315,7 +316,7 @@ class Prove(unittest.TestCase):
     def test_identical_competitor_result_cannot_prove_the_deployment(self):
         receipt = self.pending_batch()
 
-        def race():
+        def race(_config, _pins, _clock):
             self.assertIs(settle(self.db, 1, self.verification, expected=EXPECTED, clock=lambda: AT), Outcome.SETTLED)
             return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
 

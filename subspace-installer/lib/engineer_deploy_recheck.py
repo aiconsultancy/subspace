@@ -1,13 +1,15 @@
 """One scoped recheck under the supervisor's installation lock. No timer calls this directly."""
 
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 from engineer_deploy_check import Outcome, Settlement, checked, transact
 from engineer_deploy_proof_reader import Refusal, read
 from engineer_deploy_scope_verify import Gathered, InstalledDeployment, Proof, Reason, admission, evaluate, validate
 import engineer_installed_pins as installed
 from engineer_survey import collect_snapshot
-from engineer_verify import verify
+from engineer_verify import run_probe, verify
+from engineer_repository_lease import StoreBusy
+from engineer_source_cache import CacheBusy
 from git_source import remote_key
 
 
@@ -25,20 +27,32 @@ class Collected(NamedTuple):
     pins: dict[str, int]  # running revision sample times
 
 
-def collect_fresh(config, host, target, *, scan, migrations, sites, signin, round_trip, clock):
-    """Call inside settle_and_prove under the installation lock. All callbacks probe on demand.
+class FreshChecks(NamedTuple):
+    """Probe on demand under the installation lock. Never read the periodic report."""
 
-    Use the start of this batch as a conservative lower bound for every sample. Time spent
-    fetching or probing counts against max_age. Never reuse the periodic survey on failure.
-    """
-    started = int(clock())
-    snapshot, failure = collect_snapshot(config, host)
-    if failure is not None:
-        raise OSError("deployment repository unavailable")
-    result = verify(target, inventory=snapshot, scan=scan(), migrations=migrations, sites=sites,
-                    signin=signin, round_trip=round_trip, clock=clock)
-    return Collected(result, {entry["name"]: started for entry in result["checks"]},
-                     dict.fromkeys(result["revisions"], started))
+    host: object
+    scan: Callable
+    migrations: Callable
+    sites: Callable
+    signin: Callable
+    round_trip: Callable
+
+    def __call__(self, config, pins, clock):
+        # Conservatively age the entire batch from before the first read, even on a slow fetch.
+        started = int(clock())
+        snapshot, failure = collect_snapshot(config, self.host)
+        if failure is not None:
+            raise OSError("deployment repository unavailable")
+        # A different fleet may own the shared service. Only judge this admitted write set.
+        reports = snapshot.report["components"]
+        local = {name: reports[name] for name in pins if name in reports}
+        scoped = snapshot._replace(report={**snapshot.report, "components": local},
+                                   components={name: snapshot.components[name] for name in local})
+        result = verify(pins, inventory=scoped, scan=run_probe(self.scan), migrations=self.migrations,
+                        sites=self.sites, signin=self.signin, round_trip=self.round_trip, clock=clock)
+        # A sampled component with an unknown revision is still evidence, even if the result was clipped.
+        return Collected(result, {entry["name"]: started for entry in result["checks"]},
+                         dict.fromkeys(local, started))
 
 
 def settle_and_prove(db, *, deploy, held, config, request, expected, collect, observe, drift, max_age, clock,
@@ -96,7 +110,9 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
         sample = InstalledDeployment(request=request, repository=local.repository, commit=local.commit,
                                      at=sampled_at, components=dict(local.components))
     try:
-        batch = collect()
+        batch = collect(config, dict(initial.pins), clock)
+    except (CacheBusy, StoreBusy):
+        return Unsettled(Outcome.BUSY)
     except Exception:  # noqa: BLE001 - no result from the injected collector
         return Unsettled(Outcome.UNAVAILABLE)
     if type(batch) is not Collected:
