@@ -50,12 +50,13 @@ It proves (Proof) only when all of these hold, else it names the first failure a
 - PENDING: it has no result yet.
 - INVALID or STALE: the check row was malformed (the reader's MALFORMED), the result fails
   engineer_deploy_check.checked's exact rules for this request, or its at is not the row's.
-- UNKNOWN: it is not complete (cut down, or a check unknown); UNHEALTHY: a check failed.
-- PIN_MISSING or PIN_MISMATCH: a pinned component's observed commit is absent or differs.
-- EVIDENCE_MISSING or EVIDENCE_STALE: gathered is not for this request, an expected check or pin has no gather
+- EVIDENCE_MISSING or EVIDENCE_STALE: gathered is not for this request, a reported check or pin has no gather
   time, or one is not strictly after requested (so after done and drift too), at or before the at of the check entry
   that used it (the revisions check for a pin), and within max_age of now. A time equal to the request cannot show
   the evidence was gathered after it, so it is stale.
+- PIN_MISMATCH: the installed deployment or its materialised local pins differ from the target.
+- UNKNOWN: it is not complete (cut down, or a check unknown); UNHEALTHY: a check failed.
+- PIN_MISSING or PIN_MISMATCH: a pinned component's observed commit is absent or differs.
 
 Build the named tuples with keywords (Request(check=…, run=…, requested=…)): their fields are all integers, so a
 positional mix-up would still type-check.
@@ -178,8 +179,8 @@ def validate(*, held, config, request, expected, drift, max_age, now):
         raise ValueError("request must be a Request of the check, its run and its requested time")
 
 
-def admission(snapshot, *, held, config, request, drift):
-    """Return local pins or the refusal that prevents collecting a fresh batch."""
+def validate_target(snapshot, held):
+    """Check receipt, ready plan and settings before considering any deployment evidence."""
     deploy, plan, check = snapshot
     if (type(deploy) is not Deploy or deploy.state is not DeployState.DONE or deploy.scope != "fleet"
             or deploy.plan != held.plan or stamp(deploy.phase.get("done")) is None):
@@ -192,6 +193,15 @@ def admission(snapshot, *, held, config, request, drift):
         return Reason.PLAN
     if deploy.target.get("settings", {}) != {}:
         return Reason.UNCOVERED
+    return target_digest
+
+
+def admission(snapshot, *, held, config, request, drift):
+    """Return local pins or the refusal that prevents collecting a fresh batch."""
+    deploy, _, check = snapshot
+    target_digest = validate_target(snapshot, held)
+    if isinstance(target_digest, Reason):
+        return target_digest
     admitted = write_set(deploy._asdict(), config, target_digest)  # The same target, matched to held and the plan.
     entry, writes = frozen(deploy.phase_inputs)
     if admitted is None or entry is None or writes != admitted:
@@ -218,12 +228,11 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
     deploy, _, check = snapshot
     sample = gathered.deployment if gathered is not None else None
     if type(deploy) is Deploy and "deployment" in deploy.target and type(sample) is not InstalledDeployment:
-        return Reason.UNCOVERED
+        refusal = validate_target(snapshot, held)
+        return refusal if isinstance(refusal, Reason) else Reason.UNCOVERED
     pins = admission(snapshot, held=held, config=config, request=request, drift=drift)
     if isinstance(pins, Reason):
         return pins
-    if "deployment" not in deploy.target:
-        sample = None
     if check.verification is None:
         return Reason.PENDING
     record = checked(check.verification, request.requested, now, expected)
@@ -244,7 +253,7 @@ def evaluate(*, deploy, held, pins, request, record, gathered, max_age, now):
     sample = gathered.deployment if "deployment" in deploy.target else None
 
     def fresh(value, limit):
-        return stamp(value) is not None and request.requested < value <= limit and now - value <= max_age
+        return stamp(value) is not None and request.requested < value <= limit and 0 <= now - value <= max_age
 
     evidence = [(gathered.checks, used), (gathered.pins, dict.fromkeys(pins, revision_at))]
     for times, limits in evidence:
@@ -256,15 +265,6 @@ def evaluate(*, deploy, held, pins, request, record, gathered, max_age, now):
                 return Reason.EVIDENCE_STALE
     if sample is not None and not fresh(sample.at, revision_at):
         return Reason.EVIDENCE_STALE
-    if record["healthy"] is False:
-        return Reason.UNHEALTHY
-    if record["healthy"] is not True:
-        return Reason.UNKNOWN  # checked() derives true only from complete evidence, never from a cut-down result.
-    for name, commit in pins.items():
-        if name not in record["revisions"]:
-            return Reason.PIN_MISSING
-        if record["revisions"][name] != commit:
-            return Reason.PIN_MISMATCH
     if sample is not None:
         pin = deploy.target["deployment"]
         if not identity(sample.request) or sample.request != request:
@@ -280,6 +280,15 @@ def evaluate(*, deploy, held, pins, request, record, gathered, max_age, now):
                 return Reason.EVIDENCE_MISSING
             if sample.components.get(name) != (remote_key(repo), commit):
                 return Reason.PIN_MISMATCH
+    if record["healthy"] is False:
+        return Reason.UNHEALTHY
+    if record["healthy"] is not True:
+        return Reason.UNKNOWN  # checked() derives true only from complete evidence, never from a cut-down result.
+    for name, commit in pins.items():
+        if name not in record["revisions"]:
+            return Reason.PIN_MISSING
+        if record["revisions"][name] != commit:
+            return Reason.PIN_MISMATCH
     return Proof(deploy=deploy.id, key=deploy.key, plan=held.plan, digest=held.digest, check=request.check,
                  run=request.run, requested=request.requested, at=record["at"], pins=tuple(sorted(pins.items())),
                  deployment_commit=sample.commit if sample else None)

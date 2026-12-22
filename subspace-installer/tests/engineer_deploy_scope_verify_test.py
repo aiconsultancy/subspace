@@ -26,6 +26,7 @@ from engineer_journal import Journal  # noqa: E402
 from engineer_model import API_CHECK, GATEWAY_CHECK  # noqa: E402
 from engineer_plan_model import PlanState  # noqa: E402
 from engineer_plans import VALUE_LIMIT, digest, encoded  # noqa: E402
+import engineer_installed_pins as installed  # noqa: E402
 import engineer_verify  # noqa: E402
 
 A, B = "a" * 40, "b" * 40
@@ -138,8 +139,8 @@ class Prove(unittest.TestCase):
         self.config["deploymentRepositoryUrl"] = repo
         entries = {name: {"repository": f"example-oss/{name}", "commit": A, "release": ""}
                    for name in ("subspace", "stargate")}
-        selected = rechecks.installed.selection(repo + ".git", A, entries)
-        return rechecks.installed.decode(rechecks.installed.record(selected))
+        selected = installed.selection(repo + ".git", A, entries)
+        return installed.decode(installed.record(selected))
 
     def recheck(self, receipt, collect=None, now=AT, observed=None):
         def batch():
@@ -155,7 +156,7 @@ class Prove(unittest.TestCase):
 
     def test_recheck_uses_only_the_committing_collection_and_local_receipt(self):
         receipt = self.pending_batch()
-        result = self.recheck(receipt)
+        result = self.recheck(receipt).verdict
         self.assertIsInstance(result, Proof)
         self.assertEqual(result.deployment_commit, A)
         self.assertEqual(self.recheck(receipt), rechecks.Unsettled(Outcome.ALREADY))
@@ -165,22 +166,22 @@ class Prove(unittest.TestCase):
         for local, reason in [(None, Reason.UNCOVERED), (receipt._replace(commit=B), Reason.PIN_MISMATCH),
                               (receipt._replace(components={}), Reason.EVIDENCE_MISSING)]:
             self.pending_batch()
-            self.assertEqual(self.recheck(local), reason)
+            self.assertEqual(self.recheck(local).outcome, reason)
             self.assertIsNone(self.snapshot().check.verification)
 
     def test_same_second_and_stale_samples_can_retry_the_same_pending_request(self):
         receipt = self.pending_batch()
-        self.assertIs(self.recheck(receipt, now=REQUESTED), Reason.EVIDENCE_STALE)
-        self.assertIs(self.recheck(receipt, now=AT + 1), Reason.EVIDENCE_STALE)
+        self.assertIs(self.recheck(receipt, now=REQUESTED).outcome, Reason.EVIDENCE_STALE)
+        self.assertIs(self.recheck(receipt, now=AT + 1).outcome, Reason.EVIDENCE_STALE)
         self.assertIsNone(self.snapshot().check.verification)
-        self.assertIsInstance(self.recheck(receipt), Proof)
+        self.assertIsInstance(self.recheck(receipt).verdict, Proof)
 
     def test_receipt_alone_cannot_cover_a_drifted_component(self):
-        self.assertIs(self.recheck(self.pending_batch(), observed={}), Reason.EVIDENCE_MISSING)
+        self.assertIs(self.recheck(self.pending_batch(), observed={}).outcome, Reason.EVIDENCE_MISSING)
 
     def test_other_half_of_the_installed_pair_must_match_even_for_one_selected_component(self):
         receipt = self.pending_batch()
-        self.assertIs(self.recheck(receipt, observed={"subspace": receipt.components["subspace"]}), Reason.EVIDENCE_MISSING)
+        self.assertIs(self.recheck(receipt, observed={"subspace": receipt.components["subspace"]}).outcome, Reason.EVIDENCE_MISSING)
         self.assertIsNone(self.snapshot().check.verification)
 
     def test_drift_while_probing_rolls_back_the_settlement(self):
@@ -200,13 +201,13 @@ class Prove(unittest.TestCase):
             return Collected(self.verification(signin=lambda: False), dict.fromkeys(EXPECTED, REQUESTED),
                              {"subspace": AT})
 
-        self.assertIs(self.recheck(receipt, failed), Reason.EVIDENCE_STALE)
+        self.assertIs(self.recheck(receipt, failed).outcome, Reason.EVIDENCE_STALE)
         self.assertIsNone(self.snapshot().check.verification)
 
     def test_disagreeing_observed_pair_does_not_consume_the_request(self):
         receipt = self.pending_batch()
         observed = {**receipt.components, "stargate": (pin("stargate")["repository"], B)}
-        self.assertIs(self.recheck(receipt, observed=observed), Reason.PIN_MISMATCH)
+        self.assertIs(self.recheck(receipt, observed=observed).outcome, Reason.PIN_MISMATCH)
         self.assertIsNone(self.snapshot().check.verification)
 
     def test_temp_tables_cannot_redirect_settlement(self):
@@ -214,9 +215,30 @@ class Prove(unittest.TestCase):
         self.store("INSERT OR REPLACE INTO main.reports (run, message, state) VALUES (9, 'pending', 'queued')")
         self.store("CREATE TEMP TABLE reports AS SELECT * FROM main.reports")
         self.store("CREATE TEMP TABLE deploy_checks AS SELECT * FROM main.deploy_checks")
-        self.assertIsInstance(self.recheck(receipt), Proof)
+        self.assertIsInstance(self.recheck(receipt).verdict, Proof)
         self.assertEqual(self.db.execute("SELECT message FROM temp.reports").fetchone()[0], "pending")
         self.assertIn("healthy", self.db.execute("SELECT message FROM main.reports WHERE run=9").fetchone()[0])
+
+    def test_json_boolean_changed_to_integer_cannot_pass_locked_admission(self):
+        receipt = self.pending_batch()
+
+        def move():
+            self.store("UPDATE deploys SET target=json_set(target, '$.upgrade', 1) WHERE id=3")
+            return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
+
+        self.assertEqual(self.recheck(receipt, move), rechecks.Unsettled(Outcome.STALE))
+        self.assertIsNone(self.snapshot().check.verification)
+
+    def test_wrong_deployment_cannot_spend_even_a_failed_check(self):
+        receipt = self.pending_batch()
+
+        def failed():
+            return Collected(self.verification(signin=lambda: False), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
+
+        self.assertIs(self.recheck(receipt._replace(commit=B), failed).outcome, Reason.PIN_MISMATCH)
+        self.assertIsNone(self.snapshot().check.verification)
+        self.assertIs(self.recheck(receipt, failed).verdict, Reason.UNHEALTHY)
+        self.assertFalse(self.snapshot().check.verification["healthy"])
 
     def test_bad_config_does_not_consume_a_pending_check(self):
         receipt = self.pending_batch()
@@ -230,7 +252,7 @@ class Prove(unittest.TestCase):
             receipt = self.pending_batch()
             self.store(f"UPDATE deploy_checks SET {field}={field}-1")
             probe = mock.Mock()
-            self.assertEqual(self.recheck(False, probe), Reason.REQUEST)
+            self.assertEqual(self.recheck(False, probe).outcome, Reason.REQUEST)
             probe.assert_not_called()
             self.assertIsNone(self.snapshot().check.verification)
 
@@ -240,12 +262,12 @@ class Prove(unittest.TestCase):
                  shared={"api": "fleet-b"}, deployment=True)
         self.store("UPDATE deploy_checks SET verification=NULL, at=NULL")
         self.config["deploymentRepositoryUrl"] = receipt.repository
-        self.assertIsInstance(self.recheck(receipt), Proof)
+        self.assertIsInstance(self.recheck(receipt).verdict, Proof)
 
     def test_component_only_target_does_not_read_an_unrelated_receipt(self):
         self.store("UPDATE deploy_checks SET verification=NULL, at=NULL")
         self.config["deploymentRepositoryUrl"] = pin("deployment")["repository"]
-        self.assertIsInstance(self.recheck(False), Proof)
+        self.assertIsInstance(self.recheck(False).verdict, Proof)
 
     def test_identical_competitor_result_cannot_prove_the_deployment(self):
         receipt = self.pending_batch()
