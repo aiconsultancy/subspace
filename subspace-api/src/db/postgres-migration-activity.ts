@@ -31,9 +31,9 @@ export const migrationClientPredicate = sql`(
 
 // Only this reviewed, single-table constraint change may ask PostgreSQL
 // to yield a vacuum. Other statements retain the normal 1 ms lock wait.
-const credentialScopeHash = "dbe0b6e8c369f3f83c1d6c3a88e9fa5d1db31f691a21c29e7cb860e7a375decf";
+const scopeMigrationDigest = "dbe0b6e8c369f3f83c1d6c3a88e9fa5d1db31f691a21c29e7cb860e7a375decf";
 export function vacuumStatement(lineage: ReturnType<typeof migrationLineage>) {
-  const scope = lineage.active.find(({ hash }) => hash === credentialScopeHash);
+  const scope = lineage.active.find(({ hash }) => hash === scopeMigrationDigest);
   return scope?.sql.length === 1 ? scope.sql[0] : undefined;
 }
 export function letAutovacuumYield(db: Db, deadline: number) {
