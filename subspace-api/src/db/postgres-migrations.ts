@@ -139,6 +139,34 @@ function requireIdleDatabase(db: Db) {
     );
 }
 
+function letAutovacuumYield(db: Db, deadline: number) {
+  return Effect.gen(function* () {
+    // On an otherwise idle database, let PostgreSQL's deadlock timer fire
+    // before lock_timeout so it can cancel a blocking, interruptible autovacuum.
+    // Do not widen the wait just because an ordinary writer or reader holds a lock.
+    const [setting] = yield* db.execute<{ deadlock_ms: number }>(
+      sql`
+        SELECT setting::int AS deadlock_ms
+        FROM pg_catalog.pg_settings WHERE name = 'deadlock_timeout'
+          AND EXISTS (
+            SELECT 1 FROM pg_catalog.pg_stat_activity
+            WHERE datname = current_database() AND backend_type = 'autovacuum worker'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_stat_activity
+            WHERE datname = current_database() AND pid <> pg_backend_pid()
+              AND ${migrationClientPredicate}
+          )
+      `,
+      "objects",
+    );
+    if (!setting) return;
+    const wait = setting.deadlock_ms + 100; // Leave time for the worker to release its locks after the signal.
+    if (wait >= deadline - performance.now()) return;
+    yield* db.execute(sql`SELECT pg_catalog.set_config('lock_timeout', ${`${wait}ms`}, true)`);
+  });
+}
+
 export function migratePostgres(
   db: Db,
   {
@@ -149,51 +177,58 @@ export function migratePostgres(
 ) {
   return Effect.gen(function* () {
     const lineage = migrationLineage(folder);
-    const migrateOnce = db.transaction((tx) =>
-      Effect.gen(function* () {
-        // Check before looking for the advisory lock, on every attempt. This
-        // is not a fence against reconnects; all API instances must stay stopped.
-        if (requireIdle) yield* requireIdleDatabase(tx);
-        // Serialise the legacy upgrade and its baseline receipt with API startup on any replica.
-        const [lock] = yield* tx.execute<{ acquired: boolean }>(
-          sql`SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('subspace-api-migrations')) AS acquired`,
-          "objects",
-        );
-        if (!lock?.acquired) return false;
-        // DDL cannot generally request NOWAIT. Use PostgreSQL's minimum positive lock wait for
-        // all remaining statements, independent of any writer's deadlock timer. This is not a
-        // statement deadline: a migration can still run for as long as it needs once a lock is granted.
-        yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
-        const applied = (yield* appliedNames(tx)) ?? [];
-        const plan = migrationPlan(lineage, applied);
-        if (lineage.baseline && plan.pending.length > 0 && plan.unknown > 0)
-          return yield* Effect.fail(new Error("The database has unknown migrations."));
+    const migrateOnce = (ddlRetryDeadline: number | undefined) =>
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          // Check before looking for the advisory lock, on every attempt. This
+          // is not a fence against reconnects; all API instances must stay stopped.
+          if (requireIdle) yield* requireIdleDatabase(tx);
+          // Serialise the legacy upgrade and its baseline receipt with API startup on any replica.
+          const [lock] = yield* tx.execute<{ acquired: boolean }>(
+            sql`SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('subspace-api-migrations')) AS acquired`,
+            "objects",
+          );
+          if (!lock?.acquired) return false;
+          // DDL cannot generally request NOWAIT. Use PostgreSQL's minimum positive lock wait for
+          // all remaining statements, independent of any writer's deadlock timer. This is not a
+          // statement deadline: a migration can still run for as long as it needs once a lock is granted.
+          yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
+          if (ddlRetryDeadline !== undefined) yield* letAutovacuumYield(tx, ddlRetryDeadline);
+          const applied = (yield* appliedNames(tx)) ?? [];
+          const plan = migrationPlan(lineage, applied);
+          if (lineage.baseline && plan.pending.length > 0 && plan.unknown > 0)
+            return yield* Effect.fail(new Error("The database has unknown migrations."));
 
-        if (plan.bridging) {
-          yield* migrate(tx, { migrationsFolder: lineage.legacyFolder });
-          const { name, hash, folderMillis } = plan.bridging;
-          yield* tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (name, hash, created_at)
+          if (plan.bridging) {
+            yield* migrate(tx, { migrationsFolder: lineage.legacyFolder });
+            const { name, hash, folderMillis } = plan.bridging;
+            yield* tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (name, hash, created_at)
         VALUES (${name}, ${hash}, ${folderMillis})`);
-        }
-        yield* migrate(tx, { migrationsFolder: folder });
-        return true;
-      }),
-    );
+          }
+          yield* migrate(tx, { migrationsFolder: folder });
+          return true;
+        }),
+      );
     let deadline: number | undefined;
+    let ddlContended = false;
     let backoff = 100;
     while (deadline === undefined || performance.now() < deadline) {
-      const result = yield* Effect.result(migrateOnce);
+      const result = yield* Effect.result(migrateOnce(ddlContended ? deadline : undefined));
       // The outer transaction has rolled back all DDL, journal writes and partial locks.
       if (Result.isSuccess(result)) {
         if (result.success) return;
-      } else if (!isMigrationLockTimeout(result.failure)) return yield* Effect.fail(result.failure);
+        ddlContended = false;
+      } else {
+        if (!isMigrationLockTimeout(result.failure)) return yield* Effect.fail(result.failure);
+        ddlContended = true;
+      }
       const now = performance.now();
       deadline ??= now + retrySeconds * 1000;
       const remaining = deadline - now;
+      if (remaining <= 1) break;
       const delay = backoff * (0.5 + Math.random() * 0.5);
-      // Do not wait out the clock when there is no time for another backoff.
-      if (delay >= remaining) break;
-      yield* Effect.sleep(delay);
+      // Leave room for a final non-blocking attempt, but never start it after the deadline.
+      yield* Effect.sleep(Math.min(delay, remaining - 1));
       backoff = Math.min(backoff * 2, 4000);
     }
     const sampled = yield* Effect.result(sampleLockHolders(db).pipe(Effect.timeout("3 seconds")));

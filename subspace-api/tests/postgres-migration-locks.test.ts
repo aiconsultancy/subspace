@@ -4,6 +4,7 @@ import type { SQL } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { Cause, Effect } from "effect";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DeadlockError, LockTimeoutError, SqlError } from "effect/sql/SqlError";
 import {
@@ -74,6 +75,60 @@ test("the migrator returns lock diagnostics as data after rollback on advisory c
   );
   expect(result).toBeInstanceOf(MigrationLocksBusy);
   expect((result as MigrationLocksBusy).holders).toEqual([holder]);
+});
+
+test.each([
+  ["vacuum can yield", 100, ["200ms"]],
+  ["no qualifying vacuum", undefined, []],
+  ["the retry window is too short", 2000, []],
+] as const)("the DDL retry only widens the wait when %s", async (_label, deadlockMs, expected) => {
+  const dialect = new PgDialect();
+  const timeout = drizzleError(
+    Cause.fail(
+      new SqlError({
+        reason: new LockTimeoutError({ cause: driverError("55P03") }),
+      }),
+    ),
+  );
+  const stop = new Error("fixture finished before DDL");
+  const configured: unknown[] = [];
+  let attempts = 0;
+  const db = {
+    execute: (query: SQL) =>
+      Effect.suspend((): Effect.Effect<unknown[], Error> => {
+        const { sql, params } = dialect.sqlToQuery(query);
+        if (sql.includes("pg_try_advisory_xact_lock")) return Effect.succeed([{ acquired: true }]);
+        if (sql === "SET LOCAL lock_timeout = '1ms'") return Effect.succeed([]);
+        if (sql.includes("pg_catalog.pg_settings")) {
+          expect(attempts).toBe(2);
+          expect(sql).toContain("backend_type = 'autovacuum worker'");
+          expect(sql).toContain("AND NOT EXISTS");
+          return Effect.succeed(deadlockMs === undefined ? [] : [{ deadlock_ms: deadlockMs }]);
+        }
+        if (sql.includes("pg_catalog.set_config('lock_timeout'")) {
+          configured.push(...params);
+          return Effect.succeed([]);
+        }
+        expect(sql).toContain("to_regclass");
+        return Effect.fail(attempts === 1 ? timeout : stop);
+      }),
+    transaction: (work: (tx: unknown) => Effect.Effect<unknown, unknown>) =>
+      Effect.suspend(() => {
+        attempts++;
+        return work(db);
+      }),
+  };
+  expect(
+    await Effect.runPromise(Effect.flip(migratePostgres(db as never, { retrySeconds: 1 }))),
+  ).toBe(stop);
+  expect(configured).toEqual([...expected]);
+});
+
+test("standalone Compose uses the API's migration budget for the health start period", () => {
+  const compose = readFileSync(join(import.meta.dir, "..", "compose.yaml"), "utf8");
+  const variable = "${SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS:-300}";
+  expect(compose).toContain(`SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS: ${variable}`);
+  expect(compose).toContain(`start_period: "5m${variable}s"`);
 });
 
 test("the PostgreSQL lock retry override is a bounded count of seconds", () => {

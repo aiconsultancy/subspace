@@ -290,6 +290,71 @@ test.skipIf(!testDatabase)(
   35_000,
 );
 
+// Requires a disposable server started with autovacuum_naptime=1s and
+// deadlock_timeout=100ms. The test only changes settings on its own table.
+test.skipIf(!testDatabase || process.env.TEST_MIGRATION_AUTOVACUUM !== "1")(
+  "startup gives PostgreSQL time to make a blocking autovacuum yield",
+  async () => {
+    const database = await isolatedDatabase("migration_vacuum", false);
+    const folder = await mkdtemp(join(tmpdir(), "subspace-vacuum-migration-"));
+    const observer = new pg.Client({ connectionString: testDatabase });
+    try {
+      await observer.connect();
+      const { client } = database;
+      await client.query(`
+        CREATE TABLE fixture_vacuum (body text) WITH (
+          autovacuum_vacuum_threshold = 0, autovacuum_vacuum_scale_factor = 0,
+          autovacuum_vacuum_insert_threshold = -1, autovacuum_analyze_threshold = 1000000000,
+          autovacuum_vacuum_cost_delay = 20, autovacuum_vacuum_cost_limit = 1
+        );
+        INSERT INTO fixture_vacuum SELECT repeat('x', 1000) FROM generate_series(1, 20000);
+        UPDATE fixture_vacuum SET body = repeat('y', 1000);
+      `);
+      const {
+        rows: [target],
+      } = await client.query<{ oid: number; relation: number }>(`
+        SELECT oid, 'fixture_vacuum'::regclass::oid AS relation
+        FROM pg_catalog.pg_database WHERE datname = current_database()
+      `);
+      const fixture = join(folder, "20261221131043_vacuum_fixture");
+      await mkdir(fixture);
+      await writeFile(
+        join(fixture, "migration.sql"),
+        "ALTER TABLE fixture_vacuum ADD COLUMN marker boolean;",
+      );
+      await client.end();
+      await until(
+        async () =>
+          (
+            await observer.query(
+              `
+        SELECT 1 FROM pg_catalog.pg_stat_activity AS a
+        JOIN pg_catalog.pg_locks AS l USING (pid)
+        WHERE a.datid = $1 AND a.backend_type = 'autovacuum worker'
+          AND l.database = $1 AND l.relation = $2 AND l.mode = 'ShareUpdateExclusiveLock' AND l.granted
+      `,
+              [target!.oid, target!.relation],
+            )
+          ).rows.length > 0,
+        15_000,
+      );
+
+      const upgrade = beginUpgrade(database, folder, 4);
+      try {
+        await firstLockFailure(upgrade, /ALTER TABLE fixture_vacuum/u);
+        expect(await upgrade.done).toEqual({ ok: true });
+      } finally {
+        await upgrade.done;
+      }
+    } finally {
+      await observer.end();
+      await database.drop();
+      await rm(folder, { recursive: true });
+    }
+  },
+  25_000,
+);
+
 async function seedProject(database: Fixture) {
   const { client } = database;
   const { org, owner } = await seedOrganisation(database);

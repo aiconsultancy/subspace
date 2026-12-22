@@ -612,10 +612,15 @@ workers from clients, `pg_read_all_stats` grants the necessary visibility.
 `pg_monitor` also includes that privilege but grants broader access. Neither
 grant is needed to refuse an ordinary client session.
 
-The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for
-DDL. This does not limit how long an acquired statement runs, nor guarantee
-that a concurrently running writer cannot become a deadlock victim. On a
-lock timeout it rolls back the transaction and retries with capped, jittered
+The migrator normally uses PostgreSQL's minimum positive lock wait of 1 ms
+for DDL. After a lock timeout, if it sees autovacuum and no other clients,
+it allows the deadlock timer to make an interruptible autovacuum yield when
+enough retry time remains. PostgreSQL does not interrupt anti-wraparound
+autovacuum for a lock waiter. A limited role that cannot see the worker's
+backend type keeps the short wait. These waits do not limit how long an
+acquired statement runs, nor guarantee that a concurrent writer cannot
+become a deadlock victim. On a lock timeout it rolls back the transaction
+and retries with capped, jittered
 backoff. The migration advisory lock is also tried without waiting and retried
 within the same window. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets that window
 from the first contention (integer 1–1800, default 300). On exhaustion the CLI
@@ -623,8 +628,9 @@ reports possible relation lock holders from the same pool after rollback. Let re
 backups or vacuum finish and retry; do not broaden database permissions for
 a lock timeout. If raising the window, size platform startup and rollout
 deadlines for the longer budget and the migration's execution time.
-The managed Compose installer derives its health-check start period and
-outer wait from this setting, including the operator override.
+Standalone Compose sets its health-check start period to this window plus
+five minutes for migration execution and startup. The managed Compose
+installer also derives its outer wait from the setting.
 
 ### The membership command
 
@@ -3064,6 +3070,10 @@ organisation slug named in `AGENT_ORGANISATION`. Run `tests/api.test.ts`,
 backend. SQLite startup and store tests also run without an external API or
 PostgreSQL server. The PostgreSQL migration test creates an isolated database
 on the server named in `TEST_DATABASE_URL`.
+To exercise cancellation of a real autovacuum worker, run
+`tests/service-identity-upgrade.test.ts` with `TEST_MIGRATION_AUTOVACUUM=1`
+against a disposable PostgreSQL started with `autovacuum_naptime=1s` and
+`deadlock_timeout=100ms`. The fixture changes only its own database.
 The sign-in, username, IRC, agent key, enrolment, pairing and device tests need only
 `TEST_DATABASE_URL`: each creates an isolated database there and runs the API
 in-process, trusting a fictional Entra tenant whose keys only the test holds. The
