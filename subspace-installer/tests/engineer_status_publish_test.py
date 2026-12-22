@@ -4,7 +4,10 @@
 from contextlib import closing
 import json
 from pathlib import Path
+import random
+import re
 import sqlite3
+import string
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -14,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploy_status as status  # noqa: E402
 import engineer_deploys as deploys  # noqa: E402
 from engineer_journal import LAST_PASS, Journal  # noqa: E402
+from engineer_model import disclosable  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 import engineer_status_publish as publish  # noqa: E402
 
@@ -296,6 +300,42 @@ class Projected(unittest.TestCase):
         self.assertTrue(document["truncated"])
         self.assertEqual(document["rollout"]["key"], KEY, "only lists are cut")
         self.assertLessEqual(len(json.dumps(document).encode()), publish.DOCUMENT_LIMIT + 2048)
+
+    def test_names_keep_their_exact_rule_and_counts_through_the_shared_predicate(self):
+        report = SNAPSHOT["components"]["subspace"]
+        kept = ("api.v2", "subspace", "shared:irc", "D-00126-SUB", "irc-signin", "a" * 64)
+        refused = ("db.example.com", "git.internal.example.com", "10.0.0.1", "fe80::1", "localhost", "LOCALHOST:1",
+                   "api.v2:8080", "shared:203.0.113.7", "xn--bcher-kva.example", "a" * 65, "é", "-x", "a..b")
+        document = project({**SNAPSHOT, "fleet": "api.v2",
+                            "components": dict.fromkeys((*kept, *refused), report),
+                            "health": {**SNAPSHOT["health"], "ok": False, "failing": [*kept, *refused]},
+                            "pendingDecisions": [*kept, *refused]})
+        self.assertEqual(document["fleet"], "api.v2")
+        self.assertEqual(sorted(document["components"]), sorted(kept))
+        self.assertEqual(document["health"]["failing"], list(kept))
+        self.assertEqual(document["pendingDecisions"], list(kept))
+        self.assertEqual(document["redacted"], 3 * len(refused), "each refused name counted once where it appears")
+        self.assertFalse([leak for leak in ("example", "10.0.0.1", "fe80", "localhost", "8080", "203.0.113.7")
+                          if leak.lower() in json.dumps(document).lower()])
+        self.assertEqual(project(), EXPECTED, "a valid snapshot is unchanged")
+
+    def test_the_shared_predicate_decides_exactly_as_the_rule_it_replaced(self):
+        # The rule as engineer_status_publish wrote it before it moved to engineer_model (main 0773c273).
+        name = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(?:[.:][A-Za-z0-9_-]+)*")
+        host = re.compile(r"(?:[A-Za-z0-9-]+\.)+(?:[A-Za-z]{2,}|[Xx][Nn]--[A-Za-z0-9-]+)")
+        address = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){2,7}")
+
+        def before(value):
+            def host_like(part):
+                return bool(host.fullmatch(part) or address.fullmatch(part) or re.fullmatch(r"[0-9]+", part)
+                            or part.lower() == "localhost")
+            return bool(isinstance(value, str) and value.isascii() and len(value) <= 64 and name.fullmatch(value)
+                        and not address.fullmatch(value) and not any(map(host_like, value.split(":"))))
+        generator = random.Random(586)
+        alphabet = string.ascii_letters + string.digits + ".:-_"
+        values = [None, 7, b"api", "", "\ud800", "api.v2", "10.0.0.1:22", "localhost"]
+        values += ["".join(generator.choice(alphabet) for _ in range(generator.randint(1, 70))) for _ in range(5000)]
+        self.assertEqual([value for value in values if disclosable(value) != before(value)], [])
 
     def test_projection_is_pure(self):
         before = json.dumps(SNAPSHOT, sort_keys=True)
