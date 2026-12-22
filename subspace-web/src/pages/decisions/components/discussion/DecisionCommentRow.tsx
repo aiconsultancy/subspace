@@ -1,6 +1,7 @@
 import { Markdown } from "@/components/content/index.ts";
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { useCommentAnchor } from "@/lib/hooks/use-comment-anchor.ts";
 import { formatDate } from "@/lib/format/dates.ts";
 
 import type { DecisionComment } from "@/integrations/decisions/comments.ts";
@@ -20,12 +21,15 @@ export function DecisionCommentRow({
   onEdit,
   onRemove,
 }: DecisionCommentRowProps) {
+  const { id, tabIndex, ref } = useCommentAnchor(comment.id);
   const { author, body, createdAt, editedAt, deletedAt } = comment;
 
   return (
     <article
-      id={`comment-${comment.id}`}
-      className="flex min-w-0 flex-col gap-2 border-b border-line pb-2"
+      id={id}
+      tabIndex={tabIndex}
+      ref={ref}
+      className="flex min-w-0 flex-col gap-2 rounded-sm border-b border-line pb-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <PersonChip

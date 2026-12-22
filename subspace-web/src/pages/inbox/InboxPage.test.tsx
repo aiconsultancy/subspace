@@ -1,0 +1,169 @@
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { HttpResponse, http } from "msw";
+import { describe, expect, it } from "vitest";
+
+import { notificationSeeds } from "@/mocks/fixtures/notifications.ts";
+import { failNext } from "@/mocks/state.ts";
+import { renderLive } from "@/test/live-transport.ts";
+import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
+
+const mention = "You were mentioned in PLAT-31";
+const reply = "New reply on D-00042-PLAT";
+const agent = "Progress on PLAT-31";
+const listEndpoint = "*/api/v1/notifications";
+
+function main() {
+  return within(screen.getByRole("main"));
+}
+
+describe("Inbox", () => {
+  it("keeps the filtered view in the URL and marks just the matching set read", async () => {
+    const { router, container } = await renderApp("/inbox", {
+      persona: "contributor",
+    });
+
+    await screen.findByRole("main");
+    const user = userEvent.setup();
+
+    await screen.findByRole("link", { name: "Inbox, 6 unread" });
+    await main().findByRole("button", { name: mention });
+    await user.click(main().getByRole("button", { name: "People" }));
+    await user.click(main().getByRole("button", { name: "Mentions" }));
+
+    const mark = await screen.findByRole("button", {
+      name: "Mark matching as read",
+    });
+
+    expect(router.state.location.search).toMatchObject({
+      from: "people",
+      types: "mentioned",
+    });
+    await waitFor(() => {
+      expect(mark).toBeEnabled();
+    });
+    await user.click(mark);
+
+    await main().findByRole("heading", { name: "No unread notifications" });
+    await screen.findByRole("link", { name: "Inbox, 5 unread" });
+    expect(
+      main().getByRole("button", { name: "Mentions", pressed: true }),
+    ).toBeVisible();
+
+    await user.click(main().getByRole("button", { name: "Everyone" }));
+    await user.click(
+      main().getByRole("button", { name: "Mentions", pressed: true }),
+    );
+    await main().findByRole("button", { name: agent });
+    await main().findByRole("button", { name: reply });
+    expect(main().queryByRole("button", { name: mention })).toBeNull();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("keeps the row on a refused write, then supports read and unread", async () => {
+    await renderApp("/inbox?view=all", { persona: "contributor" });
+    await screen.findByRole("main");
+    const user = userEvent.setup();
+
+    const mark = await main().findByRole("button", {
+      name: `Mark read: ${mention}`,
+    });
+
+    failNext({ method: "POST", path: "/notifications/", status: 503 });
+    await user.click(mark);
+    await main().findByRole("alert");
+    await waitFor(() => {
+      expect(mark).toBeEnabled();
+    });
+    expect(mark).toBeVisible();
+    await user.click(mark);
+    await user.click(
+      await main().findByRole("button", { name: `Mark unread: ${mention}` }),
+    );
+    await main().findByRole("button", { name: `Mark read: ${mention}` });
+    await screen.findByRole("link", { name: "Inbox, 6 unread" });
+  });
+
+  it("appends the next API page", async () => {
+    server.use(
+      http.get(
+        listEndpoint,
+        () =>
+          HttpResponse.json({ items: [notificationSeeds[0]], nextCursor: "1" }),
+        { once: true },
+      ),
+    );
+
+    await renderApp("/inbox", { persona: "contributor" });
+    await screen.findByRole("main");
+    const user = userEvent.setup();
+
+    await main().findByRole("button", { name: mention });
+    expect(main().queryByRole("button", { name: reply })).toBeNull();
+    await user.click(main().getByRole("button", { name: "Show more" }));
+    await main().findByRole("button", { name: reply });
+    expect(main().getByRole("button", { name: mention })).toBeVisible();
+  });
+
+  it("opens a decision and focuses the reply inside its expanded thread", async () => {
+    await renderApp("/inbox", { persona: "contributor" });
+
+    await screen.findByRole("main");
+    await userEvent
+      .setup()
+      .click(await main().findByRole("button", { name: reply }));
+    await screen.findByRole("heading", { name: "D-00042-PLAT", level: 1 });
+
+    const comment = await main().findByText(
+      "Yes, include reconnecting after the network is restored.",
+    );
+
+    expect(comment.closest("article")).toHaveFocus();
+  });
+
+  it("opens an issue and focuses an agent-only comment from its link", async () => {
+    await renderApp("/inbox?from=agents", { persona: "contributor" });
+
+    await screen.findByRole("main");
+    await userEvent
+      .setup()
+      .click(await main().findByRole("button", { name: agent }));
+    await screen.findByRole("heading", { name: "PLAT-31", level: 1 });
+
+    const comment = await main().findByText(
+      "The stream now sends a keepalive every 15 seconds. Ready for review.",
+    );
+
+    expect(comment.closest("article")).toHaveFocus();
+  });
+
+  it("refreshes on an issue update and drops data the API refuses", async () => {
+    const { live } = await renderLive("/inbox", { persona: "contributor" });
+    await screen.findByRole("main");
+
+    await main().findByRole("button", { name: mention });
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
+    await screen.findByRole("link", { name: "Inbox, 6 unread" });
+    server.use(
+      http.get(`${listEndpoint}/unread-counts`, () =>
+        HttpResponse.json({}, { status: 404 }),
+      ),
+      http.get(listEndpoint, () =>
+        HttpResponse.json({ title: "Not allowed" }, { status: 403 }),
+      ),
+    );
+
+    act(() => {
+      live.change("PLAT", "fixture", "PLAT-31");
+    });
+    await main().findByRole("heading", { name: "Not allowed" });
+    expect(main().queryByRole("list", { name: "Notifications" })).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: /^Inbox/u })).toBeNull();
+    });
+  });
+});

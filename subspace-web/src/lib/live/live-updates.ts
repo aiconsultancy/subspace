@@ -37,6 +37,7 @@ export type LiveEvent =
   /** Connected. After a reconnection events may have been missed: refetch. */
   | { readonly type: "ready"; readonly reconnected: boolean }
   | { readonly type: "issueChanged"; readonly change: IssueChange }
+  | { readonly type: "decisionChanged" }
   | { readonly type: "projectEvidenceChanged"; readonly projectKey: string }
   /** Access changed; identity is already reloaded. Refetch everything. */
   | { readonly type: "accessChanged" };
@@ -384,6 +385,12 @@ export class LiveUpdates {
         const change = parseChange(event.data);
 
         if (isIssueChange(change)) this.emit({ type: "issueChanged", change });
+
+        break;
+      }
+
+      case "decisionChanged": {
+        this.emit({ type: "decisionChanged" });
 
         break;
       }

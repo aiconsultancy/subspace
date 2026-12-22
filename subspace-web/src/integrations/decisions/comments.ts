@@ -49,6 +49,23 @@ export function useDecisionComments(
   });
 }
 
+/** The linked comment identifies which reply thread to expand. */
+export function useDecisionComment(id: string, commentId: string | undefined) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: [...commentKey(id), "item", commentId],
+    enabled: commentId !== undefined,
+    queryFn: async ({ signal }) =>
+      api.unwrap(
+        api.client.GET("/api/v1/decisions/{id}/comments/{commentId}", {
+          params: { path: { id, commentId: commentId ?? "" } },
+          signal,
+        }),
+      ),
+  });
+}
+
 export function useWriteDecisionComment(id: string) {
   const { api, queryClient } = useServices();
 
