@@ -1,4 +1,4 @@
-"""The deploy executor's apply step (SUB-DOC-10 revision 6 §2): one deploy already at applying moves to migrating once
+"""The deploy executor's apply step (SUB-DOC-10 revision 8 §2): one deploy already at applying moves to migrating once
 its components are applied, or to recovering once something may have changed that it cannot prove complete. Migrating,
 verifying, resuming and recovery itself are later changes. It decides; engineer_deploys records, and nothing here
 writes the journal another way. Nothing calls it outside tests: it is unwired.
@@ -27,14 +27,17 @@ The ports (Ports) are injected; their production adapters are not defined yet:
   has changed it does nothing. It applies the intent's pins and records intent.id as its receipt when it completes.
 A port that raises, or answers anything else, is unknown.
 
+- identities checks compatibility and observes the bound switch. Before an incompatible apply,
+  retire_once records its own intent, disables identities and verifies the retirement receipt.
+  The adapter checks the prior receipt, binding and ownership in the retirement transaction.
+
 The rules:
-- The durable intent is read first, from the journal, by the deploy's quiesce entry. Without one (no apply:<entry>
-  step, or a pending one with no evidence: nothing began), a denied lease, a missing or invalid handoff or a pause not
+- Read both the retirement and apply intents by quiesce entry. Without either, a denied lease, a missing or invalid handoff or a pause not
   held moves nothing and writes nothing (DENIED, STALE). With one, an invalid or missing handoff, one that no longer
   matches the intent, or a confirmed lost pause has the current lease holder record recovery (failure "apply"),
   without applying again and without touching the pause; an unknown handoff or pause moves nothing (BLOCKED).
 - The intent (its ID, scope, generation, recovery ID, components and target digest; the ID is derived from all of
-  them) is committed as a running apply:<entry> step, inside the section, before the one effect, and read back: no
+  them) is committed as a running apply:<entry> step, inside the section, before replacing any component, and read back: no
   effect unless that commit is proved. A pending step with a saved receipt, a running one with a receipt, or a done
   one without its own well-formed receipt is contradictory and goes to recovery without any effect. An intent is
   applied at most once. A running intent completes only from live evidence (every component at its target and the
@@ -65,6 +68,7 @@ from types import MappingProxyType
 from typing import Protocol
 
 import engineer_deploys as deploys
+import engineer_retirement as retirement
 from engineer_deploy_model import DeployState, Failure, StepState
 from engineer_plans import digest
 from fleet_validate import COMMIT_SHA
@@ -89,8 +93,7 @@ class Outcome(str, Enum):
     RECOVERING = "recovering"  # something may have changed that is not proved complete
 
 
-class Prior(Enum):
-    ABSENT = "absent"  # confirmed not installed
+Prior = retirement.Prior
 
 
 @dataclass(frozen=True)
@@ -135,6 +138,7 @@ class Apply(Protocol):
 class Ports:
     guard: Guard
     apply: Apply
+    identities: retirement.Identities
 
 
 def plain(value, pattern):
@@ -268,7 +272,7 @@ class Driver:
         raw = self.ask(self.ports.guard.handoff, deploy)
         handoff = None if raw is UNKNOWN else checked(raw, deploy)
         fence = self.ask(self.ports.guard.fenced, handoff) if handoff else UNKNOWN
-        if kind == "none":
+        if kind == "none" and not retirement.began(self.db, self.id, entry):
             if handoff is None or fence is not True:
                 return Outcome.STALE
         elif kind == "foreign":
@@ -300,14 +304,20 @@ class Driver:
         if seen is None:
             return Outcome.BLOCKED
         revisions, receipt = seen
+        if kind == "none" and (receipt == intent.id or revisions != dict(handoff.previous)):
+            failure = Failure.APPLY if retirement.began(self.db, self.id, entry) else Failure.OUTSIDE
+            return self.recovering(entry, attempts, failure)
+        if kind != "none" and (seen != (dict(intent.pins), intent.id) or kind == "done" and saved != intent.id):
+            return self.recovering(entry, attempts, Failure.APPLY)
+        status = retirement.retire_once(self.db, self.id, self.ports.identities, handoff, intent.id, intent.pins,
+                                        self.lease, self.clock, started=kind != "none")
+        if status is retirement.Result.UNKNOWN:
+            return Outcome.BLOCKED
+        if status is not retirement.Result.READY:
+            failure = Failure.OUTSIDE if status is retirement.Result.OUTSIDE else Failure.APPLY
+            return self.recovering(entry, attempts, failure)
         if kind != "none":
-            if seen == (dict(intent.pins), intent.id) and (kind == "running" or saved == intent.id):
-                return self.settle(handoff, attempts, record, intent, revisions)
-            return self.recovering(entry, attempts, Failure.APPLY)  # Never applied again; a missing proof recovers.
-        if receipt == intent.id or revisions != dict(handoff.previous):
-            # This intent's receipt with no record of it is ambiguous, even at the baseline; any other change is
-            # not ours. Neither is applied.
-            return self.recovering(entry, attempts, Failure.OUTSIDE)
+            return self.settle(handoff, attempts, record, intent, revisions)
         return self.apply_once(handoff, attempts, record, intent)
 
     def apply_once(self, handoff, attempts, record, intent):
