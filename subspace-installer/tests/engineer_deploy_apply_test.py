@@ -17,8 +17,8 @@ from engineer_deploy_apply import Handoff, Installed, Outcome, Ports, Prior  # n
 import engineer_deploys as deploys  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 
-CONFIG = {"fleet": "fleet-a", "shared": {}}
 COMPONENTS = ("auth-proxy", "subspace")
+CONFIG = {"fleet": "fleet-a", "components": {name: {} for name in COMPONENTS}, "shared": {"irc": "fleet-b"}}
 PREVIOUS = {"auth-proxy": Prior.ABSENT, "subspace": "b" * 40}
 ENTRY = "0123456789abcdef"
 RECOVERY_ID = "rp-fixture-0001"
