@@ -1,3 +1,5 @@
+import { Icon } from "@/components/patterns/Icon.tsx";
+import { Button } from "@/components/ui/button.tsx";
 import { IssueRow } from "@/pages/issues/components/list/IssueRow.tsx";
 
 import { PreviewFloat } from "./PreviewFloat.tsx";
@@ -9,13 +11,44 @@ import type { IssueRowModel } from "@/pages/issues/tree.ts";
  * A list row that opens the issue's preview on hover or keyboard focus,
  * on a page that mounts the preview's guards.
  */
-export function RowPreview({ row }: { readonly row: IssueRowModel }) {
+export function RowPreview({
+  row,
+  onToggleTracker,
+}: {
+  readonly row: IssueRowModel;
+  readonly onToggleTracker?: ((id: string, shown: boolean) => void) | undefined;
+}) {
   const owner = `row-${row.issue.id}`;
   const { mode, anchor, triggerRef, describedBy } = useIssuePreview(owner);
 
+  const { expanded, issue } = row;
+
   return (
-    <div ref={triggerRef}>
-      <IssueRow row={row} describedBy={describedBy} />
+    <div
+      ref={triggerRef}
+      className={
+        onToggleTracker && expanded !== undefined ? "relative" : undefined
+      }
+    >
+      {onToggleTracker && expanded !== undefined ? (
+        <Button
+          className="absolute top-2 left-1 z-1"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={`Sub-issues for ${issue.identifier}`}
+          aria-expanded={expanded}
+          onClick={() => {
+            onToggleTracker(issue.id, !expanded);
+          }}
+        >
+          <Icon name={expanded ? "chevronDown" : "chevronRight"} />
+        </Button>
+      ) : null}
+      <IssueRow
+        row={row}
+        describedBy={describedBy}
+        indentForExpansion={onToggleTracker !== undefined}
+      />
       {mode === null ? null : (
         <PreviewFloat
           owner={owner}

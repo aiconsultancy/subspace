@@ -7,6 +7,7 @@ describe("activeRailItem", () => {
     ["/issues/mine", {}, "myIssues"],
     ["/issues", { project: "PLAT" }, "issues"],
     ["/issues/PLAT-4", {}, "issues"],
+    ["/trackers", { project: "PLAT" }, "trackers"],
     ["/projects", {}, "projects"],
     ["/projects/EVIDENCE", {}, "projects"],
     ["/project-evidence", { project: "PLAT" }, "projectEvidence"],

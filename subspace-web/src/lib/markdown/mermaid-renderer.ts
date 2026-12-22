@@ -5,18 +5,19 @@ import {
   getMermaidCacheGeneration,
   mermaidCacheKey,
   putCachedDiagram,
-  registerMermaidReset,
 } from "./mermaid-cache.ts";
+import { registerMermaidReset } from "./mermaid-reset.ts";
 import { canRenderMermaid } from "./mermaid-source.ts";
 
 import type { DiagramImage, DiagramLabels } from "./mermaid-cache.ts";
 import type { ThemeName } from "@/lib/theme.ts";
 
 export {
-  clearMermaidCache,
   MERMAID_CACHE_LIMIT,
   MERMAID_CACHE_MAX_BYTES,
 } from "./mermaid-cache.ts";
+
+export { clearMermaidCache } from "./mermaid-reset.ts";
 
 export type { DiagramImage } from "./mermaid-cache.ts";
 

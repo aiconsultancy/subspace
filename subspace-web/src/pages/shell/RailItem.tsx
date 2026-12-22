@@ -8,7 +8,7 @@ import type { IconName } from "@/components/patterns/Icon.tsx";
 
 export interface RailItemProps {
   readonly to: string;
-  readonly search?: Readonly<Record<string, string>>;
+  readonly search?: Readonly<Record<string, string>> | undefined;
   readonly label: string;
   readonly collapsedLabel?: string | undefined;
   readonly icon: IconName;

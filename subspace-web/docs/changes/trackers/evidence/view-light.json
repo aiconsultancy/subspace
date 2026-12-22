@@ -1,0 +1,9 @@
+{
+  "title": "Trackers view with sub-issues \u00b7 light theme",
+  "crop": [0, 0, 1440, 680],
+  "panels": [
+    {
+      "image": "trackers-light.png"
+    }
+  ]
+}

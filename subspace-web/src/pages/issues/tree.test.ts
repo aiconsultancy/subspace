@@ -131,6 +131,37 @@ describe("the issue tree", () => {
     expect(list.groups.flatMap((group) => group.rows)).toHaveLength(1);
   });
 
+  it("expands one tracker when the global preference hides sub-issues", () => {
+    const list = buildIssueList([...tracker, ...issues("PLAT-7", "PLAT-9")], {
+      showSubIssues: false,
+      trackerExpansion: new Map([[issue("PLAT-7").id, true]]),
+      groupBy: "state",
+    });
+
+    expect(rowKeys(list)).toStrictEqual([
+      ["In progress", ["PLAT-1", "PLAT-7", "  PLAT-9"]],
+    ]);
+    expect(list.hiddenCount).toBe(6);
+    expect(list.groups[0]?.rows.map(({ expanded }) => expanded)).toStrictEqual([
+      false,
+      true,
+      undefined,
+    ]);
+  });
+
+  it("keeps a tracker's open sub-issue in the closed parent's group", () => {
+    const done = { ...issue("PLAT-1"), state: issue("PLAT-2").state };
+
+    const list = buildIssueList([done, issue("PLAT-31")], {
+      showSubIssues: true,
+      keepChildrenWithParents: true,
+      groupBy: "stateType",
+    });
+
+    expect(rowKeys(list)).toStrictEqual([["Done", ["PLAT-1", "  PLAT-31"]]]);
+    expect(list.groups[0]?.folded).toBe(true);
+  });
+
   it("caps the indent", () => {
     expect(treeMarks(maxIndent, [false, false, false, false])).toStrictEqual([
       { kind: "elbow", level: maxIndent },

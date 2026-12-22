@@ -41,7 +41,7 @@ export function useBoard(page: ProjectIssues, controls: ListControls) {
   // Folded closed matches count: the Closed strip shows them.
   if (board?.matches === 0)
     empty = page.filtered
-      ? "No issues match. Try other words or clear the filters."
+      ? `No ${page.trackersOnly ? "trackers" : "issues"} match. Try other words or clear the filters.`
       : page.emptyText;
 
   return {
@@ -58,10 +58,11 @@ export function useBoard(page: ProjectIssues, controls: ListControls) {
     targetsFor: (issue: IssueSummary) =>
       canCreate ? moveTargets(issue, states ?? []) : [],
     /** Opens New issue in a column's state; null where the person can't create. */
-    handleCreate: canCreate
-      ? (state: StateSummary) => {
-          controls.handleCreateIn(state.id);
-        }
-      : null,
+    handleCreate:
+      canCreate && !page.trackersOnly
+        ? (state: StateSummary) => {
+            controls.handleCreateIn(state.id);
+          }
+        : null,
   };
 }

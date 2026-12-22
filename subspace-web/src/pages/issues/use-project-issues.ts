@@ -13,6 +13,7 @@ import { useIssueProjectScope } from "./use-issue-project-scope.ts";
 import { useIssueListView } from "./use-issue-list.ts";
 import { useListLive } from "./use-list-live.ts";
 
+import type { IssueLayout } from "@/lib/issue-layout.ts";
 import type { IssueFilters } from "./filters.ts";
 import type { ListControls } from "./use-list-controls.ts";
 
@@ -24,6 +25,8 @@ export function useProjectIssues(
   },
   applied: IssueFilters,
   controls: ListControls,
+  trackersOnly: boolean,
+  layout: IssueLayout,
 ) {
   const identity = useIdentity();
   const { selection, refetch } = useIssueProjectScope(search.project, false);
@@ -41,10 +44,26 @@ export function useProjectIssues(
 
   const workflow = useWorkflow(project?.key ?? null);
 
+  const query =
+    project || all ? projectIssuesQuery(project?.key, view, applied) : null;
+
+  const filtered = isFiltered(applied);
+
+  // Issue search can filter by one parent, but cannot ask for children
+  // across a set of trackers. Read one paged project search and discard
+  // its standalone issues, so filters can also find children whose parent
+  // did not match without a request for each tracker.
+  const trackerChildren =
+    trackersOnly && query && (all || layout === "list")
+      ? { query: { ...query, type: "issue" as const }, keepParent: filtered }
+      : undefined;
+
   const list = useIssueListView(
-    project || all ? projectIssuesQuery(project?.key, view, applied) : null,
+    trackersOnly && query ? { ...query, type: "tracker" } : query,
     {
       showSubIssues: controls.subIssues,
+      trackerExpansion: controls.trackerExpansion,
+      trackerChildren,
       groupBy: all ? "stateType" : "state",
       isInitiallyFolded,
       states: workflow.data,
@@ -58,6 +77,8 @@ export function useProjectIssues(
 
   const editable = editableProjects(identity, projects);
 
+  const issueEmptyText = view === "all" && all ? "No issues yet." : empty;
+
   const canCreate = all
     ? editable.length > 0
     : editable.some((item) => item.key === project?.key);
@@ -66,9 +87,10 @@ export function useProjectIssues(
     view,
     fields: allFilterFields,
     applied,
-    filtered: isFiltered(applied),
+    filtered,
+    trackersOnly,
     ownerProjects: keys,
-    emptyText: view === "all" && all ? "No issues yet." : empty,
+    emptyText: trackersOnly ? "No trackers in this view." : issueEmptyText,
     all,
     project,
     selection,

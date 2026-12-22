@@ -1,3 +1,5 @@
+import { registerMermaidReset } from "./mermaid-reset.ts";
+
 import type { ThemeName } from "@/lib/theme.ts";
 
 /** Maximum number of rendered diagram images retained in the session LRU cache. */
@@ -24,7 +26,6 @@ interface CacheEntry {
 }
 
 const svgCache = new Map<string, CacheEntry>();
-const frameResetters = new Set<() => void>();
 let cachedBytes = 0;
 let cacheGeneration = 0;
 
@@ -89,19 +90,9 @@ export function putCachedDiagram(
   cachedBytes += size;
 }
 
-/** Registers a teardown callback (e.g. aborting in-flight sandbox renders) for `clearMermaidCache`. */
-export function registerMermaidReset(reset: () => void) {
-  frameResetters.add(reset);
-}
-
-/**
- * Clears cached Mermaid SVG images, advances the cache generation so in-flight
- * renders cannot repopulate the cache, and aborts any active sandboxed iframe.
- */
-export function clearMermaidCache() {
+registerMermaidReset(() => {
+  // A render started before this reset can no longer repopulate the cache.
   cacheGeneration += 1;
   svgCache.clear();
   cachedBytes = 0;
-
-  for (const reset of frameResetters) reset();
-}
+});

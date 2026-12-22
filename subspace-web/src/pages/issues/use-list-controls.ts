@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
 import {
   useSearchDraft,
@@ -38,7 +38,23 @@ export interface NewIssueStart {
 export function useListControls() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [creating, setCreating] = useState<NewIssueStart | null>(null);
-  const [subIssues, setSubIssues] = useSubIssues();
+  const [subIssues, updateSubIssues] = useSubIssues();
+
+  const [trackerExpansion, setTrackerExpansion] = useState<
+    ReadonlyMap<string, boolean>
+  >(() => new Map());
+
+  const setSubIssues = useCallback(
+    (shown: boolean) => {
+      updateSubIssues(shown);
+      setTrackerExpansion(new Map());
+    },
+    [updateSubIssues],
+  );
+
+  const handleToggleTracker = useCallback((id: string, shown: boolean) => {
+    setTrackerExpansion((current) => new Map(current).set(id, shown));
+  }, []);
 
   return {
     filtersOpen,
@@ -47,6 +63,8 @@ export function useListControls() {
     },
     subIssues,
     setSubIssues,
+    trackerExpansion,
+    handleToggleTracker,
     /** The open New issue drawer's start, or null when it is closed. */
     creating,
     /** Opens New issue in the project's default state, or closes it. */
