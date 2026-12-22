@@ -488,8 +488,12 @@ class Rollouts:
         if document and document["state"] == RolloutState.DONE.value:
             prior = self.store.find(document["key"])
             if (prior and prior.state is RolloutState.CANARY_VERIFY
-                    and after(prior.state, prior) is RolloutState.DONE and self.trusted(document)):
-                self.complete_canary(prior)
+                    and after(prior.state, prior) is RolloutState.DONE):
+                # Reconcile a previously accepted publication even after local withdrawal.
+                # This is not permission for new work. Require the exact intended terminal document.
+                expected = document_of(prior, self.store.targets(prior.id))
+                if document == {**expected, "state": RolloutState.DONE.value, "lease": lease}:
+                    self.complete_canary(prior)
         # A crash can separate a successful lease write from the local import.
         # Repeat that import before acting until publication clears the marker.
         adopting = lease.get("adopting") is True
@@ -506,7 +510,7 @@ class Rollouts:
             rollout = self.rollout_for(document, adopt=True)
             if rollout is None or (rollout.state.value, rollout.wave) != (document["state"], document["wave"]):
                 return
-        completing = False
+        completing = None
         if rollout.state in FINAL:
             # Publish the holder's terminal result even after a crash or a lost write.
             if not mine or lease.get("holder") != self.settings.fleet:
@@ -526,6 +530,8 @@ class Rollouts:
         else:
             completing = self.advance(rollout, document["targets"] if mine else {})
         rollout = self.store.get(rollout.id)
+        if completing and rollout != completing:
+            return  # The last gate was evaluated on another version, possibly since abandoned.
         updated = document_of(rollout, self.store.targets(rollout.id))
         if completing:
             updated["state"] = RolloutState.DONE.value
@@ -539,7 +545,10 @@ class Rollouts:
             return
         if completing and rollout.state is not RolloutState.CANARY_VERIFY:
             # Rolling completion is durable once admitted even on a lost acknowledgement.
-            self.move(rollout, RolloutState.DONE, "done", "monitor")
+            if not self.move(rollout, RolloutState.DONE, "done", "monitor"):
+                return
+        elif completing and self.store.get(rollout.id) != completing:
+            return
         if self.exchange.write_rollout(self.settings.scope, updated, read.version):
             if completing and rollout.state is RolloutState.CANARY_VERIFY:
                 self.complete_canary(rollout)
@@ -557,7 +566,8 @@ class Rollouts:
             shared = tuple(item for item in shared if item["kind"] != SharedKind.VM.value
                            or item["component"] in selected_names(plan))
             key = rollout_key(self.settings.scope, digest(plan.selected), waves, shared)
-            eligible = self.store.intended(key) in (None, plan.id)
+            eligible = (self.store.intended(key) in (None, plan.id)
+                        and bool(fleet_local(plan.selected, shared)["components"]))
             if eligible and (document is None or document["key"] != key) and self.store.find(key) is None:
                 # The exchange owns supersession. Until it accepts this replacement, keep serving the old rollout.
                 names = [name for wave in waves for name in wave]
@@ -591,8 +601,10 @@ class Rollouts:
             settled = {name: state for name, state in document["targets"].items()
                        if state in (TargetState.HEALTHY.value, TargetState.SKIPPED.value)}
             # A canary needs its own key and attempt. Never import a bare health label.
-            for fleet in waves[0]:
-                settled.pop(fleet, None)
+            phases = (document["state"], document["haltedIn"], document["deferredFrom"])
+            if any(state in phases for state in (RolloutState.CANARY.value, RolloutState.CANARY_VERIFY.value)):
+                for fleet in waves[0]:
+                    settled.pop(fleet, None)
             # A shared VM needs its own successful receipt, including the attempt number.
             # Importing just HEALTHY would freeze an older keyed attempt on the returning holder.
             if RolloutState.SHARED.value in (document["state"], document["haltedIn"], document["deferredFrom"]):
@@ -653,12 +665,14 @@ class Rollouts:
                 # A canary-only rollout must still be able to halt on an expired receipt
                 # after a lost final publication. Keep that gate replayable until the write wins.
                 if following is RolloutState.DONE:
-                    return True
+                    return rollout
                 self.move(rollout, following, following.value, "monitor" if following in FINAL else "continue")
 
     def move(self, rollout, state, event, next_step, impact=None):
         if self.store.transition(rollout, state):
             self.unpublished.append((rollout.state, RolloutState(state), event, next_step, impact))
+            return True
+        return False
 
     def verdict(self, rollout, state):
         """The verdict of step state for rollout, recording what the fleets' fresh statuses show of its targets."""

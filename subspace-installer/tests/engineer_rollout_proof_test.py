@@ -5,6 +5,7 @@ import unittest
 
 from engineer_rollout_coordinator_test import (API, LEASE, PREVIOUS, S, STALE, TARGET, WITH_IRC, Fleet, Rollout,
                                                SCOPE, SELECTED, PlanState, TargetState, Verdict, digest)
+from engineer_rollout_exchange import Unavailable
 
 
 class PhaseGateTest(Rollout):
@@ -221,6 +222,38 @@ class PhaseGateTest(Rollout):
 
 
 class PublicationTest(Rollout):
+    def test_abandonment_during_the_final_gate_prevents_completion(self):
+        a = self.fleets(waves=(("fleet-a",),), shared=(), standby=None)["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        verdict = a.rollouts.verdict
+
+        def abandon(rollout, state):
+            result = verdict(rollout, state)
+            self.assertTrue(a.store.transition(rollout, S.ABANDONED))
+            return result
+
+        a.rollouts.verdict = abandon
+        self.round()
+        self.assertNotEqual(self.state(), S.DONE.value)
+        self.assertEqual(a.local().state, S.ABANDONED)
+
+    def test_lost_completion_acknowledgement_is_reconciled_after_withdrawal(self):
+        a = self.fleets(waves=(("fleet-a",),), shared=(), standby=None)["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        write = self.exchange.write_rollout
+
+        def lost(*args):
+            self.assertTrue(write(*args))
+            raise Unavailable("lost acknowledgement")
+
+        self.exchange.write_rollout = lost
+        self.round()
+        self.assertEqual(self.state(), S.DONE.value)
+        self.assertTrue(a.rollouts.plans.withdraw_ready(a.plan, "reverted"))
+        self.exchange.write_rollout = write
+        self.round()
+        self.assertEqual(a.local().state, S.DONE)
+
     def test_a_rejected_first_publication_releases_its_key(self):
         a = self.fleets()["fleet-a"]
         write = self.exchange.write_rollout
