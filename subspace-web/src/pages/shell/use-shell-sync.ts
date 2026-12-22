@@ -8,6 +8,7 @@ import {
   useLiveConnection,
   useOnAccessChange,
 } from "@/integrations/live/hooks.ts";
+import { awaitingAccessSearch } from "@/lib/auth/return-url.ts";
 
 /**
  * Keeps the shell in step with the person's access: holds the live
@@ -36,6 +37,11 @@ export function useShellSync() {
   });
 
   useEffect(() => {
-    if (identity.waiting) void navigate({ to: "/awaiting-access" });
-  }, [identity.waiting, navigate]);
+    if (identity.waiting)
+      void navigate({
+        to: "/awaiting-access",
+        search: awaitingAccessSearch(router.state.location),
+        replace: true,
+      });
+  }, [identity.waiting, navigate, router]);
 }

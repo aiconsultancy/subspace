@@ -254,6 +254,12 @@ this browser. A project in the address takes precedence. Choose **All projects**
 to group the list by state type across workflows. The board and manually
 ordered backlog are available for one project at a time.
 
+If you sign in with direct Contributor access and no initiative membership,
+Subspace opens your last accessible project or your only active project.
+If you can choose between several projects, select one to save it as your
+default. **All projects** opens **My issues** at sign-in. See the
+[contributor landing change record](docs/changes/contributor-landing/README.md).
+
 Open **Filters** to select several assignees or owners. Assignee includes
 people, agents, **Assigned to me** and **Unassigned**. Owner offers people,
 **Owned by me** and **No owner**. Issues match any selection in each

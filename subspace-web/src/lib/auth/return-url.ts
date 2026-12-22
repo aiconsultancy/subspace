@@ -1,5 +1,20 @@
-/** Where a signed-in person lands by default. */
+import type { ParsedLocation } from "@tanstack/react-router";
+
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    readonly automaticProjectLanding?: boolean;
+  }
+}
+
+/** The direct link to My issues, also the default when project landing does not apply. */
 export const homePath = "/issues/mine";
+
+/** Recheck the root after a grant if the app chose the old project automatically. */
+export function awaitingAccessSearch({ state, href }: ParsedLocation) {
+  if (state.automaticProjectLanding || href === "/") return {};
+
+  return { returnUrl: href };
+}
 
 /* Pages that must never be a destination after sign-in. */
 const excluded = /^\/(?:sign-in|auth|awaiting-access|problem)(?:[/?#]|$)/u;

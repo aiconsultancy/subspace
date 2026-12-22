@@ -1,4 +1,4 @@
-import { useNavigate } from "@tanstack/react-router";
+import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
@@ -7,21 +7,23 @@ import {
   useIdentity,
 } from "@/integrations/identity/queries.ts";
 import { useLiveConnection } from "@/integrations/live/hooks.ts";
-import { homePath } from "@/lib/auth/return-url.ts";
+import { safeReturnUrl } from "@/lib/auth/return-url.ts";
 
 const recheckMs = 60_000;
+const route = getRouteApi("/awaiting-access");
 
 export type AccessCheckResult = "none" | "stillWaiting" | "failed";
 
 /**
  * Checks for access: quietly every minute, on request with a busy state,
  * and at once through the live stream where the API offers an access-only
- * stream (scoped mode). Once access arrives it moves on to My issues.
+ * stream (scoped mode). Once access arrives it opens the requested page.
  */
 export function useAccessCheck() {
   const { api, queryClient } = useServices();
   const identity = useIdentity();
   const navigate = useNavigate();
+  const { returnUrl } = route.useSearch();
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<AccessCheckResult>("none");
 
@@ -59,8 +61,9 @@ export function useAccessCheck() {
   }, [check]);
 
   useEffect(() => {
-    if (!identity.waiting) void navigate({ to: homePath, replace: true });
-  }, [identity.waiting, navigate]);
+    if (!identity.waiting)
+      void navigate({ href: safeReturnUrl(returnUrl), replace: true });
+  }, [identity.waiting, navigate, returnUrl]);
 
   return { identity, checking, result, check };
 }

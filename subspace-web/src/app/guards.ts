@@ -6,6 +6,7 @@ import { redirect } from "@tanstack/react-router";
 
 import { identityQuery } from "@/integrations/identity/queries.ts";
 import { isApiError } from "@/lib/api/errors.ts";
+import { awaitingAccessSearch } from "@/lib/auth/return-url.ts";
 import { readString } from "@/lib/search-params.ts";
 
 import { NoAccessError } from "./errors.ts";
@@ -55,7 +56,12 @@ export async function guardShell(
 
   const identity = await loadIdentity(context, location.href);
 
-  if (identity.waiting) throw redirect({ to: "/awaiting-access" });
+  if (identity.waiting)
+    throw redirect({
+      to: "/awaiting-access",
+      search: awaitingAccessSearch(location),
+      replace: true,
+    });
 }
 
 /** Admin pages: administrators only; others see "You can’t see this page". */
