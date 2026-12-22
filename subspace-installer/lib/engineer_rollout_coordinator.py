@@ -272,10 +272,11 @@ class Rollouts:
         if all(self.settings.fleet not in wave for wave in waves):
             return None
         existing = self.store.find(document["key"])
-        if existing:
-            if not self.still_ready(existing.plan, document["targetDigest"]):
+        bound = existing.plan if existing else self.store.intended(document["key"])
+        if bound is not None:
+            plan = self.plans.get(bound)
+            if not self.still_ready(bound, document["targetDigest"]):
                 return None
-            plan = self.plans.get(existing.plan)
         else:
             plan = self.ready_plan(document["targetDigest"])
         return None if plan is None else (waves, shared, plan)
@@ -310,6 +311,8 @@ class Rollouts:
                   "components": only(snapshot.get("components", {}), names), "health": snapshot.get("health")}
         if found is not None:
             status.update(self.member_step(document, *found, snapshot, own.document or {}))
+            if not self.still_ready(found[2].id, document["targetDigest"]):
+                status = {"fleet": self.settings.fleet, "at": self.now(), "components": {}, "health": None}
         self.exchange.write_status(self.settings.fleet, status, own.version)
 
     def bound(self, shared):
@@ -502,7 +505,11 @@ class Rollouts:
         if not adopt and plan is not None and self.settings.fleet == self.settings.coordinator:
             waves = checked_waves(self.settings.waves)
             shared = checked_shared(self.settings.shared, [fleet for wave in waves for fleet in wave])
+            shared = tuple(item for item in shared if item["kind"] != SharedKind.VM.value
+                           or item["component"] in selected_names(plan))
             key = rollout_key(self.settings.scope, digest(plan.selected), waves, shared)
+            if self.store.intended(key) not in (None, plan.id):
+                return None
             if document is None:
                 return self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
                                          role=Role.COORDINATOR)
@@ -516,9 +523,10 @@ class Rollouts:
                                "deferredFrom": None, "sharedAt": None, "failedAttempts": {},
                                "targets": dict.fromkeys(names, TargetState.PENDING.value),
                                "lease": {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}}
-                if not self.still_ready(plan.id, replacement["targetDigest"]):
+                if not self.store.reserve(key, plan) or not self.still_ready(plan.id, replacement["targetDigest"]):
                     return None
-                if self.exchange.write_rollout(self.settings.scope, replacement, version):
+                if (self.exchange.write_rollout(self.settings.scope, replacement, version)
+                        and self.still_ready(plan.id, replacement["targetDigest"])):
                     self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
                                       role=Role.COORDINATOR)
                 return None
@@ -640,6 +648,13 @@ class Rollouts:
             if after_shared and not checked_since(status["health"], rollout.shared_at):
                 return Verdict.WAITING
             if receipt and not self.receipted(rollout, target, entry, status):
+                # Report expired or absent proof as a halt that a fresh scoped check can repair.
+                verification = run.get("verification") if isinstance(run, dict) else None
+                verified = verification.get("at") if isinstance(verification, dict) else None
+                if not target.deploy_key and not (isinstance(entry, dict) and entry.get("key")):
+                    return Verdict.FAILED
+                if type(verified) is int and verified < self.now() - self.settings.stale_seconds:
+                    return Verdict.FAILED
                 return Verdict.WAITING
             if not running_target(self.local(rollout), status):
                 verified = (target.verification or {}).get("at")
@@ -814,7 +829,8 @@ class Rollouts:
             return Verdict.WAITING
         revisions = check.get("revisions")
         components = status.get("components")
-        if not isinstance(revisions, dict) or not revisions or not isinstance(components, dict):
+        if (not isinstance(revisions, dict) or not revisions or not isinstance(components, dict)
+                or set(revisions) != set(self.local(rollout)["components"])):
             return Verdict.FAILED
         if any(not isinstance(components.get(name), dict) or components[name].get("running") != commit
                for name, commit in revisions.items()):

@@ -242,6 +242,18 @@ class RolloutStore:
             self.record(db, "rollouts", "id=?", (rollout.id,), run)
         return run
 
+    def intended(self, key):
+        row = self.db.execute("SELECT plan FROM rollout_intents WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def reserve(self, key, plan):
+        """Keep the original binding across a crash or withdrawal during replacement publication.
+        The old rollout remains active until the exchange accepts its successor."""
+        with self.write() as db:
+            db.execute("INSERT OR IGNORE INTO rollout_intents (key, plan) SELECT ?, id FROM update_plans "
+                       "WHERE id=? AND version=? AND state=?", (key, plan.id, plan.version, PlanState.READY.value))
+            return self.intended(key) == plan.id
+
     def create(self, plan_id, scope, target_digest, waves, shared=(), role=Role.MEMBER, report=None):
         """The rollout for (scope, target_digest, waves, shared), created once from a ready plan whose selected inputs
         have that digest, with a pending target per fleet and per shared component. A new key supersedes the scope's

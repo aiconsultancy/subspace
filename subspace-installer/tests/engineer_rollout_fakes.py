@@ -63,7 +63,7 @@ class FakeDeploy:
         self.calls.append(("submit", retry))
         self.components.append(components)
         scope = "shared:" + ",".join(sorted(components)) if components else "fleet"
-        key = digest({"fleet": self.fleet, "scope": scope, "target": target_digest, "for": self.scope})
+        key = digest({"fleet": self.fleet, "scope": scope, "target": target_digest})
         row = self.rows.get(key)
         if row is None:
             row = self.rows[key] = {"id": len(self.rows) + 1, "kind": "deploy", "key": key, "scope": scope,
