@@ -2333,6 +2333,7 @@ export const serviceIdentitySwitch = pgTable(
   {
     id: integer().primaryKey(),
     enabled: boolean().notNull().default(false),
+    retirementReceipt: text("retirement_receipt"),
     changedAt: timestamp("changed_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [check("service_identity_switch_one", sql`${t.id} = 1`)],

@@ -54,9 +54,11 @@ const inventory: Record<string, number> = {
   "src/stores/sign-in-queries.ts": 3,
   "src/stores/key-token/postgres.ts": 3,
   "src/stores/key-token/sqlite.ts": 2,
-  "src/stores/service-switch/postgres.ts": 9,
-  "src/stores/service-switch/sqlite.ts": 9,
+  "src/stores/service-switch/postgres.ts": 13,
+  "src/stores/service-switch/sqlite.ts": 13,
   "drizzle/20261221160459_service_identity_switch/migration.sql": 3,
+  "drizzle/20261222111307_service_retirement_receipt/migration.sql": 1,
+  "drizzle-sqlite/20261222111308_service_retirement_receipt/migration.sql": 1,
   "drizzle-sqlite/20261221160500_service_identity_switch/migration.sql": 4,
 };
 
@@ -124,12 +126,18 @@ const credentialStores = {
 
 // Pin the whole statement, including its conflict handling and any trailing assignments.
 const storeWrites = [
-  ".insert(serviceIdentitySwitch) .values({ id: 1, enabled: false, changedAt: at }) .onConflictDoNothing() .returning({ id: serviceIdentitySwitch.id }) .pipe(Effect.map((rows) => rows.length > 0)),",
+  ".update(serviceIdentitySwitch) .set({ retirementReceipt: id }) .where(eq(serviceIdentitySwitch.id, 1)), ),",
   ".update(serviceIdentitySwitch) .set({ enabled: false, changedAt: at }) .where(eq(serviceIdentitySwitch.id, 1)), ),",
 ];
 const reviewed = {
-  "src/stores/service-switch/postgres.ts": storeWrites,
-  "src/stores/service-switch/sqlite.ts": storeWrites,
+  "src/stores/service-switch/postgres.ts": [
+    ...storeWrites,
+    "insert into service_identity_switch (id, enabled, changed_at) values (1, false, ${at.toISOString()}) on conflict do nothing returning id",
+  ],
+  "src/stores/service-switch/sqlite.ts": [
+    ...storeWrites,
+    "insert into service_identity_switch (id, enabled, changed_at) values (1, false, ${at.getTime()}) on conflict do nothing returning id",
+  ],
   "drizzle/20261221160459_service_identity_switch/migration.sql": [
     'INSERT INTO "service_identity_switch" ("id", "enabled") VALUES (1, false)',
   ],

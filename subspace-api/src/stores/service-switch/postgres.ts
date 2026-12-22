@@ -32,13 +32,25 @@ export function serviceSwitchStorePostgres(tx: EffectPgDatabase): ServiceSwitchS
       switchRow()
         .for("update")
         .pipe(Effect.map(([row]) => row?.enabled)),
+    // Keep disable usable before the receipt migration. A schema-derived insert names every column.
     repairRow: (at) =>
       tx
-        .insert(serviceIdentitySwitch)
-        .values({ id: 1, enabled: false, changedAt: at })
-        .onConflictDoNothing()
-        .returning({ id: serviceIdentitySwitch.id })
-        .pipe(Effect.map((rows) => rows.length > 0)),
+        .execute(sql`insert into service_identity_switch (id, enabled, changed_at)
+        values (1, false, ${at.toISOString()}) on conflict do nothing returning id;`)
+        .pipe(Effect.map(({ rows }) => rows.length > 0)),
+    receipt: () =>
+      tx
+        .select({ receipt: serviceIdentitySwitch.retirementReceipt })
+        .from(serviceIdentitySwitch)
+        .where(eq(serviceIdentitySwitch.id, 1))
+        .pipe(Effect.map(([row]) => row?.receipt)),
+    recordRetirement: (id) =>
+      Effect.asVoid(
+        tx
+          .update(serviceIdentitySwitch)
+          .set({ retirementReceipt: id })
+          .where(eq(serviceIdentitySwitch.id, 1)),
+      ),
     turnOff: (at) =>
       Effect.asVoid(
         tx
