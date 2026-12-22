@@ -21,7 +21,6 @@ BUN_ASSET = release_row("bun").checksum  # The pinned Bun release publication ch
 
 real_features = runtime.stargate_features
 real_check_prepared = runtime.check_prepared
-real_publication_check = runtime.stargate_source_tools.check_publication_ready
 
 
 def tree_features(path):
@@ -315,7 +314,7 @@ def fake_install(fleet_setup, args, capture, inspect):
 
 
 @contextmanager
-def patch_installer(fleet_setup, observer=None, *, side_effect=None, source_fixture=None):
+def patch_installer(fleet_setup, observer=None, *, side_effect=None):
     """Inspect or fail an install.sh invocation without replacing setup's handoff functions."""
     original = fleet_setup.run
     inspect = observer if observer is not None else Mock(side_effect=side_effect)
@@ -325,10 +324,10 @@ def patch_installer(fleet_setup, observer=None, *, side_effect=None, source_fixt
             return fake_install(fleet_setup, command[1:], kwargs.get("capture", False), inspect)
         return original(*command, **kwargs)
 
+    ready = runtime.stargate_source_tools.check_publication_ready
 
     def fixture_ready(app):  # The gate locks a fixture's installed sources for real, never this host's.
-        if app == source_fixture:
-            real_publication_check(app)
+        return None if app == runtime.installer_io.APP else ready(app)
 
     with patch.object(fleet_setup, "run", side_effect=run), \
             patch.object(runtime, "check_prepared", side_effect=lambda handoff, **_: real_check_prepared(handoff)), \
