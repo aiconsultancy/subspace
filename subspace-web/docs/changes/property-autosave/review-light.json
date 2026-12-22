@@ -1,0 +1,6 @@
+{
+  "title": "Clear the owner and save label changes automatically",
+  "layout": "side-by-side",
+  "crop": [0, 0, 324, 463],
+  "panels": [{ "image": "before-light.png" }, { "image": "after-light.png" }]
+}

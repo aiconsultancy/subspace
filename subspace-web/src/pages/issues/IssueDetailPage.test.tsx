@@ -219,9 +219,6 @@ describe("the issue page", () => {
       within(panel).getByRole("combobox", { name: "Priority" }),
       "Low",
     );
-    await user.click(
-      within(panel).getByRole("button", { name: "Save priority" }),
-    );
 
     await waitFor(() => {
       expect(

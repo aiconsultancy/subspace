@@ -1,22 +1,41 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { axe } from "jest-axe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
+import { issueKeys } from "@/integrations/issues/keys.ts";
+import { server } from "@/test/msw-server.ts";
 import { failNext } from "@/mocks/state.ts";
-import { loaded } from "@/test/issues.ts";
 import { renderApp } from "@/test/render.tsx";
 
 async function properties(key = "PLAT-31") {
   const user = userEvent.setup();
   const rendered = await renderApp(`/issues/${key}`);
 
-  await loaded("Stream issue changes to the web app over server-sent events");
+  await screen.findByText(
+    "Stream issue changes to the web app over server-sent events",
+    {},
+    { timeout: 4000 },
+  );
 
   const panel = screen.getByRole("complementary", { name: "Properties" });
 
   return { user, panel, ...rendered };
+}
+
+function holdEdits() {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const writes: unknown[] = [];
+  server.use(
+    http.patch("*/api/v1/issues/PLAT-31", async ({ request }) => {
+      writes.push(await request.clone().json());
+      await promise;
+    }),
+  );
+
+  return { writes, release: resolve };
 }
 
 describe("the Properties panel", () => {
@@ -35,16 +54,13 @@ describe("the Properties panel", () => {
 
     expect(select).toHaveFocus();
     expect(
-      within(panel).getByRole("button", { name: "Save priority" }),
-    ).toBeDisabled();
+      within(panel).queryByRole("button", { name: "Save priority" }),
+    ).toBeNull();
     expect(
       within(panel).getByRole("button", { name: "Edit state" }),
     ).toBeDisabled();
 
     await user.selectOptions(select, "Low");
-    await user.click(
-      within(panel).getByRole("button", { name: "Save priority" }),
-    );
 
     await waitFor(() => {
       expect(
@@ -52,6 +68,185 @@ describe("the Properties panel", () => {
       ).toHaveFocus();
     });
     expect(panel).toHaveTextContent("Low");
+  });
+
+  it("clears just the owner and keeps the assignee", async () => {
+    const { user, panel, services } = await properties();
+    const before = await fetchIssue(services.api, "PLAT-31");
+    const { writes, release } = holdEdits();
+    release();
+    await user.click(within(panel).getByRole("button", { name: "Edit owner" }));
+    await user.selectOptions(
+      within(panel).getByRole("combobox", { name: "Owner" }),
+      "No owner",
+    );
+    await within(panel).findByRole("button", { name: "Edit owner" });
+    expect(writes).toStrictEqual([{ version: before.version, ownerId: null }]);
+    expect(panel).toHaveTextContent("No owner");
+    await expect(fetchIssue(services.api, "PLAT-31")).resolves.toMatchObject({
+      owner: null,
+      assignee: before.assignee,
+    });
+  });
+
+  it("coalesces rapid choices, even a return to the original priority", async () => {
+    const { user, panel } = await properties();
+    const { writes, release } = holdEdits();
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit priority" }),
+    );
+    const select = within(panel).getByRole("combobox", { name: "Priority" });
+    await user.selectOptions(select, "Low");
+    await user.selectOptions(select, "High");
+    await user.selectOptions(select, "Urgent");
+    expect(select).toHaveDisplayValue("Urgent");
+    expect(writes).toStrictEqual([{ version: 1, priority: 4 }]);
+    release();
+    await within(panel).findByRole("button", { name: "Edit priority" });
+    expect(writes).toStrictEqual([
+      { version: 1, priority: 4 },
+      { version: 2, priority: 1 },
+    ]);
+    expect(panel).toHaveTextContent("Urgent");
+  });
+
+  it("keeps labels open and saves the latest set in order", async () => {
+    const { user, panel, services } = await properties();
+    const { writes, release } = holdEdits();
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit labels" }),
+    );
+    const api = await within(panel).findByRole("checkbox", { name: "api" });
+    const bug = await within(panel).findByRole("checkbox", { name: "bug" });
+    await user.click(api);
+    await user.click(bug);
+    await user.keyboard("{Escape}");
+    expect(bug).toBeChecked();
+    release();
+    await waitFor(() => {
+      expect(
+        within(panel).getByRole("button", { name: "Close labels" }),
+      ).toBeEnabled();
+    });
+    expect(writes).toMatchObject([{ version: 1 }, { version: 2 }]);
+    const updated = await fetchIssue(services.api, "PLAT-31");
+    expect(updated.labels.map((label) => label.name).toSorted()).toStrictEqual([
+      "bug",
+      "security",
+      "web",
+    ]);
+    expect(bug).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(
+      within(panel).getByRole("button", { name: "Edit labels" }),
+    ).toHaveFocus();
+  });
+
+  it("keeps the most recent choice on failure until an explicit retry", async () => {
+    const { user, panel } = await properties();
+    const { writes, release } = holdEdits();
+    failNext({ status: 503, path: "/issues/PLAT-31", method: "PATCH" });
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit priority" }),
+    );
+    const select = within(panel).getByRole("combobox", { name: "Priority" });
+    await user.selectOptions(select, "Low");
+    await user.selectOptions(select, "High");
+    release();
+    await within(panel).findByRole("alert");
+    expect(select).toHaveDisplayValue("High");
+    await user.selectOptions(select, "Medium");
+    expect(writes).toHaveLength(1);
+    await user.keyboard("{Enter}");
+    await within(panel).findByRole("button", { name: "Edit priority" });
+    expect(writes).toStrictEqual([
+      { version: 1, priority: 4 },
+      { version: 1, priority: 3 },
+    ]);
+  });
+
+  it("drops queued changes if the issue becomes read only during a save", async () => {
+    const { user, panel, services } = await properties();
+    const issue = await fetchIssue(services.api, "PLAT-31");
+    const { writes, release } = holdEdits();
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit priority" }),
+    );
+    const select = within(panel).getByRole("combobox", { name: "Priority" });
+    await user.selectOptions(select, "Low");
+    await user.selectOptions(select, "High");
+    services.queryClient.setQueryData(issueKeys.detail("PLAT-31"), {
+      ...issue,
+      archivedAt: "2026-12-06T00:00:00Z",
+      version: 3,
+    });
+    await within(panel).findByText(/can no longer be changed/u);
+    release();
+    await waitFor(() => {
+      expect(services.queryClient.isMutating()).toBe(0);
+    });
+    expect(writes).toHaveLength(1);
+    expect(
+      within(panel).queryByRole("button", { name: "Edit priority" }),
+    ).toBeNull();
+  });
+
+  it("does not publish an old response or its queue after an access reset", async () => {
+    const { user, panel, services } = await properties();
+    const { writes, release } = holdEdits();
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit priority" }),
+    );
+    const select = within(panel).getByRole("combobox", { name: "Priority" });
+    await user.selectOptions(select, "Low");
+    await user.selectOptions(select, "High");
+    services.accessResets.run();
+    await within(panel).findByRole("button", { name: "Edit priority" });
+    release();
+    await waitFor(() => {
+      expect(services.queryClient.isMutating()).toBe(0);
+    });
+    expect(writes).toHaveLength(1);
+    expect(panel).toHaveTextContent("Urgent");
+  });
+
+  it("clears a typed draft without first saving it", async () => {
+    const { user, panel } = await properties();
+    const { writes, release } = holdEdits();
+    release();
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit due date" }),
+    );
+    const date = within(panel).getByLabelText("Due date");
+    fireEvent.keyDown(date, { key: "1" });
+    fireEvent.change(date, { target: { value: "2026-11-12" } });
+    await user.click(
+      within(panel).getByRole("button", { name: "Clear due date" }),
+    );
+    await within(panel).findByRole("button", { name: "Edit due date" });
+    expect(writes).toStrictEqual([{ version: 1, dueDate: null }]);
+  });
+
+  it("saves a picked date immediately and clears it independently", async () => {
+    const { user, panel, services } = await properties();
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit due date" }),
+    );
+    fireEvent.change(within(panel).getByLabelText("Due date"), {
+      target: { value: "2027-01-03" },
+    });
+    await user.click(
+      await within(panel).findByRole("button", { name: "Edit due date" }),
+    );
+    expect(within(panel).getByLabelText("Due date")).toHaveValue("2027-01-03");
+    await user.click(
+      within(panel).getByRole("button", { name: "Clear due date" }),
+    );
+    await within(panel).findByRole("button", { name: "Edit due date" });
+    await expect(fetchIssue(services.api, "PLAT-31")).resolves.toMatchObject({
+      version: 3,
+      dueDate: null,
+    });
   });
 
   it("passes an accessibility check while editing", async () => {
@@ -75,9 +270,8 @@ describe("the Properties panel", () => {
     const date = within(panel).getByLabelText("Due date");
 
     expect(date).toHaveFocus();
-    await user.click(
-      within(panel).getByRole("button", { name: "Clear due date" }),
-    );
+    fireEvent.keyDown(date, { key: "1" });
+    fireEvent.change(date, { target: { value: "2026-11-12" } });
     await user.keyboard("{Escape}");
 
     expect(
@@ -106,7 +300,11 @@ describe("the Properties panel", () => {
     const user = userEvent.setup();
 
     await renderApp("/issues/PLAT-9");
-    await loaded("Answer version conflicts with the current version");
+    await screen.findByText(
+      "Answer version conflicts with the current version",
+      {},
+      { timeout: 4000 },
+    );
 
     const panel = screen.getByRole("complementary", { name: "Properties" });
 
@@ -135,8 +333,6 @@ describe("the Properties panel", () => {
 
     const select = within(panel).getByRole("combobox", { name: "Priority" });
 
-    await user.selectOptions(select, "Low");
-
     // Someone else renames the issue meanwhile.
     const current = await fetchIssue(services.api, "PLAT-31");
 
@@ -144,10 +340,10 @@ describe("the Properties panel", () => {
       version: current.version,
       title: "Stream issue changes over SSE",
     });
-    await user.keyboard("{Enter}");
+    await user.selectOptions(select, "Low");
 
     await expect(within(panel).findByRole("alert")).resolves.toHaveTextContent(
-      "Someone else changed this issue. Your change is kept on their version; save it again.",
+      "Someone else changed this issue. Check their changes before saving again.",
     );
     expect(select).toHaveAttribute("aria-invalid", "true");
     expect(select).toHaveDisplayValue("Low");
@@ -178,13 +374,10 @@ describe("the Properties panel", () => {
     await user.click(
       within(panel).getByRole("button", { name: "Edit priority" }),
     );
+    failNext({ status: 422, path: "/issues/PLAT-31", method: "PATCH" });
     await user.selectOptions(
       within(panel).getByRole("combobox", { name: "Priority" }),
       "High",
-    );
-    failNext({ status: 422, path: "/issues/PLAT-31", method: "PATCH" });
-    await user.click(
-      within(panel).getByRole("button", { name: "Save priority" }),
     );
 
     await expect(within(panel).findByRole("alert")).resolves.toHaveTextContent(
@@ -198,13 +391,10 @@ describe("the Properties panel", () => {
     await user.click(
       within(panel).getByRole("button", { name: "Edit priority" }),
     );
+    failNext({ status: 403, path: "/issues/PLAT-31", method: "PATCH" });
     await user.selectOptions(
       within(panel).getByRole("combobox", { name: "Priority" }),
       "High",
-    );
-    failNext({ status: 403, path: "/issues/PLAT-31", method: "PATCH" });
-    await user.click(
-      within(panel).getByRole("button", { name: "Save priority" }),
     );
 
     await expect(within(panel).findByRole("alert")).resolves.toHaveTextContent(
@@ -214,6 +404,7 @@ describe("the Properties panel", () => {
 
   it("asks before leaving with a changed draft", async () => {
     const { user, panel, router } = await properties();
+    failNext({ status: 503, path: "/issues/PLAT-31", method: "PATCH" });
 
     await user.click(
       within(panel).getByRole("button", { name: "Edit priority" }),
@@ -222,6 +413,7 @@ describe("the Properties panel", () => {
       within(panel).getByRole("combobox", { name: "Priority" }),
       "Low",
     );
+    await within(panel).findByRole("alert");
     await user.click(screen.getByRole("link", { name: "My issues" }));
 
     const ask = await screen.findByRole("alertdialog", {

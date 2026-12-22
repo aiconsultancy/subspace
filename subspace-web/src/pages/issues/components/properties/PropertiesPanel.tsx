@@ -17,6 +17,7 @@ import type { Project } from "@/integrations/projects/types.ts";
 
 export interface PropertiesPanelProps {
   readonly issue: IssueDetail;
+  readonly issueKey: string;
   readonly project: Project | undefined;
   readonly states: readonly WorkflowState[] | undefined;
   readonly canEdit: boolean;
@@ -30,6 +31,7 @@ export interface PropertiesPanelProps {
 /** The issue's properties, edited one at a time in place, and Follow. */
 export function PropertiesPanel({
   issue,
+  issueKey,
   project,
   states,
   canEdit,
@@ -38,7 +40,7 @@ export function PropertiesPanel({
   onNotice,
 }: PropertiesPanelProps) {
   const editable = editableFields(issue, project?.estimateScale, canEdit);
-  const editor = usePropertyEditor(issue, editable);
+  const editor = usePropertyEditor(issue, issueKey, editable);
 
   const choices = usePropertyChoices(
     editor.editing?.field ?? null,

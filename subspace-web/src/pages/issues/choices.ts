@@ -60,21 +60,22 @@ export function stateChoices(
   );
 }
 
-/** Humans who can own the issue (agents never own), keeping the owner; "No owner" when none. */
+/** Humans who can own the issue (agents never own), keeping the owner and allowing removal. */
 export function ownerChoices(
   people: readonly UserChoice[],
   owner: Person | null,
 ): Choice[] {
-  return withCurrent(
-    people.flatMap((person) =>
-      person.kind === "human"
-        ? [{ id: person.id, name: person.displayName }]
-        : [],
+  return [
+    { id: "", name: "No owner" },
+    ...withCurrent(
+      people.flatMap((person) =>
+        person.kind === "human"
+          ? [{ id: person.id, name: person.displayName }]
+          : [],
+      ),
+      owner ? { id: owner.userId, name: owner.displayName } : null,
     ),
-    owner
-      ? { id: owner.userId, name: owner.displayName }
-      : { id: "", name: "No owner" },
-  );
+  ];
 }
 
 /** Unassigned, then the people who can be assigned (agents marked), keeping the assignee. */

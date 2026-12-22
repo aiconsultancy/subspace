@@ -76,12 +76,12 @@ for (const theme of ["dark", "light"] as const) {
         .getByRole("button", { name: "Edit labels" })
         .click();
       await expect(
-        properties(page).getByRole("button", { name: "Save labels" }),
+        properties(page).getByRole("button", { name: "Close labels" }),
       ).toBeVisible();
       await expectNoViolations(page);
 
       await properties(page)
-        .getByRole("button", { name: "Discard labels change" })
+        .getByRole("button", { name: "Close labels" })
         .click();
       await page
         .getByRole("button", { name: "Edit", exact: true })
@@ -320,7 +320,7 @@ for (const theme of ["dark", "light"] as const) {
 }
 
 test.describe("the issue page by keyboard", () => {
-  test("edits a property with F2, saves with Enter, discards with Escape", async ({
+  test("edits a property with F2, saves the selection and closes with Escape", async ({
     page,
   }) => {
     await openIssue(page);
@@ -335,8 +335,7 @@ test.describe("the issue page by keyboard", () => {
     const select = properties(page).getByRole("combobox", { name: "Priority" });
 
     await expect(select).toBeFocused();
-    await select.selectOption("Low");
-    await page.keyboard.press("Enter");
+    await page.keyboard.press("l");
     await expect(pencil).toBeFocused();
     await expect(properties(page)).toContainText("Low");
 
@@ -344,6 +343,41 @@ test.describe("the issue page by keyboard", () => {
     await expect(select).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(pencil).toBeFocused();
+  });
+
+  test("types a due date before committing with Enter", async ({ page }) => {
+    await openIssue(page);
+    const panel = properties(page);
+    const edit = panel.getByRole("button", { name: "Edit due date" });
+    await edit.click();
+    const date = panel.getByLabel("Due date", { exact: true });
+    await expect(date).toBeFocused();
+    await page.keyboard.type("03032028");
+    await expect(date).toHaveValue("2028-03-03");
+    await page.keyboard.press("Enter");
+    await expect(edit).toBeFocused();
+    await expect(panel).toContainText("3 Mar 2028");
+  });
+
+  test("keeps an incomplete date and saves a finished date on blur", async ({
+    page,
+  }) => {
+    await openIssue(page);
+    const panel = properties(page);
+    const edit = panel.getByRole("button", { name: "Edit due date" });
+    await edit.click();
+    const date = panel.getByLabel("Due date", { exact: true });
+    await expect(date).toBeFocused();
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("Enter");
+    await expect(date).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(panel).toContainText("12 Dec 2026");
+    await edit.click();
+    await page.keyboard.type("04042029");
+    await expect(date).toHaveValue("2029-04-04");
+    await date.blur();
+    await expect(panel).toContainText("4 Apr 2029");
   });
 
   test("opens the Edit drawer on the title and closes it with Escape", async ({

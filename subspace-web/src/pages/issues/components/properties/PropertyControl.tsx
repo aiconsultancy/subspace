@@ -17,7 +17,7 @@ export interface PropertyControlProps {
   /** The error's id, for `aria-describedby`. */
   readonly errorId: string;
   readonly choices: PropertyChoices;
-  readonly onChange: (draft: Draft) => void;
+  readonly onChange: (draft: Draft, defer?: boolean) => void;
 }
 
 /** The control a property is edited with: a select, labels, a date or a switch. */
@@ -30,7 +30,7 @@ export function PropertyControl({
   onChange,
 }: PropertyControlProps) {
   const { label, control } = properties[field];
-  const { draft, saving, attempt } = editing;
+  const { draft, pending, attempt } = editing;
   const describedBy = editing.error === null ? undefined : errorId;
 
   switch (control) {
@@ -40,7 +40,6 @@ export function PropertyControl({
           catalogue={choices.labels}
           issueLabels={issue.labels}
           value={Array.isArray(draft) ? draft : []}
-          disabled={saving}
           focusKey={attempt}
           describedBy={describedBy}
           onChange={onChange}
@@ -52,7 +51,7 @@ export function PropertyControl({
       return (
         <DateControl
           value={typeof draft === "string" ? draft : ""}
-          disabled={saving}
+          disabled={pending !== null}
           focusKey={attempt}
           describedBy={describedBy}
           onChange={onChange}
@@ -65,7 +64,6 @@ export function PropertyControl({
         <SwitchControl
           label={label}
           value={draft === true}
-          disabled={saving}
           focusKey={attempt}
           describedBy={describedBy}
           onChange={onChange}
@@ -79,7 +77,7 @@ export function PropertyControl({
           label={label}
           value={typeof draft === "string" ? draft : ""}
           choices={choices.choices(field)}
-          disabled={saving}
+          disabled={field === "type" && pending !== null}
           focusKey={attempt}
           describedBy={describedBy}
           onChange={onChange}

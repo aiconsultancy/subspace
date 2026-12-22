@@ -391,8 +391,7 @@ function applyChange(
   if ("priority" in change && typeof change["priority"] === "number")
     next.priority = change["priority"];
 
-  if ("ownerId" in change && text(change["ownerId"]) !== null)
-    next.ownerId = text(change["ownerId"]);
+  if ("ownerId" in change) next.ownerId = text(change["ownerId"]);
 
   if ("assigneeId" in change) {
     next.assigneeId = text(change["assigneeId"]);

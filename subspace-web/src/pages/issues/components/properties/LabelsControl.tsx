@@ -11,7 +11,6 @@ export interface LabelsControlProps {
   /** The issue's labels, kept when the catalogue no longer lists them. */
   readonly issueLabels: readonly Label[];
   readonly value: readonly string[];
-  readonly disabled: boolean;
   readonly focusKey: number;
   readonly describedBy: string | undefined;
   readonly onChange: (labelIds: readonly string[]) => void;
@@ -22,7 +21,7 @@ function noteFor(
   shown: number,
 ): string | null {
   if (catalogue.isError)
-    return "The label list did not load. Discard, then edit the labels again to retry.";
+    return "The label list did not load. Close, then edit the labels again to retry.";
 
   if (catalogue.data === undefined)
     return shown === 0 ? "Loading labels…" : null;
@@ -35,7 +34,6 @@ export function LabelsControl({
   catalogue,
   issueLabels,
   value,
-  disabled,
   focusKey,
   describedBy,
   onChange,
@@ -65,7 +63,6 @@ export function LabelsControl({
                 ref={index === 0 ? first : undefined}
                 type="checkbox"
                 checked={value.includes(label.id)}
-                disabled={disabled}
                 onChange={(event) => {
                   onChange(
                     (event.target.checked

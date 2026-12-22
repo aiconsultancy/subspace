@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button.tsx";
 import { properties, sameDraft } from "@/pages/issues/properties.ts";
 
 import { PropertyControl } from "./PropertyControl.tsx";
+import { confirmTypeChange } from "./use-property-editor.ts";
 
 import type { PropertyChoices } from "./use-property-choices.ts";
 import type { PropertyEditorState } from "./use-property-editor.ts";
@@ -18,18 +19,7 @@ export interface PropertyEditorProps {
   readonly choices: PropertyChoices;
 }
 
-/** The type change's note when it takes the issue out of its tracker. */
-function helpFor(field: PropertyField, draft: unknown, issue: IssueDetail) {
-  if (field !== "type" || draft !== "tracker" || issue.parent === null)
-    return null;
-
-  return `A tracker can't be a sub-issue, so saving takes it out of ${issue.parent.identifier}.`;
-}
-
-/**
- * A property being edited in place: its control, a note, the error and
- * Save and Discard. Enter saves (not on a button); Escape discards.
- */
+/** Enter commits a typed date or confirms a save. Escape ends an idle edit. */
 export function PropertyEditor({
   field,
   issue,
@@ -39,7 +29,11 @@ export function PropertyEditor({
 }: PropertyEditorProps) {
   const errorId = useId();
   const lower = properties[field].label.toLocaleLowerCase("en-GB");
-  const help = helpFor(field, editing.draft, issue);
+  const confirm = confirmTypeChange(field, editing.draft, issue);
+  const manual = confirm || editing.error !== null;
+  const saving = editing.pending !== null;
+  const hint = field === "labels" && !manual ? "Autosave on" : null;
+  const changed = !sameDraft(editing.draft, editing.start);
 
   return (
     // Keys bubble here from the control and buttons inside; the buttons are the accessible way.
@@ -57,7 +51,8 @@ export function PropertyEditor({
 
         if (
           event.key === "Enter" &&
-          !(event.target instanceof HTMLButtonElement)
+          !(event.target instanceof HTMLButtonElement) &&
+          (!(event.target instanceof HTMLSelectElement) || (manual && changed))
         ) {
           event.preventDefault();
           editor.handleSave();
@@ -72,32 +67,49 @@ export function PropertyEditor({
         choices={choices}
         onChange={editor.handleDraftChange}
       />
-      {help === null ? null : (
-        <p className="text-xs text-muted-foreground">{help}</p>
-      )}
+      {confirm && issue.parent ? (
+        <p className="text-xs text-muted-foreground">
+          {`A tracker can't be a sub-issue, so saving takes it out of ${issue.parent.identifier}.`}
+        </p>
+      ) : null}
+      {confirm && issue.estimate !== null ? (
+        <p className="text-xs text-muted-foreground">
+          Saving removes the estimate.
+        </p>
+      ) : null}
       {editing.error === null ? null : (
         <p id={errorId} role="alert" className="text-xs text-danger">
           {editing.error}
         </p>
       )}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          aria-label={`Save ${lower}`}
-          disabled={editing.saving || sameDraft(editing.draft, editing.start)}
-          onClick={editor.handleSave}
-        >
-          {editing.saving ? "Saving…" : "Save"}
-        </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        {manual ? (
+          <Button
+            size="sm"
+            aria-label={`Save ${lower}`}
+            disabled={saving || editing.conflict !== null || !changed}
+            onClick={editor.handleSave}
+          >
+            Save
+          </Button>
+        ) : null}
         <Button
           variant="ghost"
           size="sm"
-          aria-label={`Discard ${lower} change`}
-          disabled={editing.saving}
+          aria-label={
+            changed && !saving ? `Discard ${lower} change` : `Close ${lower}`
+          }
+          disabled={saving}
+          onMouseDown={(event) => {
+            if (field === "dueDate") event.preventDefault();
+          }}
           onClick={editor.handleDiscard}
         >
-          Discard
+          {changed && !saving ? "Discard" : "Close"}
         </Button>
+        <output className="text-xs text-muted-foreground">
+          {saving ? "Saving…" : hint}
+        </output>
       </div>
     </div>
   );
