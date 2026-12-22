@@ -245,7 +245,7 @@ class StepTests(PlannerTestCase):
 
     def test_status_before_the_first_run_never_creates_tables(self):
         self.db.execute("PRAGMA query_only=ON")
-        self.assertEqual(updates.status(self.db), {"plans": {}, "updates": []})
+        self.assertEqual(updates.status(self.db), {"plans": {}, "updates": [], "decisions": {"unanswered": 0, "answered": 0}})
         self.assertIsNone(updates.show(self.db, 1))
 
     def test_waiting_release_cannot_downgrade_a_newer_installation(self):
@@ -813,6 +813,7 @@ class ShowTests(PlannerTestCase):
         self.fx.clean_release()
         plan = self.check()["plan"]
         self.assertEqual(updates.status(self.db), {"plans": {"ready": 1},
+                                                  "decisions": {"unanswered": 0, "answered": 0},
                                                   "updates": [{"plan": plan, "scope": SCOPE, "state": "ready"}]})
         self.assertIsNone(updates.show(self.db, plan + 1))
         self.assertEqual(updates.target_digest({"b": 1, "a": [2]}),
