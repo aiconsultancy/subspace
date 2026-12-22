@@ -42,23 +42,7 @@ export function DecisionContent({
       <div className="grid grid-cols-1 items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
         <div className="flex min-w-0 flex-col gap-4">
           <DecisionTitle decision={decision} logged={logged} />
-          {decision.status === "proposed" ? (
-            <AnswerSection
-              decision={decision}
-              reference={reference}
-              meId={page.identity.me.userId}
-              project={page.project}
-              projectsLoaded={page.projectsLoaded}
-              viewOnly={page.viewOnly}
-              announce={page.announce}
-              outcome={{
-                onAnswered: page.finish,
-                reread: page.reread,
-                onAnsweredMeanwhile: page.answeredMeanwhile,
-                onGone: page.reload,
-              }}
-            />
-          ) : (
+          {decision.status === "proposed" ? null : (
             <OutcomeSection
               decision={decision}
               revisions={page.revisions.data}
@@ -66,6 +50,22 @@ export function DecisionContent({
               focus={page.focusOutcome}
             />
           )}
+          <AnswerSection
+            key={decision.status === "proposed" ? "proposal" : "outcome"}
+            decision={decision}
+            reference={reference}
+            meId={page.identity.me.userId}
+            project={page.project}
+            projectsLoaded={page.projectsLoaded}
+            viewOnly={page.viewOnly}
+            announce={page.announce}
+            outcome={{
+              onAnswered: page.finish,
+              reread: page.reread,
+              onAnsweredMeanwhile: page.answeredMeanwhile,
+              onGone: page.reload,
+            }}
+          />
           <AnswerChanges changes={decision.answerChanges} />
           <DecisionBody decision={decision} />
           <DecisionDiscussion key={decision.id} decision={decision} />

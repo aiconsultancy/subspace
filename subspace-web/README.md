@@ -238,6 +238,21 @@ lists the revisions separately. Each change shows the option labels saved
 at the time. The app leaves out any withheld answers or comments.
 See the [decision outcomes change record](docs/changes/decision-outcomes/README.md).
 
+## Answering decisions
+
+On a proposal with choices, choose an option or select **Custom answer** and
+write your alternative. The comment is separate. Approval decisions use the
+project’s reviewer rules and never offer a custom answer.
+
+If permitted, use **Change answer** to replace an answer, or **Reopen decision**
+to ask again. Both require a reason. Reopen an approval to collect fresh
+reviewer votes. If someone else changed the answer, check their version
+before submitting again.
+
+In **Decisions**, choose a person under **Assignee** to filter both the rows
+and the status counts. **Assigned to me** replaces the named filter.
+See the [decision editing change record](docs/changes/decision-editing/README.md).
+
 ## Decision discussion
 
 Open a decision to read its comments and expand replies. The browser

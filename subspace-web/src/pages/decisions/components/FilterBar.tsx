@@ -1,6 +1,8 @@
 import { UrlSearchBox } from "@/components/patterns/UrlSearchBox.tsx";
 import { NativeSelect } from "@/components/ui/input.tsx";
 
+import { useProjectPeople } from "@/integrations/people/queries.ts";
+import { sortByName } from "@/integrations/identity/identity.ts";
 import { Button } from "@/components/ui/button.tsx";
 
 import type { DecisionFilters } from "@/integrations/decisions/types.ts";
@@ -24,7 +26,7 @@ export interface FilterBarProps {
 }
 
 /**
- * The log's tools: project, maker, Assigned to me and the search box. The
+ * The log's tools: project, maker, assignee and the search box. The
  * search applies 300 ms after typing stops, or at once on Enter.
  */
 export function FilterBar({
@@ -33,6 +35,18 @@ export function FilterBar({
   projects,
   onChange,
 }: FilterBarProps) {
+  const keys = projects
+    .filter(({ key }) => filters.project === null || filters.project === key)
+    .map(({ key }) => key);
+
+  const people = useProjectPeople(keys, keys.length > 0);
+
+  const choices = sortByName(
+    people.map(({ id, displayName }) => ({ id, name: displayName })),
+  );
+
+  const selected = filters.assigneeId;
+
   return (
     <div className="flex flex-wrap items-center gap-2">
       {projects.length > 1 ? (
@@ -83,6 +97,32 @@ export function FilterBar({
         <option value="human">Proposed by people</option>
         <option value="agent">Proposed by agents</option>
       </NativeSelect>
+      <NativeSelect
+        aria-label="Assignee"
+        className="w-auto max-w-[200px]"
+        value={filters.assignedToMe ? "mine" : (selected ?? "")}
+        onChange={(event) => {
+          onChange(
+            { assigneeId: event.target.value || null, assignedToMe: false },
+            { replace: false },
+          );
+        }}
+      >
+        <option value="">Any assignee</option>
+        {filters.assignedToMe ? (
+          <option value="mine" disabled>
+            Assigned to me
+          </option>
+        ) : null}
+        {selected !== null && !choices.some(({ id }) => id === selected) ? (
+          <option value={selected}>Selected assignee</option>
+        ) : null}
+        {choices.map(({ id, name }) => (
+          <option key={id} value={id}>
+            {name}
+          </option>
+        ))}
+      </NativeSelect>
       <Button
         type="button"
         variant="ghost"
@@ -90,7 +130,10 @@ export function FilterBar({
         aria-pressed={filters.assignedToMe}
         className="aria-pressed:bg-primary/12 aria-pressed:text-strong"
         onClick={() => {
-          onChange({ assignedToMe: !filters.assignedToMe }, { replace: false });
+          onChange(
+            { assignedToMe: !filters.assignedToMe, assigneeId: null },
+            { replace: false },
+          );
         }}
       >
         Assigned to me

@@ -5,9 +5,10 @@ import { writeProblem } from "@/lib/api/messages.ts";
 
 import {
   answerProblem,
-  buildAnswer,
+  buildResponse,
   changedWhileAnswering,
   commentNotSent,
+  customOption,
   defaultOptionId,
   notesAskedFor,
   optionById,
@@ -15,7 +16,7 @@ import {
 } from "./answering.ts";
 import { useChangeDecisionStatus } from "@/integrations/decisions/mutations.ts";
 
-import type { AnswerProblem } from "./answering.ts";
+import type { AnswerMode, AnswerProblem } from "./answering.ts";
 import type {
   ApprovalProgress,
   DecisionDetail,
@@ -58,10 +59,21 @@ export function useAnswer(
   decision: DecisionDetail,
   reference: string,
   outcome: AnswerOutcome,
+  mode: AnswerMode,
 ) {
   const status = useChangeDecisionStatus(reference);
-  const [started, setStarted] = useState<Started | null>(null);
-  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
+
+  const initialId = decision.customAnswer
+    ? customOption.id
+    : (decision.selectedOptionId ?? null);
+
+  const [custom, setCustom] = useState(decision.customAnswer ?? "");
+  const [reason, setReason] = useState("");
+
+  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>(() =>
+    mode === "change" ? { [initialId ?? ""]: decision.answerNotes ?? "" } : {},
+  );
+
   const [problem, setProblem] = useState<AnswerProblem | null>(null);
   const [saving, setSaving] = useState<AnswerAction | null>(null);
 
@@ -76,6 +88,10 @@ export function useAnswer(
     optionId,
     label: optionById(decision, optionId)?.label ?? null,
   });
+
+  const [started, setStarted] = useState<Started | null>(() =>
+    mode === "new" ? null : startWith(initialId, undefined),
+  );
 
   // Until the person starts, the form follows the proposal's default.
   const chosen =
@@ -104,7 +120,8 @@ export function useAnswer(
 
         // A problem with a box the form no longer shows is said under the form.
         setProblem(
-          found.field === "notes" && notesHidden
+          (found.field === "notes" && (notesHidden || mode === "reopen")) ||
+            (found.field === "custom" && optionId !== customOption.id)
             ? { field: "action", message: found.message }
             : found,
         );
@@ -115,7 +132,7 @@ export function useAnswer(
         const latest = await outcome.reread();
 
         if (latest === null) outcome.onGone();
-        else if (latest.status === "proposed") {
+        else if ((latest.status === "proposed") === (mode === "new")) {
           // They have been told to check it: the next answer is against it.
           setStarted((current) =>
             current === null
@@ -126,8 +143,13 @@ export function useAnswer(
                   approvalProgress: latest.approvalProgress ?? null,
                 },
           );
-          outcome.onWarning(changedWhileAnswering);
-        } else outcome.onAnsweredMeanwhile();
+          outcome.onWarning(
+            mode === "new"
+              ? changedWhileAnswering
+              : "This decision changed. Check the latest answer before saving again.",
+          );
+        } else if (mode === "new") outcome.onAnsweredMeanwhile();
+        else outcome.onWarning("This decision has already been reopened.");
 
         break;
       }
@@ -170,15 +192,17 @@ export function useAnswer(
     }
 
     const from = started ?? startWith(optionId, undefined);
-    const draft = { action, optionId, notes: notesHidden ? "" : notes };
+    const draft = { action, optionId, custom, notes: notesHidden ? "" : notes };
 
-    const built = buildAnswer(
+    const built = buildResponse(
       {
         ...decision,
         version: from.version,
         approvalProgress: from.approvalProgress,
       },
       draft,
+      mode,
+      reason,
     );
 
     if (!built.ok) {
@@ -209,6 +233,18 @@ export function useAnswer(
   return {
     optionId,
     notes,
+    custom,
+    reason,
+    handleCustom: (value: string) => {
+      setCustom(value);
+
+      if (problem?.field === "custom") setProblem(null);
+    },
+    handleReason: (value: string) => {
+      setReason(value);
+
+      if (problem?.field === "reason") setProblem(null);
+    },
     problem: shown,
     saving,
     send,

@@ -69,6 +69,7 @@ describe("the log's filters", () => {
       project: "PLAT",
       maker: null,
       assignedToMe: false,
+      assigneeId: null,
       q: "",
     });
   });
@@ -86,6 +87,7 @@ describe("the log's filters", () => {
         project: null,
         maker: "agent",
         assignedToMe: false,
+        assigneeId: null,
         q: "",
       }),
     ).toStrictEqual({
@@ -93,6 +95,7 @@ describe("the log's filters", () => {
       project: undefined,
       maker: "agent",
       assignedToMe: undefined,
+      assigneeId: undefined,
       q: undefined,
     });
   });

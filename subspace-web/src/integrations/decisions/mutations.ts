@@ -2,11 +2,17 @@ import { useMutation } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 
-import { changeDecisionStatus, logDecision, updateDecision } from "./api.ts";
+import {
+  changeAnswer,
+  changeDecisionStatus,
+  logDecision,
+  updateDecision,
+} from "./api.ts";
 import { decisionKeys } from "./keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type {
+  ChangeAnswerBody,
   DecisionDetail,
   DecisionStatusBody,
   LogDecisionBody,
@@ -50,13 +56,15 @@ export function useLogDecision() {
   });
 }
 
-/** `PUT /decisions/{id}/status` for the decision read by `reference`. */
+/** Initial answers and votes use /status. A reason marks a revision via /answer. */
 export function useChangeDecisionStatus(reference: string) {
   const { api, queryClient } = useServices();
 
   return useMutation({
-    mutationFn: async (body: DecisionStatusBody) =>
-      changeDecisionStatus(api, reference, body),
+    mutationFn: async (body: DecisionStatusBody | ChangeAnswerBody) =>
+      "reason" in body
+        ? changeAnswer(api, reference, body)
+        : changeDecisionStatus(api, reference, body),
     onSuccess: async (decision) => {
       storeDecision(queryClient, reference, decision);
       await invalidateAround(queryClient, decision);
