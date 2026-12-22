@@ -861,7 +861,7 @@ class Planner:
         except ProposalRefused as error:
             self.store.save_proposal(plan.id, context, scope, {})
             return Outcome(StepState.WAITING, {**record, "error": error_text(error),
-                                               "action": "check enrolment or answer locally"}, {}, retry_after=60)
+                                               "action": error.action}, {}, retry_after=60)
         except DecisionsUnavailable as error:
             return Outcome(StepState.WAITING, {**record, "error": error_text(error), "action": "retry or answer locally"})
         except InvalidDecision as error:
@@ -872,7 +872,7 @@ class Planner:
         if isinstance(result, Pending):
             return Outcome(StepState.WAITING, record, external)
         if isinstance(result, Closed):
-            return Outcome.blocked({**record, "action": f"the decision was {result.status}; ask again"},
+            return Outcome.blocked({**record, "action": f"the decision was {result.status}. Answer locally"},
                                    external, operator=False)
         assert isinstance(result, Answer)
         return recorded(result.option, f"decisions:{decision.identifier or decision.decision_id}", external)

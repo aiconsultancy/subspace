@@ -96,6 +96,8 @@ export const problemTypes = {
   uploadInProgress: "urn:subspace:problem:upload-in-progress",
   /** A caller's idempotency key that already added evidence to a different issue (409). */
   idempotencyKeyReused: "urn:subspace:problem:idempotency-key-reused",
+  decisionProjectArchived: "urn:subspace:problem:decision-project-archived",
+  decisionAssigneeUnavailable: "urn:subspace:problem:decision-assignee-unavailable",
   legacyDecisionMissing: "https://httpstatuses.com/404",
 
   /** A pairing invite that is unknown, malformed, expired, revoked or already used (401). */

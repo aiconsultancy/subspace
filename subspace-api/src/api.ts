@@ -831,7 +831,9 @@ const sharedProblems = (unauthorised: string) =>
           {
             type:
               (status === 404 && path.startsWith("/api/v1/decisions/")) ||
-              type === problemTypes.initiativeAccessRequired
+              type === problemTypes.initiativeAccessRequired ||
+              type === problemTypes.decisionProjectArchived ||
+              type === problemTypes.decisionAssigneeUnavailable
                 ? type
                 : `https://httpstatuses.com/${status}`,
             title,

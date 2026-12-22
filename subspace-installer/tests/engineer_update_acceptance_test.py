@@ -485,7 +485,12 @@ class DecisionTests(PlannerTestCase):
             self.clock.now += 3600
             self.assertEqual(self.check(decisions=decisions), {"plan": plan, "state": "blocked"})
             self.assertIsNone(PlanStore(self.db).decision(plan, QUESTION.key).answer)
-            self.assertIn(f"{status}; ask again", self.step(plan, f"decide:{QUESTION.key}").result["action"])
+            self.assertIn(f"{status}. Answer locally", self.step(plan, f"decide:{QUESTION.key}").result["action"])
+        self.assertEqual(len(api.created()), 1)
+
+        step = f"decide:{QUESTION.key}"
+        self.assertTrue(PlanStore(self.db).answer(plan, QUESTION.key, "certificate", by="local:0:root", wake=step))
+        self.assertEqual(self.check(decisions=decisions)["state"], "ready")
         self.assertEqual(len(api.created()), 1)
 
     def test_rejected_decision_blocks_the_plan(self):
@@ -713,12 +718,19 @@ class DecisionTests(PlannerTestCase):
         route = api.route
 
         def refused(method, path, query, sent):
-            return (409, {}) if method == "POST" else route(method, path, query, sent)
+            return (409, problem) if method == "POST" else route(method, path, query, sent)
 
-        with patch.object(api, "route", refused):
-            first = self.check(decisions=decisions)
-        self.assertEqual(self.step(first["plan"], f"decide:{QUESTION.key}").external, {})
-        self.clock.now += 60
+        for kind, advice in (("decision-project-archived", "unarchive the project"),
+                             ("decision-assignee-unavailable", "replace the service assignee"),
+                             ("unknown", "check the project"), ("x" * 8193, "check the project")):
+            problem = {"type": f"urn:subspace:problem:{kind}", "detail": "private text"}
+            with patch.object(api, "route", refused):
+                first = self.check(decisions=decisions)
+            step = self.step(first["plan"], f"decide:{QUESTION.key}")
+            self.assertEqual(step.external, {})
+            self.assertIn(advice, step.result["action"])
+            self.assertNotIn("private text", str(step.result))
+            self.clock.now += 60
         self.check(decisions=decisions)
         self.assertEqual(len(api.decisions), 1)
 

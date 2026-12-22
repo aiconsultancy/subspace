@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { approvalTarget, validateChoices } from "../../decision-choices";
 import { approveDesign, approveDocument, requestDesignChanges } from "../../decision-constants";
 import { type Member, memberKind } from "../../identity";
-import { problem } from "../../problems";
+import { problem, problemTypes, typedProblem } from "../../problems";
 import { isUuid, today } from "../../validation";
 import { currentApprovalDocument } from "../decision-access/policy";
 import type { DecisionWriteStore, NewDecisionInput, ProjectRow } from "./contract";
@@ -160,7 +160,13 @@ export function createDecisionWith(
     if (!project) return yield* Effect.fail(problem(404, "Project not found."));
     yield* store.authorisation.requireProjectWrite(member, project);
     if (project.archivedAt)
-      return yield* Effect.fail(problem(409, "Unarchive the project before logging decisions."));
+      return yield* Effect.fail(
+        typedProblem(
+          409,
+          problemTypes.decisionProjectArchived,
+          "Unarchive the project before logging decisions.",
+        ),
+      );
     const status = fields.status ?? "proposed";
     if (fields.choices) {
       yield* validateChoices(fields.choices);

@@ -669,7 +669,9 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     await deactivate(otherAdmin.id);
     const refused = await api.call("/api/v1/decisions", await as(stranded), "POST", proposal());
     expect(refused.status).toBe(409);
-    expect((await refused.json()).detail).toContain("replace its assignee");
+    const conflict = await refused.json();
+    expect(conflict.type).toBe("urn:subspace:problem:decision-assignee-unavailable");
+    expect(conflict.detail).toContain("replace its assignee");
   });
 
   /** An officer of fleet alpha signing with its own key, enrolled with a fleet enrolment token. */
