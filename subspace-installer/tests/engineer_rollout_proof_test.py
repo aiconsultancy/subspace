@@ -227,11 +227,11 @@ class PublicationTest(Rollout):
         write = self.exchange.write_rollout
         self.exchange.write_rollout = lambda *args: False
         self.round()
-        self.assertEqual(a.local().state, S.DONE)
+        self.assertEqual(a.local().state, S.CANARY_VERIFY)
         self.exchange.write_rollout = write
         self.time += STALE + 1
         self.round()
-        self.assertEqual(self.state(), S.CANARY_VERIFY.value)
+        self.assertEqual(self.state(), S.HALTED.value)
 
     def test_standby_halts_on_imported_canary_health_without_fresh_proof(self):
         fleet = self.fleets()

@@ -347,7 +347,7 @@ class Rollouts:
         if rollout.state in FINAL and not finished:
             return {}
         turns = {} if finished or self.deferred() else self.turns(document)
-        names = [self.settings.fleet, *(SHARED_PREFIX + item["component"] for item in shared
+        names = [self.settings.fleet, *(SHARED_PREFIX + item["component"] for item in self.bound(shared)
                                         if item.get("host") == self.settings.fleet)]
         published, selected, local = {}, selected_names(plan), fleet_local(plan.selected, self.bound(shared))
         own = frozenset(local["components"])
@@ -469,6 +469,11 @@ class Rollouts:
             return
         mine = document is not None and document["key"] == rollout.key
         if mine and document["state"] in FINAL:
+            # Recover a crash after the exchange accepted DONE but before local completion.
+            if (document["state"] == RolloutState.DONE.value and rollout.state not in FINAL
+                    and rollout.state is RolloutState.CANARY_VERIFY
+                    and after(rollout.state, rollout) is RolloutState.DONE):
+                self.store.transition(rollout, RolloutState.DONE)
             return
         if (mine and rollout.state not in FINAL and
                 (rollout.state.value, rollout.wave) != (document["state"], document["wave"])):
@@ -477,6 +482,7 @@ class Rollouts:
             rollout = self.rollout_for(document, adopt=True)
             if rollout is None or (rollout.state.value, rollout.wave) != (document["state"], document["wave"]):
                 return
+        completing = False
         if rollout.state in FINAL:
             # Publish the holder's terminal result even after a crash or a lost write.
             if not mine or lease.get("holder") != self.settings.fleet:
@@ -494,9 +500,11 @@ class Rollouts:
             self.unpublished.append((RolloutState(document["state"]), rollout.state, rollout.state.value, "monitor",
                                      None))
         else:
-            self.advance(rollout, document["targets"] if mine else {})
+            completing = self.advance(rollout, document["targets"] if mine else {})
         rollout = self.store.get(rollout.id)
         updated = document_of(rollout, self.store.targets(rollout.id))
+        if completing:
+            updated["state"] = RolloutState.DONE.value
         unchanged = mine and {**document, "lease": None} == {**updated, "lease": None}
         renewing = lease.get("holder") != self.settings.fleet or \
             lease.get("expires", 0) - self.now() <= self.settings.lease_seconds // 2
@@ -506,6 +514,8 @@ class Rollouts:
         if not self.still_ready(rollout.plan, rollout.target_digest):
             return
         if self.exchange.write_rollout(self.settings.scope, updated, read.version):
+            if completing:
+                self.move(rollout, RolloutState.DONE, "done", "monitor")
             for old, new, event, next_step, impact in self.unpublished:
                 self.store.report(rollout, new.value, f"{old.value} to {new.value}", lambda run: rollout_line(
                     run, self.settings.scope, event, self.settings.channel, next_step, impact=impact))
@@ -554,6 +564,11 @@ class Rollouts:
         if adopt or (document.get("lease") or {}).get("holder") != self.settings.fleet:
             settled = {name: state for name, state in document["targets"].items()
                        if state in (TargetState.HEALTHY.value, TargetState.SKIPPED.value)}
+            # Never graft an imported HEALTHY state onto a local failed canary attempt.
+            # Settle the successful retry from its own receipt instead.
+            for fleet in waves[0]:
+                if self.store.target(rollout.id, fleet).state is TargetState.FAILED:
+                    settled.pop(fleet, None)
             # A shared VM needs its own successful receipt, including the attempt number.
             # Importing just HEALTHY would freeze an older keyed attempt on the returning holder.
             if RolloutState.SHARED.value in (document["state"], document["haltedIn"], document["deferredFrom"]):
@@ -611,6 +626,10 @@ class Rollouts:
                     self.store.confirm_shared(rollout, self.now())
                     rollout = self.store.get(rollout.id)
                 following = after(state, rollout)
+                # A canary-only rollout must still be able to halt on an expired receipt
+                # after a lost final publication. Keep that gate replayable until the write wins.
+                if following is RolloutState.DONE and state is RolloutState.CANARY_VERIFY:
+                    return True
                 self.move(rollout, following, following.value, "monitor" if following in FINAL else "continue")
 
     def move(self, rollout, state, event, next_step, impact=None):
