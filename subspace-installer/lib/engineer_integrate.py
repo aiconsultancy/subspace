@@ -20,8 +20,8 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import (CREATE_POLLS, BaseBranchUnavailable, BranchMissing, BranchMoved,
-                            CreateLag, CreateRejected, ForgeError, Pull, PushRejected, ReconciliationUnavailable,
+from engineer_forge import (CREATE_POLLS, BaseBranchUnavailable, BranchMissing, BranchMoved, CreateLag, CreateRejected,
+                            ForgeError, PublicationPrerequisite, Pull, PushRejected, ReconciliationUnavailable,
                             VisibilityLag, branch_ref, commit_sha, merge_record)
 from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Terminated, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
@@ -790,6 +790,10 @@ class Integrator:
                     outcome = self._follow(fork, publication, checkpoint)
         except INTEGRATION_FAILURES as error:
             outcome = failure(error)
+            if checkpoint is not None and checkpoint.phase is Phase.PUBLISH and isinstance(error, PublicationPrerequisite):
+                # Waiting on a confirmed operator prerequisite is not an unavailable read.
+                # Leave the write reservations intact while suspending the I/O window.
+                checkpoint = replace(checkpoint, reconcile_started=None, reconcile_passes=0)
         if checkpoint is not None and checkpoint.phase is Phase.PUBLISH:
             outcome = bound_reconciliation(outcome, checkpoint.reconcile_started, context.store.now())
         result = {key: previous[key] for key in ("repairs", "checks", "repairPaths", "firstFailure") if key in previous}

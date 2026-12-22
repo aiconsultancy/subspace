@@ -31,8 +31,8 @@ import time
 from engineer_checks import CheckReceipt
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
-from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag, CreateRejected,
-                            Forge, ForgeError, PushRejected, ReconciliationUnavailable, RetryableForgeError,
+from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag, CreateRejected, Forge, ForgeError,
+                            PublicationPrerequisite, PushRejected, ReconciliationUnavailable, RetryableForgeError,
                             Unconfirmed, VisibilityLag, require_commit)
 from engineer_plan_model import StepState
 from engineer_plans import digest
@@ -225,6 +225,8 @@ class DeployRepoStep:
             outcome = Outcome.blocked({"action": error_text(error)}, operator=True)
         except ForgeError as error:
             outcome = forge_outcome(error, "deployment")
+            if isinstance(error, PublicationPrerequisite) and run.checkpoint.pending is not None:
+                run.suspend_reconciliation()
         except DeployRepoError as error:
             receipt = getattr(error, "receipt", None)
             outcome = Outcome(StepState.FAILED, {"error": error_text(error),
@@ -272,6 +274,10 @@ class Run:
     def start_reconciliation(self):
         pending = self.checkpoint.pending
         self.update_pending(**start_reconciliation(pending.reconcile_started, pending.reconcile_passes, int(self.clock())))
+
+    def suspend_reconciliation(self):
+        """A confirmed operator prerequisite is not an unavailable read; retain write evidence."""
+        self.update_pending(reconcile_started=None, reconcile_passes=0)
 
     def within_budget(self):
         if reconciliation_left(self.checkpoint.pending.reconcile_started, int(self.clock())) <= 0:
@@ -486,8 +492,7 @@ class Run:
     def closed_pending(self, pull):
         if pull is not None and pull.commit != self.checkpoint.pending.intended and pull.state != "open":
             if pull.state == "closed":
-                # This is a confirmed operator prerequisite, not unavailable reconciliation.
-                self.update_pending(reconcile_started=None, reconcile_passes=0)
+                self.suspend_reconciliation()
             return Outcome.blocked({"action": f"Review pull request #{pull.number}: it closed without the tested update"},
                                    operator=pull.state == "closed")
 

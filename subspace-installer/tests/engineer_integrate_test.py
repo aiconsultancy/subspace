@@ -320,6 +320,7 @@ class IntegrationTests(unittest.TestCase):
                     self.assertEqual((row.state, row.failures, row.due), (StepState.BLOCKED, 0, now + 3600))
                     self.assertIn("Configure the scoped publication credential", result["action"])
                     self.assertEqual(result["testedHead"], prepared)
+                    self.assertIsNone(row.external["integration"]["reconcile_started"])
                     now = row.due
             self.assertEqual(self.forge.pulls(), [])
             with patch.object(self.plans, "clock", return_value=now):
