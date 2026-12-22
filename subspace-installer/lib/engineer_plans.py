@@ -65,6 +65,7 @@ STAGES = ("resolve", "compare", "integrate", "effective", "checks", "decide", "p
 RETIRED_STAGES = frozenset({"checks"})
 # A selection's sections a later step adds to, key by key; a later step replaces any other section whole.
 MERGED_SECTIONS = frozenset({"components"})
+REASK_AFTER = 3600  # seconds before an empty lookup can offer an explicit retry
 NAME_LIMIT = 200  # bytes: a scope, step name or decision key
 VALUE_LIMIT = 16 * 1024  # bytes: one stored JSON value; larger artefacts live in files named by their digest
 
@@ -78,7 +79,7 @@ STARTABLE = (StepState.PENDING, StepState.WAITING, StepState.FAILED, StepState.B
 ANSWER_ORDER = ("table", "plan_answer_order")
 ANSWERERS = ("table", "plan_decision_answerers")
 READ_OBJECTS = tuple(item for item in PLAN_OBJECTS if item not in (ANSWER_ORDER, ANSWERERS,
-                                                                          ("table", "decision_proposals"), ("table", "decision_reasks"),
+                                                                          ("table", "decision_proposals"), ("table", "decision_attempts"),
                                                                           ("table", "rollout_discoveries"), ("table", "publication_creates")))
 UNFINISHED_PLANS = f"SELECT id FROM update_plans WHERE {UNFINISHED_SQL}"
 RUNNING_CLAIM = ("plan=:plan AND step=:step AND input_digest=:digest AND state='running' AND EXISTS "
@@ -624,54 +625,95 @@ class PlanStore:
         return [{"decision": identity, "version": version, "verified": verified}
                 for identity, version, verified in rows]
 
+    def _pending_attempt(self, plan_id, question, scope):
+        """One unresolved attempt for this destination. An attached candidate always wins."""
+        history = self.proposal_history(question, scope)
+        if len(history) != 1 or history[0]["decision"] != "":
+            return None
+        return self.db.execute(
+            "SELECT a.attempt, a.sent, a.offered, a.requested FROM decision_attempts a "
+            "JOIN plan_decisions d ON d.plan=a.plan AND d.key=? "
+            "WHERE a.plan=? AND a.question=? AND a.scope=? AND a.consumed IS NULL AND a.refused IS NULL "
+            "AND d.answer IS NULL AND d.decision_id IS NULL",
+            (question.removeprefix("decide:"), plan_id, question, scope)).fetchone()
+
+    def offer_reask(self, plan_id, context, scope):
+        """Only after a lookup returned empty, under the current planner claim."""
+        with self.write() as db:
+            row = self._pending_attempt(plan_id, context.name, scope)
+            now = self.now()
+            if not row or now < row[1] + REASK_AFTER or row[3] is not None:
+                return None
+            if not db.execute(f"SELECT 1 FROM plan_steps WHERE {RUNNING_CLAIM}",
+                              claim_params(plan_id, context.name, context.digest, context.token)).fetchone():
+                return None
+            db.execute("UPDATE decision_attempts SET offered=? WHERE attempt=?", (now, row[0]))
+            return row[0]
+
     def request_reask(self, plan_id, key, attempt, actor):
-        """One explicit operator request after an unresolved lookup. Never erase the original intent."""
+        """Record one operator decision. Replaying a request never refreshes its authority."""
         name = "decide:" + key
         with self.write() as db:
-            plan, step, decision = self.get(plan_id), self.step(plan_id, name), self.decision(plan_id, key)
-            if (not plan or plan.state is not PlanState.DECIDING or not step or step.state is not StepState.WAITING
-                    or not decision or decision.answer is not None or decision.decision_id is not None):
+            plan, step = self.get(plan_id), self.step(plan_id, name)
+            if (not plan or plan.state is not PlanState.DECIDING or not step or step.state is not StepState.WAITING):
                 return False
-            external = step.external or {}
-            scope = external.get("scope")
-            if (not scope or not attempt or external.get("attempt") != attempt
-                    or (step.result or {}).get("reask") != attempt):
+            found = db.execute("SELECT scope FROM decision_attempts WHERE attempt=?", (attempt,)).fetchone()
+            row = self._pending_attempt(plan_id, name, found[0]) if found else None
+            if not row or row[0] != attempt or row[2] is None or self.now() < row[1] + REASK_AFTER:
                 return False
-            history = self.proposal_history(name, scope)
-            if len(history) != 1 or history[0]["decision"] != "":
-                return False
-            db.execute("INSERT OR IGNORE INTO decision_reasks VALUES (?, ?, ?, ?, ?, ?, NULL)",
-                       (attempt, plan_id, name, scope, self.now(), checked_name(actor)))
-            db.execute("UPDATE plan_steps SET due=0 WHERE plan=? AND step=?", (plan_id, name))
+            if row[3] is None:
+                db.execute("UPDATE decision_attempts SET requested=?, actor=? WHERE attempt=?",
+                           (self.now(), checked_name(actor), attempt))
+                db.execute("UPDATE plan_steps SET due=0 WHERE plan=? AND step=?", (plan_id, name))
             return True
 
     def authorised_reask(self, plan_id, context, scope):
-        previous = context.previous.external or {}
-        if previous.get("scope") != scope:
-            return None
-        row = self.db.execute("SELECT attempt FROM decision_reasks WHERE attempt=? AND plan=? AND question=? "
-                              "AND scope=? AND consumed IS NULL",
-                              (previous.get("attempt"), plan_id, context.name, scope)).fetchone()
-        return row[0] if row else None
+        row = self._pending_attempt(plan_id, context.name, scope)
+        return row[0] if row and row[3] is not None else None
 
-    def save_proposal(self, plan_id, context, scope, external, *, verified=None, reask=None):
-        """Commit intent, refusal or observed version under the same claim as the plan's display record."""
+    def reserve_proposal(self, plan_id, context, scope, reask):
+        """Consume permission and checkpoint one new intent before the HTTP request."""
         with self.write() as db:
-            if reask is not None:
-                decision = self.decision(plan_id, context.name.removeprefix("decide:"))
-                if not decision or decision.answer is not None or decision.decision_id is not None:
+            current = self.decision(plan_id, context.name.removeprefix("decide:"))
+            if current is None or current.answer is not None:
+                return False
+            if reask is None:
+                if self.proposal_history(context.name, scope):
                     return False
-                if self.authorised_reask(plan_id, context, scope) != reask:
-                    return False
-            if not self.checkpoint_step(plan_id, context.name, context.digest, external, claim=context.token):
+            elif self.authorised_reask(plan_id, context, scope) != reask:
+                return False
+            now, attempt = self.now(), uuid.uuid4().hex
+            intent = {"creating": now, "scope": scope, "attempt": attempt}
+            if not self.checkpoint_step(plan_id, context.name, context.digest, intent, claim=context.token):
                 return False
             if reask is not None:
-                db.execute("UPDATE decision_reasks SET consumed=? WHERE attempt=?", (self.now(), reask))
-            if not external:
+                db.execute("UPDATE decision_attempts SET consumed=? WHERE attempt=?", (now, reask))
+            db.execute("INSERT INTO decision_attempts (attempt, plan, question, scope, sent) VALUES (?, ?, ?, ?, ?)",
+                       (attempt, plan_id, context.name, scope, now))
+            db.execute("INSERT OR IGNORE INTO decision_proposals VALUES (?, ?, '', 0, 0)", (scope, context.name))
+            return True
+
+    def refuse_proposal(self, plan_id, context, scope, status):
+        """A refused retry cannot settle the earlier ambiguous send."""
+        with self.write() as db:
+            if not self.checkpoint_step(plan_id, context.name, context.digest, {}, claim=context.token):
+                return
+            args = plan_id, context.name, scope
+            db.execute("UPDATE decision_attempts SET refused=? WHERE plan=? AND question=? AND scope=? "
+                       "AND consumed IS NULL AND refused IS NULL", (status, *args))
+            if not db.execute("SELECT 1 FROM decision_attempts WHERE question=? AND scope=? AND consumed IS NOT NULL",
+                              (context.name, scope)).fetchone():
                 db.execute("DELETE FROM decision_proposals WHERE scope=? AND question=? AND decision=''",
                            (scope, context.name))
-                return True
-            identity = external.get("decision", "")
+
+    def save_proposal(self, plan_id, context, scope, external, *, verified=None):
+        """Record an observed identity and version under the current claim."""
+        identity = external.get("decision")
+        if not identity:
+            return False
+        with self.write() as db:
+            if not self.checkpoint_step(plan_id, context.name, context.digest, external, claim=context.token):
+                return False
             db.execute("INSERT INTO decision_proposals VALUES (?, ?, ?, ?, ?) "
                        "ON CONFLICT(scope, question, decision) DO UPDATE SET "
                        "version=max(version, excluded.version), verified=max(verified, excluded.verified)",

@@ -157,29 +157,35 @@ def answered(body):
     return body["answer"]
 
 
-def decode_answer(peer, frame):
-    """(channel, admitted, plan, key, option) of a local answer to an update decision, when the Decisions API cannot
-    take it. The channel is the caller (local:UID:account) and, from the root-run client, the sudo user who ran it:
-    only root's answer is admitted, so that name is as trustworthy as root."""
-    import engineer_decisions  # Only answers need update preparation's modules, which ship with it (PR 13).
+def decode_decision(peer, frame):
+    """Only root may act. Attribute a sudo invocation to the user of the root-run client."""
+    import engineer_decisions
 
-    plan, key, option = frame.get("plan"), frame.get("key"), frame.get("option")
+    plan, key = frame.get("plan"), frame.get("key")
     sudo = frame.get("sudoUser")
     if not valid_request_number(plan) or not isinstance(key, str) or not engineer_decisions.KEY.fullmatch(key):
         raise ValueError("Invalid decision")
-    if not isinstance(option, str) or not engineer_decisions.OPTION_ID.fullmatch(option):
-        raise ValueError("Invalid option")
     if sudo is not None and (not isinstance(sudo, str) or not LINUX_USER.fullmatch(sudo)):
         raise ValueError("Invalid sudo user")
     channel = f"{peer.channel}:sudo={sudo}" if sudo else peer.channel
-    return channel, peer.uid == ADMINISTRATOR, plan, key, option
+    return channel, peer.uid == ADMINISTRATOR, plan, key
+
+
+def decode_answer(peer, frame):
+    import engineer_decisions
+
+    decision = decode_decision(peer, frame)
+    option = frame.get("option")
+    if not isinstance(option, str) or not engineer_decisions.OPTION_ID.fullmatch(option):
+        raise ValueError("Invalid option")
+    return (*decision, option)
 
 
 def decode_reask(peer, frame):
     attempt = frame.get("attempt")
     if not isinstance(attempt, str) or not re.fullmatch("[0-9a-f]{32}", attempt):
         raise ValueError("Invalid proposal attempt")
-    return decode_answer(peer, {**frame, "option": attempt})
+    return (*decode_decision(peer, frame), attempt)
 
 
 def request_reask(journal, query):

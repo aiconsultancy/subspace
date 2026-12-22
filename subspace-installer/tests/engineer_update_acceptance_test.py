@@ -716,6 +716,9 @@ class DecisionTests(PlannerTestCase):
             self.assertEqual(self.step(plan, step).result["reask"], attempt)
             self.assertFalse(store.request_reask(plan, QUESTION.key, "a" * 32, "local:0:root"))
             frame = {"op": "reask", "plan": plan, "key": QUESTION.key, "attempt": attempt}
+            with patch.object(requests.updates, "UPDATE_ENABLED", True):
+                args = requests.parser().parse_args(["reask", str(plan), QUESTION.key, attempt])
+                self.assertIs(args.handler, requests.send_reask)
             for uid, expected in ((1000, requests.Reply.NOT_AUTHORISED), (0, requests.Reply.REASKED),
                                   (0, requests.Reply.REASKED)):
                 query = requests.REASK.decode(requests.Peer(uid, "local:0:root"), frame)
@@ -726,8 +729,35 @@ class DecisionTests(PlannerTestCase):
                 self.check(decisions=decisions, db=restarted)
             self.assertFalse(store.request_reask(plan, QUESTION.key, attempt, "local:0:root"))
         self.assertEqual(sum(r["method"] == "POST" for r in api.requests), 2)
-        self.assertEqual(self.db.execute("SELECT actor, consumed IS NOT NULL FROM decision_reasks").fetchall(),
+        self.assertEqual(self.db.execute("SELECT actor, consumed IS NOT NULL FROM decision_attempts WHERE requested IS NOT NULL").fetchall(),
                          [("local:0:root", 1)])
+
+    def test_scoped_reask_yields_to_a_local_answer(self):
+        first = self.enterContext(FakeDecisionsAPI())
+        second = self.enterContext(FakeDecisionsAPI())
+        step = "decide:" + QUESTION.key
+        attempts = []
+        for api in (first, second):
+            route = api.route
+
+            def uncertain(method, path, query, sent):
+                return (500, {}) if method == "POST" else route(method, path, query, sent)
+
+            with patch.object(api, "route", uncertain):
+                plan = self.check(decisions=self.decisions_for(api))["plan"]
+                attempts.append(self.step(plan, step).external["attempt"])
+        self.assertNotEqual(*attempts)
+        self.check(decisions=self.decisions_for(first))
+        self.assertNotIn("reask", self.step(plan, step).result)
+        self.clock.now += 86400
+        self.check(decisions=self.decisions_for(first))
+        self.assertEqual(self.step(plan, step).result["reask"], attempts[0])
+        store = PlanStore(self.db, self.clock)
+        self.assertTrue(store.request_reask(plan, QUESTION.key, attempts[0], "local:0:root"))
+        self.assertTrue(store.answer(plan, QUESTION.key, "certificate", by="local:0:root", wake=step))
+        self.check(decisions=self.decisions_for(first))
+        for api in (first, second):
+            self.assertEqual(sum(r["method"] == "POST" for r in api.requests), 1)
 
     def test_refused_reask_never_releases_the_original_uncertain_send(self):
         api = self.enterContext(FakeDecisionsAPI())
@@ -749,6 +779,8 @@ class DecisionTests(PlannerTestCase):
         self.check(decisions=decisions)
         self.assertEqual(sum(r["method"] == "POST" for r in api.requests), 2)
         self.assertFalse(api.created())
+        self.assertNotIn("reask", self.step(plan, "decide:" + QUESTION.key).result)
+        self.assertEqual(self.db.execute("SELECT refused FROM decision_attempts WHERE consumed IS NULL").fetchone(), (409,))
 
     def test_switching_endpoints_cannot_erase_an_ambiguous_proposal(self):
         first = self.enterContext(FakeDecisionsAPI())

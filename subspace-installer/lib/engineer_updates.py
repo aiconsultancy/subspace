@@ -31,7 +31,6 @@ from pathlib import Path
 import sqlite3
 import sys
 import time
-import uuid
 from typing import TYPE_CHECKING, Literal
 
 from engineer_compare import bounded_record, compare
@@ -843,15 +842,11 @@ class Planner:
                 raise DecisionsUnavailable("Lost claim before decision attachment")
             decision = self.store.decision(plan.id, key)
         except ProposalRefused as error:
-            # A refused re-ask says nothing about the original ambiguous send.
-            if not history:
-                self.store.save_proposal(plan.id, context, scope, {})
+            self.store.refuse_proposal(plan.id, context, scope, error.status)
             action = refusal_action(error.status, error.problem)
             return Outcome(StepState.WAITING, {**record, "error": error_text(error), "action": action}, retry_after=60)
         except CreateUncertain as error:
-            previous = context.previous.external or {}
-            retry = previous.get("attempt") if previous.get("scope") == scope else None
-            if retry and int(self.clock()) - previous["creating"] >= RECONCILIATION_SECONDS:
+            if retry := self.store.offer_reask(plan.id, context, scope):
                 record = {**record, "reask": retry}
             return Outcome(StepState.WAITING, {**record, "error": error_text(error),
                                                "action": "verify the earlier proposal or answer locally"})
@@ -871,6 +866,8 @@ class Planner:
         return recorded(result.option, f"decisions:{decision.identifier or decision.decision_id}", external)
 
     def propose(self, plan, context, body, question, history, scope):
+        reask = self.store.authorised_reask(plan.id, context, scope) if history else None
+
         def reserve():
             # A scoped tag match wins. Only check old unscoped IDs when a POST would otherwise follow.
             # An edited attachment can veto a duplicate but must never override the current answer.
@@ -880,12 +877,9 @@ class Planner:
                 except DecisionMissing:
                     continue
                 raise InvalidDecision("Check the existing decision whose question tag is missing")
-            intent = {"creating": int(self.clock()), "scope": scope, "attempt": uuid.uuid4().hex}
-            if not self.store.save_proposal(plan.id, context, scope, intent, reask=reask):
+            if not self.store.reserve_proposal(plan.id, context, scope, reask):
                 raise DecisionsUnavailable("Lost claim before proposing")
 
-        reask = self.store.authorised_reask(plan.id, context, scope) if history and not any(
-            old["decision"] for old in history) else None
         may_create = not history or reask is not None
         return attached(ensure(self.decisions.client, question, body, before_send=reserve, may_create=may_create))
 
