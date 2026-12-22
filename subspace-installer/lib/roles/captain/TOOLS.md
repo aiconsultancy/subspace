@@ -93,10 +93,11 @@ it as heavy and use `fleet-job`. Never wrap anything in a raw flock on
    `fleet-job run --label check:desktop -- env CARGO_BUILD_JOBS=2 make check`.
    Put options before `--` and substitute the approved command. Crew add
    `--crew ID`. `--ship-lock NAME` takes a lock local to your ship.
-   For an ordinary heavy Git push, first check that the approved push URL
-   and ref are the ones the remote will use, for example with
-   `git remote get-url --push REMOTE`. Then, from a clean checkout of the
-   pinned branch at that head, run
+   For an ordinary heavy Git push, run `git remote get-url --push --all REMOTE`
+   and require exactly one URL, which must be the approved push URL.
+   `refs/heads/BRANCH` must be the approved destination. If either check
+   fails, use the repository's approved publication route instead. Otherwise,
+   from a clean checkout of the pinned branch at that head, run
    `fleet-job push --remote REMOTE --repo KEY --branch BRANCH --head SHA`.
    Leave that checkout alone until the push ends: a changed checkout is
    recorded as failed. `skipped (already-landed)` proves only the remote

@@ -2208,14 +2208,22 @@ class CaptainPolicyTests(unittest.TestCase):
             "After `checkout-changed-during-push`, verify the remote SHA for the pushed ref.",
             "Rerun the required checks for the pinned head in a clean checkout, using `fleet-job run` if they are heavy.",
         )
+        push_destination = (
+            "`git remote get-url --push --all REMOTE` and require exactly one URL, which must be the approved push URL.",
+            "`refs/heads/BRANCH` must be the approved destination.",
+            "If either check fails, use the repository's approved publication route instead.",
+        )
         grant_and_release = (
             "Only the active grant holder launches.",
             "A place on the fleet command waitlist is not a grant.",
             "Each grant names the holder, order and next check-in, even before launch is confirmed.",
-            ("If a grant covers several of the holder's own jobs, the holder may queue them behind the same ship lock "
-             "with `--ship-lock NAME` and `--wait`."),
+            ("A grant may cover several of the holder's jobs, but submit each only after the previous job's end "
+             "is confirmed."),
+            ("Automatic queueing returns with the SUB-181 reliability work (to-do 82dcef20), once losing the "
+             "supervisor stops the workload."),
             "Exit 75 on contention is not an admission check.",
             "`--wait` waits for the lock, not for a grant or for queue order.",
+            "Post the job ID in the grant thread as soon as it is known.",
             "Name the granted job's ID in the slot release.",
             "Normally release the slot on its ended record, not an empty Running list.",
             ("If the record is missing from text status, check `fleet-job status --json --since HOURS` with a wider "
@@ -2223,6 +2231,8 @@ class CaptainPolicyTests(unittest.TestCase):
             ("For `interrupted (supervisor-gone)`, other uncertain endings or a launch without a record, the named "
              "captain or operator must confirm the workload has stopped before release."),
             "The rear admiral cannot inspect processes.",
+            ("If the job has no record, confirm that no workload is running and no pending launcher or supervisor "
+             "can still start it."),
             "If no job ID was issued, identify the grant instead.",
             "Account for every job covered by the grant before promoting the next waitlisted ship.",
             "If the job has no record, say whether it never started or has stopped.",
@@ -2248,10 +2258,6 @@ class CaptainPolicyTests(unittest.TestCase):
                 if line.strip():
                     self.assertTrue(line.startswith("   "), f"step 3 continuation is not indented: {line!r}")
 
-        def no_standby_submission(guide):
-            self.assertNotIn("standby grant", guide)
-            self.assertNotIn("`--wait --timeout SECONDS`", guide)
-
         shared = (
             "Light checks take no fleet lock and do not go through `fleet-job`. Light means known to be cheap end "
             "to end: targeted tests, lint, a single test module, or a type check only when it is incremental, not a "
@@ -2262,10 +2268,9 @@ class CaptainPolicyTests(unittest.TestCase):
             no_raw_lock,
             "`fleet-job run --label check:desktop -- env CARGO_BUILD_JOBS=2 make check`.",
             "Crew add `--crew ID`. `--ship-lock NAME` takes a lock local to your ship.",
-            "For an ordinary heavy Git push, first check that the approved push URL and ref are the ones the remote "
-            "will use",
-            "Then, from a clean checkout of the pinned branch at that head, run "
-            "`fleet-job push --remote REMOTE --repo KEY --branch BRANCH --head SHA`.",
+            *push_destination,
+            ("Otherwise, from a clean checkout of the pinned branch at that head, run "
+             "`fleet-job push --remote REMOTE --repo KEY --branch BRANCH --head SHA`."),
             "Leave that checkout alone until the push ends: a changed checkout is recorded as failed.",
             "A configured signed-publication route stays as it is, with its heavy checks scheduled the same way; "
             "`--signed` is refused for now.",
@@ -2323,7 +2328,6 @@ class CaptainPolicyTests(unittest.TestCase):
                     assert_step_three_layout(body)
                     no_raw_flock(body)
                     guide = " ".join(body.split())
-                    no_standby_submission(guide)
                     self.assertIn("memory.pressure", guide)
                     self.assertIn("$HOME/.local/state/subspace/handoffs", text)
                     for sentence in shared:
@@ -2336,7 +2340,6 @@ class CaptainPolicyTests(unittest.TestCase):
                     body = section(text, 2)
                     no_raw_flock(body)
                     guide = " ".join(body.split())
-                    no_standby_submission(guide)
                     for sentence in rear_shared:
                         self.assertIn(sentence, guide)
                     for sentence in rear_coordinated:
@@ -2344,9 +2347,10 @@ class CaptainPolicyTests(unittest.TestCase):
                     for sentence in rear_flock:
                         self.assertEqual(sentence in guide, mode == "flock", sentence)
         readme = Path(__file__).resolve().parents[1] / "README.md"
-        guide = " ".join(section(readme.read_text(), 3, "Scheduling heavy checks").split())
-        no_standby_submission(guide)
-        for sentence in (*grant_and_release, *recovery):
+        body = section(readme.read_text(), 3, "Scheduling heavy checks")
+        no_raw_flock(body)
+        guide = " ".join(body.split())
+        for sentence in (*grant_and_release, *push_destination, *recovery):
             self.assertIn(sentence, guide)
         self.assertEqual(captain_fleet()["sharedBuildCapacity"], "coordinated")
         with self.assertRaisesRegex(Invalid, "shared build capacity policy"):

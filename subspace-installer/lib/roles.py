@@ -383,14 +383,16 @@ BUILD_CAPACITY = {
                            "   Never occupy a slot while waiting for a worker, quota, review or\n"
                            "   dependency.",
         "build_lock": "The holder runs the job through `fleet-job` with a label naming the job\n"
-                      "   and head, such as `check:desktop-1a2b3c4`. If a grant covers several\n"
-                      "   of the holder's own jobs, the holder may queue them behind the same\n"
-                      "   ship lock with `--ship-lock NAME` and `--wait`. `--wait` waits for the\n"
-                      "   lock, not for a grant or for queue order.",
+                      "   and head, such as `check:desktop-1a2b3c4`. A grant may cover several\n"
+                      "   of the holder's jobs, but submit each only after the previous job's end\n"
+                      "   is confirmed. Automatic queueing returns with the SUB-181 reliability\n"
+                      "   work (to-do 82dcef20), once losing the supervisor stops the workload.\n"
+                      "   `--wait` waits for the lock, not for a grant or for queue order.",
         "build_busy": "A busy lock refuses a non-waiting job with exit 75, recording the holder,\n"
                       "   if known. Exit 75 on contention is not an admission check. If you have\n"
                       "   no grant, keep to light work.",
         "build_handoff": "The rear admiral confirms the start and end from `fleet-job status`.\n"
+                         "   Post the job ID in the grant thread as soon as it is known.\n"
                          "   Name the granted job's ID in the slot release. Normally release the slot\n"
                          "   on its ended record, not an empty Running list. If the record is\n"
                          "   missing from text status, check `fleet-job status --json --since HOURS`\n"
@@ -398,7 +400,9 @@ BUILD_CAPACITY = {
                          "   `interrupted (supervisor-gone)`, other uncertain endings or a launch\n"
                          "   without a record, the named captain or operator must confirm the\n"
                          "   workload has stopped before release. The rear admiral cannot inspect\n"
-                         "   processes. If no job ID was issued, identify the grant instead.\n"
+                         "   processes. If the job has no record, confirm that no workload is running\n"
+                         "   and no pending launcher or supervisor can still start it. If no job ID\n"
+                         "   was issued, identify the grant instead.\n"
                          "   Account for every job covered by the grant before promoting the next\n"
                          "   waitlisted ship. Post one result in the same thread: the outcome, the\n"
                          "   failed step if any and the pushed head. If the job has no record, say\n"
@@ -411,21 +415,25 @@ names the holder, order and next check-in, even before launch is confirmed.
 Only the active grant holder launches. A place on the fleet command waitlist
 is not a grant. Use request order among ready ships. Never grant a ship
 waiting for a review, quota or worker. The holder runs through `fleet-job`
-with a label naming the job and head. If a grant covers several of the
-holder's own jobs, the holder may queue them behind the same ship lock with
-`--ship-lock NAME` and `--wait`. `--wait` waits for the lock, not for a grant
-or for queue order. Exit 75 on contention is not an admission check.
+with a label naming the job and head. A grant may cover several of the
+holder's jobs, but submit each only after the previous job's end is
+confirmed. Automatic queueing returns with the SUB-181 reliability work
+(to-do 82dcef20), once losing the supervisor stops the workload. `--wait`
+waits for the lock, not for a grant or for queue order. Exit 75 on
+contention is not an admission check.
 
-Confirm the start and end from `fleet-job status`, not from the captain's
-turn. Name the granted job's ID in the slot release. Normally release the
+Post the job ID in the grant thread as soon as it is known. Confirm the
+start and end from `fleet-job status`, not from the captain's turn. Name
+the granted job's ID in the slot release. Normally release the
 slot on its ended record, not an empty Running list. If the record is missing
 from text status, check `fleet-job status --json --since HOURS` with a wider
 window before concluding there is no record. For `interrupted (supervisor-gone)`,
 other uncertain endings or a launch without a record, the named captain or
 operator must confirm the workload has stopped before release. The rear
-admiral cannot inspect processes. If no job ID was issued, identify the
-grant instead. Account for every job covered by the grant before promoting
-the next waitlisted ship.
+admiral cannot inspect processes. If the job has no record, confirm that
+no workload is running and no pending launcher or supervisor can still
+start it. If no job ID was issued, identify the grant instead. Account for
+every job covered by the grant before promoting the next waitlisted ship.
 
 `--json` gives the full report within the `--since HOURS` window. The
 captain posts one result in the same thread: the outcome, the failed step
