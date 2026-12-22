@@ -89,7 +89,7 @@ type Backend = {
   readonly upload: (row: Upload) => Effect.Effect<void, unknown>;
   readonly decide: (row: Decision) => Effect.Effect<void, unknown>;
   readonly changeRule: (
-    mode: "any" | "all",
+    mode: "any" | "all" | "disable",
     version: number,
     documentType?: "design" | "spec",
     approvers?: readonly string[],
@@ -746,6 +746,16 @@ function cases(run: Harness) {
       }),
     ));
 
+  test("turning off the frontend rule clears the group when the update omits reviewer maps", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        yield* b.setup();
+        yield* b.changeRule("any", 1, "design", [ids.owner, ids.editor], true);
+        const disabled = yield* b.changeRule("disable", 2);
+        expect(disabled.humanApprovalRules).toEqual({});
+      }),
+    ));
+
   for (const voter of [ids.owner, ids.editor]) {
     test(`either selected reviewer can approve an open frontend design as ${voter}`, () =>
       run((b) =>
@@ -1096,9 +1106,11 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           fields: {
             name: "Web",
             version,
-            requiredHumanApprovalTypes: frontendOnly ? [] : [documentType],
+            requiredHumanApprovalTypes: frontendOnly || mode === "disable" ? [] : [documentType],
             requireFrontendDesignApproval: frontendOnly,
-            humanApprovalRules: { [documentType]: { mode, approvers } },
+            ...(mode === "disable"
+              ? {}
+              : { humanApprovalRules: { [documentType]: { mode, approvers } } }),
           },
         } as const;
         const actor = { ...owner!, source: "rest" as const };
@@ -1427,9 +1439,11 @@ function postgresBackend(db: PgDb): Backend {
           fields: {
             name: "Web",
             version,
-            requiredHumanApprovalTypes: frontendOnly ? [] : [documentType],
+            requiredHumanApprovalTypes: frontendOnly || mode === "disable" ? [] : [documentType],
             requireFrontendDesignApproval: frontendOnly,
-            humanApprovalRules: { [documentType]: { mode, approvers } },
+            ...(mode === "disable"
+              ? {}
+              : { humanApprovalRules: { [documentType]: { mode, approvers } } }),
           },
         } as const;
         const actor = { ...owner!, source: "rest" as const };
