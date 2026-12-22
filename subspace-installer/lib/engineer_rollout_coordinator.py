@@ -51,7 +51,7 @@ from engineer_plans import PlanStore, digest
 from engineer_report import rollout_line
 from engineer_rollout_exchange import INVALID, Unavailable
 from engineer_rollout_model import FINAL, Role, RolloutState, SharedKind, TargetState
-from engineer_rollouts import (SHARED_PREFIX, Resume, RolloutStore, after, checked_shared, checked_waves,
+from engineer_rollouts import (SHARED_PREFIX, PlanUnavailable, Resume, RolloutStore, after, checked_shared, checked_waves,
                                fleet_local, rollout_key, running_target)
 
 ENDING = frozenset({"done", "restored", "failed", "superseded"})  # SUB-DOC-10 rev 3 §2
@@ -220,7 +220,7 @@ class Rollouts:
                 if self.invalid():
                     return False
                 self.coordinate()
-        except (Unavailable, InvalidControls):
+        except (Unavailable, InvalidControls, PlanUnavailable):
             return False
         return True
 
@@ -310,8 +310,11 @@ class Rollouts:
         status = {"fleet": self.settings.fleet, "at": self.now(),
                   "components": only(snapshot.get("components", {}), names), "health": snapshot.get("health")}
         if found is not None:
-            status.update(self.member_step(document, *found, snapshot, own.document or {}))
-            if not self.still_ready(found[2].id, document["targetDigest"]):
+            try:
+                status.update(self.member_step(document, *found, snapshot, own.document or {}))
+            except PlanUnavailable:
+                found = None
+            if found is None or not self.still_ready(found[2].id, document["targetDigest"]):
                 status = {"fleet": self.settings.fleet, "at": self.now(), "components": {}, "health": None}
         self.exchange.write_status(self.settings.fleet, status, own.version)
 
@@ -514,12 +517,11 @@ class Rollouts:
             shared = tuple(item for item in shared if item["kind"] != SharedKind.VM.value
                            or item["component"] in selected_names(plan))
             key = rollout_key(self.settings.scope, digest(plan.selected), waves, shared)
-            if self.store.intended(key) not in (None, plan.id):
-                return None
-            if document is None:
+            eligible = self.store.intended(key) in (None, plan.id)
+            if document is None and eligible:
                 return self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
                                          role=Role.COORDINATOR)
-            if document["key"] != key and self.store.find(key) is None:
+            if eligible and document["key"] != key and self.store.find(key) is None:
                 # The exchange owns supersession. Until it accepts this replacement, keep serving the old rollout.
                 names = [name for wave in waves for name in wave]
                 names.extend(SHARED_PREFIX + item["component"] for item in shared)
@@ -644,20 +646,23 @@ class Rollouts:
         """A fleet's own gate: its fresh healthy observation shows its fleet-local commits (after the shared step,
         one made since), and, with receipt, the canary's done receipt as receipted() requires."""
         state = self.settle(rollout, fleet, fleet)
-        if state is TargetState.SKIPPED:
+        if state is TargetState.SKIPPED and fleet in rollout.waves[0]:
             return Verdict.FAILED
         if state is TargetState.HEALTHY:
+            target = self.store.target(rollout.id, fleet)
+            recorded = (target.verification or {}).get("at")
+            expired = receipt and type(recorded) is int and recorded < self.now() - self.settings.stale_seconds
+            pending = Verdict.FAILED if expired else Verdict.WAITING
             status = self.fresh(fleet, rollout)
             if not status:
-                return Verdict.WAITING
+                return pending
             entries = status.get("targets")
             entry = entries.get(fleet) if isinstance(entries, dict) else None
             run = entry.get("run") if isinstance(entry, dict) else None
-            target = self.store.target(rollout.id, fleet)
             if accepted(target, run) is TargetState.FAILED:
                 return Verdict.FAILED
             if not self.recent(status["health"].get("at")):
-                return Verdict.WAITING
+                return pending
             if after_shared and not checked_since(status["health"], rollout.shared_at):
                 return Verdict.WAITING
             if receipt and not self.receipted(rollout, target, entry, status):
@@ -668,7 +673,7 @@ class Rollouts:
                     return Verdict.FAILED
                 if type(verified) is int and verified < self.now() - self.settings.stale_seconds:
                     return Verdict.FAILED
-                return Verdict.WAITING
+                return pending
             if not running_target(self.local(rollout), status):
                 verified = (target.verification or {}).get("at")
                 if type(verified) is int and status["health"]["at"] <= verified:
@@ -741,6 +746,12 @@ class Rollouts:
 
     def record_run(self, rollout, target, run):
         verdict = accepted(target, run)
+        if verdict is TargetState.HEALTHY and target.name.startswith(SHARED_PREFIX):
+            component = target.name[len(SHARED_PREFIX):]
+            revisions = run["verification"].get("revisions")
+            chosen = self.selected_commit(rollout, component)
+            if not chosen or not isinstance(revisions, dict) or revisions.get(component) != chosen:
+                verdict = TargetState.FAILED
         if verdict is None:
             # Observing attempt N in progress proves all prior attempts have ended.
             if (target.state is TargetState.FAILED and isinstance(run, dict) and target.deploy_key

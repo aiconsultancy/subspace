@@ -221,6 +221,34 @@ class PhaseGateTest(Rollout):
 
 
 class PublicationTest(Rollout):
+    def test_retired_replacement_key_does_not_starve_the_current_rollout(self):
+        a = self.fleets(standby=None)["fleet-a"]
+        self.round()
+        plans = a.rollouts.plans
+
+        def replace_plan(label, value):
+            plan = plans.create(SCOPE, {"revision": label}, {})
+            plans.transition(plan, PlanState.READY, selected={**SELECTED, "settings": {"changed": value}})
+            a.rollouts.coordinate()
+            return plans.get(plan.id)
+
+        first = replace_plan("first", 1)
+        self.assertTrue(plans.withdraw_ready(first, "reverted"))
+        current = replace_plan("second", 2)
+        self.assertEqual(self.state(), S.PLANNED.value)
+        replace_plan("repeat", 1)
+        self.assertEqual(a.local().plan, current.id)
+        self.assertEqual(self.state(), S.CANARY.value)
+
+    def test_expired_canary_halts_even_when_the_observer_is_offline(self):
+        a = self.fleets()["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        a.rollouts.take_part()
+        self.time += STALE + 1
+        a.rollouts.coordinate()
+        self.assertEqual(self.state(), S.HALTED.value)
+        self.assertFalse(self.submits("fleet-b"))
+
     def test_expired_withdrawn_rollout_allows_a_different_plan_after_a_rejected_write(self):
         a = self.fleets(standby=None)["fleet-a"]
         self.round()
@@ -249,6 +277,8 @@ class PublicationTest(Rollout):
         rollout = a.local()
         self.assertTrue(a.store.set_target(rollout.id, a.name, TargetState.SKIPPED, TargetState.PENDING))
         self.assertEqual(a.rollouts.verdict(rollout, S.CANARY_VERIFY), Verdict.FAILED)
+        self.assertTrue(a.store.set_target(rollout.id, "fleet-b", TargetState.SKIPPED, TargetState.PENDING))
+        self.assertEqual(a.rollouts.fleet_verdict(rollout, "fleet-b"), Verdict.PASSED)
 
     def test_withdrawal_during_status_collection_clears_the_evidence(self):
         a = self.fleets()["fleet-a"]

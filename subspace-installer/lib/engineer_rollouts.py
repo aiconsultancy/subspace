@@ -186,6 +186,10 @@ def in_clause(states):
     return f"({','.join('?' * len(states))})", tuple(state.value for state in states)
 
 
+class PlanUnavailable(ValueError):
+    """The selected plan ceased to be ready before rollout creation."""
+
+
 class RolloutStore:
     def __init__(self, db, clock=time.time):
         self.db, self.clock = db, clock
@@ -274,7 +278,7 @@ class RolloutStore:
             if db.execute("SELECT 1 FROM rollouts WHERE key=?", (key,)).fetchone() is None:
                 plan = db.execute("SELECT state, selected FROM update_plans WHERE id=?", (plan_id,)).fetchone()
                 if plan is None or plan[0] != PlanState.READY.value or digest(loaded(plan[1])) != target_digest:
-                    raise ValueError("A rollout starts from a ready plan with the target's selected inputs")
+                    raise PlanUnavailable("A rollout starts from a ready plan with the target's selected inputs")
                 states, values = in_clause(FINAL)
                 older = db.execute(f"SELECT id FROM rollouts WHERE scope=? AND state NOT IN {states}",
                                    (scope, *values)).fetchone()
