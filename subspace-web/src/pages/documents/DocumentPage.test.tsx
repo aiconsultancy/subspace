@@ -362,7 +362,7 @@ describe("revision approval history", () => {
     );
 
     await expect(
-      old.findByRole("link", { name: "D-00044-PLAT" }),
+      old.findByRole("link", { name: "D-00032-PLAT" }),
     ).resolves.toBeVisible();
     expect(old.getByText("Approval recorded")).toBeVisible();
     expect(old.getByText(/Approved the session retention/u)).toBeVisible();
@@ -378,7 +378,7 @@ describe("revision approval history", () => {
     await expect(
       latest.findByText("No answer recorded."),
     ).resolves.toBeVisible();
-    expect(screen.queryByRole("link", { name: "D-00044-PLAT" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "D-00032-PLAT" })).toBeNull();
   });
 
   it("hides cached approval evidence when the evidence read is refused", async () => {

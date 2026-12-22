@@ -282,8 +282,8 @@ const current: readonly FixtureDecision[] = [
     tags: ["design"],
   }),
   decision({
-    sequence: 44,
-    identifier: "D-00044-PLAT",
+    sequence: 32,
+    identifier: "D-00032-PLAT",
     projectKey: "PLAT",
     title: "Sign off the session storage design (PLAT-DOC-4 revision 3)",
     status: "accepted",

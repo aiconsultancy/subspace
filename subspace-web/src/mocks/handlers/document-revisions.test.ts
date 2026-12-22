@@ -42,7 +42,7 @@ describe("document revision mocks", () => {
       json(await get(`${path}/3/human-approval-evidence`)),
     ).resolves.toMatchObject({
       items: [
-        { identifier: "D-00044-PLAT", outcomes: [{ answer: "approved" }] },
+        { identifier: "D-00032-PLAT", outcomes: [{ answer: "approved" }] },
       ],
     });
     await expect(
