@@ -27,7 +27,9 @@ export function ChipValue({ row, issue }: ChipValueProps) {
     }
 
     case "owner": {
-      return <PersonChip person={chipPerson(issue.owner)} emptyLabel="—" />;
+      return (
+        <PersonChip person={chipPerson(issue.owner)} emptyLabel="No owner" />
+      );
     }
 
     default: {

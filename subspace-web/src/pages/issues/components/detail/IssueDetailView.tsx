@@ -63,6 +63,7 @@ export function IssueDetailView({
           evidence={evidence}
         />
         <PropertiesPanel
+          issueKey={issueKey}
           issue={issue}
           project={project}
           states={states}

@@ -40,6 +40,25 @@ available in the discussion, the page moves focus to it. Use **Mark read** or
 the filters to every matching unread notification, including further pages.
 Use **Show more** to load the next page.
 
+## Issue properties
+
+Open a property with its pencil or focus the pencil and press F2.
+Selections save automatically. Choose **No owner** to remove the owner
+and keep the assignee. **Labels** stays open while you tick or untick
+labels. Choose **Close** or press Escape when you finish.
+
+After typing a due date, press Enter or leave the field to save.
+Choosing a day in the calendar saves it when the browser reports a
+confirmed choice. Otherwise press Enter or leave the field.
+**Clear** removes the date immediately. Escape cancels an unsaved edit.
+Changing an issue to a tracker asks you to save if it would remove the
+parent or estimate.
+
+If a save fails, the editor keeps your latest choice. Check any changes
+made by someone else, then choose **Save** or **Discard**. If the property
+becomes read-only, the editor closes and drops queued changes.
+See the [property editor change record](docs/changes/property-autosave/README.md).
+
 ## Issue evidence
 
 On an issue, use **Add evidence** between To-dos and Attachments to record

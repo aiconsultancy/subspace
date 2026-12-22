@@ -158,13 +158,18 @@ export function useCreateIssue() {
  * first page of relations, and reads its conversation and any further
  * relations again.
  */
-export function useEditIssue(key: string) {
-  const { api, queryClient } = useServices();
+export function useEditIssue(key: string, pageKey = key) {
+  const { api, queryClient, accessResets } = useServices();
 
-  return useMutation({
+  return useSessionMutation(accessResets, {
     mutationFn: async (body: EditIssueBody) => editIssue(api, key, body),
     onSuccess: async (issue: IssueDetail) => {
-      queryClient.setQueryData(issueKeys.detail(key), issue);
+      for (const reference of new Set([key, pageKey]))
+        queryClient.setQueryData<IssueDetail>(
+          issueKeys.detail(reference),
+          (current) =>
+            current && current.version > issue.version ? current : issue,
+        );
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: issueKeys.activity(issue.id),

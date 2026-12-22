@@ -18,18 +18,7 @@ export interface PropertyEditorProps {
   readonly choices: PropertyChoices;
 }
 
-/** The type change's note when it takes the issue out of its tracker. */
-function helpFor(field: PropertyField, draft: unknown, issue: IssueDetail) {
-  if (field !== "type" || draft !== "tracker" || issue.parent === null)
-    return null;
-
-  return `A tracker can't be a sub-issue, so saving takes it out of ${issue.parent.identifier}.`;
-}
-
-/**
- * A property being edited in place: its control, a note, the error and
- * Save and Discard. Enter saves (not on a button); Escape discards.
- */
+/** Enter commits a typed date or confirms a save. Escape ends an idle edit. */
 export function PropertyEditor({
   field,
   issue,
@@ -38,15 +27,28 @@ export function PropertyEditor({
   choices,
 }: PropertyEditorProps) {
   const errorId = useId();
-  const lower = properties[field].label.toLocaleLowerCase("en-GB");
-  const help = helpFor(field, editing.draft, issue);
+  const property = properties[field];
+  const lower = property.label.toLocaleLowerCase("en-GB");
+  const confirm = property.confirm?.(editing.draft, issue) === true;
+  const manual = confirm || editing.error !== null;
+  const saving = editing.pending !== null;
+  const date = property.control === "date";
+  const discard = manual || date;
+  const showHelp = !manual && !saving;
+  const changed = !sameDraft(editing.draft, editing.start);
 
   return (
-    // Keys bubble here from the control and buttons inside; the buttons are the accessible way.
-    // oxlint-disable-next-line jsx-a11y/no-static-element-interactions
-    <div
+    // Escape and Enter bubble from the controls inside this form.
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+    <form
       className="grid gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        editor.handleSave();
+      }}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
@@ -57,10 +59,11 @@ export function PropertyEditor({
 
         if (
           event.key === "Enter" &&
-          !(event.target instanceof HTMLButtonElement)
+          !(event.target instanceof HTMLButtonElement) &&
+          (!(event.target instanceof HTMLSelectElement) || (manual && changed))
         ) {
           event.preventDefault();
-          editor.handleSave();
+          event.currentTarget.requestSubmit();
         }
       }}
     >
@@ -70,35 +73,60 @@ export function PropertyEditor({
         editing={editing}
         errorId={errorId}
         choices={choices}
-        onChange={editor.handleDraftChange}
+        onChange={editor.handleChange}
+        onDateDraft={editor.handleDateDraft}
       />
-      {help === null ? null : (
-        <p className="text-xs text-muted-foreground">{help}</p>
-      )}
+      {confirm && issue.parent ? (
+        <p className="text-xs text-muted-foreground">
+          {`A tracker can't be a sub-issue, so saving takes it out of ${issue.parent.identifier}.`}
+        </p>
+      ) : null}
+      {confirm && issue.estimate !== null ? (
+        <p className="text-xs text-muted-foreground">
+          Saving removes the estimate.
+        </p>
+      ) : null}
       {editing.error === null ? null : (
         <p id={errorId} role="alert" className="text-xs text-danger">
           {editing.error}
         </p>
       )}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          aria-label={`Save ${lower}`}
-          disabled={editing.saving || sameDraft(editing.draft, editing.start)}
-          onClick={editor.handleSave}
-        >
-          {editing.saving ? "Saving…" : "Save"}
-        </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        {manual ? (
+          <Button
+            size="sm"
+            aria-label={`Save ${lower}`}
+            disabled={saving || editing.conflict !== null || !changed}
+            type="submit"
+          >
+            Save
+          </Button>
+        ) : null}
         <Button
           variant="ghost"
           size="sm"
-          aria-label={`Discard ${lower} change`}
-          disabled={editing.saving}
+          type="button"
+          aria-label={discard ? `Discard ${lower} change` : `Close ${lower}`}
+          disabled={saving}
+          onMouseDown={(event) => {
+            if (date) event.preventDefault();
+          }}
           onClick={editor.handleDiscard}
         >
-          Discard
+          {discard ? "Discard" : "Close"}
         </Button>
+        {saving ? (
+          <output className="text-xs text-muted-foreground">Saving…</output>
+        ) : null}
+        {showHelp && property.control === "labels" ? (
+          <span className="text-xs text-muted-foreground">Autosave on</span>
+        ) : null}
       </div>
-    </div>
+      {showHelp && date ? (
+        <p className="text-xs text-muted-foreground">
+          Press Enter or leave the field to save.
+        </p>
+      ) : null}
+    </form>
   );
 }

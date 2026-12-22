@@ -37,6 +37,8 @@ export type Draft = string | boolean | readonly string[];
 interface Property {
   readonly label: string;
   readonly control: PropertyControl;
+  /** A change with side effects the person must confirm before submission. */
+  readonly confirm?: (draft: Draft, issue: IssueDetail) => boolean;
   readonly read: (issue: IssueDetail) => Draft;
   readonly write: (draft: Draft, issue: IssueDetail) => IssueChange;
 }
@@ -112,6 +114,9 @@ export const properties: Readonly<Record<PropertyField, Property>> = {
     label: "Type",
     control: "select",
     read: (issue) => issue.type,
+    confirm: (draft, issue) =>
+      draft === "tracker" &&
+      (issue.parentId !== null || issue.estimate !== null),
     // A tracker can't be a sub-issue or have an estimate, so it leaves
     // its parent and drops its estimate.
     write: (draft, issue) => {
