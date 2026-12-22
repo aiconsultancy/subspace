@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 
 import { useIdentity } from "@/integrations/identity/queries.ts";
+import { issueThreadArchiveFeature } from "@/integrations/identity/types.ts";
 import { useSetThreadArchive } from "@/integrations/issues/mutations.ts";
 import { useThreads } from "@/integrations/issues/queries.ts";
 import { toApiError, unlessGone } from "@/lib/api/errors.ts";
@@ -33,7 +34,7 @@ export function useThreadArchive(
   active: readonly Thread[] | undefined,
 ) {
   const { me } = useIdentity();
-  const supported = me.features.includes("issueThreadArchive");
+  const supported = me.features.includes(issueThreadArchiveFeature);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const target = useTargetComment();
   const [selection, setSelection] = useState<View>();

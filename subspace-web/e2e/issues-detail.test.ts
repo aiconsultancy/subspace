@@ -706,7 +706,9 @@ test("archives and restores a conversation entirely by keyboard", async ({
 
   await archive.focus();
   await page.keyboard.press("Enter");
-  await expect(panel.getByRole("button", { name: "People 1" })).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: /^People\s*1$/u }),
+  ).toBeVisible();
   await expect(heading).toBeFocused();
   await archived.focus();
   await page.keyboard.press("Space");
@@ -719,5 +721,7 @@ test("archives and restores a conversation entirely by keyboard", async ({
   await expect(panel.getByText("No archived threads.")).toBeVisible();
   await expect(heading).toBeFocused();
   await panel.getByRole("button", { name: "Active" }).press("Enter");
-  await expect(panel.getByRole("button", { name: "People 2" })).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: /^People\s*2$/u }),
+  ).toBeVisible();
 });

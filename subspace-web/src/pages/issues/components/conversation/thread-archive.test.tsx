@@ -3,6 +3,7 @@ import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
+import { issueThreadArchiveFeature } from "@/integrations/identity/types.ts";
 import { commentId } from "@/mocks/fixtures/issues-conversation.ts";
 import { activity, article } from "@/test/conversation.ts";
 import { call, send } from "@/test/mock-requests.ts";
@@ -21,7 +22,7 @@ describe("issue thread archive", () => {
         HttpResponse.json({
           ...me,
           features: me.features.filter(
-            (feature) => feature !== "issueThreadArchive",
+            (feature) => feature !== issueThreadArchiveFeature,
           ),
         }),
       ),
@@ -68,7 +69,7 @@ describe("issue thread archive", () => {
       expect(archive).toBeEnabled();
     });
     await user.click(archive);
-    await view.findByRole("button", { name: "People1" });
+    await view.findByRole("button", { name: /^People\s*1$/u });
     expect(
       view.queryByText(/Should the stream share/u),
     ).not.toBeInTheDocument();
@@ -79,7 +80,7 @@ describe("issue thread archive", () => {
     await user.click(view.getByRole("button", { name: "Restore thread" }));
     await view.findByText("No archived threads.");
     await user.click(view.getByRole("button", { name: "Active" }));
-    await view.findByRole("button", { name: "People2" });
+    await view.findByRole("button", { name: /^People\s*2$/u });
     expect(view.getByRole("textbox", { name: "Add a comment" })).toHaveValue(
       "My draft",
     );
@@ -107,7 +108,7 @@ describe("issue thread archive", () => {
       view.queryByRole("button", { name: /Edit|Reply|Reopen/u }),
     ).not.toBeInTheDocument();
     await expect(axe(panel)).resolves.toHaveNoViolations();
-    await user.click(view.getByRole("button", { name: "Agents0" }));
+    await user.click(view.getByRole("button", { name: /^Agents\s*0$/u }));
     expect(
       view.getByText("No archived threads match this filter."),
     ).toBeVisible();

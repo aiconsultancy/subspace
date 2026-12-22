@@ -1,8 +1,8 @@
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 
-import { ThreadNotice } from "./ThreadNotice.tsx";
 import { CommentThread } from "./CommentThread.tsx";
 import { CommentWriter } from "./CommentWriter.tsx";
+import { ThreadNotice } from "./ThreadNotice.tsx";
 import { commentFilters, filterThreads } from "./comment-filter.ts";
 import { commentOrders, orderThreads } from "./thread-order.ts";
 

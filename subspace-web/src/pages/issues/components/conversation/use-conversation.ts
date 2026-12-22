@@ -12,9 +12,10 @@ import {
   useDecisionKeys,
   useThreads,
 } from "@/integrations/issues/queries.ts";
-import { findComment, useThreadArchive } from "./use-thread-archive.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
+
+import { findComment, useThreadArchive } from "./use-thread-archive.ts";
 
 import type {
   Comment,

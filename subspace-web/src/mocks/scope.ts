@@ -2,6 +2,8 @@
  * What the signed-in persona may see, by the API mode. Handlers use these
  * rules so every area of the mock agrees on scope.
  */
+import { issueThreadArchiveFeature } from "@/integrations/identity/types.ts";
+
 import { initiatives } from "./fixtures/initiatives.ts";
 import { personaPeople } from "./fixtures/people.ts";
 import { projects } from "./fixtures/projects.ts";
@@ -32,7 +34,7 @@ export const decisionLifecycleFeature = "decisionLifecycle";
 export const features = [
   accessContractFeature,
   decisionLifecycleFeature,
-  "issueThreadArchive",
+  issueThreadArchiveFeature,
   "projectEvidence",
   "globalSearch",
   "fleetAccess",
