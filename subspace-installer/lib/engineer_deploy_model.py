@@ -3,6 +3,10 @@
 from enum import Enum
 
 
+class Prior(Enum):
+    ABSENT = "absent"  # Confirmed not installed. An unknown revision is not proof.
+
+
 class DeployState(str, Enum):
     QUEUED = "queued"
     QUIESCING = "quiescing"

@@ -39,7 +39,7 @@ class FakeGuard:
     def lease(self):
         return self.tokens.pop(0) if self.tokens else self.token
 
-    def handoff(self, deploy):
+    def handoff(self, deploy, admit=True):
         self.handoffs.append(deploy["id"])
         if self.lost:
             return None if self.lost is True else self.lost()
@@ -47,6 +47,9 @@ class FakeGuard:
                                 COMPONENTS, dict(PREVIOUS)), **self.shape)
         self.given.append(given)  # The port keeps its own objects, and may change them later.
         return given
+
+    def retain(self, handoff):
+        return self.held and bool(handoff.recovery)
 
     def fenced(self, handoff):
         if self.fence is not NOREPLY:
@@ -213,6 +216,33 @@ class Tick(unittest.TestCase):
         self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
         self.assertEqual(self.port.applied, [])
 
+    def test_unavailable_retention_never_starts_an_effect(self):
+        for required in (False, True):
+            with self.subTest(required):
+                self.setUp()
+                deploy_id = self.applying()
+                self.identities.required = required
+                self.guard.retain = lambda handoff: None
+                self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
+                self.guard.retain = lambda handoff: False
+                self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+                self.assertFalse(self.identities.calls or self.port.applied)
+
+    def test_changed_installation_during_admission_prevents_disable(self):
+        deploy_id = self.applying()
+        self.identities.required = True
+        read = self.guard.handoff
+
+        def drift(deploy, admit):
+            if admit:
+                self.port.revisions["subspace"] = "d" * 40
+            return read(deploy, admit)
+
+        self.guard.handoff = drift
+        self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual((self.identities.calls, self.port.applied), ([], []))
+        self.assertFalse(retirement.began(self.db, deploy_id, ENTRY))
+
     def test_a_lost_pause_after_retirement_requires_recovery_before_apply(self):
         deploy_id = self.applying()
         self.identities.required = True
@@ -258,7 +288,16 @@ class Tick(unittest.TestCase):
         self.assertEqual(self.identities.calls[0], self.identities.calls[1])
         self.assertEqual(self.port.applied, [])
         self.identities.state = replace(self.identities.state, receipt="b" * 32)
+        original = self.guard.handoff
+
+        def unavailable(deploy, admit):
+            if admit:
+                raise OSError("inventory unavailable")
+            return original(deploy, admit)
+
+        self.guard.handoff = unavailable
         self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual(len(self.identities.calls), 2)
 
     def test_unknown_compatibility_and_malformed_counts_never_allow_apply(self):
         deploy_id = self.applying()
@@ -296,7 +335,7 @@ class Tick(unittest.TestCase):
 
         def restore(previous):
             return retirement.retire_once(self.db, deploy_id, self.identities, handoff, "d" * 32,
-                                          previous, self.guard.token, self.clock, restore=True)
+                                          previous, self.guard.token, self.clock, restore=True, check=lambda: retirement.Result.READY)
 
         self.assertIs(restore(PREVIOUS), retirement.Result.READY)
         self.assertIsNone(self.identities.calls[0].generation)
@@ -313,6 +352,17 @@ class Tick(unittest.TestCase):
         self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
         self.assertEqual(self.identities.calls, [])
         self.assertIsNone(deploys.step(self.db, deploy_id, f"service-identities-off:{ENTRY}")["receipt"])
+
+    def test_an_unproved_guarded_handoff_does_not_start_recovery_before_an_effect(self):
+        for value in (None, object()):
+            with self.subTest(reply=value):
+                self.setUp()
+                deploy_id = self.applying()
+                self.guard.before_write = lambda: setattr(self.guard, "lost", lambda: value)
+                self.assertIs(self.tick(deploy_id), Outcome.STALE)
+                self.assertFalse(self.identities.calls or self.port.applied)
+                self.assertEqual(self.get(deploy_id)["state"], "applying")
+                self.assertFalse(retirement.began(self.db, deploy_id, ENTRY))
 
     def test_a_fenced_handoff_applies_once_and_moves_to_migrating(self):
         deploy_id = self.applying()

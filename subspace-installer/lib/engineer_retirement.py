@@ -1,6 +1,6 @@
 """Retire service identities before an incompatible apply or restore.
 
-The caller holds the deployment lease and (for apply) the pause throughout, including
+The caller holds the exclusive installation lock, deployment lease and (for apply) the pause throughout, including
 the operation that starts the selected images. The adapter binds the observation to
 the handoff's database and recovery point and checks ownership at its first write.
 """
@@ -13,12 +13,8 @@ from types import MappingProxyType
 from typing import Protocol
 
 import engineer_deploys as deploys
-from engineer_deploy_model import StepState
+from engineer_deploy_model import Prior, StepState
 from engineer_plans import digest
-
-
-class Prior(Enum):
-    ABSENT = "absent"
 
 
 @dataclass(frozen=True)
@@ -51,11 +47,12 @@ class Identities(Protocol):
     def observe(self, handoff) -> IdentityState: ...
 
     def disable(self, retire: Retire) -> None:
-        """Check lease, pause, binding and prior receipt atomically with retirement and its receipt."""
+        """Check the admission lock, lease, pause, binding and prior receipt atomically with retirement and its receipt."""
         ...
 
 
 class Result(Enum):
+    STALE = "stale"
     READY = "ready"
     UNKNOWN = "unknown"
     CONTRADICTION = "contradiction"
@@ -76,12 +73,22 @@ def began(db, deploy, entry):
     """Retirement can precede the apply intent. After interruption it needs the same lease-only recovery."""
     row = db.execute("SELECT state, evidence, receipt FROM deploy_steps WHERE deploy=? AND step=?",
                      (deploy, f"service-identities-off:{entry}")).fetchone()
-    # Only an absent or untouched step proves nothing began. Recovery is conservative
-    # when the fence has gone and the original evidence can no longer be checked.
-    return row is not None and tuple(row) != ("pending", None, None)
+    if row is None or tuple(row) == ("pending", None, None):
+        return False
+    if row[0] in ("skipped", "done") and row[2] is None:
+        try:
+            proof = json.loads(row[1])
+            if (isinstance(proof, dict) and set(proof) == {"kind", "intent", "revisions", "binding", "needed", "retire"}
+                    and proof["kind"] == "apply" and proof["retire"] is None and proof["needed"] is (row[0] == "done")
+                    and all(type(proof[k]) is str and re.fullmatch(pattern, proof[k]) for k, pattern in
+                            (("intent", "[0-9a-f]{32}"), ("binding", "[0-9a-f]{64}"), ("revisions", "[0-9a-f]{64}")))):
+                return False  # A passive check never sent a disable.
+        except (ValueError, TypeError, RecursionError):
+            pass
+    return True  # A disable intent or ambiguous evidence needs recovery.
 
 
-def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, restore=False, started=False):
+def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, check, restore=False, started=False):
     """Run inside the caller's guarded section. A recorded effect can only consume existing proof."""
     key = "service-identities-off:" + ("restore:" if restore else "") + handoff.entry
     pins = MappingProxyType(dict(revisions))
@@ -142,11 +149,9 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, r
     active = {**operation, "retire": retire.id}
     terminal = StepState.DONE if needed else StepState.SKIPPED
     if pending:
-        deploys.step(db, deploy, key, clock=clock)
         if not needed or seen.off:
+            deploys.step(db, deploy, key, clock=clock)
             return Result.READY if mark(terminal, passive) else Result.UNKNOWN
-        if not mark(StepState.RUNNING, active):
-            return Result.UNKNOWN
     elif matches(terminal, passive, None):
         return Result.READY if not needed or seen.off else Result.CONTRADICTION
     elif needed and matches(StepState.DONE, active, retire.id):
@@ -166,7 +171,16 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, r
     elif seen.receipt not in (previous, retire.id):
         return Result.CONTRADICTION
 
-    if seen.receipt != retire.id:
+    if pending or seen.receipt != retire.id:
+        # Only a new disable or a replay with the exact prior receipt needs admission.
+        # Handle contradictions first, even if the current inventory is unreadable.
+        admission = check()
+        if admission is not Result.READY:
+            return admission
+        if pending:
+            deploys.step(db, deploy, key, clock=clock)
+            if not mark(StepState.RUNNING, active):
+                return Result.UNKNOWN
         try:
             if port.disable(retire) is not None:
                 return Result.UNKNOWN
