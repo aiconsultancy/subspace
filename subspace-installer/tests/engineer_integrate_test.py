@@ -177,7 +177,7 @@ class IntegrationTests(unittest.TestCase):
             attestation = integration.mirror.objects("show", "-s", "--format=%B", prepared["testedHead"]).stdout
             self.assertIn(f"Upstream-Base: {fork.upstream_base}\n", attestation)
             self.assertIn(f"Upstream-Commit: {fork.upstream}\n", attestation)
-            self.assertIn(f"Engineer-Plan: {plan.id}\n", attestation)
+            self.assertIn(f"Engineer-Pins: {fork.pins}\n", attestation)
             self.assertEqual(self.repaired[0].kind, "conflict")
             self.assertEqual(self.repaired[0].paths, ("policy/rules.py",))
         self.assertEqual(len(self.model.calls()), 1)

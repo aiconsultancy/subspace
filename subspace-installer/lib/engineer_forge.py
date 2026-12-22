@@ -645,8 +645,16 @@ class Publication:
     def find(self, commit, *, delivered=False, remember=None):
         """Find the PR bound to this head and base, refusing any untested head (or waiting while it lags)."""
         commit_sha(commit)
-        pull = self._find(remember)
-        return self.require_head(pull, commit, delivered=delivered) if pull is not None else None
+        # A writer records an uncertain POST's number immediately. A peer has no write
+        # to reconcile and must only bind a number after verifying the tested head.
+        observing = self.forge.observing
+        pull = self._find(None if observing else remember)
+        if pull is None:
+            return None
+        self.require_head(pull, commit, delivered=delivered)
+        if observing and remember is not None:
+            remember(pull.number)
+        return pull
 
     def first_create_window(self, commit, now, *, pushed, prior, recovered):
         """One transition after a lost push reply or crash before POST. Never renew a create intent.
@@ -660,7 +668,7 @@ class Publication:
             if self.forge.remote_head(self.branch) != commit_sha(commit):
                 return None
         except RetryableForgeError:
-            raise ReconciliationUnavailable() from None
+            return None  # The existing PR may still be readable through recover().
         return dict(delivered=True, create_recovered=True, reconcile_started=now, reconcile_passes=1)
 
     def recover(self, number, commit):

@@ -466,6 +466,8 @@ class ForgeTests(unittest.TestCase):
             peer.bind(SHA, self.fail, creation=creation)
         pull = self.create()
         self.assertEqual(peer.bind(SHA, self.fail, creation=creation), pull)
+        with self.assertRaises(ForgeError):
+            peer.find("b" * 40, remember=self.fail)
 
     def test_push_ref_is_pinned_and_token_is_passed_only_in_child_environment(self):
         self.fake.branch_commit = None

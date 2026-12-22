@@ -312,6 +312,12 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
 
 
 class PendingMigrationTest(unittest.TestCase):
+    def test_nested_legacy_pending_and_consumed_recovery_survive_round_trip(self):
+        wire = {"inputs": "digest", "pending": {"intended": "a" * 40}}
+        self.assertFalse(Checkpoint.load(wire).pending.create_recovered)
+        wire["pending"]["create_recovered"] = True
+        self.assertTrue(Checkpoint.load(Checkpoint.load(wire).wire()).pending.create_recovered)
+
     def test_flat_pending_is_read_and_written_nested_without_pr_text(self):
         old = {"inputs": "digest", "intended": "a" * 40, "delivered": True, "delivery_polls": 2,
                "create_pull": {"title": "legacy text", "body": "legacy body"}}
