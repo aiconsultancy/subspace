@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploys as deploys  # noqa: E402
 from engineer_deploys import DeployRefused, DeployWaiting, deploy_key  # noqa: E402
 from engineer_deploy_model import EDGES, STEP, DeployState  # noqa: E402
+import engineer_deploy_executor as executor  # noqa: E402
 import engineer_journal  # noqa: E402
 from engineer_journal import JOB_SCHEMA, SCHEMA, Journal  # noqa: E402
 from engineer_plan_model import PLAN_SCHEMA  # noqa: E402
@@ -160,6 +161,31 @@ class SubmitTest(Store):
         self.assertEqual(reused, (*first[:2], True))
         self.assertEqual(deploys.active(self.db)["id"], first[0])
 
+    def test_admit_the_planners_upgrade_marker_without_changing_the_tested_target(self):
+        for private in (False, True):
+            with self.subTest(private=private):
+                inputs = {**selected(), "upgrade": True}
+                if private:
+                    inputs["deployment"] = {"repository": "https://github.com/example-org/fleet.git", "commit": "f" * 40}
+                plan = self.ready(inputs)
+                unmarked = {k: v for k, v in inputs.items() if k != "upgrade"}
+                with self.assertRaises(deploys.DeployRefused):
+                    deploys.submit(self.db, plan.id, digest(unmarked), config=CONFIG, clock=self.clock)
+                deploy_id, key, reused = self.submit(plan)
+                self.assertFalse(reused)
+                deploy = self.get(id=deploy_id)
+                self.assertEqual(deploy["target"], inputs)
+                writes = deploys.WriteSet(("subspace",), private, ())
+                self.assertEqual(executor.admitted(self.db, deploy, CONFIG), writes)
+                self.assertIsNone(executor.admitted(self.db, {**deploy, "target": unmarked}, CONFIG))
+                self.assertEqual(self.submit(plan), (deploy_id, key, True))
+
+    def test_only_the_literal_upgrade_marker_is_admitted(self):
+        for mode in (False, 1, "true", None, {}, []):
+            with self.subTest(mode=mode), self.assertRaises(deploys.DeployRefused):
+                self.submit(self.ready({**selected(), "upgrade": mode}))
+        with self.assertRaises(deploys.DeployRefused):
+            self.submit(self.ready({**selected(), "upgrade": True, "unknown": True}))
 
     def test_the_key_and_scope_come_from_the_fleet_the_components_and_the_target(self):
         target = digest(self.plan.selected)
