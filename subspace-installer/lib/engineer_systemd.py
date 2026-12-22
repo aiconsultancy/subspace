@@ -1,5 +1,6 @@
 """The Engineer's command execution and systemd boundary."""
 
+from enum import Enum
 import os
 import re
 import selectors
@@ -369,7 +370,12 @@ def _wait(child, deadline, capture):
         return None
 
 
+class AppArmorProfile(Enum):
+    PAIR = "subspace-engineer-pair"
+
+
 def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, run=command,
+                  profile: AppArmorProfile | None = None,
                   capture: Callable[[bytes], None] | None = None) -> Outcome:
     """Run one bounded pipe-mode unit as a trusted supervisor. Deliver combined
     output as chunks to capture, or read and drop it when capture is None: either
@@ -384,9 +390,12 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
     names = [prop.partition("=")[0] if "=" in prop else None for prop in properties]
     if any(name in MANAGED_LIMITS for name in names):
         raise ValueError("The transient unit property overrides the baseline limits.")
-    if any(name not in UNIT_PROPERTIES and prop != "AppArmorProfile=subspace-engineer-pair"
-           for name, prop in zip(names, properties, strict=True)):
+    if any(name not in UNIT_PROPERTIES for name in names):
         raise ValueError("The transient unit property is not allowlisted.")
+    if profile is not None:
+        if not isinstance(profile, AppArmorProfile):
+            raise ValueError("Unknown transient unit profile.")
+        properties += (f"AppArmorProfile={profile.value}",)
     if f"PartOf={UPDATE}" in properties and (invocation := os.environ.get("INVOCATION_ID")):
         prefix = writer_prefix(invocation)
         properties = (*properties, f"Slice={writer_slice(invocation)}")

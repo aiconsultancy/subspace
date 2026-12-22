@@ -633,10 +633,12 @@ class PairTests(unittest.TestCase):
         self.assertFalse(any(c.network for c, _ in self.vm.checked))
 
     def test_missing_isolation_launcher_or_timeout_never_falls_back_to_the_host(self):
+        pair.PAIR_PROFILE.touch()
         with patch.object(self.vm, "launch", side_effect=FileNotFoundError()) as launch:
             [receipt] = self.run_pair()
             self.assertEqual((receipt.name, receipt.outcome, receipt.exit_code), ("stage-pins", "launchFailed", None))
             launch.assert_called_once()
+            self.assertIn("--property=AppArmorProfile=subspace-engineer-pair", launch.call_args.args[0])
 
         self.vm.results["stage-pins"] = subprocess.TimeoutExpired([], 1)
         [receipt] = self.run_pair()

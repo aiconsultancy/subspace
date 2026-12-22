@@ -352,6 +352,8 @@ class TransientTests(unittest.TestCase):
                                   ("ExecStop=/bin/true", "not allowlisted"), ("MemoryMax", "not allowlisted")):
             with self.subTest(property=property), self.assertRaisesRegex(ValueError, message):
                 run_transient("fixture", (property,), ("true",), 2, spawn=spawn)
+        with self.assertRaisesRegex(ValueError, "Unknown transient unit profile"):
+            run_transient("fixture", (), ("true",), 2, spawn=spawn, profile="unconfined")
         spawn.assert_not_called()
         self.assertFalse(engineer_systemd.UNIT_PROPERTIES & engineer_systemd.MANAGED_LIMITS)
 
