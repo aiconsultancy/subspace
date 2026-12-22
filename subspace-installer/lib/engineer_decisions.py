@@ -324,16 +324,33 @@ class Closed:
     version: int
 
 
+def verify_answer_maker(decision, recorder):
+    """The API attributes an option to its answering member. Only that member's acceptance counts."""
+    person = decision.get("madeByUserId")
+    if not recorder or not isinstance(person, str) or not person or person == recorder:
+        raise InvalidDecision("Missing or conflicting recorder and answer maker")
+    if any(decision.get(key) is not None for key in ("madeByAgentRank", "madeByAgentName", "madeByAgentModel")):
+        raise InvalidDecision("The answer has conflicting maker fields")
+    if decision.get("status") in ("withdrawn", "rejected", "superseded"):
+        return  # poll reports Closed, never an answer.
+    if decision.get("status") != "accepted" or not decision.get("selectedOptionId") or person != decision.get("acceptedByUserId"):
+        raise InvalidDecision("The answer maker did not accept the selected option")
+
+
 def verified_proposal(decision, expected, recorder):
     """Check the detailed response, not the summary returned by the tag search."""
-    keys = ("projectId", "title", "decision", "context", "implications", "choices", "tags",
-            "madeByType", "madeByAgentRank", "madeByAgentModel")
-    name = decision.get("madeByAgentName")
-    if (not isinstance(name, str) or name.lower() != expected["madeByAgentName"].lower()
-            or any(decision.get(key) != expected[key] for key in keys)):
-        raise InvalidDecision("The proposal or tested options no longer match the question")
     if recorder is not None and decision.get("recordedByUserId") != recorder:
         raise InvalidDecision("The proposal does not belong to the enrolled recorder")
+    keys = ("projectId", "title", "decision", "context", "implications", "choices", "tags")
+    if any(decision.get(key) != expected[key] for key in keys):
+        raise InvalidDecision("The proposal or tested options no longer match the question")
+    if decision.get("madeByType") == "human":
+        verify_answer_maker(decision, recorder)
+        return
+    name = decision.get("madeByAgentName")
+    if (not isinstance(name, str) or name.lower() != expected["madeByAgentName"].lower()
+            or any(decision.get(key) != expected[key] for key in ("madeByType", "madeByAgentRank", "madeByAgentModel"))):
+        raise InvalidDecision("The proposal maker no longer matches the Engineer")
 
 
 def poll(client, decision_id, options, seen_version, *, observe=None):

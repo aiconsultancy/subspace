@@ -40,6 +40,23 @@ def body(q):
 
 
 class QuestionTests(unittest.TestCase):
+    def test_human_maker_after_an_answer_still_requires_the_original_recorder_and_choices(self):
+        recorder = "00000000-0000-4000-8000-0000000000cc"
+        proposal = body(question())
+        accepted = dict(proposal, status="accepted", madeByType="human", madeByUserId=ADMIN,
+                        acceptedByUserId=ADMIN, recordedByUserId=recorder, selectedOptionId="certificate",
+                        madeByAgentName=None, madeByAgentRank=None, madeByAgentModel=None)
+        decisions.verified_proposal(accepted, proposal, recorder)
+        decisions.verified_proposal(dict(accepted, status="superseded", acceptedByUserId=None), proposal, recorder)
+        for field, value in (("recordedByUserId", ADMIN), ("madeByUserId", recorder), ("status", "proposed"),
+                             ("choices", {}), ("acceptedByUserId", PROJECT), ("madeByAgentRank", "crew"),
+                             ("selectedOptionId", None), ("decision", "Different question")):
+            with self.subTest(field=field), self.assertRaises(InvalidDecision):
+                decisions.verified_proposal({**accepted, field: value}, proposal, recorder)
+        with self.assertRaises(InvalidDecision):
+            decisions.verified_proposal(accepted, proposal, None)
+
+
     def test_the_same_question_has_the_same_key_and_a_slug_tag(self):
         q = question()
         reordered = question(options=tuple(reversed(q.options)))
