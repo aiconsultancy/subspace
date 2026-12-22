@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { reviewerRule } from "@/test/decision-approval.ts";
 import { get, json, send } from "@/test/mock-requests.ts";
 
 import { designRuleVersion, linkedIssues } from "@/mocks/fixtures/decisions.ts";
@@ -192,6 +193,7 @@ describe("the decisions mock", () => {
     });
 
     it("lets only a selected reviewer vote", async () => {
+      reviewerRule("D-00041-PLAT").apply();
       setPersona("contributor");
 
       const response = await send("PUT", "/decisions/D-00041-PLAT/status", {
@@ -203,19 +205,27 @@ describe("the decisions mock", () => {
       expect(response.status).toBe(403);
     });
 
-    it("signs off under the reviewer rule", async () => {
-      const response = await send("PUT", "/decisions/D-00041-PLAT/status", {
-        status: "accepted",
-        version: 1,
-        selectedOptionId: "approve-design",
-        approvalRuleVersion: designRuleVersion,
-      });
+    it.each([
+      ["admin", people.ada.id],
+      ["contributor", people.rui.id],
+    ] as const)(
+      "accepts an independent sign-off from the selected %s",
+      async (persona, reviewer) => {
+        setPersona(persona);
 
-      await expect(json(response)).resolves.toMatchObject({
-        status: "accepted",
-        approvalProgress: { approvedBy: [people.ada.id] },
-      });
-    });
+        const response = await send("PUT", "/decisions/D-00041-PLAT/status", {
+          status: "accepted",
+          version: 1,
+          selectedOptionId: "approve-design",
+          approvalRuleVersion: designRuleVersion,
+        });
+
+        await expect(json(response)).resolves.toMatchObject({
+          status: "accepted",
+          approvalProgress: { approvedBy: [reviewer] },
+        });
+      },
+    );
 
     it("asks for revision notes on a changes request", async () => {
       const response = await send("PUT", "/decisions/D-00041-PLAT/status", {

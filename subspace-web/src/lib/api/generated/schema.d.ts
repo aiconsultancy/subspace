@@ -3700,6 +3700,7 @@ export interface components {
                     ruleVersion?: string | null;
                 };
             };
+            humanApprovalRuleModes?: ("any" | "all")[] | null;
         };
         FleetRepository: {
             repository: string;
@@ -3812,14 +3813,6 @@ export interface components {
                     revisionNotes?: string | null;
                 } | null;
             } | null;
-            approvalProgress?: {
-                /** @enum {string} */
-                mode: "any" | "all";
-                approvers: string[];
-                /** Format: uuid */
-                ruleVersion: string;
-                approvedBy: string[];
-            } | null;
             selectedOptionId?: string | null;
             chatExpiresAt?: string | null;
             chatAnswerSource?: {
@@ -3849,6 +3842,22 @@ export interface components {
                 available: boolean;
                 /** @enum {string} */
                 kind: "human" | "agent";
+            } | null;
+            requiredApprovers?: {
+                /** Format: uuid */
+                userId: string;
+                displayName: string;
+                available: boolean;
+                /** @enum {string} */
+                kind: "human" | "agent";
+            }[] | null;
+            approvalProgress?: {
+                /** @enum {string} */
+                mode: "any" | "all";
+                approvers: string[];
+                /** Format: uuid */
+                ruleVersion: string;
+                approvedBy: string[];
             } | null;
             hasChoices?: boolean | null;
             canAnswer: boolean;
@@ -4013,6 +4022,22 @@ export interface components {
                 available: boolean;
                 /** @enum {string} */
                 kind: "human" | "agent";
+            } | null;
+            requiredApprovers?: {
+                /** Format: uuid */
+                userId: string;
+                displayName: string;
+                available: boolean;
+                /** @enum {string} */
+                kind: "human" | "agent";
+            }[] | null;
+            approvalProgress?: {
+                /** @enum {string} */
+                mode: "any" | "all";
+                approvers: string[];
+                /** Format: uuid */
+                ruleVersion: string;
+                approvedBy: string[];
             } | null;
             hasChoices?: boolean | null;
             canAnswer: boolean;
@@ -20318,14 +20343,6 @@ export interface operations {
                                     revisionNotes?: string | null;
                                 } | null;
                             } | null;
-                            approvalProgress?: {
-                                /** @enum {string} */
-                                mode: "any" | "all";
-                                approvers: string[];
-                                /** Format: uuid */
-                                ruleVersion: string;
-                                approvedBy: string[];
-                            } | null;
                             selectedOptionId?: string | null;
                             chatExpiresAt?: string | null;
                             chatAnswerSource?: {
@@ -20355,6 +20372,22 @@ export interface operations {
                                 available: boolean;
                                 /** @enum {string} */
                                 kind: "human" | "agent";
+                            } | null;
+                            requiredApprovers?: {
+                                /** Format: uuid */
+                                userId: string;
+                                displayName: string;
+                                available: boolean;
+                                /** @enum {string} */
+                                kind: "human" | "agent";
+                            }[] | null;
+                            approvalProgress?: {
+                                /** @enum {string} */
+                                mode: "any" | "all";
+                                approvers: string[];
+                                /** Format: uuid */
+                                ruleVersion: string;
+                                approvedBy: string[];
                             } | null;
                             hasChoices?: boolean | null;
                             canAnswer: boolean;

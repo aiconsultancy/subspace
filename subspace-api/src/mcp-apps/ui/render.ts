@@ -9,6 +9,7 @@ import {
   linkedIssue,
   numberedOptions,
   outcomeNotes,
+  pendingReviewers,
   provenance,
   recordedBy,
   statusLabel,
@@ -509,7 +510,7 @@ function decisionCard(state: State, frame: Frame, decision: Decision, ctx: Rende
         decision.status === "proposed"
           ? assignedToYou
             ? h("strong", null, "You")
-            : (decision.requiredApprover?.displayName ?? decision.assignee?.displayName)
+            : pendingReviewers(decision)
           : null,
       ),
       fact(

@@ -160,6 +160,7 @@ export type Decision = {
   assigneeId?: string | null;
   assignee?: DecisionMember | null;
   requiredApprover?: DecisionMember | null;
+  requiredApprovers?: DecisionMember[];
   primaryIssueId?: string | null;
   projectKey?: string;
   project?: { name: string };

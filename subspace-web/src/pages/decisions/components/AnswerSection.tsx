@@ -35,7 +35,19 @@ function whyNoForm(
 ) {
   const waitingFor = decision.requiredApprover ?? decision.assignee ?? null;
 
-  if (waitingFor !== null && waitingFor.userId !== meId)
+  if (
+    decision.requiredApprovers?.length &&
+    !decision.requiredApprovers.some((person) => person.userId === meId)
+  )
+    return decision.approvalProgress?.mode === "all"
+      ? "All named reviewers must approve this revision."
+      : "Any one of the named reviewers can approve this revision.";
+
+  if (
+    !decision.requiredApprovers?.length &&
+    waitingFor !== null &&
+    waitingFor.userId !== meId
+  )
     return `Awaiting an answer from ${waitingFor.displayName}.`;
 
   if (viewOnly)

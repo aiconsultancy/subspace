@@ -273,7 +273,7 @@ const current: readonly FixtureDecision[] = [
     // Any one of the project's design reviewers signs it off.
     approvalProgress: {
       mode: "any",
-      approvers: [ada],
+      approvers: [ada, rui],
       ruleVersion: designRuleVersion,
       approvedBy: [],
     },

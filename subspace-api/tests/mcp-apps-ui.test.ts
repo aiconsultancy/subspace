@@ -452,6 +452,23 @@ describe("decision card", () => {
     ).not.toHaveProperty("approvalRuleVersion");
   });
 
+  test("names alternative reviewers and omits completed votes", () => {
+    const group = {
+      ...fixtureDecision("D-00043-EXA"),
+      canAnswer: false,
+      requiredApprovers: [
+        { userId: "1", displayName: "Dee" },
+        { userId: "2", displayName: "Kai" },
+      ],
+    };
+    expect(statusLine({ ...group, approvalProgress: { mode: "any" } }, clock).text).toBe(
+      "Proposed · Waiting for Dee or Kai",
+    );
+    expect(
+      statusLine({ ...group, approvalProgress: { mode: "all", approvedBy: ["1"] } }, clock).text,
+    ).toBe("Proposed · Waiting for Kai");
+  });
+
   test("says what the reader can do, or what happened", () => {
     expect(statusLine(fixtureDecision("D-00042-EXA"), clock)).toEqual({
       text: "Choose an option · Chat window open until 14:25",
