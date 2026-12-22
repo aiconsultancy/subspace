@@ -5,7 +5,7 @@ descriptors sent by the real broker (engineer_reapply_unit.send_lease) over fixt
 processes taking the same locks. The apply, identity, pause and recovery-store ports are fakes."""
 
 from array import array
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 import json
 import os
@@ -47,7 +47,7 @@ class Pause:
     """A pause whose hold() keeps another writer (take) from changing the generation until the block ends."""
 
     def __init__(self):
-        self.generation, self.holding, self.entering = GENERATION, False, None
+        self.generation, self.holding, self.entering, self.leaving = GENERATION, False, None, None
 
     def owns(self, generation):
         return generation == self.generation
@@ -64,6 +64,9 @@ class Pause:
             yield True
         finally:
             self.holding = False
+            if self.leaving:  # Once: the hold's own exit fails, after the generation is free again.
+                leaving, self.leaving = self.leaving, None
+                leaving()
 
     def take(self, generation):
         """Another pause writer: refused while a hold is held."""
@@ -408,27 +411,40 @@ class Guarded(unittest.TestCase):
                     self.assertEqual((self.contend(0), self.contend(1)), (False, False), "the later lease holds")
                 later.__exit__()
 
-    def exiting(self, lease, ask, at="observe", crash=None):
-        """A tick in which ask(lease) asks for the lease's exit at the effect or at the observation after it, which
-        then finds the components changed under it (not ours), so the section still writes the move to recovering.
-        Contenders are sampled after the ask and at every journal transition; then once the section has ended."""
-        asked, settled, transition = [], [], deploys.transition
+    def exiting(self, lease, ask, at="observe", crash=None, changed=True, interrupt=False):
+        """A tick in which ask(lease) asks for the lease's exit at the effect or at the observation after it. That
+        observation finds the components changed under it (not ours), so the section writes the move to recovering,
+        or with changed False the effect's own receipt, so it settles. Contenders are sampled after the ask and at
+        every journal transition; then once the section has ended. In self.inside, what the admitted section is
+        still given after the ask: a nested section, a new guard's claim and its own token. interrupt stops the
+        process (Crash) at the move to migrating."""
+        asked, settled, transition, self.inside = [], [], deploys.transition, []
         observe, self.installation.crash = self.installation.observe, crash
 
         def asking(where):
             if where == at and not asked:
                 ask(lease)
                 asked.append((self.contend(0), self.contend(1), lease.current(lease.acquisition)))
+                elsewhere = []
+                probe = threading.Thread(target=lambda: elsewhere.append(lease.held(lease.acquisition)))
+                probe.start()
+                probe.join(10)
+                self.inside.append((self.guard.guarded(self.guard.lease(), None, lambda: True),
+                                    self.guard_over(lease).lease(), self.guard.lease() is not None, elsewhere))
 
         def observing(components, include_deployment):
             if not self.installation.applied:
                 return observe(components, include_deployment)
             asking("observe")
+            if not changed:
+                return observe(components, include_deployment)
             return Installed({name: "c" * 40 for name in components}, None)  # Changed by someone else.
         self.installation.during = lambda: asking("effect")
 
         def settling(db, deploy_id, state, **fields):
             settled.append((state, self.contend(0), self.contend(1)))
+            if interrupt and state is DeployState.MIGRATING:
+                raise Crash
             return transition(db, deploy_id, state, **fields)
         with patch.object(deploys, "transition", settling), patch.object(self.installation, "observe", observing), \
                 guards.held(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
@@ -511,6 +527,98 @@ class Guarded(unittest.TestCase):
                 self.assertEqual((ran, self.journal(), self.installation.applied, self.step() if path == "apply"
                                   else None), ([], before, [], None), "no callback, journal write, effect or receipt")
                 self.assertEqual(released, (True, True, [], None), "the locks freed once the section unwound")
+
+    def test_an_exit_after_admission_still_settles_the_admitted_effect(self):
+        """The effect has written its receipt when the exit is asked for, from this thread or another: the admitted
+        section alone keeps its authority, so it observes, retains and settles that receipt in the journal under the
+        still-held locks, and nothing else is given a section, claim or token."""
+        for by in ("this thread", "another thread"):
+            with self.subTest(by=by):
+                self.setUp()
+                exits = []
+
+                def ask(lease):
+                    if by == "this thread":
+                        lease.__exit__()  # Returns at once: the release waits for the pin.
+                    else:
+                        exits.append(self.exit_elsewhere(lease, exits))
+                with reapplier.Lease(self.spawn) as lease:
+                    outcome, asked, settled, released, refused = self.exiting(lease, ask, changed=False)
+                    for exiting in exits[:1]:
+                        exiting.join(10)
+                    self.assertIs(outcome, Outcome.MIGRATING)
+                    self.assertEqual(asked, [(False, False, False)], "asked after the effect, the locks still held")
+                    self.assertEqual(self.inside, [(False, None, True, [None])],
+                                     "no nested section, new claim or other thread; the section keeps its own token")
+                    self.assertEqual(settled, [(DeployState.MIGRATING, False, False)], "both contenders denied")
+                    self.assertEqual(len(self.installation.applied), 1, "exactly one effect")
+                    self.assertEqual(self.step(), ("done", self.installation.applied[0]), "its exact receipt")
+                    self.assertEqual(self.state(), "migrating")
+                    self.assertEqual((released, refused), ((True, True, [], None), False), "then released, for good")
+                    self.assertEqual(exits[1:], [None] if exits else [])
+
+    def test_an_interrupted_settlement_after_the_exit_is_settled_next_without_a_replayed_effect(self):
+        with reapplier.Lease(self.spawn) as lease:
+            outcome, asked, settled, released, _ = self.exiting(lease, lambda lease: lease.__exit__(), changed=False,
+                                                                interrupt=True)
+            self.assertIs(outcome, Crash, "stopped at the move to migrating")
+            self.assertEqual(released[:3], (True, True, []), "the locks freed as the section unwound")
+        applied = list(self.installation.applied)
+        self.assertEqual((len(applied), self.step(), self.state()), (1, ("done", applied[0]), "applying"),
+                         "the receipt is in the journal; the deploy is not yet migrating")
+        self.installation.during = None
+        self.assertIs(self.tick(), Outcome.MIGRATING, "the next owner settles it")
+        self.assertEqual(self.installation.applied, applied, "never applied again")
+        self.tick()
+        self.assertEqual(self.installation.applied, applied, "nor by any later tick")
+
+    def test_a_cleanup_failure_after_settlement_keeps_the_outcome_and_reports_it(self):
+        def failing_pause():
+            self.pause.leaving = lambda: 1 / 0
+
+        def failing_release():
+            transition = deploys.transition
+
+            def closing(db, deploy_id, state, **fields):
+                result = transition(db, deploy_id, state, **fields)
+                if state is DeployState.MIGRATING:  # Committed: then the exit, and a close that will fail.
+                    self.guard_lease.__exit__()
+                    os.close(self.guard_lease.descriptors[0])
+                return result
+            return patch.object(deploys, "transition", closing)
+        for steps in (("pause",), ("release",), ("pause", "release")):
+            with self.subTest(steps=steps):
+                self.setUp()
+                if "pause" in steps:
+                    failing_pause()
+                with (failing_release() if "release" in steps else nullcontext()), \
+                        reapplier.Lease(self.spawn) as lease:
+                    self.guard_lease = lease
+                    with guards.held(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                                     db=self.db) as guard:
+                        self.guard = guard
+                        outcome = tick(self.db, self.deploy, Ports(guard, self.installation, Identities()),
+                                       clock=self.clock)
+                    self.assertIs(outcome, Outcome.MIGRATING, "the committed outcome is not masked")
+                    self.assertEqual(guard.cleanups, [guards.Cleanup(step, error) for step, error in
+                                                      (("pause", "ZeroDivisionError"), ("release", "OSError"))
+                                                      if step in steps], "a sanitised diagnostic per failure")
+                    self.assertEqual((self.step(), len(self.installation.applied)),
+                                     (("done", self.installation.applied[0]), 1))
+                self.assertEqual((self.contend(0), self.contend(1)), (True, True))
+
+    def test_a_cleanup_failure_never_promotes_unfinished_work(self):
+        with self.held() as guard:
+            token = guard.lease()
+            for work, context in ((lambda: False, None), (lambda: True, None), (lambda: 1 / 0, ZeroDivisionError)):
+                with self.subTest(work=work):
+                    self.pause.leaving = lambda: [][0]  # The hold's exit fails: raised, never an outcome.
+                    with self.assertRaises(IndexError) as caught:
+                        guard.guarded(token, GENERATION, work)
+                    self.assertIs(type(caught.exception.__context__) if context else None, context,
+                                  "work's own failure is kept, chained, not suppressed")
+            self.assertEqual(guard.cleanups, [], "nothing established, so nothing reported as settled")
+            self.assertEqual(guard.lease(), token, "and the guard itself is not ended by it")
 
     def test_a_lease_exit_from_inside_work_completes_as_the_section_unwinds(self):
         regrant = []

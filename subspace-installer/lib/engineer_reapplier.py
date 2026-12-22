@@ -146,6 +146,15 @@ def close_all(descriptors):
         raise failed
 
 
+class Pin:
+    """One pinned block (Lease.pinned): its thread, and whether its section was admitted."""
+
+    __slots__ = ("thread", "admitted")
+
+    def __init__(self, thread):
+        self.thread, self.admitted = thread, False
+
+
 class Lease:
     """Own both locked file descriptions through the commit. The root broker (engineer_reapply_unit.py --lease)
     transfers them and can exit. lock is FREE once both arrived, HELD when the broker found an installer holding one,
@@ -167,7 +176,9 @@ class Lease:
       in the exit.
     - A pin keeps the locks; only admitted(acquisition), asked by the pinning thread as the last step before its
       effects, lets it act. It and the exit are one ordered decision under the condition: an exit before it means no
-      admission, and an exit after it lets the admitted section finish under the still-held locks.
+      admission, and an exit after it lets the admitted section finish under the still-held locks. Until that pin
+      ends, held(acquisition) still answers its thread, and only it, so the section can observe and settle what it
+      did; nothing else (no claim, pin or admission) is given after the exit.
     Without pins (every user but the deploy guard) exit closes the descriptors at once, as it always has."""
 
     def __init__(self, spawn):
@@ -183,9 +194,13 @@ class Lease:
             return acquisition is not None and acquisition is self.acquisition and not self._exited
 
     def held(self, acquisition):
-        """acquisition's descriptors while it is current, else None: read in one step with the grant."""
+        """acquisition's descriptors while it is current, or to the thread of its admitted section until that ends,
+        else None: read in one step with the grant."""
         with self._lifecycle:
-            return tuple(self.descriptors) if self.current(acquisition) else None
+            me = threading.get_ident()
+            serving = acquisition is not None and acquisition is self.acquisition and any(
+                pin.thread == me and pin.admitted for pin in self._pins)
+            return tuple(self.descriptors) if serving or self.current(acquisition) else None
 
     def claim(self, acquisition):
         """Give the current grant to one holder: True the first time only."""
@@ -198,24 +213,29 @@ class Lease:
     @contextmanager
     def pinned(self, acquisition):
         """A block that keeps acquisition's descriptors open until it ends: True only while that grant is current."""
-        me = threading.get_ident()
+        pin = Pin(threading.get_ident())
         with self._lifecycle:
             pinned = self.current(acquisition)
             if pinned:
-                self._pins.append(me)
+                self._pins.append(pin)
         try:
             yield pinned
         finally:
             if pinned:
                 with self._lifecycle:
-                    self._pins.remove(me)
+                    self._pins.remove(pin)
                     if self._exited and not self._pins:
                         self._release()
 
     def admitted(self, acquisition):
-        """The final admission of the calling thread's pinned section: True only while the grant is current."""
+        """The final admission of the calling thread's (innermost) pinned section: True only while the grant is
+        current, and then recorded on that pin until it ends."""
         with self._lifecycle:
-            return self.current(acquisition) and threading.get_ident() in self._pins
+            mine = [pin for pin in self._pins if pin.thread == threading.get_ident()]
+            if not mine or not self.current(acquisition):
+                return False
+            mine[-1].admitted = True
+            return True
 
     def __enter__(self):
         try:
@@ -231,7 +251,7 @@ class Lease:
         with self._lifecycle:
             self._used = self._exited = True  # Nothing is acquired, claimed, pinned or admitted after an exit.
             self._lifecycle.notify_all()
-            if threading.get_ident() not in self._pins:
+            if all(pin.thread != threading.get_ident() for pin in self._pins):
                 self._lifecycle.wait_for(lambda: not self._pins)
             if not self._pins:
                 self._release()

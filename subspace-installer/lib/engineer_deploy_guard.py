@@ -37,14 +37,18 @@ The rules:
   the hold is entered, the lease, the owner and the transaction state are checked again, since entering the hold
   may itself have ended them. Last, the lease admits the section (engineer_reapplier.Lease.admitted), in one
   decision with its exit: an exit before that runs nothing, and one after it lets the admitted section finish under
-  the held locks. Its answer is work's; a refusal is False, having run nothing.
+  the held locks, its own token still valid in its own thread (and nowhere else) until it ends, so it can observe,
+  retain and settle what it did. Its answer is work's; a refusal is False, having run nothing. Once work has
+  returned an Outcome, a failure of the pause hold's exit or of the pin's descriptor release no longer replaces it:
+  the outcome stands and a Cleanup (the step and the exception's type name) is added to cleanups. Before that (a
+  refusal, any other answer, or work raising) such a failure is raised as it always was; BaseException never stops.
 - The locks are held for all of work, from the intent's commit through the effect, its observation, the durable
   receipt and the committed settlement, because the descriptions stay open for the guard's lifetime: a contender
   that takes the same locks waits or is refused until held() ends.
 - handoff and retain are the injected capture proof and recovery store (engineer_deploy_apply.captured_handoff and
   a store that pins the recovery point), and fenced the pause's observation. Each is asked only for the owner, while
-  the token holds; otherwise it is unknown (None). A port that raises, or answers anything but True or False, is
-  unknown.
+  the token holds (in an admitted section, until it ends); otherwise it is unknown (None). A port that raises, or
+  answers anything but True or False, is unknown.
 
 What this guard does not do (later slices):
 - It excludes only writers that take the same two locks: install.sh, subspace-setup, the reapply unit and the
@@ -62,12 +66,20 @@ import os
 import secrets
 import stat
 import threading
-from typing import ContextManager, Protocol
+from typing import ContextManager, NamedTuple, Protocol
 
+from engineer_deploy_apply import Outcome
 from engineer_model import INSTALL_LOCK, SETUP_LOCK
 from engineer_reapplier import Lease, LockState
 
 LOCK_PATHS = (SETUP_LOCK, INSTALL_LOCK)  # in the broker's order (engineer_reapply_unit.installer_locks)
+
+
+class Cleanup(NamedTuple):
+    """A cleanup step that failed after work established its Outcome: the pause hold's exit ("pause") or the pin's
+    deferred descriptor release ("release"), and the exception's type name only, never its message."""
+    step: str
+    error: str
 
 
 class Pause(Protocol):
@@ -104,6 +116,7 @@ class InstallationGuard:
         self._pause, self._store, self._handoff, self._db = pause, store, handoff, db
         self._owner, self._section = threading.get_ident(), threading.Lock()
         self._token = self._held = None
+        self.cleanups = []  # Cleanup failures after an established outcome, oldest first
         try:
             acquisition = lease.acquisition if type(lease) is Lease else None
             descriptors = (lease.held(acquisition) or ()) if acquisition is not None else ()
@@ -156,24 +169,44 @@ class InstallationGuard:
             held = self._held
             if held is None:
                 return False
+            done = []  # work's answer, once it has returned
             # The pin keeps this grant's locks from being released until the section, pause hold included, ends.
-            with self._lease.pinned(held[0]) as pinned, ExitStack() as stack:
-                if not pinned or not self.ready(lease):
-                    return False
-                if generation is not None:  # Apply needs the pause held too; recovery the lease alone.
+            try:
+                with self._lease.pinned(held[0]) as pinned:
                     try:
-                        hold = stack.enter_context(self._pause.hold(generation))
-                    except Exception:  # noqa: BLE001 - an injected port: a hold that cannot be entered is no hold
-                        return False
-                    if hold is not True or not self.ready(lease):
-                        return False  # Entering the hold may itself have ended the lease, the owner or the state.
-                # The checks above can themselves end the lease (a port, a path or descriptor read): the lease's own
-                # final admission, ordered with its exit, is the last step before work, and nothing runs between.
-                if not self._lease.admitted(held[0]):
-                    return False
-                return work()
+                        return self._section_in(pinned, held[0], lease, generation, work, done)
+                    except Exception as error:  # noqa: BLE001 - only after an established outcome (settled)
+                        return self.settled(done, "pause", error)
+            except Exception as error:  # noqa: BLE001 - the pin's own release: only after an established outcome
+                return self.settled(done, "release", error)
         finally:
             self._section.release()
+
+    def _section_in(self, pinned, acquisition, lease, generation, work, done):
+        with ExitStack() as stack:
+            if not pinned or not self.ready(lease):
+                return False
+            if generation is not None:  # Apply needs the pause held too; recovery the lease alone.
+                try:
+                    hold = stack.enter_context(self._pause.hold(generation))
+                except Exception:  # noqa: BLE001 - an injected port: a hold that cannot be entered is no hold
+                    return False
+                if hold is not True or not self.ready(lease):
+                    return False  # Entering the hold may itself have ended the lease, the owner or the state.
+            # The checks above can themselves end the lease (a port, a path or descriptor read): the lease's own
+            # final admission, ordered with its exit, is the last step before work, and nothing runs between.
+            if not self._lease.admitted(acquisition):
+                return False
+            done.append(work())
+            return done[0]
+
+    def settled(self, done, step, error):
+        """work's Outcome when a cleanup step failed after it, with a sanitised Cleanup kept in cleanups; otherwise
+        (nothing established: a refusal, False, or work raising) the failure is raised, as before, and so unknown."""
+        if not done or not isinstance(done[0], Outcome):
+            raise error
+        self.cleanups.append(Cleanup(step, type(error).__name__))
+        return done[0]
 
     def handoff(self, deploy, admit):
         return self._handoff(deploy, admit) if self.lease() is not None else None
