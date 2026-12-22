@@ -13,7 +13,7 @@ part of the procedure.
 - Pass the context, namespace, Deployment, Service, API container and commit
   annotation key from trusted workflow configuration. Pass the reviewed full
   commit and immutable `sha256:` image digest from the deploy outputs, not
-  back from the objects being verified. The API's only container and pod
+  back from the objects being verified. The API container and pod
   template must already use that digest and annotation. This check supports
   a dedicated Service, direct single-stack pod addresses and `Recreate`.
   Unsupported shapes fail rather than matching by name alone.
@@ -53,7 +53,14 @@ DEPLOYMENT_CHECKOUT="$PWD"
 REPORT_DIR=$(mktemp -d)
 cd "$REPORT_DIR"
 ROLLOUT_ARTIFACT_PATH="$PWD/api-rollout.json"
-python3 "$DEPLOYMENT_CHECKOUT/scripts/check-api-rollout.py" \
+set --
+if [ -n "${PROXY_NAME:-}${PROXY_DIGEST:-}" ]; then
+  set -- --proxy "${PROXY_NAME:?}" --proxy-digest "${PROXY_DIGEST:?}"
+fi
+if [ -n "${HOOK_SERVICE:-}" ]; then
+  set -- "$@" --hook-service "$HOOK_SERVICE"
+fi
+python3 "$DEPLOYMENT_CHECKOUT/scripts/check-api-rollout.py" "$@" \
   --context "$KUBE_CONTEXT" --namespace "$API_NAMESPACE" \
   --deployment "$API_DEPLOYMENT" --service "$API_SERVICE" --container "$API_CONTAINER" \
   --revision-annotation "$API_REVISION_ANNOTATION" --revision "$DEPLOYED_COMMIT" --digest "$DEPLOYED_DIGEST" \
@@ -63,8 +70,11 @@ python3 "$DEPLOYMENT_CHECKOUT/scripts/check-api-rollout.py" \
     --revision "$DEPLOYED_COMMIT" --api-role "$API_DATABASE_ROLE") > database-clients.json
 jq -e --arg rev "$DEPLOYED_COMMIT" --arg digest "$DEPLOYED_DIGEST" \
   --arg ctx "$KUBE_CONTEXT" --arg ns "$API_NAMESPACE" --arg dep "$API_DEPLOYMENT" \
+  --arg proxy "${PROXY_NAME:-}" --arg pin "${PROXY_DIGEST:-}" --arg hook "${HOOK_SERVICE:-}" \
   --arg svc "$API_SERVICE" --slurpfile db database-clients.json '
   .revision == $rev and .digest == $digest and .context == $ctx
+  and (.proxy // "") == $proxy and (.proxyDigest // "") == $pin
+  and (.hookService.name // "") == $hook
   and .namespace == $ns and .deployment == $dep and .service == $svc
   and ($db | length) == 1 and $db[0].verified == true
   and $db[0].revision == $rev and $db[0].digest == $digest

@@ -56,7 +56,7 @@ def fixture():
            "metadata": metadata("api-current-1", "pod-uid", annotations={ANNOTATION: REVISION},
                                 owner=("ReplicaSet", "api-current", "rs-uid")),
            "spec": deepcopy(template["spec"]), "status": {"phase": "Running", "podIP": IP, "podIPs": [{"ip": IP}],
-               "containerStatuses": [{"name": "api", "ready": True, "imageID": IMAGE, "state": {"running": {"startedAt": "2026-01-01T09:00:00Z"}}}]}}
+               "containerStatuses": [{"name": "api", "containerID": "runtime://api", "ready": True, "imageID": IMAGE, "state": {"running": {"startedAt": "2026-01-01T09:00:00Z"}}}]}}
     ref = {"kind": "Pod", "namespace": "example", "name": "api-current-1", "uid": "pod-uid"}
     service = {"kind": "Service", "apiVersion": "v1", "metadata": metadata("api", "service-uid"),
                "spec": {"selector": LABELS, "type": "ClusterIP", "ports": [{"port": 80, "targetPort": 3000}]}}
@@ -100,7 +100,7 @@ class RolloutTests(unittest.TestCase):
         for row in (data["deployment"]["spec"]["template"], data["replicasets"][0]["spec"]["template"], pod):
             row["spec"]["containers"].insert(0, deepcopy(proxy))
         status = deepcopy(pod["status"]["containerStatuses"][0])
-        status.update(name="proxy", imageID=proxy["image"])
+        status.update(name="proxy", containerID="runtime://proxy", imageID=proxy["image"])
         pod["status"]["containerStatuses"].insert(0, status)
         for collection in ("services", "endpoints", "endpointslices"):
             rows = data[collection]
@@ -120,6 +120,8 @@ class RolloutTests(unittest.TestCase):
         for options in ([], extra[:-2], extra[-2:], extra[:3] + [DIGEST] + extra[4:]):
             self.assertEqual(self.invoke(data, extra=options)[0], 1)
         for mutate in (
+            lambda d: d["pods"][0]["status"]["containerStatuses"][0].update(containerID="runtime://restart"),
+            lambda d: d["pods"][0]["status"]["containerStatuses"][0]["state"]["running"].update(startedAt="2026-01-01T10:00:00Z"),
             lambda d: d["pods"][0]["status"]["containerStatuses"][0].update(ready=False),
             lambda d: d["pods"][0]["status"]["containerStatuses"][0].update(imageID=IMAGE),
             lambda d: d["endpointslices"][1]["endpoints"][0].update(addresses=["10.42.1.6"]),
@@ -139,6 +141,7 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual((row["deployment"], row["namespace"], row["revision"], row["digest"]),
                          ("api", "example", REVISION, DIGEST))
         self.assertEqual(row["context"], "example-cluster")
+        self.assertEqual(row["pods"][0].pop("instances"), {"api": {"id": "runtime://api", "startedAt": "2026-01-01T09:00:00Z"}})
         self.assertEqual(row["pods"], [{"name": "api-current-1", "uid": "pod-uid", "address": IP, "startedAt": "2026-01-01T09:00:00Z"}])
         self.assertRegex(row["observedAt"], r"\+00:00$")
 

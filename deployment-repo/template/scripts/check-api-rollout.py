@@ -86,7 +86,6 @@ def pinned_containers(rows, opts, field):
     require(len(rows) == len(expected) and actual.keys() == expected.keys(), "Unexpected API container set")
     for name, digest in expected.items():
         require(pinned_image(actual[name].get(field), digest), "API or proxy runs an unexpected image digest")
-    return actual[opts.container]
 
 
 def pinned_image(value, digest):
@@ -228,7 +227,7 @@ def verify(snapshot, opts):
         pin(row, opts)
         status = row["status"]
         running = items(status, "containerStatuses")
-        api = pinned_containers(running, opts, "imageID")
+        pinned_containers(running, opts, "imageID")
         require(live(row) and status.get("phase") == "Running" and all(
             entry.get("ready") is True and isinstance(entry.get("state", {}).get("running"), dict)
             for entry in running), "API pod is not running and ready")
@@ -237,10 +236,15 @@ def verify(snapshot, opts):
         require(not parsed.is_loopback and not parsed.is_unspecified and not parsed.is_multicast, "Unusable API pod address")
         require(ip not in pods and [address(entry["ip"]) for entry in items(status, "podIPs")] == [ip],
                 "Expected distinct single-stack API pod addresses")
-        started = api["state"]["running"].get("startedAt")
-        require(isinstance(started, str) and datetime.fromisoformat(started.replace("Z", "+00:00")).tzinfo is not None,
-                "Missing API container start time")
-        pods[ip] = {"name": pod_name, "uid": pod_uid, "address": ip, "startedAt": started}
+        instances = {}
+        for entry in running:
+            started = entry["state"]["running"].get("startedAt")
+            identifier = entry.get("containerID")
+            require(isinstance(started, str) and datetime.fromisoformat(started.replace("Z", "+00:00")).tzinfo is not None
+                    and isinstance(identifier, str) and identifier.strip(), "Missing API container start time or ID")
+            instances[entry["name"]] = {"startedAt": started, "id": identifier}
+        pods[ip] = {"name": pod_name, "uid": pod_uid, "address": ip, "instances": instances,
+                    "startedAt": instances[opts.container]["startedAt"]}
     require(len(pods) == replicas, "API pod count does not match the Deployment")
 
     services = {}
