@@ -150,6 +150,8 @@ class Checkpoint:
             return None
         fields = dict(row)
         attempts = fields.pop("push_failures", 0)
+        if row["phase"] == Phase.PUBLISH:
+            fields.setdefault("create_attempted", True)
         saved = cls(**{"push_attempts": attempts, **fields, "phase": Phase(row["phase"]),
                        "repair_paths": tuple(row["repair_paths"])})
         branch_ref(saved.branch)
@@ -246,14 +248,10 @@ class ForgePublication:
         number = checkpoint.number
         try:
             pull = self.pull.pending_status(number)
-            if pull.commit == commit:
-                return pull
-            remote = self.forge.remote_head(checkpoint.branch) if pull.state == "open" else None
-            if pull.state != "open" or remote not in (None, commit):
-                action = f"Review pull request #{number} and restore the tested Engineer branch; the head changed"
-                record(refused=action)
-                raise PushRejected(action)
-            raise VisibilityLag(f"Pull request #{number} does not yet show the tested head")
+            return self.pull.confirm_delivery(pull, commit)
+        except PushRejected as error:
+            record(refused=error_text(error))
+            raise
         except VisibilityLag:
             polls = checkpoint.number_polls + 1
             if polls < MAX_REF_OBSERVATIONS:

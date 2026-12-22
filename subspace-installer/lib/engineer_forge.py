@@ -590,6 +590,14 @@ class Publication:
             remember(number)
         return self.pending_status(number)
 
+    def confirm_delivery(self, pull, commit, *, previous=None):
+        """A repair can expose its previous tested head until both GitHub reads converge."""
+        if pull.commit == commit:
+            return pull
+        if pull.state != "open" or self.forge.remote_head(self.branch) not in (None, commit, previous):
+            raise PushRejected(f"Review pull request #{pull.number} and restore the tested Engineer branch; the head changed")
+        raise VisibilityLag(f"Pull request #{pull.number} does not yet show the tested head")
+
     def require_head(self, pull, commit, *, delivered=False):
         """Prove the tested head on the bound pull; a lagging open pull is not a stale-head refusal."""
         if pull.state == "open" and pull.commit != commit and (delivered or self.forge.remote_head(self.branch) == commit):

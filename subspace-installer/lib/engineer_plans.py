@@ -231,7 +231,6 @@ class CreateReservation:
 class PlanStore:
     def __init__(self, db, clock=time.time, *, create=True):
         self.db, self.clock, self.read_only = db, clock, not create
-        self._saving_create = False
         if create:
             self.journal = Journal(db, clock)
         else:
@@ -268,16 +267,14 @@ class PlanStore:
         with self.write() as db:
             key = repository_id, branch
             if attempted:
+                if db.execute("SELECT 1 FROM publication_creates WHERE repository_id=0 AND branch=?", (branch,)).fetchone():
+                    return False
                 if not db.execute("INSERT INTO publication_creates(repository_id, branch) VALUES (?, ?) "
                                   "ON CONFLICT DO NOTHING", key).rowcount:
                     return False
             else:
                 db.execute("DELETE FROM publication_creates WHERE repository_id=? AND branch=?", key)
-            self._saving_create = True
-            try:
-                checkpoint(attempted)  # A lost claim raises and rolls back both records.
-            finally:
-                self._saving_create = False
+            checkpoint(attempted)  # A lost claim raises and rolls back both records.
             return True
 
     def _plans(self, clause, *args):
@@ -480,7 +477,9 @@ class PlanStore:
     def checkpoint_step(self, plan_id, step, input_digest, external, *, claim: str):
         """Record a running step's external reference before it acts outside, under its claim: a run that dies
         after acting is reconciled from it. False when the claim no longer owns the step (nothing is written)."""
-        with (nullcontext(self.db) if self._saving_create else self.write()) as db:
+        self._require_writer()
+        # A single claim-checked UPDATE can join the reservation transaction.
+        with (nullcontext(self.db) if self.db.in_transaction else self.write()) as db:
             return db.execute(f"UPDATE plan_steps SET external=:external WHERE {RUNNING_CLAIM}",
                               {**claim_params(plan_id, step, input_digest, claim),
                                "external": encoded(external)}).rowcount > 0

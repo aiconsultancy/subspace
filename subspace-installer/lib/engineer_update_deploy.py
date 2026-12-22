@@ -554,7 +554,9 @@ class Run:
         if closed := self.closed_pending(pull):
             return closed
         try:
-            publication.require_head(pull, self.checkpoint.pending.intended, delivered=True)
+            publication.confirm_delivery(pull, self.checkpoint.pending.intended, previous=self.checkpoint.head)
+        except PushRejected as error:
+            return self.refuse_publication(error)
         except VisibilityLag as error:
             return self.wait_delivery(error)
         self.confirm(pull)

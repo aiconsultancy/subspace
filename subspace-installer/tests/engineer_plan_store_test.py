@@ -311,6 +311,24 @@ class StepTest(Store):
         self.plans.evaluate(self.plan, {"compare": digest("moved")})
         self.assertFalse(self.plans.transition(plan, PlanState.READY))
 
+    def test_legacy_unconfirmed_creates_survive_upgrade_and_plan_replacement(self):
+        from engineer_plans import CreateReservation
+        key = digest("legacy")
+        name = "deploy-repo"
+        self.plans.evaluate(self.plan, {name: key})
+        claim = self.plans.start_step(self.plan, name, key)
+        external = {"branch": "old-deployment", "intended": "a" * 40,
+                    "integration": {"phase": "publish", "branch": "old-fork"}}
+        self.assertTrue(self.plans.checkpoint_step(self.plan, name, key, external, claim=claim.token))
+        self.assertTrue(self.plans.finish_step(self.plan, name, key, StepState.WAITING, claim=claim.token, charged=False))
+        self.assertEqual(self.plans.step(self.plan, name).external, external)
+        self.plans.db.execute("DROP TABLE publication_creates")
+        upgraded = PlanStore(self.plans.db)
+        reservation = CreateReservation(upgraded, False, lambda _: None)
+        for branch in ("old-deployment", "old-fork"):
+            self.assertFalse(reservation.reserve(81, branch))
+        self.assertTrue(reservation.reserve(81, "new-branch"))
+
     def test_create_reservation_and_checkpoint_roll_back_together_on_lost_claim(self):
         from engineer_plans import CreateReservation
         key = digest("deploy")

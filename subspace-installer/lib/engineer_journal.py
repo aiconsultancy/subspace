@@ -140,6 +140,26 @@ def supported(version, create):
     return version == VERSION or (create and version == 0)
 
 
+def import_publications(db):
+    """Old writers did not record repository IDs. Keep uncertain branches reserved across renames."""
+    for (text,) in db.execute("SELECT external FROM plan_steps WHERE external IS NOT NULL"):
+        row = json.loads(text)
+        if not isinstance(row, dict):
+            continue
+        candidates = [row, row.get("integration")]
+        if isinstance(row.get("earlier"), dict):
+            candidates.extend(row["earlier"].values())
+        for data in candidates:
+            if not isinstance(data, dict) or not isinstance(data.get("branch"), str):
+                continue
+            pending = data.get("pending")
+            ambiguous = (data.get("intended") or data.get("pull") or data.get("number")
+                         or (data.get("phase") == "publish" and data.get("create_attempted", True))
+                         or (isinstance(pending, dict) and pending.get("create_attempted", True)))
+            if ambiguous:
+                db.execute("INSERT OR IGNORE INTO publication_creates VALUES (0, ?)", (data["branch"],))
+
+
 def prepare(db, *, create=True):
     """Prepare additive tables atomically. Read-only opens never change the schema."""
     db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
@@ -158,8 +178,11 @@ def prepare(db, *, create=True):
         version, = db.execute("PRAGMA user_version").fetchone()
         if not supported(version, create):
             raise ValueError("Unsupported Engineer journal schema")
+        legacy = not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_creates'").fetchone()
         for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA, *DEPLOY_SCHEMA, *ROLLOUT_SCHEMA):
             db.execute(statement)
+        if legacy:
+            import_publications(db)
         if version == 0:
             db.execute(f"PRAGMA user_version={VERSION}")
 
