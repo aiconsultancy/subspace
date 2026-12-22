@@ -8,12 +8,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import pg from "pg";
-import { eq } from "drizzle-orm";
-import { Effect } from "effect";
-import { Database, databaseLayer } from "../src/db";
-import { signedInAs } from "../src/identity";
-import { users } from "../src/schema";
-import { serviceAgentStorePostgres } from "../src/stores/service-agents/postgres";
 import { agentKey, agentToken, type AgentKey } from "./certificates";
 import {
   entraTenant,
@@ -25,6 +19,7 @@ import {
 import {
   enableServiceIdentitiesForTest,
   seedServiceIdentityForTest,
+  restoreAsAdministrator,
 } from "./service-identity-stack";
 
 const audience = "https://api.example.com";
@@ -437,33 +432,36 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     await enableServiceIdentitiesForTest(env());
     const [{ version }] = (await sql("SELECT version FROM users WHERE id = $1", [agentId])).rows;
     const certificate = agentKey().certificate;
+    const application = "test-service-restoration";
     const restore = (id: string) =>
-      Effect.runPromise(
-        Effect.gen(function* () {
-          const db = yield* Database;
-          const [person] = yield* db.select().from(users).where(eq(users.id, id));
-          const caller = {
-            ...signedInAs(person!, "token", "admin"),
-            tokenExpiresAt: Date.now() + 60000,
-          };
-          return yield* Effect.result(
-            serviceAgentStorePostgres(db).restoreServiceAgent(caller, {
-              agentId,
-              projectId: own,
-              version,
-              certificate,
-            }),
-          );
-        }).pipe(Effect.provide(databaseLayer(database.url, 2))),
-      );
+      restoreAsAdministrator(database.url, application, id, {
+        agentId,
+        projectId: own,
+        version,
+        certificate,
+      });
 
     await hold("update");
     const pending = restore(local.id);
     try {
-      await waitingOnLocks(1, 0);
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const { rows } = await sql(
+          `SELECT query FROM pg_stat_activity WHERE datname=current_database()
+           AND application_name=$1 AND wait_event_type='Lock' AND $2 = ANY(pg_blocking_pids(pid))`,
+          [application, holderPid],
+        );
+        if (rows.length) {
+          expect(rows[0].query).toMatch(/organisations.*for no key update/isu);
+          break;
+        }
+        if (Date.now() > deadline) throw new Error("Restore did not reach the organisation lock");
+        await Bun.sleep(10);
+      }
       await holder.query("UPDATE users SET token_role = 'member' WHERE id = $1", [local.id]);
     } finally {
       await release();
+      await Promise.allSettled([pending]);
     }
     expect(await pending).toMatchObject({ _tag: "Failure", failure: { status: 403 } });
     expect(await retired(agentId)).toEqual({ active: false, activeKeys: 0 });
