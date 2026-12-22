@@ -3328,13 +3328,13 @@ def api_settings(assignments):
     return settings
 
 
-def render_api_env(environment, *, signed, original, connection=()):
+def render_api_env(environment, *, signed, original, pin_port, connection=()):
     """Preserve operator assignment order, including duplicates referenced by later interpolation."""
     previous = api_settings(original)
     owned = {MIGRATION_RETRY_SETTING}
     # Pin a managed listener or an explicit off state. Replaying a custom
     # port expression at a later bare key can change its interpolation.
-    if str(environment.get("AGENT_PORT", "")) in ("", str(AGENT_API_PORT)):
+    if pin_port:
         owned.add("AGENT_PORT")
     # Replace managed settings at their last occurrence. Adding a setting
     # before an existing expression can change its interpolation fallback.
@@ -3360,7 +3360,11 @@ def render_api_env(environment, *, signed, original, connection=()):
 
 
 def signed_api_header(dotenv):
-    return (None, SIGNED_LOCAL_API) in api_env_assignments(dotenv, comments=True)
+    try:
+        return (None, SIGNED_LOCAL_API) in api_env_assignments(dotenv, comments=True)
+    except SetupError:
+        # Keep diagnostic Compose commands available for a damaged file.
+        return SIGNED_LOCAL_API in dotenv.splitlines()
 
 
 
@@ -3369,13 +3373,26 @@ def api_assignments():
     return tuple(api_env_assignments(previous.read_text())) if previous.exists() else ()
 
 
-def api_environment(answers, environment, external=False, *, original=None):
+def api_environment(answers, environment, external=False):
+    return resolve_api_environment(answers, environment, external, api_snapshot())[:2]
+
+
+def api_snapshot():
+    path = INPUTS / "api.env"
+    if not path.exists():
+        return (), True
+    entries = tuple(api_env_assignments(path.read_text(), comments=True))
+    return tuple((key, raw) for key, raw in entries if key is not None), (None, SIGNED_LOCAL_API) in entries
+
+
+def resolve_api_environment(answers, environment, external, snapshot):
     """api.env as api_up writes it: environment (setup's own settings) over what an earlier run wrote there and
     the operator kept or changed. Returns the settings and whether the agent listener is on.
 
     external says the API uses an existing PostgreSQL, whose URL api_up passes in environment.
     """
-    kept = api_settings(api_assignments() if original is None else original)
+    original, signed_default = snapshot
+    kept = api_settings(original)
     for key in environment:
         kept.pop(key, None)
     if not external:
@@ -3408,14 +3425,20 @@ def api_environment(answers, environment, external=False, *, original=None):
     if merged.get("NODE_ENV") == "production":
         merged["AGENT_PORT"] = ""
     listener = str(merged.get("AGENT_PORT", "")) == str(AGENT_API_PORT)
-    if signed_local_access(answers, merged, listener):
+    if listener:
+        effective = {**merged, **{key: os.environ[key] for key in DEV_AUTH if key in os.environ}}
+        require(effective["NODE_ENV"] != "production" and dev_sign_in(effective)
+                and os.environ.get("AGENT_PORT", str(AGENT_API_PORT)) == str(AGENT_API_PORT),
+                "Check development sign-in, NODE_ENV and AGENT_PORT before publishing the managed listener.")
+    signed = signed_local_access(answers, merged, listener, signed_default)
+    if signed:
         audience = merged.get("AGENT_TOKEN_AUDIENCE", "").strip()
         origin = re.escape(local_api_origin())
         # Accept the canonical origin in Compose's quoted or unquoted form, with an optional comment.
         require(not audience or re.fullmatch(rf"""(['"]?){origin}\1(?:\s+#.*)?""", audience),
                 "Signed officer access on this VM requires AGENT_TOKEN_AUDIENCE to match the local API origin.")
         merged["AGENT_TOKEN_AUDIENCE"] = local_api_origin()
-    return merged, listener
+    return merged, listener, signed
 
 
 def local_api_origin():
@@ -3438,13 +3461,11 @@ def local_signed_api(config):
     return bool(api.get("enrolment") and urlsplit(api["url"]).hostname == LOOPBACK)
 
 
-def signed_local_access(answers, environment, listener):
+def signed_local_access(answers, environment, listener, signed_default):
     """Default new fleets to signed access and keep earlier operator choices."""
     if listener or not dev_sign_in(environment):
         return False
-    previous = INPUTS / "api.env"
-    return (answers.get("agentListener") is False or not previous.is_file()
-            or signed_api_header(previous.read_text())
+    return (answers.get("agentListener") is False or signed_default
             or local_signed_api(read_json(INPUTS / "fleet.json", {})))
 
 
@@ -3456,6 +3477,7 @@ class ApiMode(NamedTuple):
     signed: bool
     environment: dict
     original: tuple
+    pin_port: bool
     retry_seconds: int
 
 
@@ -3464,13 +3486,14 @@ def api_mode(answers):
     reads it. api_up writes exactly it, with only the connection values and secrets it learns then."""
     if not answers.get("api"):
         return None
-    original = api_assignments()
-    environment, listener = api_environment(answers, {}, external=external_database(answers), original=original)
+    snapshot = api_snapshot()
+    original, _ = snapshot
+    environment, listener, signed = resolve_api_environment(answers, {}, external_database(answers), snapshot)
     retry_seconds = api_migration_retry_seconds(environment)
     environment[MIGRATION_RETRY_SETTING] = str(retry_seconds)
-    signed = signed_local_access(answers, environment, listener)
-    render_api_env(environment, signed=signed, original=original)
-    return ApiMode(dev_sign_in(environment), listener, signed, environment, original, retry_seconds)
+    pin_port = listener or answers.get("agentListener") is False
+    render_api_env(environment, signed=signed, original=original, pin_port=pin_port)
+    return ApiMode(dev_sign_in(environment), listener, signed, environment, original, pin_port, retry_seconds)
 
 
 def planned_api_block(answers, mode):
@@ -3560,7 +3583,7 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
     irc_volumes = irc_hook_files(hook, secret_store)
     # Unchanged operator hooks can reference earlier values in the file.
     write_private(INPUTS / "api.env", render_api_env(
-        merged, signed=mode.signed, original=mode.original, connection=connection))
+        merged, signed=mode.signed, original=mode.original, pin_port=mode.pin_port, connection=connection))
     if external:
         ca = ""
         if answers.get("databaseCaFile"):

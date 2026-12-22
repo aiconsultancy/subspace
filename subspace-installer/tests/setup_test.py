@@ -3754,6 +3754,18 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         with self.assertRaisesRegex(fleet_setup.SetupError, "literal NODE_ENV"):
             fleet_setup.api_mode({**answers, "agentListener": True})
 
+    def test_listener_checks_process_overrides_and_preserves_unset_ports(self):
+        answers, _ = self.answers()
+        self.private("api.env", 'AGENT_PORT="3001"\n')
+        with patch.dict(os.environ, NODE_ENV="production"), self.assertRaisesRegex(fleet_setup.SetupError, "NODE_ENV"):
+            fleet_setup.api_mode(answers)
+        original = "AGENT_PORT\nWORKOS_AUDIENCE=${AGENT_PORT-fallback}\n"
+        self.private("api.env", original)
+        with patch.dict(os.environ):
+            os.environ.pop("AGENT_PORT", None)
+            self.up(answers)
+        self.assertIn(original, (fleet_setup.INPUTS / "api.env").read_text())
+
     def test_custom_port_expression_is_not_replayed_at_a_bare_key(self):
         answers, _ = self.answers()
         original = "NODE_ENV=${FLEET_ENV}\nPORT_HINT=99\nAGENT_PORT=${PORT_HINT:?required}\nPORT_HINT=\nAGENT_PORT\n"
