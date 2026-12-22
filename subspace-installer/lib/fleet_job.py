@@ -278,17 +278,10 @@ class Supervisor:
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
 
     def save(self, **changes):
-        """Take changes into the record, then write it, so a stop that lands during the write records them too. A
-        save that fails before the record is replaced restores the record as it was; one that fails after
-        (durable_file.NotSynced, the directory's sync) keeps the new one, which the ledger has."""
-        previous, self.record = self.record, {**self.record, **changes}
-        try:
-            write_record(self.directory, self.record)
-        except durable_file.NotSynced:
-            raise
-        except OSError:
-            self.record = previous
-            raise
+        """Take changes into the record, then write it, as on main: a stop that lands during the write records them
+        too, and a save that fails keeps them, the ending written next among them."""
+        self.record.update(changes)
+        write_record(self.directory, self.record)
 
     def say(self, message):
         print(f"{COMMAND}: {message}", file=sys.stderr, flush=True)
@@ -515,8 +508,9 @@ class Supervisor:
     def stop(self, signum, _frame):
         """The stop signal's handler: whatever recording the ending does, even failing, the supervisor exits
         (SystemExit), so a stop that lands in a step's save is never taken for that save failing."""
-        if not self.stopping:  # The first stop is the one recorded and exited with.
-            self.stopping = signum
+        if self.stopping:  # A second stop during the first: the first records the ending and exits with its status.
+            return
+        self.stopping = signum
         try:
             if self.child is not None:
                 with contextlib.suppress(OSError):
@@ -635,14 +629,16 @@ class Supervisor:
         if number is None or (number, lines[number]) == self.attempted_event:
             return
         self.attempted_event, step = (number, lines[number]), lines[number].strip()
-        if step == self.record.get("step"):
+        previous = self.record.get("step")
+        if step == previous:
             return
         try:
             self.save(step=step)
         except OSError as error:  # The step's own save only: a stop that lands in it exits (stop()).
             if self.stopping:  # An error that replaced the stop while it unwound.
                 raise SystemExit(128 + self.stopping) from error
-            if not isinstance(error, durable_file.NotSynced):  # Published all the same: the step is recorded.
+            if not isinstance(error, durable_file.NotSynced):  # Not published: the record keeps its last step.
+                self.record["step"] = previous
                 with contextlib.suppress(OSError):
                     self.say(f"the step {step} was not recorded: {error}")
 

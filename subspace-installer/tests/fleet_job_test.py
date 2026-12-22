@@ -552,18 +552,58 @@ class FleetJobTests(unittest.TestCase):
         self.assertEqual((record["state"], record["reason"], record["remoteSha"]),
                          ("failed", "supervisor-error", "a" * 40))
 
-    def test_a_save_that_fails_before_the_rename_restores_the_record(self):
+    def test_a_save_that_fails_before_the_rename_keeps_the_change_for_the_ending(self):
+        """As on main: the ledger keeps its old record, but the change stays in memory, so the ending written next
+        (run()'s fallback) carries the remoteSha the push observed."""
         supervisor = self.started()
-        before = self.fleet.record("alpha")
+        before, real_share, refusals = self.fleet.record("alpha"), fleet_job.share, []
 
-        def refused(fd, directory):
-            raise OSError(28, "No space left on device")
+        def refused_once(fd, directory):
+            if not refusals:
+                refusals.append(fd)
+                raise OSError(28, "No space left on device")
+            real_share(fd, directory)
 
-        with mock.patch.object(fleet_job, "share", refused), self.assertRaises(OSError) as raised:
+        with mock.patch.object(fleet_job, "share", refused_once), self.assertRaises(OSError) as raised:
             supervisor.save(remoteSha="a" * 40)
         self.assertNotIsInstance(raised.exception, fleet_job.durable_file.NotSynced)
-        self.assertNotIn("remoteSha", supervisor.record)
         self.assertEqual(self.fleet.record("alpha"), before)
+        self.assertEqual(supervisor.record["remoteSha"], "a" * 40)
+        supervisor.end("failed", "supervisor-error")
+        self.assertEqual(self.fleet.record("alpha")["remoteSha"], "a" * 40)
+
+    def test_a_failed_step_save_puts_back_only_the_step_and_a_published_one_stays(self):
+        supervisor = self.started()
+        events = self.base / "job.events"
+        events.write_text("check:a\n")
+        with mock.patch.object(fleet_job, "write_record", side_effect=OSError(28, "No space left on device")), \
+                redirect_stderr(io.StringIO()) as said:
+            supervisor.follow_step(events)
+        self.assertIsNone(supervisor.record.get("step"))
+        self.assertIn("the step check:a was not recorded", said.getvalue())
+        with events.open("a") as output:
+            output.write("check:b\n")
+        with mock.patch.object(fleet_job.durable_file, "sync_directory", side_effect=OSError(5, "I/O error")), \
+                redirect_stderr(io.StringIO()) as said:
+            supervisor.follow_step(events)  # Renamed into place; only the directory's sync failed.
+        self.assertEqual((supervisor.record["step"], self.fleet.record("alpha")["step"]), ("check:b", "check:b"))
+        self.assertEqual(said.getvalue(), "")
+
+    def test_the_writer_never_removes_a_name_after_its_rename(self):
+        directory = self.fleet.root / "alpha"
+        target = directory / "20261221T000000Z-0123abcd.json"
+        real_unlink, unlinked = Path.unlink, []
+
+        def unlink(path, missing_ok=False):
+            unlinked.append(path)
+            return real_unlink(path, missing_ok=missing_ok)
+
+        with mock.patch.object(Path, "unlink", unlink):
+            fleet_job.durable_file.write_durable(target, "{}\n", 0o640)
+            with mock.patch.object(fleet_job.durable_file, "sync_directory", side_effect=OSError(5, "I/O error")), \
+                    self.assertRaises(fleet_job.durable_file.NotSynced):
+                fleet_job.durable_file.write_durable(target, "[]\n", 0o640)
+        self.assertEqual((unlinked, target.read_text()), ([], "[]\n"))
 
     def test_a_stop_after_the_rename_records_the_published_change(self):
         """The stop lands in the directory's sync of the remoteSha save, after the rename: its ending keeps the
@@ -591,9 +631,9 @@ class FleetJobTests(unittest.TestCase):
             supervisor.stop(signal.SIGTERM, None)
         self.assertEqual((exited.exception.code, self.fleet.record("alpha")["state"]), (143, "interrupted"))
 
-    def test_a_second_signal_during_a_stop_keeps_the_first_ones_exit_status(self):
+    def test_a_second_signal_during_a_stop_starts_no_second_ending(self):
         supervisor = self.started()
-        real_share, nested = fleet_job.share, []
+        real_share, real_write, nested, endings = fleet_job.share, fleet_job.write_record, [], []
 
         def share(fd, directory):
             real_share(fd, directory)
@@ -601,9 +641,15 @@ class FleetJobTests(unittest.TestCase):
                 nested.append(True)
                 supervisor.stop(signal.SIGINT, None)
 
-        with mock.patch.object(fleet_job, "share", share), self.assertRaises(SystemExit) as exited:
+        def write_record(directory, record):
+            endings.append(record["state"])
+            real_write(directory, record)
+
+        with mock.patch.object(fleet_job, "share", share), mock.patch.object(fleet_job, "write_record", write_record), \
+                self.assertRaises(SystemExit) as exited:
             supervisor.stop(signal.SIGTERM, None)
-        self.assertEqual((exited.exception.code, self.fleet.record("alpha")["state"]), (143, "interrupted"))
+        self.assertEqual((exited.exception.code, endings), (143, ["interrupted"]))
+        self.assertEqual(self.fleet.record("alpha")["state"], "interrupted")
 
     def test_a_stop_during_the_fallback_ending_exits_as_stopped(self):
         """supervise() fails; run()'s fallback ending is under way, in the real writer, when the stop lands; the stop

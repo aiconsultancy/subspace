@@ -33,11 +33,12 @@ def sync_directory(path):
 
 def write_durable(path, text, mode, prepare=None):
     """Replace path with text: a temporary file beside it with mode, written whole, synced and renamed over it,
-    then the directory synced; the temporary file is removed if anything fails, and a failure of the directory's
-    sync, once the file is replaced, raises NotSynced. prepare, if given, is called with the temporary file's
-    descriptor once its mode is set and before anything is written."""
+    then the directory synced. The temporary file is removed if anything fails before the rename, and never after
+    it, when its name may already belong to another writer's file; a failure of the directory's sync, once the
+    file is replaced, raises NotSynced. prepare, if given, is called with the temporary file's descriptor once
+    its mode is set and before anything is written."""
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as stream:
-        temporary = Path(stream.name)
+        temporary, replaced = Path(stream.name), False
         try:
             os.fchmod(stream.fileno(), mode)
             if prepare is not None:
@@ -47,8 +48,10 @@ def write_durable(path, text, mode, prepare=None):
             os.fsync(stream.fileno())
             stream.close()
             os.replace(temporary, path)
+            replaced = True
         finally:
-            temporary.unlink(missing_ok=True)
+            if not replaced:
+                temporary.unlink(missing_ok=True)
     try:
         sync_directory(path.parent)
     except OSError as error:
