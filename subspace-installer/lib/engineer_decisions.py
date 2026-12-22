@@ -322,8 +322,10 @@ class Closed:
 def verified_proposal(decision, expected, recorder):
     """Check the detailed response, not the summary returned by the tag search."""
     keys = ("projectId", "title", "decision", "context", "implications", "choices", "tags",
-            "madeByType", "madeByAgentRank", "madeByAgentName", "madeByAgentModel")
-    if any(decision.get(key) != expected[key] for key in keys):
+            "madeByType", "madeByAgentRank", "madeByAgentModel")
+    name = decision.get("madeByAgentName")
+    if (not isinstance(name, str) or name.lower() != expected["madeByAgentName"].lower()
+            or any(decision.get(key) != expected[key] for key in keys)):
         raise InvalidDecision("The proposal or tested options no longer match the question")
     if recorder is not None and decision.get("recordedByUserId") != recorder:
         raise InvalidDecision("The proposal does not belong to the enrolled recorder")

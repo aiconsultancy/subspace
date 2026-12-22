@@ -185,7 +185,7 @@ def prepare(db, *, create=True):
         if import_ids:
             # Empty scope means an old attachment with no recorded endpoint. Never accept it on ID alone.
             db.execute("INSERT OR IGNORE INTO decision_proposals SELECT '', 'decide:' || key, decision_id, 1, 0 "
-                       "FROM plan_decisions WHERE decision_id IS NOT NULL AND answered IS NULL")
+                       "FROM plan_decisions WHERE decision_id IS NOT NULL")
         if legacy:
             import_publications(db)
         if version == 0:

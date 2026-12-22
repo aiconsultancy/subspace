@@ -419,6 +419,28 @@ class DecisionTests(PlannerTestCase):
         return Decisions(DecisionsClient(api.base_url, lambda: FakeDecisionsAPI.TOKEN, timeout=timeout), PROJECT,
                          ADMIN, ("Chief Engineer", "example-model"), lambda: "2026-12-21")
 
+    def test_enrolled_recorder_is_required_even_when_the_server_normalises_the_agent_name(self):
+        recorder = "00000000-0000-4000-8000-0000000000cc"
+        for actor in (ADMIN, None, recorder):
+            with self.subTest(actor=actor), FakeDecisionsAPI() as api:
+                decisions = replace(self.decisions_for(api), recorder=recorder)
+                route = api.route
+
+                def enrolled(method, path, query, body):
+                    code, row = route(method, path, query, body)
+                    if method == "POST" and code == 201:
+                        row.update(madeByAgentName="CHIEF ENGINEER", recordedByUserId=actor)
+                    return code, row
+
+                self.clock.now += 3600
+                with patch.object(api, "route", enrolled):
+                    plan = self.check(decisions=decisions)["plan"]
+                    api.answer("D-1", "certificate")
+                    self.clock.now += 3600
+                    self.check(decisions=decisions)
+                    answer = PlanStore(self.db).decision(plan, QUESTION.key).answer
+                    self.assertEqual(answer, "certificate" if actor == recorder else None)
+
     def test_a_decision_read_at_an_older_version_is_never_taken_as_an_answer(self):
         api = self.enterContext(FakeDecisionsAPI())
         decisions = self.decisions_for(api)
