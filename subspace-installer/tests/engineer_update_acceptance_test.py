@@ -4,6 +4,7 @@ preservation, with the steps of unmerged pull requests (integration, deployment 
 Local only: file:// remotes, a loopback Decisions API and a temporary journal."""
 
 from contextlib import closing
+from dataclasses import replace
 import fcntl
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -208,12 +210,13 @@ class StepTests(PlannerTestCase):
         self.assertIsNotNone(stale)
         self.pair = done({"receipts": []})
         self.assertEqual(self.check()["state"], "ready")
-        self.assertFalse(store.finish_step(plan, "pair-test", pair.input_digest, StepState.FAILED, claim=stale.token))
+        self.assertFalse(store.finish_step(plan, "pair-test", pair.input_digest, StepState.FAILED,
+                                           claim=stale.token, charged=True))
         self.assertEqual(self.step(plan, "pair-test").state, StepState.DONE)
 
     def test_a_held_blockage_does_not_freeze_a_new_release(self):
         self.fx.clean_release()
-        self.pair = Outcome(StepState.BLOCKED, {"reason": "unavailable"}, backoff=True)
+        self.pair = Outcome.blocked({"reason": "unavailable"}, operator=False)
         for advance in (0, 3600, 6 * 3600):
             self.clock.now += advance
             self.assertEqual(self.check()["state"], "blocked")
@@ -309,7 +312,7 @@ class StepTests(PlannerTestCase):
         key = store.step(plan, name).input_digest
         claim = store.start_step(plan, name, key)
         self.assertTrue(store.finish_step(plan, name, key, StepState.DONE, claim=claim.token,
-                                          selected={"components": {"subspace": {"repository": url(self.fx.fork)}}}))
+                                          selected={"components": {"subspace": {"repository": url(self.fx.fork)}}}, charged=False))
         self.assertEqual(self.check(steps), {"plan": plan, "state": "blocked"})
         effective = store.step(plan, "effective")
         self.assertEqual(effective.result, {"action": "Integration must select the fork repository and an exact commit for subspace"})
@@ -330,7 +333,7 @@ class StepTests(PlannerTestCase):
             key = inputs[name]
             claim = store.start_step(plan.id, name, key)
             self.assertTrue(store.finish_step(plan.id, name, key, StepState.DONE, claim=claim.token,
-                                              selected={"components": components}))
+                                              selected={"components": components}, charged=False))
         planner = updates.Planner(self.db, self.steps())
         steps = {step.name: step for step in store.steps(plan.id)}
         self.assertEqual(planner.effective_candidate(plan, steps), {**target, "subspace": fork})
@@ -381,7 +384,7 @@ class DecisionTests(PlannerTestCase):
         self.calls.append(("effective", dict(answers)))
         if QUESTION.key in answers:
             if answers[QUESTION.key] == "keep-release":
-                return Outcome(StepState.BLOCKED, {"action": "keep the installed release"})
+                return Outcome.blocked({"action": "keep the installed release"}, operator=False)
             bundle = "/etc/example/irc.pem"
             settings = {"irc.auth": answers[QUESTION.key], "irc.certificateBundle": bundle}
             return done(selected={"settings": settings})
@@ -423,6 +426,45 @@ class DecisionTests(PlannerTestCase):
         PlanStore(self.db).answer(result["plan"], QUESTION.key, "keep-release")  # a local answer
         self.assertEqual(self.check()["state"], "blocked")
         self.assertIsNone(updates.show(self.db, result["plan"])["selected"])
+
+    def test_created_decision_without_display_identifier_is_attached_and_answered(self):
+        with FakeDecisionsAPI() as api:
+            client = DecisionsClient(api.base_url, lambda: "example-agent-token")
+            decisions = Decisions(client, PROJECT, ADMIN, ("Chief Engineer", "example-model"), lambda: "2026-12-21")
+            create = client.create
+
+            def without_identifier(body):
+                result = create(body)
+                return {key: value for key, value in result.items() if key != "identifier"}
+
+            with patch.object(client, "create", side_effect=without_identifier):
+                first = self.check(decisions=decisions)
+            saved = PlanStore(self.db).decision(first["plan"], QUESTION.key)
+            self.assertIsInstance(saved.decision_id, str)
+            self.assertIsNone(saved.identifier)
+            api.answer("D-1", "certificate")
+            self.assertEqual(self.check(decisions=decisions)["state"], "ready")
+            self.assertEqual(len(api.created()), 1)
+
+    def test_prepare_keep_labels_do_not_make_an_unrelated_adapter_skip_evaluation(self):
+        question = replace(QUESTION, reason=Reason.BEHAVIOUR_CHOICE, recommended="keep",
+                           options=(Option("prepare", "Prepare", "Needs evaluation"),
+                                    Option("keep", "Keep", "Installed pair")))
+        answers_seen = []
+
+        def custom(base, target, answers):
+            answers_seen.append(dict(answers))
+            if answers.get(question.key) == "prepare":
+                return Outcome.blocked({"action": "adapter validation refused preparation"}, operator=False)
+            return done({"question": question})
+
+        steps = self.steps(effective=custom)
+        first = self.check(steps=steps)
+        self.assertEqual(first["state"], "blocked")
+        PlanStore(self.db).answer(first["plan"], question.key, "prepare")
+        self.assertEqual(self.check(steps=steps)["state"], "blocked")
+        self.assertEqual(answers_seen, [{}, {question.key: "prepare"}])
+        self.assertIsNone(updates.show(self.db, first["plan"])["selected"])
 
 
 class ShowTests(PlannerTestCase):

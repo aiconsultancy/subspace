@@ -31,12 +31,15 @@ from pathlib import Path
 import sqlite3
 import sys
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from engineer_compare import bounded_record, compare
 from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
                                 question_record)
-from engineer_plan_model import FINAL, PlanState, StepState
+from engineer_forge import (RECONCILIATION_SECONDS, CreateRejected, CredentialUnavailable, HTTPFailure,
+                            PublicationPrerequisite, PublicationScopeError, PushRejected, ReconciliationUnavailable,
+                            RetryableForgeError)
+from engineer_plan_model import PLAN_FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
 from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, Stream, recommended_stargate, release_candidates
 from engineer_repository_lease import RetryableStoreError
@@ -66,12 +69,72 @@ class Outcome:
     external: dict | None = None
     retry_after: int = 0
     selected: dict | None = None
-    backoff: bool = False
+    block: Literal["operator", "refusal"] | None = None
+
+    def __post_init__(self):
+        if (self.state is StepState.BLOCKED) != (self.block is not None):
+            raise ValueError("Classify a blocked outcome as an operator prerequisite or a refusal")
+
+    @classmethod
+    def blocked(cls, result, external=None, *, operator: bool):
+        return cls(StepState.BLOCKED, result, external, retry_after=3600 if operator else 0,
+                   block="operator" if operator else "refusal")
 
 
 def error_text(error):
     """An error's message, bounded, as a step's result keeps it."""
     return str(error)[:ERROR_TEXT]
+
+
+def credential_blocked(error):
+    """Credential changes are external to plan inputs; never exhaust the plan's retry budget on them."""
+    return Outcome.blocked({"action": f"Configure the scoped publication credential: {error_text(error)}"}, operator=True)
+
+
+def scope_blocked(error):
+    return Outcome.blocked({"action": f"Verify the recorded publication repository scope: {error_text(error)}"}, operator=True)
+
+
+def forge_outcome(error, noun="Engineer"):
+    if isinstance(error, CredentialUnavailable):
+        return credential_blocked(error)
+    if isinstance(error, PublicationScopeError):
+        return scope_blocked(error)
+    if isinstance(error, PublicationPrerequisite):
+        return Outcome.blocked({"action": error.action(noun)}, operator=True)
+    if isinstance(error, ReconciliationUnavailable):
+        return Outcome.blocked({"action": error_text(error), "reason": "ReconciliationUnavailable"}, operator=False)
+    if isinstance(error, (PushRejected, CreateRejected)):
+        return Outcome.blocked({"action": error_text(error)}, operator=False)
+    if isinstance(error, RetryableForgeError):
+        return Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=error.retry_after)
+    if isinstance(error, HTTPFailure) and error.code >= 500:
+        return Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
+    return Outcome(StepState.FAILED, {"error": error_text(error), "reason": type(error).__name__})
+
+
+MAX_RECONCILIATION_PASSES = 60  # A wall-clock rollback cannot buy an unlimited number of calls.
+
+
+def reconciliation_left(started, now):
+    return RECONCILIATION_SECONDS - max(0, now - started)
+
+
+def start_reconciliation(started, passes, now):
+    """Reserve one attempt in a bounded window, before any forge I/O."""
+    if started is None and passes == 0:
+        started = now
+    if (type(started) is not int or started < 0 or type(passes) is not int
+            or not 0 <= passes < MAX_RECONCILIATION_PASSES or reconciliation_left(started, now) <= 0):
+        raise ReconciliationUnavailable()
+    return {"reconcile_started": started, "reconcile_passes": passes + 1}
+
+
+def bound_reconciliation(outcome, started, now):
+    """Wake at the durable deadline even if a transport retry asks for a longer delay."""
+    if started is not None and outcome.state is StepState.WAITING:
+        return replace(outcome, retry_after=min(outcome.retry_after or 60, max(1, reconciliation_left(started, now))))
+    return outcome
 
 
 def done(result=None, external=None, *, selected=None):
@@ -156,11 +219,14 @@ def updates_lock(state_dir):
 def question_from(record):
     return Question(Reason(record["reason"]), record["installation"], record["current"], record["proposed"],
                     tuple(Option(**option) for option in record["options"]), record["recommended"],
-                    record["deferral"], tuple(map(tuple, record["paths"])))
+                    record["deferral"], tuple(map(tuple, record["paths"])), tested_pair=record.get("tested_pair") is True)
 
 
 def question_json(question):
-    return {**asdict(question), "reason": Reason(question.reason).value}
+    result = {**asdict(question), "reason": Reason(question.reason).value}
+    if not question.tested_pair:
+        del result["tested_pair"]  # Keep historic ordinary question digests unchanged.
+    return result
 
 
 def selected_revision(entry, repository):
@@ -179,12 +245,6 @@ def integrated_revision(selection, component, repository):
     if not selected_revision(entry, repository):
         raise UnprovedRevision(f"Integration must select the fork repository and an exact commit for {component}")
     return {"repository": entry["repository"], "commit": entry["commit"]}
-
-
-def tested_behaviour_choice(question):
-    """A production prepare/keep choice records its effective settings before asking, not in its answer."""
-    return (question.reason is Reason.BEHAVIOUR_CHOICE
-            and {option.id for option in question.options} == {"prepare", "keep"})
 
 
 def fork_inputs(base):
@@ -249,7 +309,7 @@ class Planner:
         if state is not plan.state:
             self.store.transition(plan, state, selected, report=lambda run_id: self.report(run_id, plan, state))
             plan = self.store.get(plan.id)
-        if fresh is not None and plan.state in FINAL:
+        if fresh is not None and plan.state in PLAN_FINAL:
             self.store.promote(scope)
         return {"plan": plan.id, "state": plan.state.value, **({"action": action} if action else {})}
 
@@ -377,8 +437,6 @@ class Planner:
             asked = question_from(question)
             decision = decide_step(asked.key)
             inputs = [plan.base, plan.target, question]
-            if tested_behaviour_choice(asked):
-                inputs.append("keep-holds-installation")  # Re-evaluate an older settled decision under this rule.
             wanted[decision] = digest(inputs)
             if not ok(decision):
                 return wanted
@@ -398,7 +456,7 @@ class Planner:
             saved = (previous.result or {}).get("question")
             if saved is not None:
                 question = question_from(saved)
-                if tested_behaviour_choice(question):
+                if question.tested_pair:
                     before_answer = {key: value for key, value in answers.items() if key != question.key}
                     recorded = digest([plan.base, candidate, before_answer])
                     if recorded == previous.input_digest:
@@ -460,15 +518,16 @@ class Planner:
         except RetryableStoreError as error:
             outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
         except UnprovedRevision as error:
-            outcome = Outcome(StepState.BLOCKED, {"action": str(error)}, backoff=True)
+            outcome = Outcome.blocked({"action": str(error)}, operator=False)
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
             outcome = Outcome(StepState.FAILED, {"error": type(error).__name__})
-        due = int(self.clock()) + outcome.retry_after if outcome.state is StepState.WAITING and outcome.retry_after else 0
-        if outcome.state is StepState.FAILED or (outcome.state is StepState.BLOCKED and outcome.backoff):
+        charged = outcome.state is StepState.FAILED or outcome.block == "refusal"
+        due = int(self.clock()) + outcome.retry_after if outcome.retry_after else 0
+        if charged:
             failure = claim.failures + 1  # Polls of a waiting step and recovered claims are not failures.
             due = int(self.clock()) + BACKOFF[failure - 1] if failure <= len(BACKOFF) else HELD
         self.store.finish_step(plan.id, name, inputs, outcome.state, outcome.result, outcome.external, due,
-                               claim=claim.token, selected=outcome.selected)
+                               claim=claim.token, selected=outcome.selected, charged=charged)
         return outcome
 
     def perform(self, plan, context, steps):
@@ -486,7 +545,7 @@ class Planner:
             return replace(outcome, selected={"settings": settings} if settings else None)
         if stage == "integrate":
             if self.steps.integrate is None:
-                return Outcome(StepState.BLOCKED, {"action": "configure fork integration"})
+                return Outcome.blocked({"action": "configure fork integration"}, operator=True)
             outcome = self.steps.integrate(plan, qualifier, context)
             if outcome.state is StepState.DONE:
                 component = integrated_revision(outcome.selected, qualifier, fork_inputs(plan.base)[qualifier].repository)
@@ -500,15 +559,15 @@ class Planner:
         from engineer_update_deploy import DeploymentContext, publication_generation
 
         if self.steps.deploy_repo is None:
-            return Outcome(StepState.BLOCKED, {"action": "configure deployment repository updates"})
+            return Outcome.blocked({"action": "configure deployment repository updates"}, operator=True)
         selected = self.deployment_inputs(plan, steps)
         deploy = DeploymentContext(publication_generation(plan, selected), context.previous.external, context.save,
-                                   self.steps.deployment_head, publication)
+                                   self.steps.deployment_head, publication, context.store.now, context.previous.attempts)
         outcome = self.steps.deploy_repo(plan, selected, deploy)
         if outcome.state is StepState.DONE:
             deployment = (outcome.selected or {}).get("deployment", {})
             if not selected_revision(deployment, plan.base["deployment"]["repository"]):
-                return Outcome(StepState.BLOCKED, {"action": "verify the merged deployment revision"})
+                return Outcome.blocked({"action": "verify the merged deployment revision"}, operator=False)
             return replace(outcome, selected={"deployment": deployment})
         return outcome
 
@@ -520,10 +579,10 @@ class Planner:
         def answered(option, external=None):
             result = {**record, "answer": option}
             if option not in record["options"]:
-                return Outcome(StepState.BLOCKED, {**result, "action": "verify the recorded decision answer"}, external)
-            if tested_behaviour_choice(question) and option == "keep":
-                return Outcome(StepState.BLOCKED, {**result, "action": "the administrator kept the current installation"},
-                               external)
+                return Outcome.blocked({**result, "action": "verify the recorded decision answer"}, external, operator=True)
+            if question.tested_pair and option == "keep":
+                return Outcome.blocked({**result, "action": "the administrator kept the current installation"},
+                                       external, operator=False)
             return done(result, external)
         decision = self.store.ask(plan.id, key)
         standing = self.store.standing_answer(key)
@@ -533,7 +592,7 @@ class Planner:
         if decision.answer is not None:
             return answered(decision.answer)
         if self.decisions is None:
-            return Outcome(StepState.BLOCKED, {**record, "action": "give the Engineer a Subspace Decisions identity"})
+            return Outcome.blocked({**record, "action": "give the Engineer a Subspace Decisions identity"}, operator=True)
         if decision.decision_id is None:
             body = decision_body(question, project_id=self.decisions.project_id,
                                  assignee_id=self.decisions.assignee_id, agent=self.decisions.agent,
@@ -546,7 +605,7 @@ class Planner:
         if answer is None:
             return Outcome(StepState.WAITING, record, external)
         if answer.option is None:
-            return Outcome(StepState.BLOCKED, {**record, "action": "the decision was rejected; ask again"}, external)
+            return Outcome.blocked({**record, "action": "the decision was rejected; ask again"}, external, operator=False)
         self.store.answer(plan.id, key, answer.option)
         return answered(answer.option, external)
 

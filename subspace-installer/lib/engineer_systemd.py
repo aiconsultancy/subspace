@@ -10,6 +10,7 @@ from typing import Callable, Literal, NamedTuple
 from uuid import uuid4
 
 from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH, UPDATE, UPDATE_SCRATCH
+from systemd_show import absent, main_exit, queued_job, single_block
 
 SYSTEMCTL = "/usr/bin/systemctl"
 ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
@@ -83,29 +84,73 @@ def command(*args, timeout=8, capture=False, input=None):
         return subprocess.CompletedProcess(args, COMMAND_TIMEOUT, "")
 
 
-def flags(output):
-    return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
-
-
 def show(unit, properties, run):
     return run(SYSTEMCTL, "show", "--property=" + properties, "--", unit, capture=True)
 
 
 def unit_activity(unit, run):
     """Redacted state for a trusted unit name: a queued job is live even when the unit is inactive."""
-    shown = show(unit, "ActiveState,LoadState,Job", run)
-    fields = flags(shown.stdout) if shown.returncode == 0 else {}
-    job = fields.get("Job")
-    if job is None:
+    return activity(unit_fields(unit, run))
+
+
+def unit_fields(unit, run, extra=""):
+    shown = show(unit, "Id,ActiveState,LoadState,Job" + extra, run)
+    fields = single_block(shown.stdout or "", unit)
+    if not fields.get("LoadState") or not fields.get("ActiveState") or "Job" not in fields:
+        return {}
+    if absent(fields) and shown.returncode in {0, 1, 4}:
+        return fields
+    requested = set(filter(None, extra.split(",")))
+    return fields if shown.returncode == 0 and requested <= fields.keys() else {}
+
+
+def activity(fields):
+    if "Job" not in fields:
         return "unknown"
-    if job not in {"", "0"}:
+    if queued_job(fields) is not None:
         return "queued"
-    state = "inactive" if fields.get("LoadState") == "not-found" else fields.get("ActiveState")
+    if fields["LoadState"] == "not-found" and not absent(fields):
+        return "unknown"
+    state = fields["ActiveState"]
     return state if state in ACTIVE_UNIT_STATES | STOPPED_UNIT_STATES else "unknown"
 
 
 class UnitWaitTimeout(OSError):
     """The unit did not stop within the supervisor's wait window."""
+
+
+class UnitResult(NamedTuple):
+    state: Literal["succeeded", "failed", "gone"]
+    exit_code: int | None = None  # The manager's status, only for a normal process exit.
+
+
+def unit_result(unit, run, sleep, *, timeout, clock=time.monotonic):
+    """Read a retained unit's terminal result, polling while active or queued within the caller's bound."""
+    deadline = clock() + timeout
+    while True:
+        fields = unit_fields(unit, run, ",SubState,Result,ExecMainCode,ExecMainStatus")
+        state = activity(fields)
+        if state == "inactive":
+            return UnitResult("gone")
+        if state == "failed":
+            return UnitResult("failed", main_exit(fields))
+        if state == "active" and fields.get("SubState") == "exited":
+            if fields.get("Result") == "success" and main_exit(fields) == 0:
+                return UnitResult("succeeded", 0)
+            raise OSError("Could not confirm retained unit completion")
+        if state not in ACTIVE_UNIT_STATES | {"queued"}:
+            raise OSError("Could not confirm retained unit state")
+        if clock() >= deadline:
+            raise UnitWaitTimeout("Timed out waiting for retained unit completion")
+        sleep(1)
+
+
+def release_unit(unit, root, run):
+    """Stop a queued or running unit and clear failures, including a failure caused by the stop."""
+    if stop_unit(unit, root, run) == "failed":
+        root(SYSTEMCTL, "reset-failed", "--", unit)
+        if unit_activity(unit, run) != "inactive":
+            raise OSError("Could not release the completed unit")
 
 
 def wait_for_unit(unit, run, sleep, *, timeout=None, clock=time.monotonic):
@@ -120,10 +165,13 @@ def wait_for_unit(unit, run, sleep, *, timeout=None, clock=time.monotonic):
 
 def stop_unit(unit, root, run):
     """Replace queued starts with a stop, then confirm the unit has no job and is stopped."""
-    if unit_activity(unit, run) not in STOPPED_UNIT_STATES:
+    state = unit_activity(unit, run)
+    if state not in STOPPED_UNIT_STATES:
         root(SYSTEMCTL, "stop", "--job-mode=replace", "--", unit)
-        if unit_activity(unit, run) not in STOPPED_UNIT_STATES:
+        state = unit_activity(unit, run)
+        if state not in STOPPED_UNIT_STATES:
             raise OSError("Could not confirm unit stopped")
+    return state
 
 
 def literal_argv(argv):
@@ -131,12 +179,13 @@ def literal_argv(argv):
     return tuple(str(arg).replace("$", "$$") for arg in argv)
 
 
-def transient(root, unit, argv, *properties, stderr, timeout=None):
+def transient(root, unit, argv, *properties, stderr, timeout=None, retain_result=False):
     # Integration repair attempts retain their journalled names. The dedicated slice lets ExecStopPost find them
     # without sweeping by stable name or stopping a different update invocation's repair.
     if os.environ.get("SUBSPACE_ENGINEER_UPDATE") == "1":
         properties = (*properties, f"Slice={writer_slice(os.environ.get('INVOCATION_ID'))}")
-    return root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + unit,
+    flags = () if retain_result else ("--wait", "--collect")
+    return root("/usr/bin/systemd-run", "--quiet", *flags, "--unit=" + unit,
                 "--property=LogNamespace=subspace-fleet", f"--property=StandardError={stderr}",
                 *(f"--property={prop}" for prop in properties), "--", *literal_argv(argv), timeout=timeout)
 

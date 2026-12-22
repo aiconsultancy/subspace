@@ -2,6 +2,7 @@
 
 import base64
 import copy
+from email.message import Message
 from io import BytesIO
 import json
 from pathlib import Path
@@ -14,10 +15,11 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlsplit
+from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_forge import (CREDENTIAL, Forge, ForgeError, HTTPFailure, Publication, Pull, RateLimited, StaleHead, Unconfirmed,  # noqa: E402
+from engineer_forge import (CREDENTIAL, CreateRejected, Forge, ForgeError, HTTPFailure, NoAnswer, Publication, Pull, RateLimited, StaleHead, Unconfirmed,  # noqa: E402
                             merge_record)
 from engineer_git import ISOLATED, ORIGINAL_OBJECTS, Result, git as hardened_git, run  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git  # noqa: E402
@@ -44,6 +46,7 @@ class FakeForge:
         self.calls = []
         self.lose_reply = False
         self.create_error = None
+        self.create_error_body = None
         self.fail_recovery_lookup = False
         self.commit_create = True
         self.replies = {}
@@ -78,7 +81,8 @@ class FakeForge:
             if self.commit_create:
                 self.row = pull()
             if self.create_error:
-                raise HTTPError(request.full_url, self.create_error, TOKEN, None, None)
+                body = BytesIO(self.create_error_body) if self.create_error_body is not None else None
+                raise HTTPError(request.full_url, self.create_error, TOKEN, None, body)
             if self.lose_reply:
                 raise URLError(TOKEN)  # diagnostics must not echo the transport's text
             value = self.row
@@ -90,6 +94,44 @@ class FakeForge:
 
 
 class ForgeTests(unittest.TestCase):
+    def test_short_paginated_pull_lookup_cannot_authorise_create(self):
+        for paginated_lookup in (1, 2):
+            with self.subTest(paginated_lookup=paginated_lookup):
+                fake = FakeForge()
+                headers = Message()
+                headers["Link"] = f'<https://api.github.com/repos/{REPO}/pulls?page=2>; rel="next"'
+
+                def opener(request, *, timeout):
+                    reply = fake.open(request, timeout=timeout)
+                    if fake.calls[-1] == ("GET", "/pulls") and fake.calls.count(("GET", "/pulls")) == paginated_lookup:
+                        return addinfourl(reply, headers, request.full_url, 200)
+                    return reply
+
+                publication = Forge(REPO, TOKEN, opener=opener).publication(BRANCH, "main")
+                with self.assertRaisesRegex(ForgeError, "paginated pull request lookup"):
+                    publication.find_or_create(SHA, "Title", "Body")
+                self.assertEqual(fake.calls.count(("GET", "/pulls")), paginated_lookup)
+                self.assertNotIn(("POST", "/pulls"), fake.calls)
+                self.assertIsNone(fake.row)
+
+    def test_real_forge_reports_header_and_body_throttles_without_exposing_the_body(self):
+        for headers, body, delay in (
+                ({"Retry-After": "75"}, b"{}", 75),
+                ({"X-RateLimit-Remaining": "42"}, b'{"message":"Secondary rate limit; fixture diagnostic"}', 60),
+                ({"X-RateLimit-Remaining": "42"}, b'{"message":"Not allowed"}', None),
+                ({}, b" " * 8192 + b'{"message":"Secondary rate limit"}', None)):
+            reply = Message()
+            for key, value in headers.items():
+                reply[key] = value
+
+            def open_fixture(request, *, timeout):
+                raise HTTPError(request.full_url, 403, "fixture", reply, BytesIO(body))
+
+            with self.subTest(headers=headers, delay=delay), self.assertRaises(NoAnswer if delay is not None else HTTPFailure) as error:
+                Forge(REPO, TOKEN, opener=open_fixture).default_branch()
+            self.assertEqual(getattr(error.exception, "retry_after", None), delay)
+            self.assertNotIn("fixture diagnostic", str(error.exception))
+
     def setUp(self):
         self.fake = FakeForge()
         self.forge = Forge(REPO, TOKEN, opener=self.fake.open)
@@ -134,15 +176,22 @@ class ForgeTests(unittest.TestCase):
         self.assertEqual([call for call in self.fake.calls if call[1] == "/pulls"],
                          [("GET", "/pulls"), ("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
 
-    def test_create_422_with_empty_lookup_is_a_definite_refusal(self):
+    def test_create_422_with_empty_lookup_waits_for_visibility(self):
         self.fake.commit_create = False
         self.fake.create_error = 422
-        with self.assertRaises(HTTPFailure) as caught:
+        with self.assertRaisesRegex(Unconfirmed, "not yet visible") as caught:
             self.create()
-        self.assertEqual(caught.exception.code, 422)
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertEqual([call for call in self.fake.calls if call[1] == "/pulls"],
                          [("GET", "/pulls"), ("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
+
+    def test_create_422_with_empty_lookup_is_a_definite_refusal(self):
+        self.fake.commit_create = False
+        self.fake.create_error = 422
+        self.fake.create_error_body = b'{"errors":[{"message":"No commits between the refs"}]}'
+        with self.assertRaisesRegex(CreateRejected, "no commits between"):
+            self.create()
+        self.assertEqual(self.fake.calls[-1], ("POST", "/pulls"), "definite validation needs no recovery lookup")
 
     def test_create_422_with_an_existing_pr_recovers_its_identity(self):
         self.fake.create_error = 422
@@ -173,8 +222,18 @@ class ForgeTests(unittest.TestCase):
     def test_existing_pr_with_a_different_head_does_not_retarget_the_plan(self):
         self.fake.row = pull()
         self.fake.row["head"]["sha"] = MERGED
+        self.fake.branch_commit = MERGED
         with self.assertRaisesRegex(StaleHead, "pull request does not name the expected commit"):
             self.create()
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
+
+    def test_open_pr_head_lag_retries_read_only_after_the_branch_confirms_delivery(self):
+        self.fake.row = pull()
+        self.fake.row["head"]["sha"] = MERGED
+        with self.assertRaises(Unconfirmed):
+            self.create()
+        self.fake.row = pull()
+        self.assertEqual(self.create().commit, SHA)
         self.assertNotIn(("POST", "/pulls"), self.fake.calls)
 
     def test_existing_retargeted_pr_blocks_a_second_create_in_any_state(self):
@@ -288,7 +347,7 @@ class ForgeTests(unittest.TestCase):
                 self.fake.branch_commit = commit  # Expose the successful Git write to the fixture REST endpoint.
             return result
 
-        with patch.object(Publication, "_create_or_reconcile", return_value=Pull(17, commit, "open", None)):
+        with patch.object(Publication, "find_or_create", return_value=Pull(17, commit, "open", None)):
             return self.publication().publish(store, transport, commit, "Fixture update", "Fixture body")
 
     def test_push_ref_is_pinned_and_token_is_passed_only_in_child_environment(self):
@@ -486,7 +545,7 @@ class ForgeTests(unittest.TestCase):
             ref = f"refs/heads/{BRANCH}"
             git("push", "--quiet", str(remote), f"{other}:{ref}", cwd=repo)
             self.fake.branch_commit = None  # The API's absent observation races with creation on the forge.
-            with self.assertRaisesRegex(ForgeError, "did not confirm publication"):
+            with self.assertRaisesRegex(ForgeError, "stale info"):
                 self.publish(store, self.transport(remote), tested)
             self.assertEqual(git("rev-parse", ref, cwd=remote), other)
             git("update-ref", "-d", ref, cwd=remote)
@@ -508,7 +567,7 @@ class ForgeTests(unittest.TestCase):
             git("commit", "--allow-empty", "-qm", "Newer", cwd=repo)
             newer = git("rev-parse", "HEAD", cwd=repo)
             git("push", "--quiet", "--force", str(store), f"{newer}:{ref}", cwd=repo)
-            with self.assertRaisesRegex(ForgeError, "did not confirm publication"):
+            with self.assertRaisesRegex(ForgeError, "stale info"):
                 self.publication().push(store, self.transport(remote), newer, previous=tested)
             self.assertEqual(git("rev-parse", ref, cwd=remote), other, "the lease kept the other writer's head")
 
@@ -708,7 +767,7 @@ class ForgeTests(unittest.TestCase):
             claim = plans.start_step(plan.id, "merged", inputs)
             self.assertIsNotNone(claim)
             self.assertTrue(plans.finish_step(plan.id, "merged", inputs, StepState.DONE, result=record,
-                                              claim=claim.token))
+                                              claim=claim.token, charged=False))
             self.assertEqual(plans.steps(plan.id)[0].result, record)
 
 

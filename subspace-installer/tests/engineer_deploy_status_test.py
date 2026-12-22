@@ -83,8 +83,9 @@ class Snapshot(unittest.TestCase):
         deploys.hold(self.db, key, reason="fixture-secret", clock=self.clock)
         deploys.hold(self.db, clock=self.clock)
         plans = PlanStore(self.db, self.clock)
-        plans.ask(newer.id, "question")
-        plans.attach(newer.id, "question", "00000000-0000-4000-8000-000000000001", "D-00001-SUB")
+        pending = plans.create("scope-pending", selected("c" * 40), {})
+        plans.ask(pending.id, "question")
+        plans.attach(pending.id, "question", "00000000-0000-4000-8000-000000000001", "D-00001-SUB")
         Journal(self.db).set_status(LAST_PASS, {"at": 1050, "checks": {"api": True, "gateway": False},
                                                 "faults": ["gateway"]})
         self.inventory({"subspace": {"status": "drift", "runningRevision": {"commit": "c" * 40},

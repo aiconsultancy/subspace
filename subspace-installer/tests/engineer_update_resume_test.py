@@ -12,7 +12,7 @@ from engineer_inventory_fixture import GitTagCatalogue, Runner, installed_paths,
 from engineer_observe import Observation, Observed
 from engineer_plan_model import StepState
 from engineer_source_cache import SourceCache
-from engineer_update_deploy import Checkpoint
+from engineer_update_deploy import Checkpoint, Pending
 from engineer_update_fixture import TAG_PATTERN, git, tag
 from engineer_update_runner import NAMES, UpdateInputs, collect_snapshot, host_for
 from engineer_updates import HELD, Outcome, PlanState, done, show
@@ -99,6 +99,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertNotIn("pair-test", [name for name, _ in self.calls])
 
         self.assertEqual(self.forge.run_ci(REPO, checkpoint["pull"])["conclusion"], "success")
+        self.clock.now = self.deploy(plan).due  # Batch D backs off a merge without passing checks.
         self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
         selected = show(self.db, plan)["selected"]
         self.assertEqual(selected["deployment"], {"repository": self.repository, "commit": merged})
@@ -191,7 +192,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         plan, old = self.published()
         self.forge.update(REPO, old["pull"], state="closed")
         self.assertEqual(self.run_production(), {"plan": plan, "state": "blocked"})
-        self.assertEqual(self.deploy(plan).due, 0, "without a replacement the next check can observe a reopened PR")
+        self.assertEqual(self.deploy(plan).due, self.clock.now + 3600, "the operator block remains recheckable")
         self.assertIsNone(show(self.db, plan)["selected"])
         self.assert_new_release_supersedes(plan, old)
 
@@ -324,7 +325,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         plan, intent = self.published()
         self.assertIsNone(intent["pull"])
         [pull] = self.forge.pulls(REPO)
-        self.assertEqual(intent["intended"], pull["tested_head"])
+        self.assertEqual(intent["pending"]["intended"], pull["tested_head"])
         self.forge.run_ci(REPO, pull["number"])
         merged = self.forge.merge(REPO, pull["number"], "squash")
         git("update-ref", "-d", f"refs/heads/{pull['head']}", cwd=self.deployment)
@@ -339,7 +340,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
     def test_an_intent_with_no_matching_pull_cannot_publish_from_the_recorded_base(self):
         self.drop_push = True
         first = self.run_production()
-        self.assertEqual(first["state"], "failed")
+        self.assertEqual(first["state"], "waiting")
         plan = first["plan"]
         old = self.deploy(plan).external
         self.assertIsNotNone(Checkpoint.intent(old))
@@ -409,11 +410,11 @@ class EvidenceTests(unittest.TestCase):
                 self.assertFalse(Checkpoint.published(invalid))
 
     def test_an_intent_needs_its_input_digest_engineer_branch_base_and_exact_head(self):
-        valid = Checkpoint("b" * 64, branch="engineer/pins-fixture", base="main", intended="a" * 40).wire()
+        valid = Checkpoint("b" * 64, branch="engineer/pins-fixture", base="main", pending=Pending("a" * 40)).wire()
         self.assertIsNotNone(Checkpoint.intent(valid))
         self.assertIsNotNone(Checkpoint.for_generation(valid, "b" * 64))
         self.assertIsNone(Checkpoint.for_generation(valid, "c" * 64))
-        for bad in ({"branch": "main"}, {"intended": "HEAD"}, {"base": None}, {"pull": False}, {"inputs": "legacy"}):
+        for bad in ({"branch": "main"}, {"pending": {"intended": "HEAD"}}, {"base": None}, {"pull": False}, {"inputs": "legacy"}):
             with self.subTest(bad=bad):
                 self.assertIsNone(Checkpoint.intent({**valid, **bad}))
 

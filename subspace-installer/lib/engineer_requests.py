@@ -176,7 +176,10 @@ def answer_decision(journal, query):
     if option not in engineer_decisions.recorded_options(step):
         return Reply.INVALID, {}
     plans.answer(plan, key, option)
-    return Reply.ANSWERED, {"answer": plans.decision(plan, key).answer}
+    recorded = plans.decision(plan, key)
+    if recorded.answer is None:  # Existing but no longer answerable; preserve the protocol's existing refusal.
+        return Reply.NOT_FOUND, {}
+    return Reply.ANSWERED, {"answer": recorded.answer}
 
 
 # Each operation decodes (caller, frame) into a query and handles (journal, query) to produce a reply. An operation

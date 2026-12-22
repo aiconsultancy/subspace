@@ -16,7 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_checks import Check, CheckReceipt  # noqa: E402
 from engineer_declare import declaration  # noqa: E402
-from engineer_forge import ForgeError  # noqa: E402
+from engineer_forge import CredentialUnavailable, ForgeError, Unconfirmed  # noqa: E402
 from engineer_git import Result, run  # noqa: E402
 from engineer_integrate import ForgePublication, Fork, IntegrationError, Integrator, StepRepair  # noqa: E402
 from engineer_integration import IntegrationResult  # noqa: E402
@@ -27,6 +27,7 @@ from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_acceptance_test import QUESTION  # noqa: E402
+from engineer_update_credentials import PublicationCredentials  # noqa: E402
 from engineer_update_fixture import (CHECKS, LocalForge, LocalTransport, PORT, RESOLUTION, ScriptedModel, UpdateFixture,  # noqa: E402
                                      checks_file, run_check_locally)
 from engineer_updates import HELD, Outcome as StepOutcome, Planner, Steps, done  # noqa: E402
@@ -63,7 +64,7 @@ class LocalWorker:
             metadata = handoff(attempt)
         status = IntegrationResult.COMPLETED
         if self.plans.finish_step(plan_id, name, step.input_digest, StepState.DONE,
-                                  {"status": status.value, "handoff": metadata}, claim=claim.token):
+                                  {"status": status.value, "handoff": metadata}, claim=claim.token, charged=False):
             return status
 
 
@@ -132,6 +133,21 @@ class IntegrationTests(unittest.TestCase):
         outcome = planner.advance(self.plans.get(plan.id))
         return outcome, self.plans.step(plan.id, STEP).result
 
+    def with_missing_app(self, integration):
+        repo = "example-org/project"
+        credentials = PublicationCredentials("app", [repo], self.root / "missing-app-files", mint=self.fail)
+        integration.forge = credentials.forge(repo)
+        return integration
+
+    def test_real_fork_prepare_needs_no_app_material(self):
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+        with self.integration(fork, self.fail) as integration:
+            ready = self.phase(self.with_missing_app(integration), plan)
+            self.assertTrue(ready["testedHead"])
+            self.assertEqual(self.plans.step(plan.id, STEP).state, StepState.WAITING)
+        self.assertEqual(self.forge.pulls(), [])
+
     @contextmanager
     def integration(self, fork, repair, *, check_runner=run_check_locally, builtins=()):
         # A fake verifies the fixture scratch; no mounts or supervisor permissions are changed.
@@ -193,7 +209,7 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(self.plans.step(plan.id, name).failures, 0)
                 now += 60
             transport.fail_status = True
-            self.assertEqual(self.phase(integration, plan)["reason"], "ForgeError")
+            self.assertIn("error", self.phase(integration, plan))
             step = self.plans.step(plan.id, name)
             self.assertEqual((step.attempts, step.failures, step.due), (13, 1, now + 3600))
             transport.fail_status = False
@@ -288,6 +304,181 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(self.plans.step(plan.id, STEP).external, external)
         self.assertEqual(len(self.forge.pulls()), 1)
 
+    def test_publication_refusal_can_be_rechecked_without_exhausting_the_plan(self):
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+        with self.integration(fork, self.fail) as integration:
+            publication = self.publication(fork, integration)
+            prepared = self.phase(integration, plan)["testedHead"]
+            now = self.plans.now()
+            with patch.object(publication.forge, "push_environment",
+                              side_effect=CredentialUnavailable("installation owner does not match")), \
+                    patch.object(self.plans, "clock", side_effect=lambda: now):
+                for _ in range(4):
+                    _outcome, result = self.advance(integration, plan)
+                    row = self.plans.step(plan.id, STEP)
+                    self.assertEqual((row.state, row.failures, row.due), (StepState.BLOCKED, 0, now + 3600))
+                    self.assertIn("Configure the scoped publication credential", result["action"])
+                    self.assertEqual(result["testedHead"], prepared)
+                    self.assertIsNone(row.external["integration"]["reconcile_started"])
+                    now = row.due
+            self.assertEqual(self.forge.pulls(), [])
+            with patch.object(self.plans, "clock", return_value=now):
+                self.assertEqual(self.phase(integration, plan)["number"], 1)
+            self.assertEqual(self.plans.step(plan.id, STEP).failures, 0)
+
+    def test_an_unconfirmed_fork_publication_waits_without_spending_a_failure(self):
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+        with self.integration(fork, self.fail) as integration:
+            self.phase(integration, plan)
+            publication = self.publication(fork, integration)
+            with patch.object(publication.forge, "push_environment", side_effect=Unconfirmed("fixture lag")):
+                self.phase(integration, plan)
+            row = self.plans.step(plan.id, STEP)
+            self.assertEqual((row.state, row.failures, row.due), (StepState.WAITING, 0, self.plans.now() + 60))
+
+    def test_definite_fork_push_refusal_has_an_action(self):
+        self.assert_persistent_fork_push_failure(ambiguous=False)
+
+    def test_ambiguous_fork_push_failures_have_a_limit(self):
+        self.assert_persistent_fork_push_failure(ambiguous=True)
+
+    def assert_persistent_fork_push_failure(self, *, ambiguous):
+        fork = self.fork(self.fixture.newer_release())
+        with self.integration(fork, self.fail) as integration:
+            plan = self.plan(fork)
+            self.phase(integration, plan)
+            publication = self.publication(fork, integration)
+            original = publication.runner
+            attempts = []
+
+            def refuse(argv, env, **kwargs):
+                if "push" in argv:
+                    attempts.append(argv)
+                    return (Result(1, "", "unexpected disconnect") if ambiguous else
+                            Result(1, "!\tfixture\t[remote rejected] (missing workflows permission)", ""))
+                return original(argv, env, **kwargs)
+
+            now = self.plans.now()
+            with patch.object(integration, "runner", side_effect=refuse), patch.object(self.plans, "clock", side_effect=lambda: now):
+                for _ in range(4):
+                    self.phase(integration, plan)
+                    row = self.plans.step(plan.id, STEP)
+                    if row.state is StepState.BLOCKED:
+                        break
+                    self.assertEqual((row.state, row.failures), (StepState.WAITING, 0))
+                    now = row.due
+            self.assertEqual((row.state, row.failures, len(attempts)), (StepState.BLOCKED, 1, 3 if ambiguous else 1))
+            action = row.result["action"]
+            self.assertIn("guarded retries" if ambiguous else "missing workflows permission", action)
+            self.assertEqual(row.external["integration"]["refused"], action)
+            transport = self.publication(fork, integration).forge
+            requests = list(transport.requests)
+            with patch.object(integration, "runner", side_effect=self.fail), patch.object(self.plans, "clock", return_value=row.due):
+                self.assertEqual(self.phase(integration, plan)["action"], action)
+            self.assertEqual(transport.requests, requests)
+
+    def test_create_number_is_saved_before_a_delayed_numbered_read(self):
+        fork = self.fork(self.fixture.newer_release())
+        with self.integration(fork, self.fail) as integration:
+            plan = self.plan(fork)
+            self.phase(integration, plan)
+            publication = self.publication(fork, integration)
+            publication.forge.numbered_missing = True
+            self.phase(integration, plan)
+            row = self.plans.step(plan.id, STEP)
+            saved = row.external["integration"]
+            self.assertEqual((saved["phase"], saved["number"], row.state, row.failures), ("publish", 1, StepState.WAITING, 0))
+            publication.forge.requests.clear()
+            publication.forge.numbered_missing = False
+            with patch.object(self.plans, "clock", return_value=row.due):
+                self.phase(integration, plan)
+            self.assertEqual(publication.forge.requests, [("GET", "/pulls/1")])
+            self.assertEqual(self.plans.step(plan.id, STEP).external["integration"]["phase"], "follow")
+
+    def test_create_number_is_retained_when_the_numbered_view_stays_wrong(self):
+        fork = self.fork(self.fixture.newer_release())
+        with self.integration(fork, self.fail) as integration:
+            plan = self.plan(fork)
+            self.phase(integration, plan)
+            publication = self.publication(fork, integration)
+            publication.forge.numbered_missing = True
+            self.phase(integration, plan)
+            publication.forge.numbered_missing = False
+            reply = publication.forge.reply
+
+            def wrong_head(method, path, **kwargs):
+                result = reply(method, path, **kwargs)
+                if path == "/pulls/1":
+                    result["head"]["sha"] = fork.head
+                return result
+
+            with patch.object(publication.forge, "reply", side_effect=wrong_head):
+                for observation in range(5):
+                    row = self.plans.step(plan.id, STEP)
+                    self.assertEqual((row.state, row.failures, row.external["integration"]["number_polls"]),
+                                     (StepState.WAITING, 0, observation))
+                    with patch.object(self.plans, "clock", return_value=row.due):
+                        self.phase(integration, plan)
+            row = self.plans.step(plan.id, STEP)
+            self.assertEqual((row.state, row.failures, row.external["integration"]["number"]), (StepState.BLOCKED, 1, 1))
+            self.assertIn("Verify pull request #1", row.result["action"])
+            self.assertEqual(row.external["integration"]["refused"], row.result["action"])
+            self.assertEqual(publication.forge.requests.count(("POST", "/pulls")), 1)
+
+    def test_numbered_wrong_head_and_moved_ref_refuse_without_waiting(self):
+        fork = self.fork(self.fixture.newer_release())
+        with self.integration(fork, self.fail) as integration:
+            plan = self.plan(fork)
+            self.phase(integration, plan)
+            publication = self.publication(fork, integration)
+            publication.forge.numbered_missing = True
+            self.phase(integration, plan)
+            publication.forge.numbered_missing = False
+            git("update-ref", f"refs/heads/{fork.integration_branch}", fork.head, cwd=self.forge.repositories[fork.repository])
+            with patch.object(self.plans, "clock", return_value=self.plans.step(plan.id, STEP).due):
+                self.phase(integration, plan)
+            row = self.plans.step(plan.id, STEP)
+            self.assertEqual((row.state, row.failures, row.external["integration"]["number"]), (StepState.BLOCKED, 1, 1))
+            self.assertIn("the head changed", row.result["action"])
+            self.assertEqual(row.external["integration"]["refused"], row.result["action"])
+
+    def test_final_push_allowance_is_durable_and_a_lost_last_reply_is_reconciled(self):
+        fork = self.fork(self.fixture.newer_release())
+        with self.integration(fork, self.fail) as integration:
+            plan = self.plan(fork)
+            tested = self.phase(integration, plan)["testedHead"]
+            publication = self.publication(fork, integration)
+            runner = publication.runner
+            writes = []
+
+            def lost_reply(argv, env, **kwargs):
+                if "push" not in argv:
+                    return runner(argv, env, **kwargs)
+                writes.append(self.plans.step(plan.id, STEP).external["integration"]["push_attempts"])
+                if len(writes) == 3:
+                    self.assertTrue(runner(argv, env, **kwargs).ok)
+                    raise SystemExit("last write landed before the worker stopped")
+                return Result(128, "", "unexpected disconnect")
+
+            now = self.plans.now()
+            with patch.object(integration, "runner", side_effect=lost_reply), patch.object(self.plans, "clock", side_effect=lambda: now):
+                for _ in range(2):
+                    self.phase(integration, plan)
+                    row = self.plans.step(plan.id, STEP)
+                    self.assertEqual((row.state, row.failures), (StepState.WAITING, 0))
+                    now = row.due
+                with self.assertRaises(SystemExit):
+                    self.phase(integration, plan)
+                self.assertEqual(writes, [1, 2, 3])
+                self.assertEqual(self.forge.ref(fork.repository, fork.integration_branch), tested)
+                self.plans.recover_running(plan.id)
+                self.phase(integration, plan)
+            row = self.plans.step(plan.id, STEP)
+            self.assertEqual((row.external["integration"]["phase"], row.failures, len(writes)), ("follow", 0, 3))
+            self.assertEqual(len(self.forge.pulls()), 1)
+
     def test_unchanged_fork_selects_its_commit_during_a_stargate_update(self):
         fork = self.fork(self.fixture.base)
         prior = self.plan(fork, "unchanged-fixture")
@@ -295,6 +486,7 @@ class IntegrationTests(unittest.TestCase):
         target = {**prior.target, "stargate": {"repository": "https://example.test/oss/stargate", "commit": "b" * 40}}
         plan = self.plans.create("stargate-update", target, base)
         with self.integration(fork, self.fail) as integration:
+            self.with_missing_app(integration)
             integration.forge.publication = self.fail
             (state, selected), report = self.advance(integration, plan)
         self.assertEqual(state, PlanState.READY)

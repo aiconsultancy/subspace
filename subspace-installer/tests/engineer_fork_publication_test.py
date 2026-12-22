@@ -9,10 +9,10 @@ import sqlite3
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from engineer_update_runner_test import ProductionFixture, runner
-from engineer_forge import CredentialUnavailable, Forge
+from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS, CredentialUnavailable
 from engineer_git import GroupUncertain, run
 from engineer_integrate import Integrator
 from engineer_inventory_fixture import git
@@ -20,7 +20,8 @@ from engineer_plan_model import StepState
 from engineer_repository_lease import intent_path
 from engineer_source_cache import SourceCache, Store, StoreUnavailable
 from engineer_update_credentials import PublicationCredentials
-from engineer_update_fixture import LocalForge, LocalTransport, run_check_locally
+from engineer_update_fixture import LocalForge, LocalTransport, PagedPublicationLookup, run_check_locally
+from engineer_updates import BACKOFF, HELD
 from git_source import remote_key
 
 
@@ -30,6 +31,8 @@ class ForkPublicationTests(ProductionFixture):
         fx = self.fork_publication()
         plan = self.prepare_publication(fx)
         self.assertEqual((fx.mint, fx.transport.requests), ([], []))
+        prepared = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((prepared.state, prepared.failures), (StepState.WAITING, 0))
         self.assertEqual(fx.run(101)["state"], "waiting")
         self.assertEqual(fx.mint, [True])
         [pull] = fx.local.pulls()
@@ -51,10 +54,12 @@ class ForkPublicationTests(ProductionFixture):
         fx = self.fork_publication()
         plan = self.prepare_publication(fx)
         fx.local.lose_next_create = True
-        self.assertEqual(fx.run(101)["state"], "failed")
+        self.assertEqual(fx.run(101)["state"], "waiting")
         checkpoint = fx.read(plan)["external"]["integration"]
         self.assertEqual((checkpoint["phase"], checkpoint["number"]), ("publish", None))
-        self.assertEqual(fx.read(plan)["result"]["reason"], "Unconfirmed")
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((step.due, step.failures), (161, 0))
+        self.assertIn("did not return a readable response", step.result["error"])
         [pull] = fx.local.pulls()
         head = fx.local.ref(fx.remote, pull["head"])
         [store] = self.state.glob("fork-*.git")
@@ -98,8 +103,8 @@ class ForkPublicationTests(ProductionFixture):
         fx = self.fork_publication()
         plan = self.prepare_publication(fx)
         fx.local.lose_next_create = True
-        self.assertEqual(fx.run(101)["state"], "failed")
-        self.assertEqual(fx.read(plan)["result"]["reason"], "Unconfirmed")
+        self.assertEqual(fx.run(101)["state"], "waiting")
+        self.assertIn("did not return a readable response", fx.read(plan)["result"]["error"])
         [pull] = fx.local.pulls()
         merged = fx.local.merge(fx.remote, pull["number"], method="squash")
         unchanged = fx.local.ref(fx.remote, pull["head"])
@@ -113,10 +118,95 @@ class ForkPublicationTests(ProductionFixture):
             self.assertEqual(fx.read(plan)["external"]["integration"]["number"], pull["number"])
             self.assertEqual(fx.run(due + 61, db=db, cache=fresh), {"plan": plan, "state": "ready"})
         self.assertNotIn(("GET", ""), fx.transport.requests[before:])
+        self.assertEqual(fx.transport.requests[before], ("GET", "/pulls"))
         self.assertEqual(fx.local.ref(fx.remote, pull["head"]), unchanged)
         self.assertEqual(len(fx.pushes), 1)
+        self.assertEqual(len(fx.local.pulls()), 1)
         self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
         self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], merged)
+
+    def test_lost_create_reservation_survives_automatic_settings_refresh(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        fx.local.lose_next_create = True
+        self.assertEqual(fx.run(101)["state"], "waiting")
+        [pull] = fx.local.pulls()
+        fx.local.update(fx.remote, pull["number"], state="closed")
+        reply = fx.transport.reply
+
+        def stale_list(method, path, **kwargs):
+            return [] if (method, path) == ("GET", "/pulls") else reply(method, path, **kwargs)
+
+        def step():
+            return runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+
+        with patch.object(fx.transport, "reply", side_effect=stale_list):
+            for _ in range(CREATE_POLLS):
+                fx.run(step().due)
+            self.assertEqual((step().state, step().failures), (StepState.BLOCKED, 1))
+            self.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "fixtureRevision": 1})
+            self.assertEqual(fx.run(700)["state"], "waiting")
+            self.assertTrue(step().external["integration"]["create_attempted"])
+            self.assertEqual(step().external["integration"]["create_polls"], 1)
+            for _ in range(CREATE_POLLS - 1):
+                fx.run(step().due)
+            self.assertEqual(step().state, StepState.BLOCKED)
+
+        self.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "fixtureRevision": 2})
+        before = len(fx.transport.requests)
+        self.assertEqual(fx.run(1000)["state"], "waiting")
+        self.assertEqual(fx.transport.requests[before], ("GET", "/pulls"))
+        self.assertEqual(step().external["integration"]["number"], pull["number"])
+        self.assertEqual((len(fx.pushes), len(fx.local.pulls()), fx.transport.requests.count(("POST", "/pulls"))),
+                         (1, 1, 1))
+
+    def test_returning_to_earlier_fork_pins_keeps_the_create_reservation(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        fx.local.lose_next_create = True
+        self.assertEqual(fx.run(101)["state"], "waiting")
+        first = fx.read(plan)["external"]["integration"]
+        [pull] = fx.local.pulls()
+        fx.local.update(fx.remote, pull["number"], state="closed")
+        git("update-ref", "-d", f"refs/heads/{pull['head']}", cwd=self.fixture.fork)
+        git("update-ref", "refs/heads/release/alternate", self.fixture.private, cwd=self.fixture.fork)
+        self.inputs = replace(self.inputs, fork_branches={"subspace": "release/alternate"})
+        self.assertEqual(fx.run(102), {"plan": plan, "state": "waiting"})
+        self.assertNotEqual(fx.read(plan)["external"]["integration"]["branch"], first["branch"])
+
+        reply = fx.transport.reply
+
+        def stale_list(method, path, **kwargs):
+            return [] if (method, path) == ("GET", "/pulls") else reply(method, path, **kwargs)
+
+        self.inputs = replace(self.inputs, fork_branches={"subspace": "main"})
+        before = len(fx.transport.requests)
+        with patch.object(fx.transport, "reply", side_effect=stale_list):
+            self.assertEqual(fx.run(103), {"plan": plan, "state": "waiting"})
+        saved = fx.read(plan)["external"]["integration"]
+        self.assertEqual((saved["pins"], saved["branch"]), (first["pins"], first["branch"]))
+        self.assertTrue(saved["create_attempted"])
+        self.assertEqual(fx.transport.requests[before:], [("GET", "/pulls")])
+        self.assertIsNone(fx.local.ref(fx.remote, pull["head"]))
+        self.assertEqual((len(fx.pushes), len(fx.local.pulls()), fx.transport.requests.count(("POST", "/pulls"))),
+                         (1, 1, 1))
+
+    def test_paginated_final_fork_lookup_refuses_before_creating(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        paginated = PagedPublicationLookup(fx.transport.open, fx.local, fx.remote, fx.transport._pull,
+                                           lambda: len(fx.pushes) == 1)
+        with patch.object(fx.transport, "open", side_effect=paginated):
+            result = fx.run(101)
+        self.assertNotIn(("POST", "/pulls"), fx.transport.requests)
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("paginated pull request lookup", fx.read(plan)["result"]["error"])
+        self.assertEqual(paginated.pages, ["1"])
+        [pull] = fx.local.pulls()
+        self.assertEqual((pull["number"], pull["state"]), (paginated.pull["number"], "closed"))
 
     def test_non_default_fork_base_blocks_before_push(self):
         self.fixture.clean_release()
@@ -284,7 +374,7 @@ class ForkPublicationTests(ProductionFixture):
     def test_head_moved_during_final_pr_lookup_does_not_post(self):
         self.fixture.clean_release()
         fx = self.fork_publication()
-        self.prepare_publication(fx)
+        plan = self.prepare_publication(fx)
         reply = fx.transport.reply
         moved = []
 
@@ -296,9 +386,99 @@ class ForkPublicationTests(ProductionFixture):
             return reply(method, path, query=query, data=data)
 
         with patch.object(fx.transport, "reply", side_effect=move):
-            self.assertEqual(fx.run(101)["state"], "failed")
+            self.assertEqual(fx.run(101)["state"], "waiting")
+
+        def step():
+            return runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+
+        for observation in range(1, 5):
+            waiting = step()
+            self.assertEqual((waiting.state, waiting.failures), (StepState.WAITING, 0))
+            self.assertEqual(waiting.external["integration"]["ref_polls"], observation)
+            self.assertIn("does not yet report the tested commit", waiting.result["error"])
+            fx.run(waiting.due)
+
+        refused = step()
+        self.assertEqual((refused.state, refused.failures), (StepState.BLOCKED, 1))
+        self.assertEqual(refused.external["integration"]["ref_polls"], 5)
+        self.assertIn("Restore the tested Engineer branch", refused.result["action"])
+        # A recorded refusal is local, even on the generic charged backoff.
+        # Once the planner holds it, advancing the clock cannot retry it.
+        requests = fx.transport.requests.copy()
+        for _ in BACKOFF:
+            fx.run(step().due)
+        self.assertEqual((step().state, step().failures, step().due), (StepState.BLOCKED, 3, HELD))
+        fx.run(refused.due + sum(BACKOFF) + 60)
+        self.assertEqual(fx.transport.requests, requests)
         self.assertEqual(len(moved), 1)
+        self.assertEqual(len(fx.pushes), 1)
         self.assertNotIn(("POST", "/pulls"), fx.transport.requests)
+
+    def moved_ref(self, start=100):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        prepared = fx.run(start)
+        self.assertEqual(prepared["state"], "waiting", fx.read(prepared["plan"]))
+        plan = prepared["plan"]
+        reply = fx.transport.reply
+
+        def move(method, path, **kwargs):
+            if (method, path) == ("GET", "/pulls") and fx.pushes:
+                branch = kwargs["query"]["head"].split(":", 1)[1]
+                git("update-ref", f"refs/heads/{branch}", self.fixture.private, cwd=self.fixture.fork)
+            return reply(method, path, **kwargs)
+
+        with patch.object(fx.transport, "reply", side_effect=move):
+            self.assertEqual(fx.run(start + 1)["state"], "waiting")
+        return fx, lambda: runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+
+    def test_permanently_moved_fork_ref_and_failed_reads_reach_reconciliation_deadline(self):
+        fx, step = self.moved_ref()
+        deadline = 101 + RECONCILIATION_SECONDS
+        self.assertEqual(step().external["integration"]["ref_polls"], 1)
+        with patch.object(fx.transport, "reply", side_effect=URLError("fixture timeout")), \
+                closing(sqlite3.connect(self.db_path)) as resumed:
+            self.assertEqual(fx.run(step().due)["state"], "waiting")
+            fresh_cache = self.root / "deadline-restarted-sources"
+            fresh_cache.mkdir(mode=0o700)
+            self.assertEqual(fx.run(deadline - 1, db=resumed, cache=fresh_cache)["state"], "waiting")
+            self.assertEqual(step().external["integration"]["ref_polls"], 1)
+            self.assertEqual(step().external["integration"]["reconcile_started"], 101)
+            self.assertEqual(step().due, deadline)
+            requests = list(fx.transport.requests)
+            self.assertEqual(fx.run(deadline, db=resumed, cache=fresh_cache)["state"], "blocked")
+            self.assertEqual((step().result["reason"], step().failures), ("ReconciliationUnavailable", 1))
+            self.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "fixtureRevision": 1})
+            self.assertEqual(fx.run(deadline + 1)["state"], "blocked")
+            self.assertEqual(fx.transport.requests, requests)
+        self.assertEqual((len(fx.pushes), len(fx.local.pulls())), (1, 0))
+
+    def test_backward_clock_cannot_extend_fork_reconciliation_beyond_pass_cap(self):
+        fx, step = self.moved_ref(start=1000)
+        self.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "fixtureRevision": 1})
+        with patch("engineer_updates.MAX_RECONCILIATION_PASSES", 3), \
+                patch.object(fx.transport, "reply", side_effect=URLError("fixture timeout")):
+            self.assertEqual(fx.run(100)["state"], "waiting")  # The refresh makes it due despite the clock rollback.
+            self.assertEqual(fx.run(step().due)["state"], "waiting")
+            saved = step().external["integration"]
+            self.assertEqual((saved["reconcile_started"], saved["reconcile_passes"], saved["ref_polls"]), (1001, 3, 1))
+            self.assertLess(step().due, saved["reconcile_started"])
+            requests = list(fx.transport.requests)
+            self.assertEqual(fx.run(step().due)["state"], "blocked")
+            self.assertEqual((step().result["reason"], step().failures), ("ReconciliationUnavailable", 1))
+            self.assertEqual(fx.transport.requests, requests)
+
+    def test_fork_ref_recovers_from_a_short_burst_of_failed_reads(self):
+        fx, step = self.moved_ref()
+        with patch.object(fx.transport, "reply", side_effect=URLError("fixture timeout")):
+            for _ in range(5):
+                self.assertEqual(fx.run(step().due)["state"], "waiting")
+            self.assertEqual((step().external["integration"]["ref_polls"], step().failures), (1, 0))
+        saved = step().external["integration"]
+        git("update-ref", f"refs/heads/{saved['branch']}", saved["tested_head"], cwd=self.fixture.fork)
+        self.assertEqual(fx.run(step().due)["state"], "waiting")
+        self.assertEqual(step().external["integration"]["phase"], "follow")
+        self.assertEqual((len(fx.pushes), len(fx.local.pulls())), (1, 1))
 
     def prepare_publication(self, fixture):
         first = fixture.run(100)
@@ -341,7 +521,8 @@ class ForkPublicationTests(ProductionFixture):
 
         def production(cache):
             self.cache = SourceCache(cache, launch, schemes=("file",), temporary=True)
-            publication = PublicationCredentials("app", [transport.repository], "/fixture", mint=token)
+            publication = PublicationCredentials("app", [transport.repository], "/fixture", mint=token,
+                                                 opener=transport.open)
             return self.production(snapshot=snapshot, integrate_step=step, publication=publication,
                                    check_group=os.getgid(), check_runner=checks)
 
@@ -350,8 +531,6 @@ class ForkPublicationTests(ProductionFixture):
 
         self.enterContext(patch("engineer_integrate.remote_key", side_effect=integration_key))
         self.enterContext(patch.object(runner, "remote_key", side_effect=publication_key))
-        self.enterContext(patch("engineer_update_credentials.Forge",
-                                side_effect=lambda repo, supply: Forge(repo, supply, opener=transport.open)))
         self.enterContext(patch("engineer_integrate.installer_checks", return_value=()))
 
         def advance(now, *, db=self.db, cache=self.root / "sources"):
@@ -400,11 +579,13 @@ class ForkPublicationTests(ProductionFixture):
         self.assertFalse(list(self.state.glob("fork-*.git")))
 
         production = self.production(check_group=os.getgid(), forge_resolver=lambda _: SimpleNamespace(repository=fork))
-        for field, invalid in (("commit", "not-a-sha"), ("branch", "bad branch")):
+        for field, invalid, diagnostic in (("commit", "not-a-sha", "a full commit SHA is required"),
+                                           ("branch", "bad branch", "invalid branch name")):
             component = base["components"]["subspace"]
             with patch.dict(component, {field: invalid}):
                 outcome = production.integrate(plan, "subspace", None)
-            self.assertEqual((outcome.state, outcome.result), (StepState.FAILED, {"reason": "ForgeError"}))
+            self.assertEqual((outcome.state, outcome.result),
+                             (StepState.FAILED, {"reason": "ForgeError", "error": diagnostic}))
         with patch.object(production, "fork_store", side_effect=StoreUnavailable("fixture: untrusted state")):
             blocked = production.integrate(plan, "subspace", None)
         self.assertEqual(blocked.state, StepState.BLOCKED)
