@@ -1,6 +1,6 @@
 """Fleet-local proof that a done deploy still holds (SUB-DOC-10 revision 6 §1 and §3–§5): one check-now result,
 compared with the deploy's own write scope, shows that this fleet runs the plan's pins again, for example before a
-recovery or canary resumes after drift. It is pure and unwired: nothing calls it outside tests, it writes no journal,
+recovery or canary resumes after drift. This verifier is pure. It writes no journal,
 deploys nothing and defines no stored or exchanged format. It is not client compatibility after a shared phase, and
 the display snapshot (§4) is never an input.
 
@@ -30,6 +30,8 @@ nor None):
   the same samples, are the caller's to ensure. For a deployment target the collector also samples the
   installed materialisation (never the remote or survey mirror) for this same request. Its repository and
   commit must match the admitted selection, and its timestamp follows the same rules as component pins.
+  components must be the independently observed installed pair, compared with the receipt by the collector.
+  Missing evidence gives EVIDENCE_MISSING and a conflicting local origin or commit gives PIN_MISMATCH.
 
 It proves (Proof) only when all of these hold, else it names the first failure as a Reason, failing closed:
 - UNREADABLE: the reader refused the whole read (an unavailable journal, or contention).
@@ -48,12 +50,13 @@ It proves (Proof) only when all of these hold, else it names the first failure a
 - PENDING: it has no result yet.
 - INVALID or STALE: the check row was malformed (the reader's MALFORMED), the result fails
   engineer_deploy_check.checked's exact rules for this request, or its at is not the row's.
-- UNKNOWN: it is not complete (cut down, or a check unknown); UNHEALTHY: a check failed.
-- PIN_MISSING or PIN_MISMATCH: a pinned component's observed commit is absent or differs.
-- EVIDENCE_MISSING or EVIDENCE_STALE: gathered is not for this request, an expected check or pin has no gather
+- EVIDENCE_MISSING or EVIDENCE_STALE: gathered is not for this request, a reported check or pin has no gather
   time, or one is not strictly after requested (so after done and drift too), at or before the at of the check entry
   that used it (the revisions check for a pin), and within max_age of now. A time equal to the request cannot show
   the evidence was gathered after it, so it is stale.
+- PIN_MISMATCH: the installed deployment or its materialised local pins differ from the target.
+- UNKNOWN: it is not complete (cut down, or a check unknown); UNHEALTHY: a check failed.
+- PIN_MISSING or PIN_MISMATCH: a pinned component's observed commit is absent or differs.
 
 Build the named tuples with keywords (Request(check=…, run=…, requested=…)): their fields are all integers, so a
 positional mix-up would still type-check.
@@ -73,7 +76,7 @@ Not delivered here, for wiring, each needing an agreed source before this can be
   time, and the plan it deployed), not copies from the rows read;
 - where the caller keeps the Engineer settings the deploy was admitted under (config), which nothing records today;
 - the scope of the verifier's inputs to the deploy's own configuration;
-- a trusted collector of installed deployment revisions and proof for settings (UNCOVERED).
+- a trusted collector of running revisions and proof for settings (UNCOVERED).
 """
 
 from dataclasses import dataclass
@@ -86,6 +89,7 @@ from engineer_deploy_executor import DIGEST, frozen, plain, write_set
 from engineer_deploy_model import DeployState
 from engineer_deploy_proof_reader import Check, Deploy, PlanRow, Refusal, Snapshot
 import engineer_deploys as deploys
+from engineer_installed_pins import COMPONENTS
 from engineer_plan_model import PlanState
 from engineer_plans import digest
 from git_source import remote_key
@@ -126,6 +130,7 @@ class InstalledDeployment(NamedTuple):
     repository: str
     commit: str
     at: int
+    components: dict[str, tuple[str, str]]
 
 
 class Gathered(NamedTuple):
@@ -163,8 +168,7 @@ def identity(value):
     return type(value) is Request and all(stamp(field) is not None for field in value)
 
 
-def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age, now):
-    """Proof, or the Reason it fails (the module docstring). Only the caller's own inputs raise, ValueError."""
+def validate(*, held, config, request, expected, drift, max_age, now):
     if stamp(max_age) is None or stamp(now) is None or drift is not None and stamp(drift) is None:
         raise ValueError("max_age, now and drift are times in epoch seconds")
     require_expected(expected)
@@ -174,12 +178,10 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
     deploys.settings(config)  # DeployRefused, a ValueError: no fleet name or a malformed shared map.
     if not identity(request):
         raise ValueError("request must be a Request of the check, its run and its requested time")
-    if type(snapshot) is not Snapshot and type(snapshot) is not Refusal:
-        raise ValueError("snapshot must be engineer_deploy_proof_reader.read's Snapshot or Refusal")
-    if gathered is not None and type(gathered) is not Gathered:
-        raise ValueError("gathered must be a Gathered or None")
-    if type(snapshot) is Refusal:
-        return Reason.UNREADABLE
+
+
+def validate_target(snapshot, held):
+    """Check receipt, ready plan and settings before considering any deployment evidence."""
     deploy, plan, check = snapshot
     if (type(deploy) is not Deploy or deploy.state is not DeployState.DONE or deploy.scope != "fleet"
             or deploy.plan != held.plan or stamp(deploy.phase.get("done")) is None):
@@ -192,11 +194,20 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
         return Reason.PLAN
     if deploy.target.get("settings", {}) != {}:
         return Reason.UNCOVERED
-    sample = None
-    if "deployment" in deploy.target:
-        if gathered is None or type(gathered.deployment) is not InstalledDeployment:
-            return Reason.UNCOVERED
-        sample = gathered.deployment
+    return target_digest
+
+
+class Scope(NamedTuple):
+    pins: dict[str, str]
+    deployment: bool
+
+
+def admission(snapshot, *, held, config, request, drift):
+    """Return local pins or the refusal that prevents collecting a fresh batch."""
+    deploy, _, check = snapshot
+    target_digest = validate_target(snapshot, held)
+    if isinstance(target_digest, Reason):
+        return target_digest
     admitted = write_set(deploy._asdict(), config, target_digest)  # The same target, matched to held and the plan.
     entry, writes = frozen(deploy.phase_inputs)
     if admitted is None or entry is None or writes != admitted:
@@ -208,6 +219,28 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
         return Reason.REQUEST
     if not request.requested > deploy.phase["done"] or drift is not None and not request.requested > drift:
         return Reason.REUSED  # Pending or not: a check coalesced onto an earlier request never answers this one.
+    if writes.deployment and not pins.keys() <= set(COMPONENTS):
+        return Reason.UNCOVERED
+    return Scope(pins=pins, deployment=writes.deployment)
+
+
+def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age, now):
+    """Proof, or the Reason it fails (the module docstring). Only the caller's own inputs raise, ValueError."""
+    validate(held=held, config=config, request=request, expected=expected, drift=drift, max_age=max_age, now=now)
+    if type(snapshot) is not Snapshot and type(snapshot) is not Refusal:
+        raise ValueError("snapshot must be engineer_deploy_proof_reader.read's Snapshot or Refusal")
+    if gathered is not None and type(gathered) is not Gathered:
+        raise ValueError("gathered must be a Gathered or None")
+    if type(snapshot) is Refusal:
+        return Reason.UNREADABLE
+    deploy, _, check = snapshot
+    sample = gathered.deployment if gathered is not None else None
+    if type(deploy) is Deploy and "deployment" in deploy.target and type(sample) is not InstalledDeployment:
+        refusal = validate_target(snapshot, held)
+        return refusal if isinstance(refusal, Reason) else Reason.UNCOVERED
+    scope = admission(snapshot, held=held, config=config, request=request, drift=drift)
+    if isinstance(scope, Reason):
+        return scope
     if check.verification is None:
         return Reason.PENDING
     record = checked(check.verification, request.requested, now, expected)
@@ -215,34 +248,25 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
         return Reason.STALE if record is Outcome.STALE else Reason.INVALID
     if check.at != record["at"]:
         return Reason.STALE
-    if record["healthy"] is False:
-        return Reason.UNHEALTHY
-    if record["healthy"] is not True:
-        return Reason.UNKNOWN  # checked() derives true only from complete evidence, never from a cut-down result.
-    for name, commit in pins.items():
-        if name not in record["revisions"]:
-            return Reason.PIN_MISSING
-        if record["revisions"][name] != commit:
-            return Reason.PIN_MISMATCH
+    return evaluate(deploy=deploy, held=held, scope=scope, request=request, record=record, gathered=gathered,
+                    max_age=max_age, now=now)
+
+
+def evaluate(*, deploy, held, scope, request, record, gathered, max_age, now):
+    """Judge one checked record against its admitted local scope, including evidence behind negative results."""
     if gathered is None or not identity(gathered.request) or gathered.request != request:
         return Reason.EVIDENCE_MISSING
-    used = {entry["name"]: entry["at"] for entry in record["checks"]}  # Complete: every expected check is there.
+    used = {entry["name"]: entry["at"] for entry in record["checks"]}
+    revision_at = used.get("revisions", record["at"])
+    pins = scope.pins
+    sample = gathered.deployment if scope.deployment else None
+    if scope.deployment and type(sample) is not InstalledDeployment:
+        return Reason.UNCOVERED
 
     def fresh(value, limit):
-        when = stamp(value)
-        return when is not None and request.requested < when <= limit and now - when <= max_age
+        return stamp(value) is not None and request.requested < value <= limit and 0 <= now - value <= max_age
 
-    if sample is not None:
-        pin = deploy.target["deployment"]
-        if not identity(sample.request) or sample.request != request:
-            return Reason.EVIDENCE_MISSING
-        if (type(sample.repository) is not str or type(sample.commit) is not str
-                or remote_key(sample.repository) != remote_key(pin["repository"]) or sample.commit != pin["commit"]):
-            return Reason.PIN_MISMATCH
-        if not fresh(sample.at, used["revisions"]):
-            return Reason.EVIDENCE_STALE
-    evidence = [(gathered.checks, {name: used[name] for name in expected}),
-                (gathered.pins, dict.fromkeys(pins, used["revisions"]))]
+    evidence = [(gathered.checks, used), (gathered.pins, dict.fromkeys(pins, revision_at))]
     for times, limits in evidence:
         if type(times) is not dict or any(name not in times for name in limits):
             return Reason.EVIDENCE_MISSING
@@ -250,6 +274,31 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
             if not fresh(times[name], limit):
                 # After requested is after done and drift too: REUSED refused a request not after both.
                 return Reason.EVIDENCE_STALE
+    if sample is not None and not fresh(sample.at, revision_at):
+        return Reason.EVIDENCE_STALE
+    if sample is not None:
+        pin = deploy.target["deployment"]
+        if not identity(sample.request) or sample.request != request:
+            return Reason.EVIDENCE_MISSING
+        if (type(sample.repository) is not str or type(sample.commit) is not str
+                or remote_key(sample.repository) != remote_key(pin["repository"]) or sample.commit != pin["commit"]):
+            return Reason.PIN_MISMATCH
+        if type(sample.components) is not dict or not set(COMPONENTS) <= sample.components.keys():
+            return Reason.EVIDENCE_MISSING
+        for name, commit in pins.items():
+            repo = deploy.target["components"][name]["repository"]
+            if name not in sample.components:
+                return Reason.EVIDENCE_MISSING
+            if sample.components.get(name) != (remote_key(repo), commit):
+                return Reason.PIN_MISMATCH
+    if any(name in record["revisions"] and record["revisions"][name] != commit for name, commit in pins.items()):
+        return Reason.PIN_MISMATCH
+    if record["healthy"] is False:
+        return Reason.UNHEALTHY
+    if record["healthy"] is not True:
+        return Reason.UNKNOWN  # checked() derives true only from complete evidence, never from a cut-down result.
+    if not pins.keys() <= record["revisions"].keys():
+        return Reason.PIN_MISSING
     return Proof(deploy=deploy.id, key=deploy.key, plan=held.plan, digest=held.digest, check=request.check,
                  run=request.run, requested=request.requested, at=record["at"], pins=tuple(sorted(pins.items())),
                  deployment_commit=sample.commit if sample else None)

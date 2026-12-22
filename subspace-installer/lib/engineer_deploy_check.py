@@ -47,6 +47,7 @@ import json
 import re
 import sqlite3
 import time
+from typing import NamedTuple
 
 from engineer_config import COMPONENT_NAME
 from engineer_journal import contention
@@ -160,7 +161,7 @@ def pending(db, check_id):
     """(run, requested, verification text) of the check, or None (no such check, or no deploy_checks table)."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deploy_checks'").fetchone():
         return None
-    return db.execute("SELECT run, requested, verification FROM deploy_checks WHERE id=?", (check_id,)).fetchone()
+    return db.execute("SELECT run, requested, verification FROM main.deploy_checks WHERE id=?", (check_id,)).fetchone()
 
 
 def require_expected(expected):
@@ -199,10 +200,17 @@ def settle(db, check_id, verify, *, expected, clock=time.time):
     return save(db, check_id, run, requested, record)
 
 
+class Settlement(NamedTuple):
+    record: dict
+    result: object  # only returned after this call commits
+
+
 def save(db, check_id, run, requested, record):
-    """The compare-and-set in a transaction this function begins and ends itself, explicitly, so it neither relies on
-    nor disturbs the connection's transaction handling (the module docstring lists the supported connections)."""
-    text = json.dumps(record, sort_keys=True, separators=(",", ":"))
+    return transact(db, check_id, run, requested, lambda: Settlement(record, Outcome.SETTLED))
+
+
+def transact(db, check_id, run, requested, decide):
+    """Call decide under the write lock. Only a Settlement authorises the check and report writes."""
     try:
         db.execute("BEGIN IMMEDIATE")
     except sqlite3.OperationalError as error:
@@ -210,16 +218,22 @@ def save(db, check_id, run, requested, record):
             return Outcome.LOCKED
         raise
     try:
-        db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=? AND run=? AND requested=? "
+        decision = decide()
+        if type(decision) is not Settlement:
+            db.execute("ROLLBACK")
+            return decision
+        record = decision.record
+        text = json.dumps(record, sort_keys=True, separators=(",", ":"))
+        db.execute("UPDATE main.deploy_checks SET at=?, verification=? WHERE id=? AND run=? AND requested=? "
                    "AND verification IS NULL", (record["at"], text, check_id, run, requested)).fetchall()
         changed = db.execute("SELECT changes()").fetchone()[0]  # Completed above: count_changes cannot hide it.
         if changed == 1:
-            outcome = Outcome.SETTLED
+            outcome = decision.result
             # Journal.write_update's rule for a report, without rewriting the run check_now recorded.
-            db.execute("UPDATE reports SET message=? WHERE run=? AND state='queued'",
+            db.execute("UPDATE main.reports SET message=? WHERE run=? AND state='queued'",
                        (f"Engineer #{run}: deploy check {check_id} {REPORT[record['healthy']]}", run)).fetchall()
         else:
-            outcome = lost(db.execute("SELECT run, requested, verification FROM deploy_checks WHERE id=?",
+            outcome = lost(db.execute("SELECT run, requested, verification FROM main.deploy_checks WHERE id=?",
                                       (check_id,)).fetchone(), run, requested)
         db.execute("COMMIT" if changed == 1 else "ROLLBACK")
     except BaseException as error:
