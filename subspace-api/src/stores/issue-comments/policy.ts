@@ -14,9 +14,9 @@ import {
   ascendingTimeKey,
   byKey,
   cursorAfter,
-  cursorAnchor,
   encodeInboxCursor,
   page,
+  readAscendingCursor,
   readInboxCursor,
 } from "../../paging";
 import { problem } from "../../problems";
@@ -27,6 +27,7 @@ import { issueActivityInput } from "../issue-activity/activity";
 import { readIssueProjectForWriteWith } from "../project-access/policy";
 import { activityDto } from "../issue-summary/summary";
 import type {
+  CommentIssue,
   CommentRecord,
   CommentRow,
   CommentUpdate,
@@ -48,21 +49,6 @@ export type CommentQuery = RootFilters & {
 
 export const commentKey = ({ comment }: Pick<CommentRecord, "comment">) =>
   ascendingTimeKey(comment.createdAt, comment.id);
-
-/** Existing thread cursors use ISO milliseconds and a UUID, in ascending order. */
-function rootAnchor(key?: string) {
-  if (key === undefined) return Effect.succeed(undefined);
-  const createdAt = new Date(key.slice(0, 24));
-  const id = key.slice(25);
-  if (
-    !key.startsWith("0000") &&
-    isUuid(id) &&
-    Number.isFinite(createdAt.valueOf()) &&
-    ascendingTimeKey(createdAt, id) === key
-  )
-    return Effect.succeed({ createdAt, id });
-  return Effect.fail(problem(400, "The cursor is invalid for these filters."));
-}
 
 function requireIssue(store: Pick<IssueCommentReadStore, "issueByReference">, reference: string) {
   return Effect.gen(function* () {
@@ -143,7 +129,7 @@ export function listCommentsWith(
         from: query.from,
         kind: query.kind && [...new Set(query.kind)].sort(),
       };
-      const after = yield* rootAnchor(yield* cursorAnchor(scope, query.cursor));
+      const after = yield* readAscendingCursor(scope, query.cursor);
       const rows = yield* store.discussionRows(issue.id, query, after, limit + 1);
       const items = rows.slice(0, limit);
       const last = items.at(-1);
@@ -349,23 +335,21 @@ export function issueTimelineWith(
   });
 }
 
-export function createCommentWith(
+function prepareCommentWrite(
   store: IssueCommentStore,
   member: Member,
   reference: string,
-  payload: typeof CommentInput.Type,
+  relayedCrew: Member["relayedCrew"],
 ) {
-  return writeComment(store, member, reference, payload, "comment");
-}
-
-/** A status belongs to the authenticated author, including when relaying crew work. */
-export function setStatusCommentWith(
-  store: IssueCommentStore,
-  member: Member,
-  reference: string,
-  payload: typeof StatusComment.Type,
-) {
-  return writeComment(store, member, reference, payload, "status");
+  return Effect.gen(function* () {
+    const actor = yield* withCrew(member, relayedCrew);
+    yield* store.lockForWrite();
+    const issue = yield* requireIssue(store, reference);
+    const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
+    if (issue.archivedAt || project.archivedAt)
+      return yield* Effect.fail(problem(409, "Unarchive the issue and project before commenting."));
+    return { actor, issue };
+  });
 }
 
 function classifyComment(
@@ -385,61 +369,91 @@ function classifyComment(
   });
 }
 
-function writeComment(
+export function createCommentWith(
   store: IssueCommentStore,
   member: Member,
   reference: string,
-  payload: typeof CommentInput.Type & { readonly version?: number },
-  mode: "status" | "comment",
+  payload: typeof CommentInput.Type,
 ) {
   return Effect.gen(function* () {
-    const status = mode === "status";
-    const actor = yield* withCrew(member, payload.relayedCrew);
-    yield* store.lockForWrite();
-    const issue = yield* requireIssue(store, reference);
-    const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
-    if (issue.archivedAt || project.archivedAt)
-      return yield* Effect.fail(problem(409, "Unarchive the issue and project before commenting."));
-    // Resolve the status slot only after acquiring the write lock and confirming access.
-    if (status) {
-      const current = yield* store.activeStatus(issue.id, member.id);
-      if (current)
-        return yield* applyCommentChange(
-          store,
-          actor,
-          issue.id,
-          current.id,
-          { comment: current, author: member },
-          {
-            action: "edit",
-            body: payload.body,
-            version: payload.version,
-            relayedCrew: payload.relayedCrew,
-          },
-        );
-      if (payload.version !== undefined)
-        return yield* Effect.fail(problem(409, "There is no active status comment to update."));
-    }
+    const { actor, issue } = yield* prepareCommentWrite(
+      store,
+      member,
+      reference,
+      payload.relayedCrew,
+    );
     let parentAuthor: string | undefined;
-    if (!status && payload.parentCommentId) {
+    if (payload.parentCommentId) {
       const parent = yield* store.rootComment(issue.id, payload.parentCommentId);
       if (!parent) return yield* Effect.fail(problem(404, "Comment thread not found."));
       if (parent.archivedAt)
         return yield* Effect.fail(problem(409, "Restore this thread before replying."));
       parentAuthor = parent.authorId;
     }
-    const needsAttention = !status && payload.needsAttention === true;
-    const row = yield* store.insertComment({
-      relayedCrew: actor.relayedCrew,
-      parentCommentId: status ? null : (payload.parentCommentId ?? null),
-      kind: status
-        ? "status"
-        : yield* classifyComment(store, member, payload.body, needsAttention, parentAuthor),
+    const needsAttention = payload.needsAttention === true;
+    return yield* insertCommentWith(store, actor, issue, {
+      body: payload.body,
+      parentCommentId: payload.parentCommentId ?? null,
+      kind: yield* classifyComment(store, member, payload.body, needsAttention, parentAuthor),
       needsAttention,
-      body: payload.body.trim(),
-      organisationId: member.organisationId,
+    });
+  });
+}
+
+/** A status belongs to the authenticated author, including when relaying crew work. */
+export function setStatusCommentWith(
+  store: IssueCommentStore,
+  member: Member,
+  reference: string,
+  payload: typeof StatusComment.Type,
+) {
+  return Effect.gen(function* () {
+    const { actor, issue } = yield* prepareCommentWrite(
+      store,
+      member,
+      reference,
+      payload.relayedCrew,
+    );
+    const current = yield* store.activeStatus(issue.id, member.id);
+    if (current)
+      return yield* applyCommentChange(
+        store,
+        actor,
+        issue.id,
+        current.id,
+        { comment: current, author: member },
+        {
+          action: "edit",
+          body: payload.body,
+          version: payload.version,
+          relayedCrew: payload.relayedCrew,
+        },
+      );
+    if (payload.version !== undefined)
+      return yield* Effect.fail(problem(409, "There is no active status comment to update."));
+    return yield* insertCommentWith(store, actor, issue, {
+      body: payload.body,
+      parentCommentId: null,
+      kind: "status",
+      needsAttention: false,
+    });
+  });
+}
+
+function insertCommentWith(
+  store: IssueCommentStore,
+  actor: Member,
+  issue: CommentIssue,
+  fields: Pick<CommentRow, "body" | "parentCommentId" | "kind" | "needsAttention">,
+) {
+  return Effect.gen(function* () {
+    const row = yield* store.insertComment({
+      ...fields,
+      relayedCrew: actor.relayedCrew,
+      body: fields.body.trim(),
+      organisationId: actor.organisationId,
       issueId: issue.id,
-      authorId: member.id,
+      authorId: actor.id,
     });
     if (!row) return yield* Effect.fail(problem(500, "The comment could not be created."));
     yield* store.touchIssue(issue.id);
@@ -462,7 +476,7 @@ function writeComment(
         changes: { issueId: issue.id, parentCommentId: row.parentCommentId, imported: false },
       });
     }
-    return yield* commentDtoWith(store, row, member, 0);
+    return yield* commentDtoWith(store, row, actor, 0);
   });
 }
 

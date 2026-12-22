@@ -51,6 +51,7 @@ type Dto = {
   readonly parentCommentId: string | null;
   readonly body: string;
   readonly version: number;
+  readonly createdAt: string;
   readonly actualAuthor: { readonly userId: string };
   readonly editedAt: string | null;
   readonly deletedAt: string | null;
@@ -910,12 +911,13 @@ for (const engine of engines)
             "subject",
             comment("Please keep this", { parentCommentId: first.id }),
           );
+          const notices = yield* h.notices();
           const resolved = yield* h.change("admin", "subject", first.id, {
             action: "resolve",
             resolved: true,
             version: 1,
           });
-          const notices = yield* h.notices();
+          expect(yield* h.notices()).toEqual(notices);
           const latest = { name: "New crew", model: "local" };
           const updated = yield* h.status("captain", "subject", {
             body: `Completed @[Alex](member:${h.fx.people.admin})`,
@@ -1001,6 +1003,34 @@ for (const engine of engines)
         yield* h.create("captain", "subject", comment("Review?", { needsAttention: true }));
         expect(yield* h.notices()).toEqual([`${h.fx.people.guest}:issueCommentAdded`]);
       }),
+    );
+
+    scenario(
+      "keeps resolution and deletion silent while delivering human replies to progress",
+      (h) =>
+        Effect.gen(function* () {
+          yield* h.create("guest", "subject", comment("Follow"));
+          const update = yield* h.create("captain", "subject", comment("Started"));
+          const status = yield* h.status("captain", "subject", { body: "Working" });
+          for (const root of [update, status]) {
+            const notices = yield* h.notices();
+            yield* h.change("admin", "subject", root.id, {
+              action: "resolve",
+              resolved: true,
+              version: 1,
+            });
+            expect(yield* h.notices()).toEqual(notices);
+            yield* h.create(
+              "admin",
+              "subject",
+              comment("I can help", { parentCommentId: root.id }),
+            );
+            const afterReply = [...notices, `${h.fx.people.guest}:issueCommentAdded`];
+            expect(yield* h.notices()).toEqual(afterReply);
+            yield* h.change("admin", "subject", root.id, { action: "remove", version: 2 });
+            expect(yield* h.notices()).toEqual(afterReply);
+          }
+        }),
     );
 
     scenario("preserves archived status threads and refuses conflicting restores", (h) =>
@@ -1332,6 +1362,38 @@ for (const engine of engines)
           "Mention existing active members of this organisation.",
         );
         expect(yield* untouched(h)).toEqual(before);
+      }),
+    );
+
+    scenario("accepts existing root cursors for active and archived threads", (h) =>
+      Effect.gen(function* () {
+        const scope = { org: h.fx.org, issue: h.fx.issues.subject.id, root: undefined };
+        const roots = [];
+        for (const body of ["One", "Two", "Three"])
+          roots.push(yield* h.create("admin", "subject", comment(body)));
+        for (const archived of [false, true]) {
+          if (archived)
+            for (const root of roots)
+              yield* h.change("admin", "subject", root.id, {
+                action: "archive",
+                archived: true,
+                version: 1,
+              });
+          const { items } = yield* h.list("guest", "subject", { archived });
+          const first = items[0]!;
+          const legacy = cursorAfter(
+            { ...scope, ...(archived ? { archived: true } : {}) },
+            `${first.createdAt}:${first.id}`,
+          );
+          expect((yield* h.list("guest", "subject", { archived, cursor: legacy })).items).toEqual(
+            items.slice(1),
+          );
+          refusal(
+            yield* Effect.flip(h.list("guest", "subject", { archived: !archived, cursor: legacy })),
+            400,
+            "The cursor is invalid for these filters.",
+          );
+        }
       }),
     );
 
