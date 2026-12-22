@@ -4493,9 +4493,13 @@ records it in a job ledger:
   commits or other Git commands there. `--signed` is refused for now:
   Stargate's signed adapter publishes the checkout's HEAD, not an expected
   head, so use `subspace-github-officer push` directly until it takes one.
-- `fleet-job status [--json]` shows the running job, then the waiting jobs in
-  the order they joined the queue, then jobs that left the queue, were refused
-  or were interrupted. The rear admiral may run only this verb.
+- `fleet-job status [--json] [--since HOURS]` shows the running job, then the
+  waiting jobs in the order they joined the queue, then the jobs that ended in
+  the last 24 hours (or `--since`), however they ended: finished, failed,
+  skipped, refused, left the queue or interrupted, each with its reason, exit
+  status and, for a push, the remote's SHA. The text lists the ten most recent
+  and says how many it left out; `--json` lists every one. The rear admiral
+  may run only this verb.
 
 A detached supervisor runs each job, so the job finishes if the shell that
 started it ends. When the job ends or is stopped, the supervisor stops the

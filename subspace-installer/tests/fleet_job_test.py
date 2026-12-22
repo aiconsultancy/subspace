@@ -373,6 +373,43 @@ class FleetJobTests(unittest.TestCase):
         for officer in OFFICERS:
             self.assertEqual(stat.S_IMODE((fleet.root / officer).stat().st_mode), fleet.officer_mode)
 
+    def test_status_shows_finished_and_failed_jobs_with_their_exit_status(self):
+        finished = self.fleet.run("alpha", "run", "--label", "check:api", "--", "true")
+        failed = self.fleet.run("alpha", "run", "--label", "build:desktop", "--", "sh", "-c", "exit 3")
+        self.assertEqual((finished.returncode, failed.returncode), (0, 3))
+        jobs = {record["label"]: record["job"] for record in self.fleet.records("alpha")}
+        text = self.fleet.run("beta", "status").stdout
+        self.assertIn(f"{jobs['check:api']}  alpha  check:api  finished  exit 0\n", text)
+        self.assertIn(f"{jobs['build:desktop']}  alpha  build:desktop  failed (exit-status)  exit 3\n", text)
+        self.assertLess(text.index(jobs["check:api"]), text.index(jobs["build:desktop"]))  # The most recent last.
+        ended = {entry["label"]: entry for entry in self.fleet.status("beta")["ended"]}
+        self.assertEqual({label: (entry["state"], entry["exitStatus"]) for label, entry in ended.items()},
+                         {"check:api": ("finished", 0), "build:desktop": ("failed", 3)})
+
+    def ended(self, number, hours_ago, state="finished"):
+        """A job that ended hours_ago, written straight into alpha's ledger."""
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours_ago * 3600))
+        job = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(time.time() - hours_ago * 3600)) + f"-{number:08x}"
+        fleet_job.write_record(self.fleet.root / "alpha", {
+            "version": 1, "job": job, "kind": "run", "officer": "alpha", "label": f"check:job{number}",
+            "state": state, "queuedAt": at, "startedAt": at, "endedAt": at, "exitStatus": 0})
+        return job
+
+    def test_status_leaves_out_jobs_that_ended_before_the_window(self):
+        recent, old = self.ended(1, 1), self.ended(2, 30)
+        self.assertEqual([entry["job"] for entry in self.fleet.status()["ended"]], [recent])
+        self.assertNotIn(old, self.fleet.run("beta", "status").stdout)
+        wider = json.loads(self.fleet.run("beta", "status", "--json", "--since", "48").stdout)
+        self.assertEqual([entry["job"] for entry in wider["ended"]], [old, recent])
+
+    def test_status_text_shows_the_ten_most_recent_endings_and_json_every_one(self):
+        jobs = [self.ended(number, 12 - number) for number in range(12)]  # Oldest first.
+        text = self.fleet.run("beta", "status").stdout
+        section = text[text.index("Ended, the most recent last:"):].splitlines()[1:]
+        self.assertEqual(section[0], "  2 earlier ones left out; --json lists every one")
+        self.assertEqual([line.split()[0] for line in section[1:]], jobs[2:])
+        self.assertEqual([entry["job"] for entry in self.fleet.status()["ended"]], jobs)
+
     def test_a_label_outside_the_pattern_is_refused(self):
         for label in ("check:Desktop", "deploy:api", "check:api --token=x", "check:", "check:a/b", "push:a b"):
             completed = self.fleet.run("alpha", "run", "--label", label, "--", "true")
