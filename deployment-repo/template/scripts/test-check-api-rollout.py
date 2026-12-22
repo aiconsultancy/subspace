@@ -56,7 +56,7 @@ def fixture():
            "metadata": metadata("api-current-1", "pod-uid", annotations={ANNOTATION: REVISION},
                                 owner=("ReplicaSet", "api-current", "rs-uid")),
            "spec": deepcopy(template["spec"]), "status": {"phase": "Running", "podIP": IP, "podIPs": [{"ip": IP}],
-               "containerStatuses": [{"name": "api", "ready": True, "imageID": IMAGE, "state": {"running": {"startedAt": "2026-01-01T09:00:00Z"}}}]}}
+               "containerStatuses": [{"name": "api", "containerID": "runtime://api", "ready": True, "imageID": IMAGE, "state": {"running": {"startedAt": "2026-01-01T09:00:00Z"}}}]}}
     ref = {"kind": "Pod", "namespace": "example", "name": "api-current-1", "uid": "pod-uid"}
     service = {"kind": "Service", "apiVersion": "v1", "metadata": metadata("api", "service-uid"),
                "spec": {"selector": LABELS, "type": "ClusterIP", "ports": [{"port": 80, "targetPort": 3000}]}}
@@ -72,7 +72,7 @@ def fixture():
 
 
 class RolloutTests(unittest.TestCase):
-    def invoke(self, data, broken=None, second=None):
+    def invoke(self, data, broken=None, second=None, extra=()):
         calls = []
 
         def kubectl(argv, **kwargs):
@@ -88,8 +88,50 @@ class RolloutTests(unittest.TestCase):
 
         out, err = StringIO(), StringIO()
         with patch.object(check.subprocess, "run", side_effect=kubectl), redirect_stdout(out), redirect_stderr(err):
-            result = check.main(ARGS)
+            result = check.main([*ARGS, *extra])
         return result, out.getvalue(), err.getvalue(), calls
+
+    def test_pinned_proxy_and_hook_service_must_both_be_proved(self):
+        data = fixture()
+        digest = "sha256:" + "e" * 64
+        proxy = {"name": "proxy", "image": "example.com/tls@" + digest,
+                 "ports": [{"name": "https", "containerPort": 8443}, {"name": "hook", "containerPort": 8444}]}
+        pod = data["pods"][0]
+        for row in (data["deployment"]["spec"]["template"], data["replicasets"][0]["spec"]["template"], pod):
+            row["spec"]["containers"].insert(0, deepcopy(proxy))
+        status = deepcopy(pod["status"]["containerStatuses"][0])
+        status.update(name="proxy", containerID="runtime://proxy", imageID=proxy["image"])
+        pod["status"]["containerStatuses"].insert(0, status)
+        for collection in ("services", "endpoints", "endpointslices"):
+            rows = data[collection]
+            rows.append(deepcopy(rows[0]))
+            rows[1]["metadata"].update(name="hook", uid="hook-" + collection)
+        data["endpointslices"][1]["metadata"] = metadata(
+            "hook-1", "hook-slice", labels={check.BACKENDS: "hook"}, owner=("Service", "hook", "hook-services"))
+        for index, name in enumerate(("https", "hook")):
+            data["services"][index]["spec"]["ports"] = [{"name": name, "port": 443, "targetPort": name}]
+            ports = [{"name": name, "port": 8443 + index}]
+            data["endpoints"][index]["subsets"][0]["ports"] = deepcopy(ports)
+            data["endpointslices"][index]["ports"] = ports
+        extra = ["--proxy", "proxy", "--proxy-digest", digest, "--hook-service", "hook"]
+        result, out, err, _ = self.invoke(data, extra=extra)
+        self.assertEqual((result, err), (0, ""))
+        self.assertEqual(json.loads(out)["hookService"]["routes"], [["hook", "TCP", 8444, 443]])
+        for options in ([], extra[:-2], extra[-2:], extra[:3] + [DIGEST] + extra[4:]):
+            self.assertEqual(self.invoke(data, extra=options)[0], 1)
+        for mutate in (
+            lambda d: d["pods"][0]["status"]["containerStatuses"][0].update(containerID="runtime://restart"),
+            lambda d: d["pods"][0]["status"]["containerStatuses"][0]["state"]["running"].update(startedAt="2026-01-01T10:00:00Z"),
+            lambda d: d["pods"][0]["status"]["containerStatuses"][0].update(ready=False),
+            lambda d: d["pods"][0]["status"]["containerStatuses"][0].update(imageID=IMAGE),
+            lambda d: d["endpointslices"][1]["endpoints"][0].update(addresses=["10.42.1.6"]),
+            lambda d: d["endpoints"][1]["subsets"][0]["ports"][0].update(port=8443),
+            lambda d: d["services"].pop(),
+            lambda d: d["pods"][0]["spec"]["containers"].append(proxy),
+        ):
+            changed = deepcopy(data)
+            mutate(changed)
+            self.assertEqual(self.invoke(deepcopy(data), second=changed, extra=extra)[0], 1)
 
     def test_settled_rollout_records_pinned_pods_after_two_observations(self):
         result, out, err, calls = self.invoke(fixture())
@@ -99,6 +141,7 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual((row["deployment"], row["namespace"], row["revision"], row["digest"]),
                          ("api", "example", REVISION, DIGEST))
         self.assertEqual(row["context"], "example-cluster")
+        self.assertEqual(row["pods"][0].pop("instances"), {"api": {"id": "runtime://api", "startedAt": "2026-01-01T09:00:00Z"}})
         self.assertEqual(row["pods"], [{"name": "api-current-1", "uid": "pod-uid", "address": IP, "startedAt": "2026-01-01T09:00:00Z"}])
         self.assertRegex(row["observedAt"], r"\+00:00$")
 
