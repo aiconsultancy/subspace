@@ -7,6 +7,7 @@ check. Nothing here enables the service or performs the recovery.
 """
 
 from dataclasses import dataclass, replace
+import secrets
 import time
 
 import engineer_decisions as api
@@ -28,7 +29,21 @@ class Proposal:
         return [option["id"] for option in self.body["choices"]["options"]]
 
 
-def proposal(service, choice, question):
+def correlation(db, choice, clock):
+    """Allocate once before discovery, including for offers made before remote support."""
+    identity = choice.identity()[:3]
+    with deploys.writing(db, clock, housekeeping=False):
+        if not choice.matches(deploys.one(db, "d.id=?", choice.deploy)):
+            raise Stale("Deployment attempt changed")
+        require(db.execute("SELECT 1 FROM deploy_decisions WHERE deploy=? AND attempt=? AND target_digest=? "
+                           "AND key=?", choice.identity()).fetchone())
+        db.execute("INSERT INTO deploy_proposals (deploy,attempt,target_digest,nonce) VALUES (?,?,?,?) "
+                   "ON CONFLICT DO NOTHING", (*identity, secrets.token_hex(16)))
+        return db.execute("SELECT nonce FROM deploy_proposals WHERE deploy=? AND attempt=? AND target_digest=?",
+                          identity).fetchone()[0]
+
+
+def proposal(db, service, choice, question, clock=time.time):
     if not service.recorder or not service.project_id:
         raise api.DecisionsUnavailable("No enrolled recorder")
     checked_name(question.installation)
@@ -36,7 +51,7 @@ def proposal(service, choice, question):
     question = replace(question, options=tuple(sorted(question.options, key=lambda option: option.id)))
     body = api.decision_body(question, project_id=service.project_id.lower(), decided_on=service.today(),
                              agent=service.agent, assignee_id=service.assignee_id)
-    identity = digest(["deploy-choice", question.installation, *choice.identity()])
+    identity = digest(["deploy-choice", correlation(db, choice, clock), question.installation, *choice.identity()])
     tag = "engineer-deploy-" + identity[:24]
     body["tags"] = [tag]
     body["context"] += f"\nRecovery for deployment {choice.deploy}, attempt {choice.attempt}, target {choice.target}."
@@ -67,9 +82,10 @@ def binding(db, item):
     row = db.execute("SELECT c.options, c.disposition, c.decision_id, p.scope, c.identifier, c.answer "
                      "FROM deploy_decisions c LEFT JOIN deploy_proposals p USING (deploy,attempt,target_digest) "
                      "WHERE c.deploy=? AND c.attempt=? AND c.target_digest=? AND c.key=?", choice.identity()).fetchone()
-    require(row and sorted(loaded(row[0])) == sorted(item.options) and row[3] in (None, item.scope))
+    require(row)
     if row[1] == "stale" or not choice.matches(deploys.one(db, "d.id=?", choice.deploy)):
         raise Stale("Deployment attempt changed")
+    require(sorted(loaded(row[0])) == sorted(item.options) and row[3] in (None, item.scope))
     return Binding(*row[1:])
 
 
@@ -80,14 +96,18 @@ def history(db, item):
     return [{"decision": identity, "version": version, "verified": False} for identity, version in rows]
 
 
+def bind_scope(db, item):
+    db.execute("UPDATE deploy_proposals SET scope=? WHERE deploy=? AND attempt=? AND target_digest=?",
+               (item.scope, *item.choice.identity()[:3]))
+
+
 def reserve(db, item, clock):
     """The last check before the client sends. An earlier sender may still commit."""
     with deploys.writing(db, clock, housekeeping=False):
         state = binding(db, item)
         if state.scope or state.attached or state.disposition != "open" or history(db, item):
             raise api.CreateUncertain("The proposal cannot be sent again")
-        db.execute("INSERT INTO deploy_proposals (deploy,attempt,target_digest,scope) VALUES (?,?,?,?)",
-                   (*item.choice.identity()[:3], item.scope))
+        bind_scope(db, item)
 
 
 def discover(db, service, item, state, clock):
@@ -108,7 +128,7 @@ def discover(db, service, item, state, clock):
     except api.ProposalRefused:
         if reserved:
             with deploys.writing(db, clock, housekeeping=False):
-                db.execute("DELETE FROM deploy_proposals WHERE deploy=? AND attempt=? AND target_digest=? "
+                db.execute("UPDATE deploy_proposals SET scope=NULL WHERE deploy=? AND attempt=? AND target_digest=? "
                            "AND scope=? AND NOT EXISTS (SELECT 1 FROM deploy_decisions WHERE deploy=? "
                            "AND attempt=? AND target_digest=? AND decision_id IS NOT NULL)",
                            (*item.choice.identity()[:3], item.scope, *item.choice.identity()[:3]))
@@ -151,7 +171,7 @@ def reconcile(db, service, choice, question, *, administrator, clock=time.time):
 
 def sync(db, service, choice, question, *, administrator, clock=time.time):
     """Independent conflict reconciliation. Stale ends polling for this attempt."""
-    item = proposal(service, choice, question)
+    item = proposal(db, service, choice, question, clock)
     state = binding(db, item)
     if state.answer and not state.scope and not state.attached and not history(db, item):
         return state.answer
@@ -173,13 +193,12 @@ def sync(db, service, choice, question, *, administrator, clock=time.time):
         state = binding(db, item)
         require(state.attached in (None, identity) and floor(db, item, identity) == candidate.version)
         if not state.scope:
-            db.execute("INSERT INTO deploy_proposals (deploy,attempt,target_digest,scope) VALUES (?,?,?,?)",
-                       (*choice.identity()[:3], item.scope))
+            bind_scope(db, item)
         if isinstance(result, api.Closed):
             db.execute("UPDATE deploy_decisions SET decision_id=?, identifier=NULL WHERE deploy=? AND attempt=? "
                        "AND target_digest=? AND key=?", (identity, *choice.identity()))
             if state.disposition == "open" and state.identifier:
-                deploys.decision_pointer(journal, choice.deploy, None)
+                deploys.decision_pointer(journal, choice.deploy, {"key": choice.key, "identifier": None})
         elif not state.attached or (not state.identifier and candidate.identifier):
             db.execute("UPDATE deploy_decisions SET decision_id=?, identifier=? WHERE deploy=? AND attempt=? "
                        "AND target_digest=? AND key=?", (identity, candidate.identifier, *choice.identity()))

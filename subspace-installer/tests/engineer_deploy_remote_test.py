@@ -88,7 +88,7 @@ class Recovery(Store):
         self.assertEqual(self.client.sends, 1)
 
     def test_unverified_hit_is_rediscovered_and_floors_are_per_id(self):
-        item = remote.proposal(self.service, self.choice, self.question)
+        item = remote.proposal(self.db, self.service, self.choice, self.question)
         self.client.create(item.body, before_send=lambda: None)
         self.client.row.update(recordedByUserId="other", version=8)
         with self.assertRaises(api.InvalidDecision):
@@ -127,7 +127,7 @@ class Recovery(Store):
         self.assertEqual(self.client.sends, 1)
 
     def test_search_only_discovery_prevents_duplicate_post(self):
-        item = remote.proposal(self.service, self.choice, self.question)
+        item = remote.proposal(self.db, self.service, self.choice, self.question)
         self.client.create(item.body, before_send=lambda: None)
         self.client.row.update(recordedByUserId="other")
         with self.assertRaises(api.InvalidDecision):
@@ -141,6 +141,16 @@ class Recovery(Store):
         self.client.row.update(version=2**63)
         with self.assertRaises(api.InvalidDecision):
             self.reconcile()
+
+    def test_same_selector_in_rebuilt_journal_has_new_tag(self):
+        def tag():
+            return remote.proposal(self.db, self.service, self.choice, self.question).tag
+
+        first = tag()
+        self.assertEqual(first, tag())
+        with self.db:
+            self.db.execute("DELETE FROM deploy_proposals")
+        self.assertNotEqual(first, tag())
 
     def test_local_before_first_pass_needs_no_post(self):
         choices.answer_local(self.db, self.choice, "keep-release", "root")

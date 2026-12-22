@@ -107,7 +107,7 @@ DEPLOY_SCHEMA = ("""CREATE TABLE IF NOT EXISTS deploys (
     PRIMARY KEY (deploy, attempt, target_digest)
 )""", """CREATE TABLE IF NOT EXISTS deploy_proposals (
     deploy INTEGER NOT NULL, attempt INTEGER NOT NULL, target_digest TEXT NOT NULL,
-    scope TEXT NOT NULL,
+    nonce TEXT NOT NULL, scope TEXT,
     PRIMARY KEY (deploy, attempt, target_digest),
     FOREIGN KEY (deploy, attempt, target_digest) REFERENCES deploy_decisions (deploy, attempt, target_digest)
 )""", """CREATE TABLE IF NOT EXISTS deploy_candidates (

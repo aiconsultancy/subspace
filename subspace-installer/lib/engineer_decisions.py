@@ -25,13 +25,13 @@ every call unavailable. Standard library only."""
 
 from dataclasses import dataclass
 import hashlib
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import ipaddress
 import json
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPHandler, HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from engineer_update_policy import Reason
 
@@ -199,21 +199,47 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class ReserveOnConnect:
+    """A failed DNS lookup, connection or TLS handshake cannot have sent a proposal."""
+    def connect(self):
+        super().connect()
+        if self.reserve:
+            self.reserve()
+
+
+class DirectHTTP(ReserveOnConnect, HTTPConnection):
+    pass
+
+
+class DirectHTTPS(ReserveOnConnect, HTTPSConnection):
+    pass
+
+
+class DirectHandler(HTTPHandler, HTTPSHandler):
+    def do_open(self, _connection, request, **kwargs):
+        def connection(host, **options):
+            transport = DirectHTTPS if request.type == "https" else DirectHTTP
+            client = transport(host, **options)
+            client.reserve = request.reserve
+            return client
+
+        return super().do_open(connection, request, **kwargs)
+
+
 class DecisionsClient:
     """The few Decisions API calls the Engineer makes, each signed with the credential's bearer token."""
 
     def __init__(self, base_url, credential=NO_CREDENTIAL, timeout=TIMEOUT):
         # ProxyHandler({}) replaces urllib's default, which reads *_proxy from the environment: the bearer token goes
         # to the configured origin, loopback included, and nowhere else.
-        self.open = build_opener(ProxyHandler({}), NoRedirect()).open
+        self.open = build_opener(ProxyHandler({}), NoRedirect(), DirectHandler()).open
         self.base, self.credential, self.timeout = checked_base(base_url), credential, timeout
 
     def call(self, method, path, body=None, *, before_send=None):
         request = Request(self.base + path, method=method, data=None if body is None else json.dumps(body).encode(),
                           headers={"Accept": "application/json", "Content-Type": "application/json",
                                    "Authorization": f"Bearer {self.credential()}"})
-        if before_send is not None:
-            before_send()
+        request.reserve = before_send
         try:
             with self.open(request, timeout=self.timeout) as response:
                 raw = response.read(4 * 1024 * 1024 + 1)
