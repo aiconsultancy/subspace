@@ -65,7 +65,7 @@ class Recovery(Store):
         with self.assertRaises(api.CreateUncertain):
             self.reconcile()
         self.client.lost = False
-        self.assertIsNone(self.reconcile())
+        self.assertIsInstance(self.reconcile(), api.Pending)
         self.assertEqual(self.client.sends, 1)
         self.assertNotEqual(self.question.tag, self.client.row["tags"][0])
         self.assertEqual(status.snapshot(self.db, {})["pendingDecisions"], ["D-00001-TEST"])
@@ -74,6 +74,41 @@ class Recovery(Store):
         self.assertEqual(status.snapshot(self.db, {})["pendingDecisions"], [])
         self.assertEqual(self.db.execute("SELECT source, answerer FROM deploy_decisions").fetchone(),
                          ("subspace", ADMIN))
+
+    def test_proven_refusal_allows_resubmission(self):
+        def refused(body, *, before_send):
+            before_send()
+            raise api.ProposalRefused(403, "denied")
+
+        self.client.create = refused
+        with self.assertRaises(api.ProposalRefused):
+            self.reconcile()
+        del self.client.create
+        self.assertIsInstance(self.reconcile(), api.Pending)
+        self.assertEqual(self.client.sends, 1)
+
+    def test_unverified_hit_is_rediscovered_and_floors_are_per_id(self):
+        item = remote.proposal(self.service, self.choice, self.question)
+        self.client.create(item.body, before_send=lambda: None)
+        self.client.row.update(recordedByUserId="other", version=8)
+        with self.assertRaises(api.InvalidDecision):
+            self.reconcile()
+        self.client.row.update(recordedByUserId=RECORDER, version=7)
+        with self.assertRaises(api.InvalidDecision):
+            self.reconcile()
+        self.client.row.update(id="right", version=1, identifier=None)
+        self.assertIsInstance(self.reconcile(), api.Pending)
+        self.client.row.update(identifier="D-00002-TEST")
+        self.assertIsInstance(self.reconcile(), api.Pending)
+        self.assertEqual(status.snapshot(self.db, {})["pendingDecisions"], ["D-00002-TEST"])
+        self.client.row.update(status="withdrawn", version=2)
+        self.assertIsInstance(self.reconcile(), api.Closed)
+        self.assertEqual(self.client.sends, 1)
+
+    def test_local_before_first_pass_needs_no_post(self):
+        choices.answer_local(self.db, self.choice, "keep-release", "root")
+        self.assertEqual(self.reconcile(), "keep-release")
+        self.assertEqual(self.client.sends, 0)
 
     def test_invalid_or_unprivileged_answer_cannot_authorise_recovery(self):
         self.reconcile()

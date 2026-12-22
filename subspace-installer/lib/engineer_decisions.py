@@ -267,9 +267,13 @@ def ensure(client, question, body, *, may_create=True, before_send=None):
     create may still be committing. When a create fails in any way, after the API may have committed it, the same
     search reconciles it before anything is sent again: found, it is the decision; not found, the failure is raised. A
     create is never repeated in the same call."""
-    if body.get("tags") != [question.tag]:
+    return ensure_tag(client, question.tag, body, may_create=may_create, before_send=before_send)
+
+
+def ensure_tag(client, tag, body, *, may_create, before_send):
+    if not TAG.fullmatch(tag) or body.get("tags") != [tag]:
         raise ValueError("The body must carry only the question's tag")
-    found = client.find(body["projectId"], question.tag)
+    found = client.find(body["projectId"], tag)
     if found is not None:
         return found
     if not may_create:
@@ -284,7 +288,7 @@ def ensure(client, question, body, *, may_create=True, before_send=None):
     except ProposalRefused:
         raise
     except DecisionsUnavailable:
-        found = client.find(body["projectId"], question.tag)
+        found = client.find(body["projectId"], tag)
         if found is not None:
             return found
         raise
@@ -379,7 +383,10 @@ def poll(client, decision_id, options, seen_version, *, observe=None):
     Closed once it is rejected, withdrawn or superseded. InvalidDecision for anything else: another decision's ID, a
     version that is not an integer or is older than seen_version, a status that is not one of STATUSES, a selected
     option that was not offered, or an accepted decision without one."""
-    decision = client.get(decision_id)
+    return read_detail(client.get(decision_id), decision_id, options, seen_version, observe)
+
+
+def read_detail(decision, decision_id, options, seen_version, observe=None):
     status, selected, version = decision.get("status"), decision.get("selectedOptionId"), decision.get("version")
     if decision.get("id") != decision_id:
         raise InvalidDecision("The Decisions API returned another decision")
