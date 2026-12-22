@@ -134,6 +134,41 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(status.check_result(self.db, check)["verification"], {"healthy": True})
         self.assertNotEqual(status.check_now(self.db, clock=self.clock)[1], check, "a finished check is not reused")
 
+    def dump(self):
+        """Every row of every table, as a reuse must leave them."""
+        return {name: self.db.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall()
+                for name, in self.db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")}
+
+    def held_until(self, until):
+        """An active deploy held by its own key and the fleet until until."""
+        active, key, _ = self.submit(self.ready("a" * 40))
+        deploys.hold(self.db, key, until=until, clock=self.clock)
+        deploys.hold(self.db, until=until, clock=self.clock)
+        return active, key
+
+    def test_reusing_a_pending_check_writes_nothing_even_past_a_holds_until(self):
+        active, _ = self.held_until(1500)
+        run, check = status.check_now(self.db, clock=self.clock)
+        self.time = 2000  # Both holds are now past their until, not yet recorded.
+        before, changes, data = self.dump(), self.db.total_changes, self.path.read_bytes()
+        self.assertEqual(status.check_now(self.db, clock=self.clock), (run, check))
+        self.assertEqual(self.dump(), before, "no run, report, hold, check or other write")
+        self.assertEqual((self.db.total_changes, self.path.read_bytes()), (changes, data))
+        self.assertEqual(status.check_result(self.db, check)["requested"], 1000, "the original request")
+        self.assertEqual(self.db.execute("SELECT state FROM deploys WHERE id=?", (active,)).fetchone(), ("held",))
+        self.assertIsNotNone(Journal(self.db).status(deploys.FLEET_HOLD), "the expiry is not recorded")
+
+    def test_a_new_request_records_expired_holds_with_its_check_run_and_report(self):
+        active, _ = self.held_until(1500)
+        self.time = 2000
+        run, check = status.check_now(self.db, clock=self.clock)
+        self.assertEqual(self.db.execute("SELECT state FROM deploys WHERE id=?", (active,)).fetchone(), ("queued",))
+        self.assertIsNone(Journal(self.db).status(deploys.FLEET_HOLD), "the fleet hold's expiry is recorded")
+        self.assertEqual(status.check_result(self.db, check),
+                         {"id": check, "requested": 2000, "at": None, "verification": None})
+        self.assertEqual(self.db.execute("SELECT message, state FROM reports WHERE run=?", (run,)).fetchall(),
+                         [(f"Engineer #{run}: deploy check {check} requested", "queued")])
+
     def test_engineer_status_shows_the_deploy_snapshot(self):
         path = self.root / "engineer.json"
         path.write_text(json.dumps(self.config))

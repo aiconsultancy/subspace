@@ -13,7 +13,9 @@ until maintenance windows exist (a later change): a deploy may start whenever it
 "until"} while the fleet hold is set ("window" comes with maintenance windows), else null.
 
 check_now coalesces: while a check is pending (no verification yet), another request returns that check and its run,
-so repeated requests queue one check and one report.
+so repeated requests queue one check and one report. That reuse writes nothing: the pending check is found in the
+transaction before any housekeeping, so a hold already past its until is recorded only by a new request (or another
+write), never by a reuse.
 """
 
 from contextlib import closing
@@ -123,10 +125,11 @@ def snapshot(db, config=None, *, clock=time.time):
 
 def check_now(db, *, clock=time.time):
     """(run_id, check_id) of a check request: the pending one, or a new one with its runs row and queued report."""
-    with deploys.writing(db, clock) as journal:
+    with deploys.writing(db, clock, housekeeping=False) as journal:
         pending = db.execute("SELECT run, id FROM deploy_checks WHERE verification IS NULL ORDER BY id").fetchone()
         if pending:
-            return tuple(pending)
+            return tuple(pending)  # Reused as it is: nothing written, not even the expiry of a hold already due.
+        deploys.expire(journal)  # A new request records expired holds first, as every other write does.
         check_id = db.execute("INSERT INTO deploy_checks (requested, run) VALUES (?, 0)", (journal.now(),)).lastrowid
         run_id = journal.write_observation("deploy check", "requested", f"check {check_id} requested",
                                            lambda run: f"Engineer #{run}: deploy check {check_id} requested")
