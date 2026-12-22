@@ -13,7 +13,7 @@ import {
   profileFields,
 } from "../agent-catalogue/policy";
 import { validateAssignee } from "../decision-writes/proposal-routing";
-import type { ServiceAgentStore } from "./contract";
+import type { ServiceAgentStore, Restoration, RestorationEdits } from "./contract";
 
 const adminOnly = () =>
   problem(403, "Only an organisation administrator may replace a service identity's assignee.");
@@ -167,5 +167,53 @@ export function enrolServiceAgentWith(
         return enrolled;
       }),
     );
+  });
+}
+
+/** After retirement, require the same grant, a fresh certificate and a current administrator. */
+export function restoreServiceAgentWith(
+  store: ServiceAgentStore,
+  member: Caller,
+  payload: Restoration,
+) {
+  return store.restore(member, payload);
+}
+
+/** Store-owned operation. Neither the insert nor the audit can be caught by a caller inside the lock. */
+export function restoreLocked(tx: RestorationEdits, member: Caller, payload: Restoration) {
+  return Effect.gen(function* () {
+    if (!isAdministrator(member)) return yield* Effect.fail(enrolAdminOnly());
+    const certificate = yield* readCertificate(payload.certificate);
+    const organisationId = member.organisationId;
+    const id = payload.agentId.toLowerCase();
+    const caller = yield* confirmCallerWith(tx.recheck, member);
+    if (!isAdministrator(caller)) return yield* Effect.fail(enrolAdminOnly());
+    const grant = yield* tx.recheck.serviceGrant(organisationId, id);
+    const old = grant && (yield* tx.agents.agentById(organisationId, id));
+    if (!grant || !old || grant.projectId !== payload.projectId.toLowerCase())
+      return yield* Effect.fail(problem(404, "Service identity not found."));
+    if (old.version !== payload.version)
+      return yield* Effect.fail(staleVersion("agent", old.version));
+    if (old.active)
+      return yield* Effect.fail(problem(409, "The service identity is already active."));
+    const project = yield* tx.project(organisationId, grant.projectId);
+    if (!project || project.archived)
+      return yield* Effect.fail(problem(409, "Service project unavailable."));
+    yield* validateAssignee(tx.assignees, caller, project, grant.assigneeId);
+    const credential = yield* tx.reissue(id, certificate, payload.label ?? null);
+    yield* tx.agents.audit(caller, {
+      action: "agentReactivated",
+      entityType: "Agent",
+      entityId: id,
+      projectId: project.id,
+      summary: "Reactivated a retired service identity with a new key.",
+      changes: { active: true, credentialId: credential.id },
+    });
+    return {
+      agentId: id,
+      credentialId: credential.id,
+      fingerprint: credential.fingerprint,
+      projectId: project.id,
+    };
   });
 }

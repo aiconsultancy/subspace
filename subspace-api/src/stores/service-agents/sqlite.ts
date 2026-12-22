@@ -1,4 +1,8 @@
-import { initialServiceCredential } from "../credential-management/policy";
+import { restoreLocked } from "./policy";
+import {
+  initialServiceCredential,
+  reissueServiceCredential,
+} from "../credential-management/policy";
 import { guardedServiceWriteSqlite } from "../service-switch/guard";
 import { credentialEditsSqlite } from "../credential-management/sqlite";
 import { and, eq } from "drizzle-orm";
@@ -71,6 +75,17 @@ function serviceAgentEditsSqlite(
 
 export function serviceAgentStoreSqlite(activity: SqliteIssueActivity): ServiceAgentStore {
   return {
+    restore: (member, payload) =>
+      guardedServiceWriteSqlite(activity.db, member.organisationId, (tx, lease) =>
+        restoreLocked(
+          {
+            ...serviceAgentEditsSqlite(tx, activity.publishAccessChanged, member),
+            reissue: reissueServiceCredential(tx, lease, member, credentialEditsSqlite),
+          },
+          member,
+          payload,
+        ),
+      ),
     enrol: (member, work) =>
       guardedServiceWriteSqlite(activity.db, member.organisationId, (tx, lease) =>
         work({

@@ -1,6 +1,9 @@
 import { eq } from "drizzle-orm";
 import { signedInAs } from "../src/identity";
-import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
+import {
+  enrolServiceAgentWith,
+  restoreServiceAgentWith,
+} from "../src/stores/service-agents/policy";
 import { users } from "../src/db/sqlite-schema";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { serviceAgentStoreSqlite } from "../src/stores/service-agents/sqlite";
@@ -336,5 +339,85 @@ test("an administrator can reassign while off, but a stale token role grants no 
     expect((await assign(former)).status).toBe(400);
   } finally {
     await stack.close();
+  }
+});
+
+test("a retired SQLite service identity needs the switch and a fresh key, consuming its mark", async () => {
+  const { fixture, env, owner, own, key, close } = await sqliteServiceStack();
+  try {
+    await enableServiceIdentitiesForTest(env);
+    const { agentId } = await seedServiceIdentityForTest(env, {
+      name: "Engineer",
+      fleet: "example",
+      projectId: own,
+      createdById: owner.id,
+      key,
+    });
+    const file = new SqliteFile(fixture.path);
+    try {
+      file.run("UPDATE users SET active=0 WHERE id=?", [agentId]);
+      file.run("UPDATE agent_credentials SET revoked_at=12345 WHERE user_id=?", [agentId]);
+      file.run("UPDATE service_identity_switch SET enabled=0");
+      const fresh = agentKey();
+      const restore = (certificate: string) =>
+        Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const db = yield* openSqlite(fixture.path);
+              const [person] = yield* db.select().from(users).where(eq(users.id, owner.id));
+              const [agent] = yield* db.select().from(users).where(eq(users.id, agentId));
+              const caller = {
+                ...signedInAs(person!, "provisioned"),
+                tokenExpiresAt: Date.now() + 60000,
+              };
+              const store = serviceAgentStoreSqlite(sqliteIssueActivity(db, () => Effect.void));
+              return yield* Effect.result(
+                restoreServiceAgentWith(store, caller, {
+                  agentId,
+                  projectId: own,
+                  version: agent!.version,
+                  certificate,
+                }),
+              );
+            }),
+          ),
+        );
+      expect(await restore(fresh.certificate)).toMatchObject({
+        _tag: "Failure",
+        failure: { status: 409 },
+      });
+      await enableServiceIdentitiesForTest(env);
+      expect(await restore(key.certificate)).toMatchObject({
+        _tag: "Failure",
+        failure: { status: 409 },
+      });
+      file.run(
+        "CREATE TRIGGER reject_restore_audit BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+      );
+      expect(await restore(fresh.certificate)).toMatchObject({ _tag: "Failure" });
+      expect(file.query("SELECT active FROM users WHERE id=?").get(agentId)).toEqual({ active: 0 });
+      expect(
+        file
+          .query("SELECT id FROM agent_credentials WHERE user_id=? AND revoked_at IS NULL")
+          .all(agentId),
+      ).toEqual([]);
+      file.run("DROP TRIGGER reject_restore_audit");
+      expect(await restore(fresh.certificate)).toMatchObject({
+        _tag: "Success",
+        success: { agentId },
+      });
+      expect(
+        file.query("SELECT id FROM agent_credentials WHERE restore_service <> 0").all(),
+      ).toEqual([]);
+      file.run("UPDATE users SET active=0 WHERE id=?", [agentId]);
+      expect(() =>
+        file.run("UPDATE agent_credentials SET restore_service=1 WHERE user_id=?", [agentId]),
+      ).toThrow();
+      expect(() => file.run("UPDATE users SET active=1 WHERE id=?", [agentId])).toThrow();
+    } finally {
+      file.close();
+    }
+  } finally {
+    await close();
   }
 });

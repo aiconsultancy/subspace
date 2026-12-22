@@ -1,5 +1,5 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
-import type { EnrolmentEdits } from "../service-agents/contract";
+import type { EnrolmentEdits, RestorationEdits } from "../service-agents/contract";
 import { requireServiceWrite, type ServiceWrite } from "../service-switch/guard";
 import { Effect } from "effect";
 import {
@@ -78,7 +78,11 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
   });
 }
 
-function insertCredential(edits: CredentialEdits, values: CertificateRegistration) {
+function insertCredential(
+  edits: CredentialEdits,
+  values: CertificateRegistration,
+  restoreService = false,
+) {
   return Effect.gen(function* () {
     const { certificate } = values;
     const scopes = [...new Set(values.scopes)].sort();
@@ -89,6 +93,7 @@ function insertCredential(edits: CredentialEdits, values: CertificateRegistratio
         problem(409, "This certificate was revoked. Generate a new key and certificate."),
       );
     const row = yield* edits.insert({
+      restoreService,
       organisationId: values.organisationId,
       userId: values.userId,
       fingerprint: certificate.fingerprint,
@@ -150,6 +155,47 @@ export function initialServiceCredential<T extends Parameters<typeof requireServ
         actor,
         credential,
         "Added a key credential to a service identity.",
+      );
+      return credential;
+    });
+}
+
+/** Restore only a retired agent. A fresh key and the reactivation commit together. */
+export function reissueServiceCredential<T extends Parameters<typeof requireServiceWrite>[0]>(
+  tx: T,
+  lease: ServiceWrite,
+  actor: Member,
+  credentials: (transaction: T) => CredentialEdits,
+): RestorationEdits["reissue"] {
+  return (userId, certificate, label) =>
+    Effect.gen(function* () {
+      const organisationId = actor.organisationId;
+      yield* requireServiceWrite(tx, organisationId, lease);
+      const edits = credentials(tx);
+      if (!(yield* edits.isServiceAgent(organisationId, userId)))
+        return yield* Effect.fail(serviceIdentitiesDisabled());
+      const previous = yield* edits.listCredentials(organisationId, userId);
+      if (previous.some((row) => row.revokedAt === null))
+        return yield* Effect.fail(
+          problem(409, "Retire existing service keys before issuing a replacement."),
+        );
+      const credential = yield* insertCredential(
+        edits,
+        {
+          organisationId,
+          userId,
+          certificate,
+          label,
+          scopes: ["decisions"],
+          createdById: actor.id,
+        },
+        true,
+      );
+      yield* auditCredential(
+        edits,
+        actor,
+        credential,
+        "Issued a new key to a retired service identity.",
       );
       return credential;
     });

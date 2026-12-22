@@ -1,6 +1,9 @@
 import { eq } from "drizzle-orm";
 import { signedInAs } from "../src/identity";
-import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
+import {
+  enrolServiceAgentWith,
+  restoreServiceAgentWith,
+} from "../src/stores/service-agents/policy";
 import { users } from "../src/schema";
 import { serviceAgentStorePostgres } from "../src/stores/service-agents/postgres";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -545,6 +548,50 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     expect(reactivate.status).toBe(409);
     expect(await agentOf()).toMatchObject({ isActive: false });
     expect((await api.call("/api/v1/decisions", await as(deactivatedKey))).status).toBe(403);
+
+    const fresh = agentKey();
+    const restore = async (certificate: string) =>
+      withDb((db) =>
+        Effect.gen(function* () {
+          const [person] = yield* db.select().from(users).where(eq(users.id, adminId));
+          const [retired] = yield* db.select().from(users).where(eq(users.id, deactivated.agentId));
+          const caller = {
+            ...signedInAs(person!, "token", "admin"),
+            tokenExpiresAt: Date.now() + 60000,
+          };
+          return yield* Effect.result(
+            restoreServiceAgentWith(serviceAgentStorePostgres(db), caller, {
+              agentId: deactivated.agentId,
+              projectId: own,
+              version: retired!.version,
+              certificate,
+            }),
+          );
+        }),
+      );
+    expect(await restore(fresh.certificate)).toMatchObject({
+      _tag: "Failure",
+      failure: { status: 409 },
+    });
+    expect(
+      (
+        await api.call(
+          `/api/v1/agents/${deactivated.agentId}/credentials/${deactivated.credentialId}`,
+          admin,
+          "DELETE",
+        )
+      ).status,
+    ).toBe(200);
+    expect(await restore(deactivatedKey.certificate)).toMatchObject({
+      _tag: "Failure",
+      failure: { status: 409 },
+    });
+    expect(await restore(fresh.certificate)).toMatchObject({
+      _tag: "Success",
+      success: { agentId: deactivated.agentId },
+    });
+    expect((await api.call("/api/v1/decisions", await as(fresh))).status).toBe(200);
+    expect((await api.call("/api/v1/decisions", await as(deactivatedKey))).status).toBe(401);
   });
 
   const withDb = <A, E>(work: (db: EffectPgDatabase) => Effect.Effect<A, E>) =>

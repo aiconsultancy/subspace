@@ -31,6 +31,15 @@ export interface ServiceAgentEdits {
   readonly setAssignee: (organisationId: string, userId: string, assigneeId: string) => Query<void>;
 }
 
+export interface RestorationEdits extends ServiceAgentEdits {
+  /** The switch and organisation locks also cover the replacement key and one-use activation. */
+  readonly reissue: (
+    userId: string,
+    certificate: ParsedCertificate,
+    label: string | null,
+  ) => ReturnType<EnrolmentEdits["confineAndIssue"]>;
+}
+
 export interface EnrolmentEdits extends ServiceAgentEdits {
   readonly confineAndIssue: (
     row: {
@@ -49,7 +58,25 @@ export interface EnrolmentEdits extends ServiceAgentEdits {
   >;
 }
 
+export interface Restoration {
+  agentId: string;
+  projectId: string;
+  version: number;
+  certificate: string;
+  label?: string;
+}
+
+type Restored = ReturnType<typeof import("./policy").restoreLocked>;
+
 export interface ServiceAgentStore {
+  readonly restore: (
+    member: import("../../people").Caller,
+    payload: Restoration,
+  ) => Effect.Effect<
+    Effect.Success<Restored>,
+    Effect.Error<Restored> | SqlError | EffectDrizzleQueryError
+  >;
+
   readonly enrol: <A, E>(
     member: Member,
     work: (tx: EnrolmentEdits) => Effect.Effect<A, E>,

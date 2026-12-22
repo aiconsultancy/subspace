@@ -1,4 +1,8 @@
-import { initialServiceCredential } from "../credential-management/policy";
+import { restoreLocked } from "./policy";
+import {
+  initialServiceCredential,
+  reissueServiceCredential,
+} from "../credential-management/policy";
 import { guardedServiceWrite } from "../service-switch/guard";
 import { credentialEditsPostgres } from "../credential-management/postgres";
 import { and, eq } from "drizzle-orm";
@@ -49,6 +53,17 @@ export function serviceAgentEditsPostgres(tx: EffectPgDatabase, member: Member):
 
 export function serviceAgentStorePostgres(db: EffectPgDatabase): ServiceAgentStore {
   return {
+    restore: (member, payload) =>
+      guardedServiceWrite(db, member.organisationId, (tx, lease) =>
+        restoreLocked(
+          {
+            ...serviceAgentEditsPostgres(tx, member),
+            reissue: reissueServiceCredential(tx, lease, member, credentialEditsPostgres),
+          },
+          member,
+          payload,
+        ),
+      ),
     enrol: (member, work) =>
       guardedServiceWrite(db, member.organisationId, (tx, lease) =>
         work({
