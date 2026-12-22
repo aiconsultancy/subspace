@@ -458,6 +458,8 @@ def validate(config, *args, **kwargs):
                 ("HTTPS://EXAMPLE.COM/team/stargate", public, ref, StepState.DONE),
                 ("https://EXAMPLE.COM/site/stargate", fork, ref, StepState.DONE),
                 (fork, None, ref, StepState.DONE),
+                (fork, fork, ref, StepState.DONE),
+                (public, public, ref, StepState.DONE),
                 (fork, public, ref, StepState.BLOCKED),
                 (public, fork, ref, StepState.BLOCKED),
                 (fork, fork + ".git", ref, StepState.BLOCKED),

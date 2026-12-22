@@ -20,6 +20,7 @@ from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LI
 from engineer_scratch import Probe, bounded_scratch, installer_checks, named_checks, offline_path, run_check_group
 from engineer_systemd import AppArmorProfile, command as systemd_command, pair_lifetime, run_transient
 from engineer_update_policy import InputPath, input_paths_from
+from fleet_sections import stargate_repo
 from fleet_validate import HTTPS_GIT_URL, linux_users
 from engineer_paths import UnsafePath, open_existing
 import stargate_source
@@ -337,6 +338,8 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
             or not HTTPS_GIT_URL.fullmatch(selected.repo)
             or selected.release and not stargate_source.RELEASE.fullmatch(selected.release)):
         raise ValueError("Pair checks need exact commit pins and a resolved Stargate release.")
+    # The installer verifies the checkout receipt against the canonical source, not the catalogue spelling.
+    selected = replace(selected, repo=stargate_repo(selected.repo, "Stargate source"))
     scratch = bounded_scratch(scratch_parent, state_dir, probe)
     for path in (sources.subspace_mirror, sources.stargate_mirror, sources.bun, sources.bun_cache):
         if offline_path(path) != path:
