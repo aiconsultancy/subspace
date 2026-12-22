@@ -17,6 +17,12 @@ and return to the latest. Human approval history belongs to the revision
 you are reading. See the [revision reader](docs/changes/document-revision-reader/README.md)
 for examples.
 
+Choose **Edit document** to write a private draft in Markdown or formatted
+text. **Resume draft** reopens it. Only **Publish revision** updates the
+published document. To reuse an earlier revision, choose **Restore as
+draft**. See [private document drafts](docs/changes/document-editor/README.md)
+for autosave, discard and conflict recovery.
+
 Under **Project documents**, use **Files** to preview the project's files
 or add them if you can edit the project.
 See the [document catalogue change record](docs/changes/document-catalogue/README.md).

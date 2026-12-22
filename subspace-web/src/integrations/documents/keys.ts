@@ -1,18 +1,22 @@
 import { projectKeys } from "@/integrations/projects/keys.ts";
 
+import { documentReads, projectDocumentKey } from "./read-keys.ts";
+
+import type { DraftTarget } from "./types.ts";
+
 /**
  * Query keys for documents. Project documents sit under the project's key,
  * so a project refresh covers them; issue documents under the reference.
  */
 export const documentKeys = {
+  draft: (path: DraftTarget) => [...documentReads, "draft", path] as const,
   /** Every issue document's reads. */
-  issueDocuments: ["document"] as const,
+  issueDocuments: documentReads,
   projectList: (projectKey: string) =>
     [...projectKeys.project(projectKey), "documents"] as const,
   catalogue: (projectKey: string) =>
     [...projectKeys.project(projectKey), "document-catalogue"] as const,
-  projectDocument: (projectKey: string, documentId: string) =>
-    [...projectKeys.project(projectKey), "document", documentId] as const,
+  projectDocument: projectDocumentKey,
   document: (reference: string) =>
     ["document", reference.toUpperCase()] as const,
   latest: (reference: string) =>

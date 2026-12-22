@@ -3,7 +3,6 @@ import { HttpResponse, http } from "msw";
 import { architectureHistory } from "@/mocks/fixtures/document-revisions.ts";
 import {
   architectureId,
-  issueDocuments,
   projectDocuments,
 } from "@/mocks/fixtures/documents.ts";
 import { people } from "@/mocks/fixtures/people.ts";
@@ -11,13 +10,13 @@ import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
 import { allRecords, canReadKey, projectOf } from "./decisions-store.ts";
+import { issueDocuments, published } from "./document-drafts.ts";
 import { findIssue } from "./issues-store.ts";
 
 import type {
   ProjectRevisionDetail,
   RevisionApprovalEvidence,
 } from "@/integrations/documents/types.ts";
-import type { FixtureDecision } from "@/mocks/fixtures/decisions.ts";
 
 function projectRevisions(
   projectRef: string,
@@ -44,7 +43,7 @@ function projectRevisions(
           },
         ];
 
-  return history.map((entry) => ({
+  const original = history.map((entry) => ({
     ...detail,
     title: "title" in entry ? entry.title : detail.title,
     content: "content" in entry ? entry.content : detail.content,
@@ -53,10 +52,17 @@ function projectRevisions(
     createdAt: entry.createdAt,
     latestRevisionNumber: document.revisionNumber,
   }));
+
+  const revisions = [...(published.get(documentId) ?? []), ...original];
+
+  const latestRevisionNumber =
+    revisions[0]?.revisionNumber ?? document.revisionNumber;
+
+  return revisions.map((item) => ({ ...item, latestRevisionNumber }));
 }
 
 function approvalEvidence(
-  record: FixtureDecision,
+  record: ReturnType<typeof allRecords>[number],
   projectId: string,
 ): RevisionApprovalEvidence {
   const { status, selectedOptionId, answeredById, answeredAt } = record;

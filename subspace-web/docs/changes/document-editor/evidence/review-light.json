@@ -1,0 +1,12 @@
+{
+  "title": "Edit a project document with formatting",
+  "crop": [196, 32, 1360, 748],
+  "panels": [
+    {
+      "image": "project-light-before.png"
+    },
+    {
+      "image": "project-light-after.png"
+    }
+  ]
+}

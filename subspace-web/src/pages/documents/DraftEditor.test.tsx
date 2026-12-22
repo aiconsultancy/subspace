@@ -1,0 +1,258 @@
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { http } from "msw";
+import { assert, describe, expect, it, onTestFinished } from "vitest";
+
+import {
+  architectureId,
+  issueDocumentIds,
+} from "@/mocks/fixtures/documents.ts";
+import { failNext, setPersona } from "@/mocks/state.ts";
+import { writeDraft } from "@/integrations/documents/api.ts";
+import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
+
+const project = `/projects/PLAT/documents/${architectureId}`;
+const issue = "/documents/PLAT-DOC-4";
+
+const target = {
+  project: "PLAT",
+  kind: "issue",
+  documentId: issueDocumentIds.platDoc4,
+} as const;
+
+const path = `/projects/PLAT/document-drafts/issue/${issueDocumentIds.platDoc4}`;
+
+async function click(name: string) {
+  await userEvent.click(await screen.findByRole("button", { name }));
+}
+
+function markdown() {
+  return screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Markdown content",
+  });
+}
+
+function edit(value: string) {
+  fireEvent.change(markdown(), { target: { value } });
+}
+
+describe("private document editing", () => {
+  it("opens a project editor with labelled controls", async () => {
+    const { container } = await renderApp(`${project}?revision=3`);
+    await click("Edit document");
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("resumes a private project draft before publication", async () => {
+    await renderApp(`${project}?revision=3`);
+    await click("Edit document");
+    expect(
+      screen.getByRole("button", { name: "Publish revision" }),
+    ).toBeDisabled();
+    edit("The revised architecture.");
+    await expect(
+      screen.findByText("Saved privately", {}, { timeout: 5000 }),
+    ).resolves.toBeVisible();
+    await click("Close editor");
+    expect(screen.getByRole("article")).not.toHaveTextContent(
+      "The revised architecture.",
+    );
+    await click("Resume draft");
+    expect(markdown()).toHaveValue("The revised architecture.");
+    await click("Publish revision");
+    await waitFor(() => {
+      expect(screen.getByRole("article")).toHaveTextContent(
+        "The revised architecture.",
+      );
+    });
+    await expect(
+      screen.findByRole("link", { name: "Revision 4" }),
+    ).resolves.toHaveAttribute("aria-current", "page");
+  });
+
+  it("restores an earlier issue revision privately, then discards it", async () => {
+    await renderApp(`${issue}?revision=2`);
+    await click("Restore as draft");
+    expect(markdown().value).toContain("This is revision 2.");
+    await click("Save draft");
+    await screen.findByText("Saved privately");
+    await click("Discard draft");
+    await click("Discard");
+    await userEvent.click(
+      await screen.findByRole("link", { name: "Revision 5" }),
+    );
+    await click("Edit document");
+    expect(markdown().value).toContain("This is revision 5.");
+  });
+
+  it("keeps local edits after another tab saves, including when leaving is cancelled", async () => {
+    const { services } = await renderApp(issue);
+    await click("Edit document");
+
+    await writeDraft(services.api, target, {
+      action: "save",
+      body: {
+        title: "Other title",
+        content: "Other tab",
+        baseRevision: 5,
+      },
+    });
+    edit("Local text");
+    await click("Save draft");
+    await screen.findByText("Your draft changed in another tab.");
+    expect(markdown()).toHaveValue("Local text");
+    expect(
+      screen.getByRole("button", { name: "Publish revision" }),
+    ).toBeDisabled();
+    await click("Close editor");
+    await click("Keep editing");
+    expect(markdown()).toHaveValue("Local text");
+    await click("Close editor");
+    await click("Leave");
+    await click("Resume draft");
+    expect(markdown()).toHaveValue("Other tab");
+  });
+
+  it("compares a newer publication before explicitly rebasing and publishing", async () => {
+    const { services } = await renderApp(`${issue}?revision=5`);
+    await click("Edit document");
+    edit("My draft");
+    await click("Save draft");
+    await screen.findByText("Saved privately");
+    setPersona("contributor");
+
+    const saved = await writeDraft(services.api, target, {
+      action: "save",
+      body: {
+        title: "New title",
+        content: "New text",
+        baseRevision: 5,
+      },
+    });
+
+    assert.isNotNull(saved.draft);
+    await writeDraft(services.api, target, {
+      action: "publish",
+      body: { token: saved.draft.token },
+    });
+    setPersona("admin");
+    await click("Publish revision");
+    await screen.findByText("A newer revision was published.");
+    expect(markdown()).toHaveValue("My draft");
+    await click("Keep my edits on revision 6");
+    await click("Keep my edits");
+    await click("Save draft");
+    await screen.findByText("Saved privately");
+    await click("Publish revision");
+    await expect(
+      screen.findByRole("link", { name: "Revision 7" }),
+    ).resolves.toHaveAttribute("aria-current", "page");
+    await click("Edit document");
+    expect(markdown()).toHaveValue("My draft");
+  });
+
+  it("keeps literal Markdown when switching modes without edits", async () => {
+    await renderApp(project);
+    await click("Edit document");
+    const source = "<em>source</em>  \n\n| x | y |\n|---|---|\n| 1 | 2 |\n";
+    edit(source);
+    await click("Formatted");
+    await screen.findByRole("textbox", { name: "Formatted content" });
+    await click("Markdown");
+    expect(markdown()).toHaveValue(source);
+  });
+
+  it("keeps archived sources and readers without edit rights read-only", async () => {
+    const archived = await renderApp("/documents/PLAT-DOC-2");
+    await screen.findByText(/This document is archived/u);
+    expect(screen.queryByRole("button", { name: "Edit document" })).toBeNull();
+    archived.unmount();
+    await renderApp(project, { persona: "viewer" });
+    await screen.findByRole("article");
+    expect(screen.queryByRole("button", { name: "Edit document" })).toBeNull();
+  });
+
+  it("publishes a saved issue draft independently of the project route", async () => {
+    await renderApp(issue);
+    await click("Edit document");
+    edit("The draft");
+    await click("Save draft");
+    await screen.findByText("Saved privately");
+    await click("Publish revision");
+    await click("Edit document");
+    expect(markdown()).toHaveValue("The draft");
+  });
+
+  it("leaves a refused draft hidden after editing access is revoked", async () => {
+    await renderApp(issue);
+    await click("Edit document");
+    edit("Private text");
+    failNext({ method: "PUT", path: "document-drafts", status: 403 });
+    await click("Save draft");
+    await screen.findByText(/Editing is unavailable/u);
+    expect(
+      screen.queryByRole("textbox", { name: "Markdown content" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit document" })).toBeNull();
+  });
+
+  it("preserves typing during a save and uses its token for the next save", async () => {
+    const held = Promise.withResolvers<void>();
+    onTestFinished(() => {
+      held.resolve();
+    });
+    server.use(
+      http.put(
+        `*/api/v1${path}`,
+        async () => {
+          await held.promise;
+        },
+        { once: true },
+      ),
+    );
+    await renderApp(issue);
+    await click("Edit document");
+    edit("First");
+    await click("Save draft");
+    await screen.findByText("Saving…");
+    edit("Second");
+    expect(
+      screen.getByRole("button", { name: "Publish revision" }),
+    ).toBeDisabled();
+    held.resolve();
+    await screen.findByText("Unsaved changes");
+    await click("Save draft");
+    await screen.findByText("Saved privately");
+    await click("Close editor");
+    await click("Resume draft");
+    expect(markdown()).toHaveValue("Second");
+  });
+
+  it("checks all project sources before offering to edit", async () => {
+    failNext({ method: "GET", path: "document-drafts", status: 403 });
+    await renderApp(project);
+    await screen.findByText(/Editing is unavailable/u);
+    expect(screen.queryByRole("button", { name: "Edit document" })).toBeNull();
+    expect(screen.getByRole("article")).toBeVisible();
+  });
+
+  it("warns before navigation when a save fails", async () => {
+    await renderApp(issue);
+    await click("Edit document");
+    edit("Unsaved");
+    failNext({ method: "PUT", path: "document-drafts", status: 500 });
+    await click("Save draft");
+    await screen.findByText(/Autosave paused/u);
+    await userEvent.click(screen.getByRole("link", { name: "Documents" }));
+    await click("Keep editing");
+    expect(markdown()).toHaveValue("Unsaved");
+    await click("Save draft");
+    await screen.findByText("Saved privately");
+    await userEvent.click(screen.getByRole("link", { name: "Documents" }));
+    await expect(
+      screen.findByRole("heading", { level: 1, name: "Documents" }),
+    ).resolves.toBeVisible();
+  });
+});

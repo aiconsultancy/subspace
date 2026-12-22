@@ -6,10 +6,7 @@
  */
 import { HttpResponse, http } from "msw";
 
-import {
-  issueDocuments,
-  projectDocuments,
-} from "@/mocks/fixtures/documents.ts";
+import { issueDocuments, projectDocuments } from "./document-drafts.ts";
 import { personOf } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";

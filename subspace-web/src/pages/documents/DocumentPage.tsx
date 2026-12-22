@@ -1,17 +1,13 @@
-import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { getRouteApi } from "@tanstack/react-router";
 
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
-import { ProblemState } from "@/components/patterns/ProblemState.tsx";
-import { Skeleton } from "@/components/patterns/Skeleton.tsx";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
+import { revisionSearch } from "@/lib/document-search.ts";
 
 import { CatalogueReturn } from "./components/CatalogueReturn.tsx";
+import { DocumentPending } from "./components/DocumentPending.tsx";
+import { EditableDocument } from "./EditableDocument.tsx";
 import { DocumentContent } from "./DocumentContent.tsx";
-import {
-  documentKindLabel,
-  documentProblem,
-  parseRevision,
-} from "./document-view.ts";
+import { documentKindLabel, parseRevision } from "./document-view.ts";
 import { useDocumentPage } from "./use-document-page.ts";
 
 const route = getRouteApi("/_shell/documents/$reference");
@@ -19,10 +15,11 @@ const route = getRouteApi("/_shell/documents/$reference");
 /**
  * `/documents/<reference>`: an issue document at its latest revision, or
  * at the one `?revision=` names, with its reviews, approval and revision
- * list. Read only for everyone.
+ * list.
  */
 export function DocumentPage() {
   const reference = route.useParams().reference.trim().toUpperCase();
+  const navigate = route.useNavigate();
   const search = route.useSearch();
   const requested = parseRevision(search.revision?.toString());
   const page = useDocumentPage(reference, requested);
@@ -30,27 +27,36 @@ export function DocumentPage() {
 
   if (document === undefined)
     return (
-      <>
-        <PageHeader title={reference} />
-        <CatalogueReturn search={search} issue />
-        {page.document.error ? (
-          <ProblemState
-            error={documentProblem(page.document.error)}
-            what="document"
-            onRetry={page.handleRetry}
-          />
-        ) : (
-          <Skeleton variant="block" height={320} label="Loading the document" />
-        )}
-      </>
+      <DocumentPending
+        reference={reference}
+        search={search}
+        error={page.document.error}
+        onRetry={page.handleRetry}
+      />
     );
 
   return (
-    <>
-      <PageHeader
-        title={reference}
-        description={`${documentKindLabel(document.type, document.subtype)} document`}
-      />
+    <EditableDocument
+      key={JSON.stringify([reference, search.revision])}
+      kind="issue"
+      documentId={document.id}
+      project={page.project}
+      latest={document}
+      revision={document.revision}
+      older={page.selected}
+      available={
+        !document.archived &&
+        page.visibleIssue?.archivedAt === null &&
+        requested.kind !== "invalid"
+      }
+      ready={page.older === null || page.selected?.number === page.older}
+      onRefresh={page.handleRetry}
+      onPublished={() => {
+        void navigate({ search: revisionSearch(search), replace: true });
+      }}
+      title={reference}
+      description={`${documentKindLabel(document.type, document.subtype)} document`}
+    >
       <CatalogueReturn search={search} issue />
       <RefreshNotice failed={page.document.isRefetchError} />
       <DocumentContent
@@ -59,6 +65,6 @@ export function DocumentPage() {
         document={document}
         page={page}
       />
-    </>
+    </EditableDocument>
   );
 }

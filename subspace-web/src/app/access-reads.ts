@@ -6,7 +6,7 @@
  * ordinary refresh still keeps the last good data.
  */
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
-import { documentKeys } from "@/integrations/documents/keys.ts";
+import { documentReads } from "@/integrations/documents/read-keys.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 import { refKeys } from "@/integrations/refs/keys.ts";
@@ -19,7 +19,7 @@ const recordReads = [
   refKeys.all,
   issueKeys.details,
   decisionKeys.details,
-  documentKeys.issueDocuments,
+  documentReads,
   // A project's own reads, its documents among them.
   projectKeys.perProject,
 ] as const;
