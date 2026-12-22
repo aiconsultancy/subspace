@@ -2197,7 +2197,7 @@ class CaptainPolicyTests(unittest.TestCase):
                         compile(launcher, "review-example", "exec")
             prompt = roles.role_documents(cfg, rear, None, Path("/h"))["claudePrompt"]
             self.assertIn("isolated test services", prompt)
-            self.assertIn("Confirm the start and end", prompt)
+            self.assertIn("Confirm the start and end", " ".join(prompt.split()))
             self.assertNotIn("pg_ctl", prompt)
 
     def test_shared_build_capacity_selects_one_consistent_policy_for_all_roles(self):
