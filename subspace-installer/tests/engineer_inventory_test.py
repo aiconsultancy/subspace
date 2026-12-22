@@ -114,6 +114,12 @@ class InventoryTests(InventoryTestCase):
         runner = Runner(self.fx.started({"subspace-fleet-gateway.service": fx.gateway(fx.st1)}))
         config = fx.config(units=["subspace-fleet-gateway.service"], deployment=repo,
                            fleet=fx.fleet({"stargate": {"ref": fx.st1}}))
+        # The mirror wants st1. A recheck of another admission uses the installed selection instead.
+        host = inv.host_for(config, runner, fetch=False, process=runner.process)
+        entries = {"stargate": {"repository": "oss/stargate", "commit": fx.st2}}
+        scoped = inv.inventory_snapshot(config, host, admitted_entries=entries)
+        self.assertEqual(scoped.report["components"]["stargate"]["desiredPin"]["commit"], fx.st2)
+        self.assertIsNone(scoped.deployment_head)
         result = inventory(config, runner)
         stargate, subspace = result["components"]["stargate"], result["components"]["subspace"]
         self.assertEqual(result["deploymentRepository"]["head"], git("rev-parse", "HEAD", cwd=repo))

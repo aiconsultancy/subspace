@@ -4,17 +4,14 @@ from dataclasses import dataclass
 from typing import Callable, Iterable, NamedTuple
 
 from engineer_checks import CheckReceipt
-from engineer_inventory import Host
+from engineer_inventory import Host, inventory_snapshot
 from engineer_model import ScanResult
 
 from engineer_deploy_check import Outcome, Settlement, checked, transact
 from engineer_deploy_proof_reader import Refusal, read
 from engineer_deploy_scope_verify import Gathered, InstalledDeployment, Proof, Reason, admission, evaluate, running_pins, validate
 import engineer_installed_pins as installed
-from engineer_survey import collect_snapshot
 from engineer_verify import run_probe, verify
-from engineer_repository_lease import StoreBusy
-from engineer_source_cache import CacheBusy
 from git_source import remote_key
 
 
@@ -43,12 +40,11 @@ class FreshChecks:
     signin: Callable[[], bool | None]
     round_trip: Callable[[], bool | None]
 
-    def __call__(self, config, pins, clock):
+    def __call__(self, config, pins, clock, *, deployment):
         # Conservatively age the entire batch from before the first read, even on a slow fetch.
         started = int(clock())
-        snapshot, failure = collect_snapshot(config, self.host)
-        if failure is not None:
-            raise OSError("deployment repository unavailable")
+        entries = installed.record(deployment)["pins"] if deployment is not None else {}
+        snapshot = inventory_snapshot(config, self.host._replace(cache=None), admitted_entries=entries)
         # A different fleet may own the shared service. Only judge this admitted write set.
         scoped = snapshot.restricted(pins)
         result = verify(pins, inventory=scoped, scan=run_probe(self.scan), migrations=self.migrations,
@@ -112,13 +108,11 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
             return Unsettled(Reason.PIN_MISMATCH)
         sample = InstalledDeployment(request=request, repository=local.repository, commit=local.commit,
                                      at=sampled_at, components=dict(local.components))
-    pins = running_pins(initial, sample)
+    pins = running_pins(initial, sample, before.deploy.target)
     if isinstance(pins, Reason):
         return Unsettled(pins)
     try:
-        batch = collect(config, pins, clock)
-    except (CacheBusy, StoreBusy):
-        return Unsettled(Outcome.BUSY)
+        batch = collect(config, pins, clock, deployment=sample)
     except Exception:  # noqa: BLE001 - no result from the injected collector
         return Unsettled(Outcome.UNAVAILABLE)
     if type(batch) is not Collected:

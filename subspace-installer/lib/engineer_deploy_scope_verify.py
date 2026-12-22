@@ -151,7 +151,7 @@ class Proof:
     run: int
     requested: int
     at: int
-    pins: tuple  # ((component, commit), ...), sorted
+    pins: tuple  # sorted (component, commit) pairs, both installed components for deployment writes
     deployment_commit: str | None = None
 
 
@@ -253,7 +253,7 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
                     max_age=max_age, now=now)
 
 
-def running_pins(scope, sample):
+def running_pins(scope, sample, target):
     """The same running set for collection and judgement. A deployment always installs the pair."""
     if not scope.deployment:
         return dict(scope.pins)
@@ -267,8 +267,10 @@ def running_pins(scope, sample):
                 or type(pair[1]) is not str or not COMMIT_SHA.fullmatch(pair[1])):
             return Reason.EVIDENCE_MISSING
         pins[name] = pair[1]
-    if any(pins.get(name) != commit for name, commit in scope.pins.items()):
-        return Reason.PIN_MISMATCH
+    for name, commit in scope.pins.items():
+        repo = target["components"][name]["repository"]
+        if sample.components.get(name) != (remote_key(repo), commit):
+            return Reason.PIN_MISMATCH
     return pins
 
 
@@ -279,7 +281,7 @@ def evaluate(*, deploy, held, scope, request, record, gathered, max_age, now):
     used = {entry["name"]: entry["at"] for entry in record["checks"]}
     revision_at = used.get("revisions", record["at"])
     sample = gathered.deployment if scope.deployment else None
-    pins = running_pins(scope, sample)
+    pins = running_pins(scope, sample, deploy.target)
     if isinstance(pins, Reason):
         return pins
 
@@ -303,10 +305,6 @@ def evaluate(*, deploy, held, scope, request, record, gathered, max_age, now):
         if (type(sample.repository) is not str or type(sample.commit) is not str
                 or remote_key(sample.repository) != remote_key(pin["repository"]) or sample.commit != pin["commit"]):
             return Reason.PIN_MISMATCH
-        for name, commit in scope.pins.items():
-            repo = deploy.target["components"][name]["repository"]
-            if sample.components.get(name) != (remote_key(repo), commit):
-                return Reason.PIN_MISMATCH
     if any(name in record["revisions"] and record["revisions"][name] != commit for name, commit in pins.items()):
         return Reason.PIN_MISMATCH
     if record["healthy"] is False:

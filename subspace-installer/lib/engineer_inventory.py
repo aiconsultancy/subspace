@@ -583,14 +583,20 @@ def inventory(config, host, *, deployment_failure=None, plans=None):
     return inventory_snapshot(config, host, deployment_failure=deployment_failure, plans=plans).report
 
 
-def inventory_snapshot(config, host, *, deployment_failure=None, plans=None):
+def inventory_snapshot(config, host, *, deployment_failure=None, plans=None, admitted_entries=None):
     """The inventory of every component a validated configuration and the installed files name."""
     entries = inventory_components(config["components"])
-    deployment_path = deployment_inventory_path(config)
+    # A recheck judges installed pins. Never let a newer survey mirror replace the admitted target.
+    deployment_path = deployment_inventory_path(config) if admitted_entries is None else None
     repositories = Repositories(host, {deployment_path: (PINS,)} if deployment_path else {})
     evidence = list(host.notes)
     pinned, named, deployment, deployment_head = NOTHING, (), None, None
-    if deployment_failure:
+    if admitted_entries is not None:
+        if deployment_failure is not None:
+            raise ValueError("Cannot combine survey failure with admitted pins")
+        if admitted_entries:
+            pinned, named = Input(Presence.READ, admitted_entries), tuple(admitted_entries)
+    elif deployment_failure:
         pinned = Input(Presence.UNAVAILABLE, why=deployment_failure)
     elif deployment_path:
         pinned, head, named = deployment_pins(deployment_path, repositories, evidence)
