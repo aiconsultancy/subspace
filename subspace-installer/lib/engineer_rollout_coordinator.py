@@ -443,9 +443,12 @@ class Rollouts:
         reserved, fresh = self.store.reserve(key, plan)
         if not reserved:
             return False
-        admitted = (self.still_ready(plan.id, document["targetDigest"])
-                    and self.store.find(key) == expected
-                    and (expected is None or expected.plan == plan.id))
+        # Admission is a single local snapshot. A withdrawal cannot commit between
+        # reading the plan and checking the rollout version.
+        with self.store.write():
+            admitted = (self.still_ready(plan.id, document["targetDigest"])
+                        and self.store.find(key) == expected
+                        and (expected is None or expected.plan == plan.id))
         claiming = document["lease"].get("adopting")
         if claiming and expected and expected.state in FINAL:
             return False

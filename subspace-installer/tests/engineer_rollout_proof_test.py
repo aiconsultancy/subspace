@@ -222,6 +222,24 @@ class PhaseGateTest(Rollout):
 
 
 class PublicationTest(Rollout):
+    def test_publication_admits_one_snapshot_and_releases_it_before_exchange(self):
+        a = self.fleets()["fleet-a"]
+        ready, find, write = a.rollouts.still_ready, a.store.find, self.exchange.write_rollout
+        events = []
+
+        def observe(check, event):
+            def wrapped(*args, **kwargs):
+                events.append((event, a.db.in_transaction))
+                return check(*args, **kwargs)
+            return wrapped
+
+        a.rollouts.still_ready = observe(ready, "plan")
+        a.rollouts.store.find = observe(find, "version")
+        self.exchange.write_rollout = observe(write, "exchange")
+        a.rollouts.coordinate()
+        end = events.index(("exchange", False)) + 1
+        self.assertEqual(events[end - 3:end], [("plan", True), ("version", True), ("exchange", False)])
+
     def test_abandonment_before_shared_publication_stops_the_turn(self):
         a = self.fleets()["fleet-a"]
         self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
