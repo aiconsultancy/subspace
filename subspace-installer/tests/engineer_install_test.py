@@ -654,7 +654,13 @@ class SettingsTests(unittest.TestCase):
             assign.assert_called_once_with(path, 40, 42, follow_symlinks=False)
             verify.assert_called_once_with(path, 40, 42)
             previous = path / "status.json"
-            previous.write_text("stale")
+            previous.write_text("current")
+            info = path.stat()
+            actual = SimpleNamespace(gid=info.st_gid)
+            if actual.gid > 0:
+                with patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=info.st_uid)):
+                    self.assertEqual(provision(path, cfg, source, actual), actual.gid)
+                    self.assertEqual(previous.read_text(), "current")
             with patch.object(engineer_install, "UPDATE_ENABLED", False):
                 self.assertIsNone(provision(path, cfg, source, gateway))
             self.assertFalse(previous.exists())

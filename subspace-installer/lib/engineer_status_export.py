@@ -14,11 +14,12 @@ import installer_io
 
 def publish(database, group, *, directory=STATE / "engineer-status", config=None, clock=time.time):
     """The installer owns the parent. Only the Engineer writes, serialised by check.lock."""
-    installer_io.check_status_directory(directory, os.geteuid(), group)
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("BEGIN")
         document = gathered(db, config, clock=clock)
-    write_durable(directory / "status.json", encoded(document).decode("utf-8"), 0o640)
+    with installer_io.status_lock(directory):
+        installer_io.check_status_directory(directory, os.geteuid(), group)
+        write_durable(directory / "status.json", encoded(document).decode("utf-8"), 0o640)
 
 
 def after_pass(config):

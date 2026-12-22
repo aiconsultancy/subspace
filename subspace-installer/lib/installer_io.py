@@ -1,11 +1,14 @@
 """Lightweight filesystem and process helpers shared by the installer and its checks."""
 
+from contextlib import contextmanager
 import errno
+import fcntl
 import os
 from pathlib import Path
 import stat
 import subprocess
 import tempfile
+import time
 
 from fleet_validate import Invalid
 
@@ -127,6 +130,25 @@ def publish(staged, path, *, durable):
 # A file's POSIX access ACL, which can give a reader its mode bits do not show.
 ACCESS_ACL = "system.posix_acl_access"
 NO_XATTRS = {errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
+@contextmanager
+def status_lock(path, *, wait=False):
+    """Serialise status replacement with directory changes, without creating a shared lock file."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not wait or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
 
 
 def check_status_directory(directory, owner, group):

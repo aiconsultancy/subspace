@@ -376,6 +376,8 @@ class Gathered(unittest.TestCase):
         with patch.object(export.installer_io, "has_access_acl", return_value=False), \
                 patch.object(os, "getxattr", return_value=b"acl"), self.assertRaises(ValueError):
             export.publish(self.path, gid, **inputs)
+        with export.installer_io.status_lock(directory), self.assertRaises(BlockingIOError):
+            export.publish(self.path, gid, **inputs)
         directory.chmod(0o755)
         with self.assertRaises(ValueError):
             export.publish(self.path, gid, **inputs)

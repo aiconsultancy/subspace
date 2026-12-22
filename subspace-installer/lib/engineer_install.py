@@ -31,25 +31,35 @@ def operator_status_group(path, cfg, source, gateway):
     """Grant the shared gateway read access only while both ends support publication."""
     enabled = (UPDATE_ENABLED and cfg["engineer"] and cfg["stargate"]["api"]
                and gateway is not None and source.has("engineer_status"))
-    if os.path.lexists(path):
-        require(stat.S_ISDIR(path.lstat().st_mode), "Expected an Engineer status directory")
+    if enabled:
+        require(type(gateway.gid) is int and gateway.gid > 0, "Invalid gateway group")
+        path.mkdir(mode=0o700, exist_ok=True)
+    elif not os.path.lexists(path):
+        return None
+    with installer_io.status_lock(path, wait=True):
+        if enabled:
+            uid = pwd.getpwnam(ENGINEER_USER).pw_uid
+            info = path.lstat()
+            if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gateway.gid, 0o2750):
+                installer_io.check_status_directory(path, uid, gateway.gid)
+                return gateway.gid
         path.chmod(0o700)
         (path / "status.json").unlink(missing_ok=True)
-    if not enabled:
-        return None
-    require(type(gateway.gid) is int and gateway.gid > 0, "Invalid gateway group")
-    return gateway.gid
+        if enabled:
+            installer_io.check_status_acl(path)
+            return gateway.gid
+    return None
 
 
 def grant_status(path, gid):
     """Call only after both settings writes have succeeded."""
     uid = pwd.getpwnam(ENGINEER_USER).pw_uid
-    path.mkdir(mode=0o700, exist_ok=True)
-    require(stat.S_ISDIR(path.lstat().st_mode), "Expected an Engineer status directory")
-    installer_io.check_status_acl(path)
-    os.chown(path, uid, gid, follow_symlinks=False)
-    path.chmod(0o2750)
-    installer_io.check_status_directory(path, uid, gid)
+    with installer_io.status_lock(path, wait=True):
+        if stat.S_IMODE(path.lstat().st_mode) != 0o2750:
+            installer_io.check_status_acl(path)
+            os.chown(path, uid, gid, follow_symlinks=False)
+            path.chmod(0o2750)
+        installer_io.check_status_directory(path, uid, gid)
 
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
