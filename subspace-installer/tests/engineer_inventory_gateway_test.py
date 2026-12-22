@@ -315,12 +315,15 @@ class GatewayEvidenceTests(SourceInventoryTestCase):
 
 
     def test_a_process_is_read_from_its_executable_and_exact_argument_vector(self):
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", ""])
+        # Wait for exec before sampling /proc. The fork can still show the parent's command line.
+        argv = [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)", ""]
+        child = subprocess.Popen(argv, stdout=subprocess.PIPE)
+        self.addCleanup(child.stdout.close)
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline(), b"ready\n")
         seen = observe.process_command(child.pid)
-        self.assertEqual(seen[:2], (os.path.realpath(sys.executable),
-                                    [sys.executable, "-c", "import time; time.sleep(30)", ""]))
+        self.assertEqual(seen[:2], (os.path.realpath(sys.executable), argv))
         self.assertIsNone(observe.process_command(2 ** 22 + 1), "no such process")
 
 

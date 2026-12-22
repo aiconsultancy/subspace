@@ -836,6 +836,8 @@ class EngineTests(unittest.TestCase):
             with patch.object(runtime.os, "execve") as execve, patch.object(runtime.os, "umask"), \
                     patch.object(runtime.os, "chdir"), patch.dict(os.environ, {"TMPDIR": str(tmp)}):
                 runtime.engine(old)
+            self.assertEqual(execve.call_args.args[2]["TMPDIR"], str(tmp))
+            self.assertEqual(tmp.stat().st_mode & 0o777, 0o700)
             self.assertEqual(execve.call_args.args[2]["MISE_DATA_DIR"], "/opt/subspace-fleet/toolchains")
 
 

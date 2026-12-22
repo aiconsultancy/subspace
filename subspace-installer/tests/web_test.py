@@ -468,6 +468,8 @@ class MigrationTests(unittest.TestCase):
             # RestrictSUIDSGID denies the directory mode this migration must set.
             probe = root / "setgid-probe"
             probe.mkdir()
+            if probe.stat().st_gid != group.gr_gid:
+                os.chown(probe, -1, group.gr_gid)
             try:
                 probe.chmod(0o2750)
             except PermissionError:
