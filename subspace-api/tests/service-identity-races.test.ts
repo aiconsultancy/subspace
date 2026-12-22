@@ -1,13 +1,15 @@
-/**
- * `disable` racing real requests on PostgreSQL. Each test holds an organisation's lock on a second
- * connection, as a write in flight does, starts a real request and then `disable`, and waits until
- * PostgreSQL itself reports both waiting on a lock before it lets the held transaction go. Each
- * would deadlock, or let `disable` miss a write, if either side took its locks in another order
- * (`disableServiceIdentities`).
- */
+/** Service identity races on PostgreSQL. Hold an organisation lock on a second connection
+ * and use the database's lock observations to order the competing operations. */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import pg from "pg";
+import { Effect } from "effect";
+import { eq } from "drizzle-orm";
+import { Database, databaseLayer } from "../src/db";
+import { signedInAs } from "../src/identity";
+import type { Caller } from "../src/people";
+import { users } from "../src/schema";
+import { serviceAgentStorePostgres } from "../src/stores/service-agents/postgres";
 import { agentKey, agentToken, type AgentKey } from "./certificates";
 import {
   entraTenant,
@@ -77,25 +79,25 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     await database?.drop();
   });
 
-  /**
-   * Until PostgreSQL reports `count` backends of this database waiting on a lock, `disables` of them
-   * `disable` commands. It polls every 10 ms, which only paces the polling: the condition is what
-   * PostgreSQL reports, not a time.
-   */
-  const waitingOnLocks = async (count: number, disables: number) => {
+  type Waiter = { application_name: string; query: string; blockers: number[] };
+  const waitForLocks = async (ready: (rows: Waiter[]) => boolean) => {
     const deadline = Date.now() + 10_000;
     for (;;) {
-      const { rows } = await sql(
-        `SELECT count(*)::int AS waiting, count(*) FILTER (WHERE application_name = $1)::int AS disable
+      const { rows } = await database.client.query<Waiter>(
+        `SELECT application_name, query, pg_blocking_pids(pid) AS blockers
          FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-        [disableApplication],
       );
-      if (rows[0].waiting >= count && rows[0].disable === disables) return;
-      if (Date.now() > deadline)
-        throw new Error(`waiting on locks: ${JSON.stringify(rows[0])}, wanted ${count}`);
+      if (ready(rows)) return rows;
+      if (Date.now() > deadline) throw new Error(`Timed out with ${rows.length} lock waiters`);
       await Bun.sleep(10);
     }
   };
+  const waitingOnLocks = (count: number, disables: number) =>
+    waitForLocks(
+      (rows) =>
+        rows.length >= count &&
+        rows.filter((row) => row.application_name === disableApplication).length === disables,
+    );
   /** A command's exit and JSON line. */
   const outcome = async (disabling: ReturnType<typeof spawnDisable>) => {
     const timer = setTimeout(() => disabling.kill(), 15_000);
@@ -423,6 +425,56 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     ).rows;
     expect(row).toEqual({ version: version + 2, active: false, assignee_id: next });
   });
+
+  test("restoring a retired identity rechecks the administrator after acquiring the lock", async () => {
+    const { agentId } = await enrolled("Engineer-restore");
+    const local = await signedInPerson(tenant, api, "Kerra", [adminRole]);
+    await finished(spawnDisable());
+    await enableServiceIdentitiesForTest(env());
+    const [{ version }] = (await sql("SELECT version FROM users WHERE id = $1", [agentId])).rows;
+    const certificate = agentKey().certificate;
+    const application = "test-service-restoration";
+    // No HTTP route exists yet. Supply the pre-lock caller directly to the production store.
+    const restore = (id: string) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* Database;
+          const [row] = yield* db.select().from(users).where(eq(users.id, id));
+          if (row?.tokenRole !== "admin")
+            return yield* Effect.die(new Error("Expected an administrator before restoration"));
+          const caller: Caller = {
+            ...signedInAs(row, "token", row.tokenRole),
+            tokenExpiresAt: Date.now() + 60_000,
+          };
+          return yield* Effect.result(
+            serviceAgentStorePostgres(db).restoreServiceAgent(caller, {
+              agentId,
+              projectId: own,
+              version,
+              certificate,
+            }),
+          );
+        }).pipe(Effect.provide(databaseLayer(database.url, 1, application))),
+      );
+    await hold("update");
+    const pending = restore(local.id);
+    try {
+      const blocked = (row: Waiter) =>
+        row.application_name === application && row.blockers.includes(holderPid);
+      const waiting = await waitForLocks((rows) => rows.some(blocked));
+      expect(waiting.find(blocked)?.query).toMatch(/organisations.*for no key update/isu);
+      await holder.query("UPDATE users SET token_role = 'member' WHERE id = $1", [local.id]);
+    } finally {
+      await release();
+      await Promise.allSettled([pending]);
+    }
+    expect(await pending).toMatchObject({ _tag: "Failure", failure: { status: 403 } });
+    expect(await retired(agentId)).toEqual({ active: false, activeKeys: 0 });
+    // The identical version and certificate still work for an administrator.
+    expect(await restore(adminId)).toMatchObject({ _tag: "Success", success: { agentId } });
+    expect(await retired(agentId)).toEqual({ active: true, activeKeys: 1 });
+    await finished(spawnDisable());
+  }, 30000);
 
   test("while off, an administrator can reassign but loses that right on demotion under lock", async () => {
     const { agentId } = await enrolled("Engineer-demotion");
