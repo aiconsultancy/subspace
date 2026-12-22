@@ -178,8 +178,8 @@ def plain(value, pattern):
     return type(value) is str and pattern.fullmatch(value) is not None
 
 
-def admitted(db, deploy, config):
-    """The deploy's WriteSet from its still-ready plan, its target and the settings (the module docstring), or None."""
+def ready_digest(db, deploy):
+    """Check durable plan withdrawal independently of live inventory and the effect ports."""
     row = db.execute("SELECT state, selected FROM update_plans WHERE id=?", (deploy["plan"],)).fetchone() if (
         type(deploy["plan"]) is int) else None
     try:
@@ -190,7 +190,13 @@ def admitted(db, deploy, config):
             return None
     except (deploys.DeployRefused, ValueError, TypeError):
         return None
-    return write_set(deploy, config, target_digest)
+    return target_digest
+
+
+def admitted(db, deploy, config):
+    """The WriteSet from the still-ready plan, target and settings, or None."""
+    target_digest = ready_digest(db, deploy)
+    return write_set(deploy, config, target_digest) if target_digest is not None else None
 
 
 def write_set(deploy, config, target_digest):

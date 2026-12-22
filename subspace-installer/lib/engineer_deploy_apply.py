@@ -11,7 +11,8 @@ The ports (Ports) are injected; their production adapters are not defined yet:
 - guard.guarded(lease, generation, work) runs work() and returns its result only while that exact lease is held,
   and, when generation is given, while that generation owns the pause; it holds both for the whole of work, refusing
   any other owner meanwhile. It serialises plan withdrawal and inventory edits with the admission check and first
-  mutation of each effect. Otherwise it runs nothing and returns False. Every journal write and the effect go
+  mutation of each effect. The same lock excludes identity changes, including re-enrolment and changes
+  of database binding, from the final identity check through replacement. If unavailable, run nothing and return False. Every journal write and the effect go
   through it: recording the intent, the effect, its observation and the durable receipt with the move to migrating
   are one section, so no new owner can take over before the receipt. An earlier lease check is not a fence.
   Recovery needs the lease only, never the pause, so a lost pause cannot block it.
@@ -25,7 +26,7 @@ The ports (Ports) are injected; their production adapters are not defined yet:
 - apply.observe(components) gives Installed: the current revision of each component (a commit, or ABSENT) and the
   intent ID of the last apply it completed, if any.
 - apply.apply(intent) must, atomically with its first effect, check together that intent.lease is still the current
-  lease, that intent.generation still owns the pause, that the admission lock remains held and that every
+  lease, that intent.generation still owns the pause, that the admission and identity locks remain held and that every
   component is still at intent.baseline; if any
   has changed it does nothing. It applies the intent's pins and records intent.id as its receipt when it completes.
 A port that raises, or answers anything else, is unknown.
@@ -285,7 +286,13 @@ class Driver:
         if not plain(lease, LEASE):
             return Outcome.DENIED
         self.lease, entry, attempts = lease, entry_of(deploy), deploy["attempts"]
-        kind, evidence, saved = self.intent(entry) if entry else ("none", None, None)
+        if entry is None:
+            return Outcome.STALE
+        kind, evidence, saved = self.intent(entry)
+        if kind == "none" and executor.ready_digest(self.db, deploy) is None:
+            # A withdrawn READY plan is final. No port outage should hide that fact.
+            begun = retirement.began(self.db, self.id, entry)
+            return self.recover(entry, attempts, Failure.APPLY if begun else Failure.OUTSIDE)
         if kind == "foreign":
             return self.recover(entry, attempts, Failure.APPLY)
         # Outside the lock only establish the recovery evidence. Check permission for new
@@ -382,6 +389,18 @@ class Driver:
         status = self.recheck(handoff)
         if status is not retirement.Result.READY:
             return self.refused(status, entry, attempts)
+        # Re-read the retirement receipt after external admission reads. Reconciliation
+        # never starts a disable. The guard keeps this verified binding stable through apply.
+        status = retirement.retire_once(self.db, self.id, self.ports.identities, handoff, intent.id, intent.pins,
+                                        self.lease, self.clock, started=True, check=None)
+        if status is not retirement.Result.READY:
+            return self.refused(status, entry, attempts)
+        current = deploys.get(self.db, id=self.id, clock=self.clock)
+        if not current or not self.consistent(entry, attempts) or self.intent(entry)[0] != "none":
+            return False
+        if digest(current["target"]) != handoff.target or executor.ready_digest(self.db, current) is None:
+            failure = Failure.APPLY if retirement.began(self.db, self.id, entry) else Failure.OUTSIDE
+            return self.recovering(entry, attempts, failure)
         deploys.step(self.db, self.id, f"apply:{entry}", clock=self.clock)
         if deploys.mark_step(self.db, self.id, f"apply:{entry}", StepState.RUNNING, evidence=record,
                              clock=self.clock) is not True or self.intent(entry) != ("running", record, None):

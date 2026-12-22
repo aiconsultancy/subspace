@@ -317,6 +317,31 @@ class Driver(unittest.TestCase):
         self.assertEqual(self.get(deploy_id)["failure"], "outside")
         self.assertFalse(ports.identities.calls or ports.apply.applied)
 
+    def test_an_outage_cannot_mask_a_withdrawn_plan_before_any_effect(self):
+        deploy_id, ports = self.through_apply()
+        plan = self.plans.get(self.get(deploy_id)["plan"])
+        self.plans.invalidate_ready(plan.scope, {"moved": True})
+        self.capture.reply = object()
+        ports.apply.reply = None
+        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.RECOVERING)
+        self.assertEqual(self.get(deploy_id)["failure"], "outside")
+        self.assertFalse(ports.identities.calls or ports.apply.applied)
+
+    def test_identity_change_during_final_admission_prevents_replacement(self):
+        deploy_id, ports = self.through_apply()
+        ports.identities.required = True
+        original = self.capture.observe
+
+        def changed(entry):
+            if ports.identities.calls:
+                ports.identities.state = replace(ports.identities.state, enabled=True)
+            return original(entry)
+
+        self.capture.observe = changed
+        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.RECOVERING)
+        self.assertEqual(len(ports.identities.calls), 1)
+        self.assertFalse(ports.apply.applied)
+
     def test_outage_after_retirement_leaves_no_apply_intent_and_retries_once(self):
         deploy_id, ports = self.through_apply()
         ports.identities.required = True
