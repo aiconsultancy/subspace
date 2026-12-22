@@ -4,6 +4,7 @@ remotes, a loopback HTTP server and a stub opencode, with fictional organisation
 
 from contextlib import contextmanager
 from base64 import urlsafe_b64decode
+from email.message import Message
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -20,7 +21,8 @@ import threading
 import time
 from types import MappingProxyType
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_inventory_fixture import GIT_ENV, MAIN, Host, git, url  # noqa: E402
@@ -574,6 +576,44 @@ class LocalTransport(Forge):
                     str(self.local.repositories[self.repo]), argv[-1]]
             env = {key: value for key, value in env.items() if not key.startswith("GIT_CONFIG_")}
         return run(argv, env, **kwargs)
+
+
+class PagedPublicationLookup:
+    """The final pre-POST recheck sees a short page; an existing closed PR is on page two."""
+
+    def __init__(self, opener, local, repository, render, has_pushed):
+        self.opener, self.local, self.repository, self.render = opener, local, repository, render
+        self.has_pushed = has_pushed
+        self.initial_after_push = False
+        self.pages = []
+        self.pull = None
+
+    def __call__(self, request, *, timeout):
+        url = urlsplit(request.full_url)
+        if request.method != "GET" or not url.path.endswith("/pulls") or not self.has_pushed():
+            return self.opener(request, timeout=timeout)
+        if not self.initial_after_push:
+            self.initial_after_push = True
+            return self.opener(request, timeout=timeout)
+
+        query = {key: values[0] for key, values in parse_qs(url.query).items()}
+        assert query["state"] == "all"
+        page = query.get("page", "1")
+        self.pages.append(page)
+        if self.pull is None:
+            branch = query["head"].split(":", 1)[1]
+            self.pull = self.local.create(self.repository, branch, "main", "Fixture PR", "Already closed")
+            self.local.update(self.repository, self.pull["number"], state="closed")
+        headers = Message()
+        if page == "1":
+            next_url = url._replace(query=urlencode({**query, "page": "2"})).geturl()
+            headers["Link"] = f'<{next_url}>; rel="next"'
+            rows = []
+        elif page == "2":
+            rows = [self.render(self.local.find_number(self.repository, self.pull["number"]))]
+        else:
+            raise AssertionError(f"Unexpected pull listing page {page}")
+        return addinfourl(BytesIO(json.dumps(rows).encode()), headers, request.full_url, 200)
 
 
 class FakeDecisionsAPI:
