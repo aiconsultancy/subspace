@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Literal
 from engineer_compare import bounded_record, compare
 from engineer_decisions import (Answer, Closed, CreateUncertain, DecisionMissing, DecisionsUnavailable, InvalidDecision, Option, Pending,
                                 ProposalRefused, Question, attached, decide_step, decision_body, ensure, poll,
-                                question_record, verified_proposal)
+                                question_record, recover_candidate, verified_proposal)
 from engineer_forge import (RECONCILIATION_SECONDS, CreateRejected, CredentialUnavailable, HTTPFailure,
                             PublicationPrerequisite, PublicationScopeError, PushRejected, ReconciliationUnavailable,
                             RetryableForgeError)
@@ -815,18 +815,12 @@ class Planner:
             client = self.decisions.client
             scope = digest([client.base, body["projectId"]])
             history = self.store.proposal_history(context.name, scope)
-            identity = next((old["decision"] for old in history if old.get("verified")), None)
-            # After a crash, poll the saved candidate by ID. The read still has to verify the full proposal.
-            if identity is None:
-                identity = next((old["decision"] for old in history if old["decision"]), None)
-            identifier = decision.identifier if identity == decision.decision_id else None
-            floor = 1
-            if identity is None:
+            found = recover_candidate(client, body["projectId"], question, history)
+            if found is None:
                 found = self.propose(plan, context, body, question, scope)
-                identity, identifier, floor = found.id, found.identifier, found.version
-            for old in history:
-                if old.get("decision") == identity:
-                    floor = max(floor, old.get("version", 1))
+            identity, identifier, floor = found.id, found.identifier, found.version
+            if identifier is None and identity == decision.decision_id:
+                identifier = decision.identifier
 
             def observe(row):
                 nonlocal found, external
@@ -881,7 +875,7 @@ class Planner:
                     continue
                 raise InvalidDecision("Check the existing decision whose question tag is missing")
             if not self.store.reserve_proposal(plan.id, context, scope, reask):
-                raise DecisionsUnavailable("Lost claim before proposing")
+                raise DecisionsUnavailable("Proposal no longer authorised")
 
         may_create = reask is not None or self.store.may_send_first(context.name, scope)
         row = ensure(self.decisions.client, question, body, before_send=reserve, may_create=may_create)

@@ -162,6 +162,25 @@ class ClientTests(unittest.TestCase):
             self.client.create({"title": "Update for Example Fleet"})
         self.assertEqual(str(refused.exception), "Decisions API answered 400")
 
+    def test_a_stale_candidate_cannot_hide_a_new_tag_match_or_lower_its_version(self):
+        q = question()
+        history = [{"decision": "missing", "version": 9, "verified": False}]
+        recover = lambda: decisions.recover_candidate(self.client, PROJECT, q, history)
+        self.assertEqual(recover(), Attached("missing", None, 9))
+        row = ensure(self.client, q, body(q))
+        self.assertEqual(recover(), attached(row))
+        history.append({"decision": row["id"], "version": 4, "verified": False})
+        self.assertEqual(recover().version, 4)
+        history[1]["verified"] = True
+        with patch.object(self.client, "find", side_effect=AssertionError("verified attachment")):
+            self.assertEqual(recover().id, row["id"])
+
+    def test_malformed_create_response_with_empty_lookup_remains_uncertain(self):
+        with patch.object(self.client, "create", return_value={"version": 1}):
+            with self.assertRaises(CreateUncertain):
+                ensure(self.client, question(), body(question()))
+        self.assertEqual([r["method"] for r in self.api.requests], ["GET", "GET"])
+
     def test_a_lost_create_response_is_reconciled_by_lookup_before_any_retry(self):
         q = question()
         self.api.drop_created = True  # The API commits the decision; its response never arrives.

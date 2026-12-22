@@ -794,7 +794,7 @@ class DecisionTests(PlannerTestCase):
         api.answer("D-1", "certificate")
         self.clock.now += 86400
         with closing(sqlite3.connect(self.state / "engineer.sqlite3")) as restarted, \
-                patch.object(decisions.client, "find", side_effect=AssertionError("expected direct poll")):
+                patch.object(decisions.client, "find", return_value=None):
             self.assertEqual(self.check(decisions=decisions, db=restarted)["state"], "ready")
         self.assertEqual(sum(r["method"] == "POST" for r in api.requests), 2)
 
