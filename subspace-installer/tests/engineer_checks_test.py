@@ -491,8 +491,8 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("--property=PrivateNetwork=no", vm.launches[0][0])
 
     def test_a_network_check_reads_a_private_file_naming_only_the_addresses_it_may_reach(self):
-        # Sol P3: one read gives IPAddressAllow and the file the check's /etc/resolv.conf leads to, written privately
-        # and read-only, so a refresh of the host's file meanwhile changes neither, and it names nothing else.
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("engineer_checks.UPDATE_SCRATCH", scratch))
         ip = ipaddress.ip_address
         upstream = Resolvers("/run/systemd/resolve/stub-resolv.conf", (ip("192.0.2.53"), ip("2001:db8::53")))
         for online, allowed in ((True, True), (False, False)):
@@ -513,9 +513,10 @@ class RunnerTests(unittest.TestCase):
                 run_check(Check("fixture", ("true",), 10, online), Path("/srv"), allow_network=online,
                           spawn=spawn, run=vm.run, resolvers=lambda: upstream)
                 [(argv, _)] = vm.launches
-                self.assertEqual("--property=IPAddressAllow=192.0.2.53 2001:db8::53" in argv, allowed)
+                self.assertFalse(any(arg.startswith("--property=IPAddressAllow=") for arg in argv))
                 if allowed:
                     [(source, target, text, mode)] = seen
+                    self.assertEqual(source.parent.parent, scratch)
                     self.assertEqual((target, text, mode), ("/run/systemd/resolve/stub-resolv.conf",
                                                             "nameserver 192.0.2.53\nnameserver 2001:db8::53\n", 0o444))
                     self.assertFalse(source.exists(), "the private file goes with the run")
@@ -540,8 +541,8 @@ class RunnerTests(unittest.TestCase):
                              "without resolved's upstream list, the host's own file, less the stub, where it leads")
             upstream.write_text("nameserver 169.254.169.254\nnameserver fd00:ec2::254\nnameserver fe80::1%eth0\n"
                                 "nameserver ::1\nnameserver 10.0.0.2\n")
-            self.assertEqual(network_resolvers(upstream, host), Resolvers(str(managed), (ip("10.0.0.2"),)),
-                             "resolved's upstream list, bound where the host's resolv.conf leads")
+            self.assertEqual(network_resolvers(upstream, host), Resolvers(),
+                             "never exempt a private resolver from the private network deny list")
             host.unlink()
             host.write_text("nameserver 192.0.2.9\n")
             self.assertEqual(network_resolvers(root / "none", host), Resolvers(str(host), (ip("192.0.2.9"),)))

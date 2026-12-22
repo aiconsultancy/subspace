@@ -58,7 +58,7 @@ class Resolvers(NamedTuple):
 def network_resolvers(upstream=UPSTREAM_RESOLVERS, host=Path("/etc/resolv.conf")):
     """The host's upstream resolvers (systemd-resolved's list, or the file the host's resolv.conf leads to on a host
     without it), never a loopback, link-local or cloud metadata address. The check's IPAddressDeny stays in force
-    for every other private address. With no resolver file, or none left, none."""
+    for every private address. With no resolver file, or none left, none."""
     def read(path):
         try:
             return network.resolvers(path)
@@ -67,7 +67,8 @@ def network_resolvers(upstream=UPSTREAM_RESOLVERS, host=Path("/etc/resolv.conf")
 
     target = os.path.realpath(host)
     allowed = sorted((address for address in read(upstream) or read(Path(target)) if not address.is_loopback
-                      and not address.is_link_local and address not in network.METADATA_ADDRESSES),
+                      and not address.is_link_local and address not in network.METADATA_ADDRESSES
+                      and not any(address in ipaddress.ip_network(net) for net in PRIVATE_NETWORKS.split())),
                      key=ipaddress.get_mixed_type_key)
     return Resolvers(target, tuple(allowed)) if allowed else Resolvers()
 
@@ -75,12 +76,11 @@ def network_resolvers(upstream=UPSTREAM_RESOLVERS, host=Path("/etc/resolv.conf")
 @contextmanager
 def resolver_file(resolvers):
     """A private, read-only file naming only resolvers' addresses, for the unit to bind at resolvers.target while
-    it runs, or None without any. Written once from the same read as the unit's IPAddressAllow, so a refresh of
-    the host's own file meanwhile changes neither."""
+    it runs, or None without any. Use the host-visible scratch mount even under PrivateTmp."""
     if not resolvers.addresses:
         yield None
         return
-    folder = Path(tempfile.mkdtemp(prefix="engineer-resolvers-"))
+    folder = Path(tempfile.mkdtemp(prefix="engineer-resolvers-", dir=UPDATE_SCRATCH))
     try:
         path = folder / "resolv.conf"
         path.write_text(resolvers.text())
@@ -269,13 +269,10 @@ def _unit_properties(check, worktree, private_copy=False, writable=None, resolve
     if bind is not None:
         properties += ("BindReadOnlyPaths={}:{}".format(*bind),)
     if check.network:
-        # DynamicUser is outside the fleet's officer-UID egress policy. The upstream resolvers stay reachable (any
-        # port: IPAddressAllow has none, so network_resolvers allows no loopback, link-local or metadata address),
-        # and the private file naming only them (resolver_file) is what the check's /etc/resolv.conf leads to.
+        # Never exempt a resolver from the private network deny list. An exemption opens every port.
         properties += (f"IPAddressDeny={PRIVATE_NETWORKS}",)
         if resolver_path is not None:
-            properties += (f"BindReadOnlyPaths={resolver_path}:{resolvers.target}",
-                           "IPAddressAllow=" + " ".join(map(str, resolvers.addresses)))
+            properties += (f"BindReadOnlyPaths={resolver_path}:{resolvers.target}",)
     return properties
 
 

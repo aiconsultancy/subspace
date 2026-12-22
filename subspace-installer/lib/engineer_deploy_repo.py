@@ -87,6 +87,10 @@ class DeployRepoError(RuntimeError):
         self.cleanup = list(cleanup)
 
 
+class WriterUnconfirmed(DeployRepoError):
+    """Only the supervisor can safely reclaim this invocation after stopping all writers."""
+
+
 checked_git = partial(git_output, error=DeployRepoError)
 
 
@@ -475,6 +479,8 @@ class DeploymentStore:
         otherwise the first reclaim failure is raised, with the others in its cleanup."""
         try:
             yield
+        except WriterUnconfirmed:
+            raise
         except BaseException as error:
             failures = [str(failure) for failure in self._reclaim_all(paths)]
             if isinstance(error, DeployRepoError):
@@ -566,10 +572,10 @@ class DeploymentStore:
             try:
                 receipt = self.run_check(Check(name, run, SCRIPT_SECONDS), copy.workdir, writable=projection)
             except OSError as error:
-                # The launcher could not control the script's unit (engineer_systemd.stop_unit): a deployment error,
-                # so what reclaiming its scratch then says is kept with it.
-                raise DeployRepoError(f"the deployment's {path} ({name}) could not be run to an end: "
-                                      f"{type(error).__name__}") from error
+                raise WriterUnconfirmed(
+                    f"the deployment's {path} ({name}) could not be run to an end: {type(error).__name__}",
+                    cleanup=("cleanup deferred until the supervisor confirms all deployment writers stopped",),
+                ) from error
             if receipt.outcome != "exited" or receipt.exit_code != 0:
                 result = (f"exit {receipt.exit_code}" if receipt.outcome == "exited"
                           else f"failed ({receipt.unit_result})" if receipt.outcome == "failed" else receipt.outcome)

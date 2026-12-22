@@ -848,7 +848,7 @@ class ProductionDeployTests(DeployStepTestCase):
 
     def test_a_script_whose_unit_cannot_be_controlled_keeps_its_cleanup_in_the_steps_result(self):
         # Sol P3: the launcher could not confirm the script's unit stopped (OSError from stop_unit). That is a
-        # deployment error, so reclaiming the scratch area it left occupied is still said beside it.
+        # deployment error, so defer even privileged cleanup until all writers have stopped.
         self.fx.clean_release()
         self.base["deployment"]["commit"] = git("rev-parse", "main", cwd=self.remote())
         check_runner = self.run_check
@@ -869,7 +869,7 @@ class ProductionDeployTests(DeployStepTestCase):
         self.assertEqual(result["state"], "failed")
         step = self.deploy(result["plan"]).result
         self.assertRegex(step["error"], "could not be run to an end: OSError")
-        self.assertIn("could not reclaim deployment from the scratch area", step["cleanup"])
+        self.assertIn("cleanup deferred until the supervisor confirms all deployment writers stopped", step["cleanup"])
 
     def test_a_restart_after_publication_continues_the_same_branch_and_pull_request(self):
         self.fx.clean_release()
