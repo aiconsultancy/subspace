@@ -209,3 +209,42 @@ describe("the decisions log", () => {
     });
   });
 });
+
+describe("assignee filter", () => {
+  it("filters both the rows and counts and keeps Assigned to me exclusive", async () => {
+    const user = userEvent.setup();
+    const { router } = await renderApp("/decisions?assignedToMe=true");
+    const option = await screen.findByRole("option", { name: "Rui Barros" });
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Assignee" }),
+      option,
+    );
+    await expect(
+      screen.findByRole("link", { name: /^D-00039-PLAT:/u }),
+    ).resolves.toBeVisible();
+    expect(router.state.location.href).toBe(
+      "/decisions?assigneeId=00000000-0000-4000-8000-000000000002",
+    );
+    expect(screen.getByRole("button", { name: "Proposed 1" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Assigned to me" }));
+    await waitFor(() => {
+      expect(router.state.location.href).toBe("/decisions?assignedToMe=true");
+    });
+  });
+
+  it("keeps scoped choices and direct links within the visible projects", async () => {
+    await renderApp(
+      "/decisions?project=PLAT&assigneeId=00000000-0000-4000-8000-000000000002",
+      { persona: "viewer" },
+    );
+    await screen.findByRole("option", { name: "Rui Barros" });
+    expect(
+      screen.getByRole("combobox", { name: "Assignee" }),
+    ).toHaveDisplayValue("Rui Barros");
+    expect(screen.queryByRole("option", { name: "Tom Okafor" })).toBeNull();
+    await expect(
+      screen.findByRole("button", { name: "All 1" }),
+    ).resolves.toBeVisible();
+    await expect(rows()).resolves.toHaveLength(1);
+  });
+});

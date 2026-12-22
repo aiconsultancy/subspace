@@ -1,0 +1,5 @@
+{
+  "title": "Revise the answer and record a reason",
+  "crop": [216, 428, 1051, 1164],
+  "panels": [{ "image": "edit-before.png" }, { "image": "edit-after.png" }]
+}
