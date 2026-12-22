@@ -29,11 +29,13 @@ from engineer_config import CONFIG_PATH, read_inventory_config
 from engineer_deploy_model import ENDING
 import engineer_deploys as deploys
 from engineer_journal import LAST_PASS, Journal
+from engineer_model import CompletedPass, LastPass
 from engineer_plan_model import PlanState
 from engineer_plans import PlanStore, loaded
 import engineer_survey as survey
 
 SNAPSHOT_LIMIT = 16 * 1024  # bytes of the snapshot's JSON (engineer_plans.VALUE_LIMIT)
+TIME_LIMIT = 2**63 - 1  # the largest time a pass records (SQLite's largest integer)
 RECENT, HOLDS, DECISIONS, NAMES = 5, 10, 20, 64  # entries shown, and bytes of a name
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 DRIFT = {"match": "none", "drift": "drift"}  # the inventory's status; anything else is unknown
@@ -69,19 +71,34 @@ def components(config, proposed):
     return found
 
 
+def completed(last):
+    """The last pass as the Engineer's own decoder reads it, if it is a completed one; else None (held or
+    malformed)."""
+    try:
+        found = LastPass.from_status(last)
+    except (TypeError, ValueError):
+        return None
+    return found if isinstance(found, CompletedPass) else None
+
+
 def health(journal):
-    """{at, ok, failing} from the repair loop's last pass, or its unknown form."""
+    """{at, ok, failing} from the repair loop's last pass, or its unknown form. ok is false for any check the pass
+    saw fail, deferred or not; true only for a completed pass (LastPass.from_status, so neither held nor malformed)
+    whose checks all passed and that recorded no fault; else null."""
     last = journal.status(LAST_PASS)
     checks = last.get("checks") if isinstance(last, dict) else None
-    if not isinstance(checks, dict) or type(last.get("at")) is not int:
+    at = last.get("at") if isinstance(last, dict) else None
+    if not isinstance(checks, dict) or type(at) is not int or not 0 <= at <= TIME_LIMIT:
         return {"at": None, "ok": None, "failing": []}
     failing = sorted(filter(None, (name(check) for check, ok in checks.items() if ok is False)))
     # The display filter excludes real probe names such as "Subspace API". Decide from the raw verdicts.
-    known = bool(checks) and all(type(ok) is bool for ok in checks.values()) and not last.get("deferred")
-    ok = not last.get("faults") if known else None
     if any(value is False for value in checks.values()):
         ok = False  # Even a deferred pass may have observed a failure whose name cannot be displayed.
-    return {"at": last["at"], "ok": ok, "failing": failing[:DECISIONS]}
+    elif (found := completed(last)) is not None and found.checks and all(found.checks.values()):
+        ok = not found.faults  # check_state leaves True, None and False: a None is unknown, never healthy
+    else:
+        ok = None
+    return {"at": at, "ok": ok, "failing": failing[:DECISIONS]}
 
 
 def run(deploy, **fields):
