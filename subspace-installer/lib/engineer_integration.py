@@ -12,7 +12,7 @@ import time
 from durable_file import open_regular, sync_directory, write_durable
 from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH
 from engineer_plans import StepState, VALUE_LIMIT, checked_name, encoded
-from engineer_systemd import ATTEMPT_PREFIX, UnitWaitTimeout, command, stop_unit, transient, wait_for_unit
+from engineer_systemd import ATTEMPT_PREFIX, UnitWaitTimeout, command, release_unit, transient, unit_activity, unit_result
 from engineer_workspace_guard import MOUNT_REFUSED
 
 RUNTIME_SECONDS = 1200
@@ -35,6 +35,13 @@ class IntegrationResult(str, Enum):
     FAILED = "failed"
     WORKSPACE_REFUSED = "workspace_refused"
     STOPPED = "stopped"  # Explicit stop, or a completed result whose workspace was lost.
+
+
+class Launch(Enum):
+    STARTED = "started"
+    REFUSED = "refused"
+    UNCONFIRMED = "unconfirmed"
+    RECOVERED = "recovered"
 
 
 @dataclass(frozen=True)
@@ -101,15 +108,6 @@ def allocate(attempt, root):
     checked_root(root, failed, "/usr/bin/ln", "-sT", "--", attempt.storage, attempt.workspace)
 
 
-def stop_if_overdue(attempt, root, run, sleep):
-    try:
-        wait_for_unit(attempt.unit, run, sleep, timeout=WAIT_SECONDS)
-    except UnitWaitTimeout:
-        stop_unit(attempt.unit, root, run)
-        return True
-    return False
-
-
 def checked_state_dir(path):
     state_dir = path.resolve()
     if not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(state_dir)) or any(
@@ -127,7 +125,7 @@ def preflight_argv(argv):
         raise ValueError("Integration needs a trusted argument vector with an absolute executable")
 
 
-def run_attempt(attempt, state_dir, argv, root, *, run=command):
+def run_attempt(attempt, state_dir, argv, root, *, run=command) -> Launch:
     """Execute a trusted recipe without repair credentials or host IPC; the caller confirms the stop."""
     workspace = attempt.workspace
     launched = transient(root, attempt.unit,
@@ -143,14 +141,11 @@ def run_attempt(attempt, state_dir, argv, root, *, run=command):
                          f"InaccessiblePaths=-/etc/subspace-fleet -/etc/opencode -/run /tmp /var/tmp {state_dir}",
                          f"MemoryMax={MEMORY_MAX}", "MemorySwapMax=0", f"TasksMax={TASKS_MAX}",
                          f"RuntimeMaxSec={RUNTIME_SECONDS}",
-                         "TimeoutStopSec=5", "StandardOutput=null", stderr="null", timeout=WAIT_SECONDS)
-    # systemd 255 rejects JobTimeoutSec on transient services. Bound the caller instead.
+                         "Type=exec", "RemainAfterExit=yes", "TimeoutStopSec=5", "StandardOutput=null",
+                         stderr="null", timeout=WAIT_SECONDS, retain_result=True)
     if launched.returncode == COMMAND_TIMEOUT:
-        # The worker journals this result before it cancels any queued start or confirms the stop.
-        return IntegrationResult.STOPPED
-    if launched.returncode == MOUNT_REFUSED:
-        return IntegrationResult.WORKSPACE_REFUSED
-    return IntegrationResult.COMPLETED if launched.returncode == 0 else IntegrationResult.FAILED
+        return Launch.UNCONFIRMED
+    return Launch.REFUSED if launched.returncode else Launch.STARTED
 
 
 def reclaim(attempt, root):
@@ -232,7 +227,7 @@ class IntegrationWorker:
     def retire(self, plan_id, name):
         """Stop and reclaim an attempt without importing its tree, including after a worker restart."""
         attempt = Attempt(plan_id, name)
-        stop_unit(attempt.unit, self.root, self.run)
+        release_unit(attempt.unit, self.root, self.run)
         record_path = attempt.record_path(self.state_dir)
         if record_path.is_file():
             self.settle(attempt, AttemptRecord.load(record_path).lost())
@@ -242,12 +237,19 @@ class IntegrationWorker:
     def step(self, plan_id, name, prepare, handoff):
         attempt = Attempt(plan_id, name)
         record_path = attempt.record_path(self.state_dir)
+        launched = Launch.RECOVERED
         if record_path.is_file():
             record = AttemptRecord.load(record_path)
         else:
             step = self.plans.step(plan_id, name)
             if step is None:
                 return None
+            # With no owned receipt, nothing at this stable name may supply the next claim's outcome.
+            activity = unit_activity(attempt.unit, self.run)
+            if activity in {"unknown", "queued"}:
+                raise OSError("Could not prove the integration unit is ready for a new attempt")
+            if activity != "inactive":
+                release_unit(attempt.unit, self.root, self.run)
             claim = self.plans.start_step(plan_id, name, step.input_digest)
             if claim is None:
                 return None
@@ -256,22 +258,40 @@ class IntegrationWorker:
                 argv = self._prepare(attempt, record, prepare)
             except PreparationFailed as error:
                 return self._preparation_failed(attempt, record, error)
-            status = self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
-            record = replace(record, status=status)
+            launched = self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
+        if record.status is None:
+            record = replace(record, status=self.outcome(attempt, launched))
+        if record.status is not None:
             try:
                 record.save(record_path)
             except OSError:
-                if status is IntegrationResult.STOPPED:
-                    stop_unit(attempt.unit, self.root, self.run)
+                if record.status is IntegrationResult.STOPPED:
+                    release_unit(attempt.unit, self.root, self.run)
                 raise
-        if record.status is IntegrationResult.STOPPED:
-            stop_unit(attempt.unit, self.root, self.run)
-        elif stop_if_overdue(attempt, self.root, self.run, self.sleep) and record.status is IntegrationResult.COMPLETED:
-            record = record.lost()
+            release_unit(attempt.unit, self.root, self.run)
         if record.status is IntegrationResult.COMPLETED and record.handoff is None and self.owns(attempt, record):
             # A reboot loses tmpfs even though the receipt remains.
             record = record.with_handoff(handoff(attempt)) if mounted(attempt, self.root) else record.lost()
         return self.settle(attempt, record)
+
+    def outcome(self, attempt, launched):
+        if launched is Launch.REFUSED:
+            return IntegrationResult.STOPPED
+        try:
+            result = unit_result(attempt.unit, self.run, self.sleep,
+                                 timeout=0 if launched is Launch.UNCONFIRMED else WAIT_SECONDS)
+        except UnitWaitTimeout:
+            return None if launched is Launch.RECOVERED else IntegrationResult.STOPPED
+        except OSError:
+            if launched is Launch.UNCONFIRMED:
+                # With no usable result after a client timeout, journal STOPPED and cancel any queued start.
+                return IntegrationResult.STOPPED
+            raise
+        if result.state == "succeeded":
+            return IntegrationResult.COMPLETED
+        if result.state == "failed":
+            return IntegrationResult.WORKSPACE_REFUSED if result.exit_code == MOUNT_REFUSED else IntegrationResult.FAILED
+        return None if launched is Launch.RECOVERED else IntegrationResult.STOPPED
 
     def _prepare(self, attempt, record, prepare):
         private = attempt.private(self.state_dir)
@@ -293,7 +313,7 @@ class IntegrationWorker:
         # Charge before fallible cleanup. A retained null receipt then retries cleanup without settling again.
         failure = self.finish(attempt, record, IntegrationResult.PREPARATION_FAILED, error=error.diagnostic)
         if error.workspace:
-            stop_if_overdue(attempt, self.root, self.run, self.sleep)
+            release_unit(attempt.unit, self.root, self.run)
             reclaim(attempt, self.root)
         if attempt.private(self.state_dir).is_dir():
             self.discard_receipt(attempt)
@@ -302,6 +322,7 @@ class IntegrationWorker:
     def requeue(self, attempt, record):
         """An attempt interrupted before its launch result was recorded: reclaim it and make its step pending again
         under the same claim and inputs, without a failure. Nothing is settled."""
+        release_unit(attempt.unit, self.root, self.run)
         reclaim(attempt, self.root)
         self.plans.requeue_step(attempt.plan, attempt.step, record.digest, record.claim)
         self.discard_receipt(attempt)
@@ -327,7 +348,8 @@ class IntegrationWorker:
     def finish(self, attempt, record, status: IntegrationResult, *, error=None):
         state = StepState.DONE if status is IntegrationResult.COMPLETED else StepState.FAILED
         accepted = self.plans.finish_step(attempt.plan, attempt.step, record.digest, state,
-                                          self.result(status, record.handoff, error), claim=record.claim)
+                                          self.result(status, record.handoff, error), claim=record.claim,
+                                          charged=state is StepState.FAILED)
         return status if accepted else None
 
     def discard_receipt(self, attempt):

@@ -15,13 +15,26 @@ from engineer_systemd import BOUNDED_UNIT, Outcome, SYSTEMCTL, run_transient, st
 
 
 class TransientTests(unittest.TestCase):
+    def test_not_found_exit_requires_exact_absence_and_no_job(self):
+        unit = "fixture.service"
+        absent = f"Id={unit}\nLoadState=not-found\nActiveState=inactive\nJob=0\n"
+        run = Mock(return_value=subprocess.CompletedProcess([], 4, absent))
+        self.assertEqual(unit_activity(unit, run), "inactive")
+        self.assertEqual(engineer_systemd.unit_result(unit, run, Mock(), timeout=0).state, "gone")
+        for output in (absent.replace(unit, "other.service"), absent.replace("Job=0\n", ""),
+                       absent.replace("Job=0", "Job=9")):
+            run.return_value = subprocess.CompletedProcess([], 4, output)
+            self.assertEqual(unit_activity(unit, run), "unknown")
+            with self.assertRaisesRegex(OSError, "Could not confirm retained unit state"):
+                engineer_systemd.unit_result(unit, run, Mock(), timeout=0)
+
     def test_retirement_and_redacted_diagnostics_cover_both_attempt_types(self):
         for unit in (unit_name(4), Attempt(4, "integrate:example/project").unit):
             with self.subTest(unit=unit):
                 noisy = subprocess.CompletedProcess([], 0, "ActiveState=fixture secret\nUser=ignored\nJob=0\n")
-                queued = subprocess.CompletedProcess([], 0, "ActiveState=inactive\nJob=42\n")
+                queued = subprocess.CompletedProcess([], 0, f"Id={unit}\nLoadState=loaded\nActiveState=inactive\nJob=42\n")
                 missing = subprocess.CompletedProcess([], 0, "ActiveState=inactive\n")
-                stopped = subprocess.CompletedProcess([], 0, "ActiveState=inactive\nJob=0\n")
+                stopped = subprocess.CompletedProcess([], 0, f"Id={unit}\nLoadState=loaded\nActiveState=inactive\nJob=0\n")
                 self.assertEqual(unit_activity(unit, Mock(return_value=noisy)), "unknown")
                 self.assertEqual(unit_activity(unit, Mock(return_value=missing)), "unknown")
                 sleeper = Mock()

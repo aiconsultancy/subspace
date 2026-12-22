@@ -739,7 +739,8 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
         fleet = SimpleNamespace(lease=lambda: nullcontext(SimpleNamespace(lock=engineer.LockState.FREE)), installer_lock=lambda: engineer.LockState.FREE, reapply_busy=lambda: False,
                                 recent_error_ids=lambda _target: [],
                                 scan=lambda: engineer.ScanResult({}, {PROXY_CHECK: True}, True, {}, sampled_at=None), root=Mock(),
-                                run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "ActiveState=inactive\nJob=\n"))
+                                run=lambda *a, **k: subprocess.CompletedProcess(
+                                    a, 4, f"Id={a[-1]}\nLoadState=not-found\nActiveState=inactive\nJob=\n"))
         config = SimpleNamespace(state_dir=self.path, pins={}, irc=SimpleNamespace(channel="#example-engineering"))
 
         def answer(_settings, _state_dir, context, job_id, _root):
@@ -916,7 +917,7 @@ class LocalAnswerTest(Fixture):
             plans.evaluate(self.plan, {step: digest})
             claim = plans.start_step(self.plan, step, digest)
             self.assertTrue(plans.finish_step(self.plan, step, digest, StepState.WAITING,
-                                              engineer_decisions.question_record(self.question), claim=claim.token))
+                                              engineer_decisions.question_record(self.question), claim=claim.token, charged=False))
         registered = patch.dict(intake.OPERATIONS, answer=intake.ANSWER)
         registered.start()
         self.addCleanup(registered.stop)
@@ -938,6 +939,15 @@ class LocalAnswerTest(Fixture):
         _, sent = self.handle({"op": "answer", "plan": self.plan, "key": self.question.key, "option": "certificate"},
                               uid=OUTSIDER)
         self.assertEqual(sent, [{"reply": "not-authorised"}])
+        self.assertEqual(self.rows("SELECT answer FROM plan_decisions"), [(None,)])
+
+    def test_an_unanswered_final_plan_is_no_longer_answerable(self):
+        from engineer_plans import PlanState, PlanStore
+
+        with closing(sqlite3.connect(self.database)) as db:
+            plans = PlanStore(db)
+            self.assertTrue(plans.transition(plans.get(self.plan), PlanState.ABANDONED))
+        self.assertEqual(self.answer("certificate"), {"reply": "not-found"})
         self.assertEqual(self.rows("SELECT answer FROM plan_decisions"), [(None,)])
 
     def test_the_client_says_which_answer_stands(self):

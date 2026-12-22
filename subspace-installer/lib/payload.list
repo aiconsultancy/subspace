@@ -17,6 +17,7 @@ lib/agentsview.py lib/agentsview.py 0755
 lib/dashboard.py lib/dashboard.py 0755
 lib/fleetctl.py lib/fleetctl.py 0755
 lib/github_app.py lib/github_app.py 0755
+lib/github_http.py lib/github_http.py 0644
 lib/github_policy.py lib/github_policy.py 0755
 lib/agent_files.py lib/agent_files.py 0755
 lib/irc_accounts.py lib/irc_accounts.py 0755

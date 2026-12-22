@@ -21,7 +21,7 @@ from engineer_checks import run_check
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
 from engineer_deploy_repo import DeploymentStore
-from engineer_forge import CredentialUnavailable, PublicationPrerequisite, branch_ref
+from engineer_forge import CredentialUnavailable, ForgeError, PublicationScopeError, branch_ref
 from engineer_git import GroupUncertain
 from engineer_integrate import Fork, Integrator, RepairNotConfirmed
 from engineer_inventory import COMPONENTS, host_for
@@ -40,7 +40,8 @@ from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
 from engineer_update_deploy import DeployRepoStep
 from engineer_update_policy import Reason
-from engineer_updates import Decisions, Outcome, Steps, check, compared, kept_defaults, release_target, show
+from engineer_updates import (Decisions, Outcome, Steps, check, compared, forge_outcome, kept_defaults,
+                              release_target, show)
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern
@@ -193,7 +194,7 @@ class Production:
         self.publication, self.forges = publication, {}
         self.pair_runner, self.effective_runner, self.catalogue = pair_runner, effective_runner, catalogue
         self.integrate_step, self.deploy_step = integrate_step, deploy_step
-        self.resolve_forge = forge_resolver or self.forge_for
+        self.forge_resolver = forge_resolver
         self.check_group, self.deployment_repair = check_group, deployment_repair
         self.check_runner = check_runner or partial(run_check, spawn=supervisor, run=privileged)
 
@@ -223,7 +224,7 @@ class Production:
         config = self.inputs.fleet
         before, candidate = (evaluate(inputs["subspace"], config) for inputs in (base["components"], target))
         if before is None or candidate is None:
-            return Outcome(StepState.BLOCKED, {"action": "verify both effective configurations offline"})
+            return Outcome.blocked({"action": "verify both effective configurations offline"}, operator=False)
         outcome = kept_defaults(before, candidate, config, lambda edited: evaluate(target["subspace"], edited))
         paths = outcome.result["remaining"]
         if not paths:
@@ -238,14 +239,14 @@ class Production:
                             (Option("prepare", "Prepare candidate", "Candidate pair checks passed."),
                              Option("keep", "Keep current", "Current pair checks passed.")),
                             "keep", "The current installation continues unchanged.",
-                            tuple(tuple(path.split(".")) for path in paths))
+                            tuple(tuple(path.split(".")) for path in paths), tested_pair=True)
         answer = answers.get(question.key)
         if answer == "keep":
-            return Outcome(StepState.BLOCKED, {"action": "the administrator kept the current installation"})
+            return Outcome.blocked({"action": "the administrator kept the current installation"}, operator=False)
         if answer == "prepare":
             return outcome  # The planner's pair-test checks the selected candidate, not the question again.
         if not all(self.pair(option).state is StepState.DONE for option in (base, candidate_inputs)):
-            return Outcome(StepState.BLOCKED, {"action": "both options must pass pair checks before asking"})
+            return Outcome.blocked({"action": "both options must pass pair checks before asking"}, operator=False)
         return replace(outcome, result={**outcome.result, "question": question})
 
     def pair(self, selected):
@@ -269,22 +270,29 @@ class Production:
         return Outcome(StepState.DONE if passed else StepState.FAILED, {"receipts": summary})
 
     def forge_for(self, repository):
+        if self.publication is None:
+            raise CredentialUnavailable("The update unit has no configured publication credential")
         url = remote_key(repository) or ""
         prefix = "https://github.com/"
         if not url.startswith(prefix) or url[len(prefix):] not in self.forges:
-            raise CredentialUnavailable("No scoped publication credential for the recorded repository")
+            raise PublicationScopeError("The recorded repository is outside the configured publication scope")
         repo = url[len(prefix):]
         if self.forges[repo] is None:
             self.forges[repo] = self.publication.forge(repo)
         return self.forges[repo]
 
+    def deployment_forge(self, repository):
+        forge = self.forge_for(repository)
+        self.publication.preflight(forge.repository)
+        return forge
     def _publication_inputs(self, repository, noun):
         if self.check_group is None:
-            return Outcome(StepState.BLOCKED, {"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"})
+            return Outcome.blocked({"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"}, operator=True)
         try:
-            return self.resolve_forge(repository)
-        except PublicationPrerequisite as error:
-            return Outcome(StepState.BLOCKED, {"action": error.action(noun)})
+            resolver = self.forge_resolver or (self.deployment_forge if noun == "deployment" else self.forge_for)
+            return resolver(repository)
+        except ForgeError as error:
+            return forge_outcome(error, noun)
 
     def fork_store(self, fork, upstream_repository):
         """Open the update-owned fork store and admit abandoned-lock recovery."""
@@ -306,11 +314,13 @@ class Production:
                                            check_runner=partial(self.check_runner, private_copy=True), runner=mirror.runner)
                 return step(plan, fork, context)
         except StoreNeedsReconciliation as error:
-            return Outcome(StepState.BLOCKED, {"action": str(error)})
+            return Outcome.blocked({"action": str(error)}, operator=True)
         except FetchError:
-            return Outcome(StepState.BLOCKED, {"action": "make the recorded fork and upstream commits readable"})
+            return Outcome.blocked({"action": "make the recorded fork and upstream commits readable"}, operator=True)
         except (OSError, StoreUnavailable):
-            return Outcome(StepState.BLOCKED, {"action": "provide a protected writable fork store in the Engineer's state directory"})
+            return Outcome.blocked({"action": "provide a protected writable fork store in the Engineer's state directory"}, operator=True)
+        except ForgeError as error:
+            return forge_outcome(error, "fork")
 
     @contextmanager
     def deployment_store(self, repository, base, selected):

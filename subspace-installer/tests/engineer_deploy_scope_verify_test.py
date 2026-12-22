@@ -246,7 +246,11 @@ class Prove(unittest.TestCase):
         for statement, reason in cases:
             with self.subTest(statement=statement):
                 self.setUp()
+                # Inject damaged data (including a dangling plan), then prove
+                # the reader rejects it under the usual journal settings.
+                self.db.execute("PRAGMA foreign_keys = OFF")
                 self.store(statement)
+                self.db.execute("PRAGMA foreign_keys = ON")
                 self.assertIs(self.prove(), reason)
         self.setUp()
         self.store("UPDATE deploys SET target=? WHERE id=3", encoded(selection("other")))
