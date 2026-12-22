@@ -254,8 +254,9 @@ class RolloutStore:
         """Keep the original binding across a crash or withdrawal during replacement publication.
         The old rollout remains active until the exchange accepts its successor."""
         with self.write() as db:
-            inserted = db.execute("INSERT OR IGNORE INTO rollout_intents (key, plan) SELECT ?, id FROM update_plans "
-                       "WHERE id=? AND version=? AND state=?", (key, plan.id, plan.version, PlanState.READY.value))
+            # Bind the observed plan even if withdrawal won the race to this transaction.
+            # Readiness is independently required immediately before a write.
+            inserted = db.execute("INSERT OR IGNORE INTO rollout_intents (key, plan) VALUES (?, ?)", (key, plan.id))
             return self.intended(key) == plan.id, inserted.rowcount == 1
 
     def release_rejected(self, key, plan_id):

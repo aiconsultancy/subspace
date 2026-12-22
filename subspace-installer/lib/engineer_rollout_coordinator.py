@@ -340,6 +340,9 @@ class Rollouts:
         return {fleet: None} if fleet in wave else {}
 
     def member_step(self, document, waves, shared, plan, snapshot, previous):
+        reserved, _ = self.store.reserve(document["key"], plan)
+        if not reserved or not self.still_ready(plan.id, document["targetDigest"]):
+            raise PlanUnavailable("The published plan was withdrawn")
         rollout = self.store.create(plan.id, self.settings.scope, document["targetDigest"], waves, shared)
         # DONE can be durable locally before its publication wins. Keep serving the new
         # holder fresh evidence, without starting more work on a finished rollout.
@@ -442,7 +445,9 @@ class Rollouts:
         if self.still_ready(plan.id, document["targetDigest"]) and self.exchange.write_rollout(
                 self.settings.scope, document, version):
             return True
-        if fresh:
+        # A takeover already observed this key on the exchange. Its local binding
+        # survives even a lost lease race. Only new keys can be unreserved.
+        if fresh and not document["lease"].get("adopting"):
             self.store.release_rejected(key, plan.id)
         return False
 
@@ -532,8 +537,11 @@ class Rollouts:
         updated["lease"] = {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}
         if not self.still_ready(rollout.plan, rollout.target_digest):
             return
+        if completing and rollout.state is not RolloutState.CANARY_VERIFY:
+            # Rolling completion is durable once admitted even on a lost acknowledgement.
+            self.move(rollout, RolloutState.DONE, "done", "monitor")
         if self.exchange.write_rollout(self.settings.scope, updated, read.version):
-            if completing:
+            if completing and rollout.state is RolloutState.CANARY_VERIFY:
                 self.complete_canary(rollout)
             for old, new, event, next_step, impact in self.unpublished:
                 self.store.report(rollout, new.value, f"{old.value} to {new.value}", lambda run: rollout_line(
@@ -582,11 +590,9 @@ class Rollouts:
         if adopt or (document.get("lease") or {}).get("holder") != self.settings.fleet:
             settled = {name: state for name, state in document["targets"].items()
                        if state in (TargetState.HEALTHY.value, TargetState.SKIPPED.value)}
-            # Never graft an imported HEALTHY state onto a local failed canary attempt.
-            # Settle the successful retry from its own receipt instead.
+            # A canary needs its own key and attempt. Never import a bare health label.
             for fleet in waves[0]:
-                if self.store.target(rollout.id, fleet).state is TargetState.FAILED:
-                    settled.pop(fleet, None)
+                settled.pop(fleet, None)
             # A shared VM needs its own successful receipt, including the attempt number.
             # Importing just HEALTHY would freeze an older keyed attempt on the returning holder.
             if RolloutState.SHARED.value in (document["state"], document["haltedIn"], document["deferredFrom"]):
@@ -646,7 +652,7 @@ class Rollouts:
                 following = after(state, rollout)
                 # A canary-only rollout must still be able to halt on an expired receipt
                 # after a lost final publication. Keep that gate replayable until the write wins.
-                if following is RolloutState.DONE and state is RolloutState.CANARY_VERIFY:
+                if following is RolloutState.DONE:
                     return True
                 self.move(rollout, following, following.value, "monitor" if following in FINAL else "continue")
 
@@ -686,6 +692,8 @@ class Rollouts:
         """A fleet's own gate: its fresh healthy observation shows its fleet-local commits (after the shared step,
         one made since), and, with receipt, the canary's done receipt as receipted() requires."""
         state = self.settle(rollout, fleet, fleet)
+        if receipt and state is TargetState.PENDING and not self.fresh(fleet, rollout):
+            return Verdict.FAILED
         if state is TargetState.SKIPPED and fleet in rollout.waves[0]:
             return Verdict.FAILED
         if state is TargetState.HEALTHY:
@@ -745,13 +753,13 @@ class Rollouts:
         if (gate(run) is not TargetState.HEALTHY or not isinstance(entry.get("key"), str)
                 or run.get("key") != entry["key"]):
             return False
-        if target.deploy_key is not None and entry["key"] != target.deploy_key:
+        if not target.deploy_key or entry["key"] != target.deploy_key:
             return False
         attempt, seen = run.get("attempts"), (target.verification or {}).get("attempt")
         verified, observed = run["verification"].get("at"), status["health"].get("at")
         pins = {name: pin.get("commit") if isinstance(pin, dict) else None
                 for name, pin in self.local(rollout)["components"].items()}
-        return (type(attempt) is int and attempt >= 1 and (seen is None or attempt == seen)
+        return (type(attempt) is int and attempt >= 1 and attempt == seen
                 and self.recent(verified) and type(observed) is int and observed >= verified
                 and bool(pins) and all(isinstance(commit, str) and commit for commit in pins.values())
                 and run["verification"].get("revisions") == pins)

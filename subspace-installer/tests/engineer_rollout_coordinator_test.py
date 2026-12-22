@@ -201,14 +201,15 @@ class AcceptanceTest(Rollout):
         # The rollout document names fleet-b as irc's host, but fleet-b's own settings share nothing.
         irc = {"component": "irc", "kind": "vm", "host": "fleet-b"}
         b = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(irc,), owned={"fleet-b": ("irc",)},
-                        running={"fleet-b": {**PREVIOUS, "irc": "c" * 40}})["fleet-b"]
+                        selected=WITH_IRC, running={"fleet-b": {**PREVIOUS, "irc": "c" * 40}})["fleet-b"]
         from dataclasses import replace
         self.run_until(lambda: self.document() is not None)
         b.rollouts.settings = replace(b.rollouts.settings, shared=())
         b.rollouts.take_part()
         status = self.exchange.read_status("fleet-b").document
         self.assertEqual(status["rollout"], self.document()["key"])
-        self.assertEqual(set(status["components"]), set(SELECTED["components"]))
+        self.assertIn(irc, self.document()["shared"])
+        self.assertNotIn("shared:irc", status["targets"])
 
     def test_a_shared_deploy_is_refused_unless_owned_and_selected_without_a_write(self):
         # A's derive_scope: refused before authorised is asked, and nothing recorded.
