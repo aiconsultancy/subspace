@@ -93,6 +93,8 @@ class ProductionFixture(unittest.TestCase):
         records what reached validate()."""
         self.calls.append(("effective", commit))
         self.assertEqual(inputs.fixture_secrets, {"proxyKey": "fixture-only"})
+        self.assertIn("repo", inputs.config["stargate"])
+        self.assertIn("ref", inputs.config["stargate"])
         self.assertEqual(scratch, self.scratch)
         loaded = load_runtime(mirror, commit)
         # The mode as production decides it: engineer_pair.interface on the revision's runtime.py.
@@ -441,8 +443,10 @@ def validate(config, *args, **kwargs):
         production = self.production()
         if inputs is not None:
             production.inputs = inputs
-        return production.effective({"components": {"subspace": {"repository": repo, "commit": base}}},
-                                    {"subspace": {"repository": repo, "commit": candidate}}, {})
+        def components(commit):
+            return {"subspace": {"repository": repo, "commit": commit},
+                    "stargate": {"repository": self.fixture.stargate_oss.as_uri(), "commit": self.fixture.st1}}
+        return production.effective({"components": components(base)}, components(candidate), {})
 
     def test_legacy_base_still_requires_a_candidate_upgrade(self):
         upgrading, legacy = self.declaring(INSTALLED), self.declaring()
@@ -470,6 +474,10 @@ def validate(config, *args, **kwargs):
                 inputs = replace(self.inputs, installed=installed)
                 with patch.object(runner.Production, "pair", return_value=done()):
                     outcome = self.compare(base, candidate, inputs)
+                if installed == self.inputs.fleet:
+                    self.assertIs(outcome.state, StepState.BLOCKED)
+                    self.assertNotIn("question", outcome.result)
+                    continue
                 self.assertEqual(outcome.result["remaining"], ["stargate.exampleTimeout"])
                 self.assertNotIn("settings", outcome.selected)
                 self.assertIn("question", outcome.result)

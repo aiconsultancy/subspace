@@ -27,7 +27,7 @@ from engineer_integrate import Fork, Integrator, RepairNotConfirmed
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER_IDENTITY, STATE, SUDO,
                             check_group_id)
-from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
+from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, pair_inputs, projection_check, run_pair
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
 from engineer_releases import (CatalogueError, GitHubReleases, RecommendedStargate, ReleaseCatalogue, Stream,
@@ -243,26 +243,39 @@ class Production:
         config = self.inputs.fleet
         installed = self.inputs.installed_fleet
 
-        def evaluate(entry, edited, snapshot):
+        def evaluate(components, edited, snapshot):
             # snapshot: the installed fleet.json, for the upgrade from it, or None for a fresh install.
+            entry = components["subspace"]
             repo = entry["repository"]
-            inputs = PlanInputs(edited, self.inputs.fixture_secrets, installed=snapshot)
+            pin = components["stargate"]
+            inputs = pair_inputs(PlanInputs(edited, self.inputs.fixture_secrets, installed=snapshot),
+                                 StargateSelection(pin["repository"], pin["commit"], pin.get("release", "")))
             with self.cache.work_store(repo, pins=[(repo, entry["commit"])]) as store:
-                return self.effective_runner(store.path, entry["commit"], inputs, self.scratch, spawn=supervisor,
-                                             run=privileged)
+                report = self.effective_runner(store.path, entry["commit"], inputs, self.scratch, spawn=supervisor,
+                                               run=privileged)
+            # Revision changes are already part of the selection. Never preserve the old pin as a default.
+            if report is None or "stargate" not in report.settings:
+                return report
+            if not isinstance(report.settings["stargate"], dict):
+                return None
+            settings = dict(report.settings["stargate"])
+            for key in ("repo", "ref"):
+                if key in settings and settings.pop(key) != inputs.config["stargate"][key]:
+                    return None
+            return report._replace(settings={**report.settings, "stargate": settings})
 
         # Older bases can only report the configuration as installed. Never use that
         # limitation to substitute a fresh install for the candidate upgrade.
-        before = evaluate(base["components"]["subspace"], installed, installed)
+        before = evaluate(base["components"], installed, installed)
         if before is None:
             return Outcome.blocked({"action": UNREPORTED_BASE}, operator=False)
-        candidate = evaluate(target["subspace"], config, installed)
+        candidate = evaluate(target, config, installed)
         if candidate is None or not candidate.upgrade:
             return Outcome.blocked({"action": "verify the candidate as an upgrade from the installed fleet"},
                                    operator=False)
 
         def revalidate(edited):
-            evaluated = evaluate(target["subspace"], edited, installed)
+            evaluated = evaluate(target, edited, installed)
             return evaluated.settings if evaluated is not None and evaluated.upgrade else None
 
         # The candidate's validate() reads the edited inputs, so its report says where each setting is set.
@@ -273,6 +286,9 @@ class Production:
         paths = outcome.result["remaining"]
         if not paths:
             return outcome
+        if not before.upgrade:
+            return Outcome.blocked({"action": "verify installed upgrade behaviour before offering tested choices"},
+                                   operator=False)
         # The planner supplies the integrated fork revisions here, not the upstream source candidates.
         selection = outcome.selected or {}
         candidate_inputs = {"components": target, "settings": selection.get("settings", {}),

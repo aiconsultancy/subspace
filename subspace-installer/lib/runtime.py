@@ -6985,6 +6985,8 @@ def prepare_baseline(recorded=None):
 
 
 def checked_install(options, *, preparing=False):
+    require(not options.offline or options.plan_result is None,
+            "An offline plan cannot write --plan-result.")
     require(not options.offline or options.stargate_checkout,
             "An offline plan needs --stargate-checkout: it cannot fetch Stargate.")
     baseline = prepare_baseline(options.installed_baseline) if preparing else None

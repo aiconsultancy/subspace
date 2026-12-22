@@ -4142,6 +4142,10 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
         with self.assertRaisesRegex(Invalid, "An offline plan needs --stargate-checkout"):
             self.main("plan", AssertionError("probed a repository"), "--offline")
         import engineer_pair
+        with self.assertRaisesRegex(Invalid, "cannot write --plan-result"):
+            self.main("plan", AssertionError("probed a repository"), "--offline", "--stargate-checkout",
+                      str(checkout), "--plan-result", str(self.work / "fleet.json"))
+        self.assertEqual(json.loads((self.work / "fleet.json").read_text()), config)
         self.assertIn("--offline", map(str, engineer_pair._plan_command()))
         self.assertNotIn("--offline", map(str, engineer_pair._plan_command(offline=False)))
 
