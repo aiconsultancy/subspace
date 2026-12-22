@@ -6,6 +6,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
+import stat
 from pathlib import Path
 import sys
 import tempfile
@@ -39,12 +40,12 @@ class HandoffTests(unittest.TestCase):
         self.enterContext(patch("engineer_integrate.installer_checks", return_value=()))
 
     @staticmethod
-    def owner():
-        return "tester", os.getuid()
+    def owner(uid=None):
+        return SimpleNamespace(name="tester", uid=os.getuid() if uid is None else uid, groups=os.getgroups())
 
     def test_a_mirror_the_engineer_does_not_own_is_refused_before_anything_changes(self):
-        for owner, repo, expect in ((("ss-fleet-engineer", os.getuid() + 1), None, "must be a directory owned by "
-                                     f"ss-fleet-engineer (uid {os.getuid() + 1}), not uid {os.getuid()}"),
+        for owner, repo, expect in ((self.owner(os.getuid() + 1), None, "must be a directory owned by "
+                                     f"tester (uid {os.getuid() + 1}), not uid {os.getuid()}"),
                                     (self.owner(), "https://example.com/subspace.git", "must be a file:// mirror"),
                                     (self.owner(), url(self.root / "missing"), "is missing")):
             with self.subTest(repo=repo or "owned by another"), \
@@ -150,15 +151,30 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(calls, [["/usr/bin/sudo", "-n", "-l"]])
         handoff.require_sudo("ss-fleet-engineer", run=lambda argv: 0)
 
-    def test_the_state_is_handed_over_only_below_a_root_owned_parent(self):
-        state = self.root / "state"
-        state.mkdir()
-        with patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=990, pw_gid=990)), \
-                patch("grp.getgrnam", return_value=SimpleNamespace(gr_gid=991)), \
-                patch("os.getgrouplist", return_value=[990]):
-            engineer = handoff.Engineer()
-        with self.assertRaisesRegex(ValueError, "root-owned"):
-            engineer.own(state)
+    def test_a_new_state_parent_is_made_traversable_and_the_state_is_fresh_inside_it(self):
+        parent = self.root / "new" / "rehearsal"
+        state = handoff.fresh_state(parent, self.owner())
+        self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o711)
+        self.assertEqual((state.name, stat.S_IMODE(state.parent.stat().st_mode), state.parent.parent), ("state", 0o711, parent))
+        self.assertEqual((stat.S_IMODE(state.stat().st_mode), list(state.iterdir())), (0o700, []))
+        self.assertNotEqual(handoff.fresh_state(parent, self.owner()).parent, state.parent)
+
+    def test_an_existing_state_the_engineer_cannot_traverse_is_refused_unchanged(self):
+        from engineer_evidence import Failure
+
+        parent = self.root / "existing"
+        parent.mkdir(mode=0o700)
+        os.chmod(parent, 0o700)
+        stranger = SimpleNamespace(name="ss-fleet-engineer", uid=os.getuid() + 1, groups=[])
+        reaches = handoff.reaches  # the test's own ancestors are judged as the tester's, the parent as a stranger's
+        self.enterContext(patch.object(handoff, "reaches", side_effect=lambda who, part: reaches(
+            who if part == parent else self.owner(), part)))
+        with self.assertRaisesRegex(Failure, f"ss-fleet-engineer cannot traverse {parent}, and the rehearsal does not"):
+            handoff.fresh_state(parent, stranger)
+        self.assertEqual((stat.S_IMODE(parent.stat().st_mode), list(parent.iterdir())), (0o700, []))
+        os.chmod(parent, 0o701)  # the caller's choice: then it is used as it is
+        self.assertEqual(handoff.fresh_state(parent, stranger).parent.parent, parent)
+        self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o701)
 
     def test_an_untrusted_archive_is_refused_before_any_sibling_is_imported(self):
         archive, marker = self.root / "archive", self.root / "imported"

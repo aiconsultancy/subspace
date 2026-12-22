@@ -24,7 +24,9 @@ Everything that touches Git runs as the Engineer, as the update unit runs the pl
 initgroups plus SupplementaryGroups=ss-fleet-engineer-check, UMask=0077). Git refuses a repository another account
 owns, and no trust override is added, so the --subspace-repo and --stargate-repo mirrors must be file:// mirrors owned
 by ss-fleet-engineer: the throwaway Subspace copy holding the synthetic tag too (cp -a, then chown -R). Root checks
-that before anything changes, makes a fresh state directory and hands it to the Engineer, and nothing more. A forked
+that before anything changes, makes a fresh state directory and hands it to the Engineer, and nothing more. The
+state goes in a fresh directory root makes 0711 inside --state (default /var/lib/subspace-rehearsal-handoff); root
+never changes the mode of a --state it did not make, and refuses one the Engineer cannot already traverse. A forked
 child closes every descriptor of root's (the acceptance lock, the evidence) but 0, 1, 2 and its result pipe, takes
 the Engineer's uid, gid and exact groups, and then makes the fork and the local forge in that state and runs check()
 through integrate, with its source cache in a temporary directory under the scratch, as check_installation does. Its
@@ -159,12 +161,7 @@ class Engineer:
         self.groups = sorted({*os.getgrouplist(ENGINEER_USER, account.pw_gid), check})
 
     def own(self, state):
-        """Hand the state directory to the Engineer, as its home is in production; its root-owned parent is only
-        made traversable (0711), never writable."""
-        info = os.lstat(state.parent)
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != 0:
-            raise ValueError(f"{state.parent} must be a root-owned directory")
-        os.chmod(state.parent, 0o711)
+        """Hand the state directory (fresh_state's) to the Engineer, as its home is in production."""
         for top, directories, files in os.walk(state):
             for name in (top, *(os.path.join(top, entry) for entry in (*directories, *files))):
                 os.lchown(name, self.uid, self.gid)
@@ -232,16 +229,47 @@ def as_engineer(engineer, state, work):
     return json.loads(data)
 
 
-def mirror_owner():
-    """The Engineer's account name and uid, which must own the mirrors."""
-    import pwd
-
-    from engineer_model import ENGINEER_USER
-
+def engineer_identity():
+    """The Engineer, who must own the mirrors and be able to reach the state directory."""
     try:
-        return ENGINEER_USER, pwd.getpwnam(ENGINEER_USER).pw_uid
-    except KeyError:
-        sys.exit(f"engineer-rehearse-handoff: no {ENGINEER_USER} account: {NEEDS}")
+        return Engineer()
+    except KeyError as error:
+        sys.exit(f"engineer-rehearse-handoff: the guest has no Engineer account or check group ({error}): {NEEDS}")
+
+
+def reaches(identity, path):
+    """Whether identity can search path's directory (owner, group or other execute bit, as the kernel picks)."""
+    info = os.stat(path)
+    bit = 0o100 if info.st_uid == identity.uid else 0o010 if info.st_gid in identity.groups else 0o001
+    return bool(info.st_mode & bit)
+
+
+def fresh_state(parent, identity):
+    """A fresh state directory for the Engineer in a fresh, dedicated, root-owned directory that root makes
+    traversable (0711) itself. The caller's --state parent is never changed: one that root must make, it makes
+    0711; one that exists must already let the Engineer through, every directory from / down, or it is refused."""
+    import tempfile
+    from pathlib import Path
+
+    from engineer_evidence import Failure
+
+    if not os.path.lexists(parent):
+        parent.mkdir(mode=0o711, parents=True)
+        os.chmod(parent, 0o711)  # made here, so its mode is root's to choose despite the umask
+    info = os.lstat(parent)
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise Failure(f"--state {parent} must be a directory, not a link")
+    for depth in range(len(parent.parts)):
+        part = Path(*parent.parts[:depth + 1])
+        if not reaches(identity, part):
+            raise Failure(f"--state {parent}: {identity.name} cannot traverse {part}, and the rehearsal does not "
+                          "change the mode of a directory it did not make: name a --state it can reach, or a new "
+                          "path for the rehearsal to make")
+    dedicated = Path(tempfile.mkdtemp(prefix="handoff-", dir=parent))
+    os.chmod(dedicated, 0o711)
+    state = dedicated / "state"
+    state.mkdir(mode=0o700)
+    return state
 
 
 def require_owned_mirrors(args, owner):
@@ -250,7 +278,7 @@ def require_owned_mirrors(args, owner):
     from pathlib import Path
     from urllib.parse import unquote, urlsplit
 
-    name, uid = owner
+    name, uid = owner.name, owner.uid
     for repo in (args.subspace_repo, args.stargate_repo):
         parts = urlsplit(repo)
         if parts.scheme != "file" or parts.netloc not in ("", "localhost"):
@@ -336,11 +364,9 @@ def integrate_step(summary):
     return next((step for step in summary.get("steps", []) if step["name"] == "integrate:subspace"), {})
 
 
-def rehearse(args, *, run, clock, prepare, owner=mirror_owner):
+def rehearse(args, *, run, clock, prepare, owner=engineer_identity):
     """Prove the VM disposable, then rehearse the handoff under the acceptance lock into an Evidence."""
     import json
-    from pathlib import Path
-    import tempfile
 
     from engineer_acceptance import acceptance_lock
     from engineer_acceptance_update import require_disposable
@@ -350,7 +376,8 @@ def rehearse(args, *, run, clock, prepare, owner=mirror_owner):
     if not args.yes:
         sys.exit("engineer-rehearse-handoff: the rehearsal changes the VM: pass --yes")
     require_engineer_scratch(args.scratch, "engineer-rehearse-handoff")
-    require_owned_mirrors(args, owner())
+    identity = owner()
+    require_owned_mirrors(args, identity)
     try:
         require_disposable(args.marker)
         with interrupt_on_termination(), acceptance_lock(args.lock), \
@@ -361,8 +388,7 @@ def rehearse(args, *, run, clock, prepare, owner=mirror_owner):
                                            "candidate": dict(zip(("subspace", "stargate"), args.candidate)),
                                            "syntheticReleaseTag": synthetic_tag(args)})
             evidence.write("versions.json", versions(evidence.run))
-            args.state.mkdir(mode=0o700, parents=True, exist_ok=True)
-            state = Path(tempfile.mkdtemp(prefix="handoff-", dir=args.state))
+            state = fresh_state(args.state, identity)
             refuse_used_state(state)
             try:
                 summary = handoff(args, state, **prepare(args, state))

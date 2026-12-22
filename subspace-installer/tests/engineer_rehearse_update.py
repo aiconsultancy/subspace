@@ -402,7 +402,8 @@ def parser(*, handoff=False):
         parse.add_argument("--deployment", nargs=2, metavar=("URL", "COMMIT"))
         parse.add_argument("--ca", type=Path, help="CA bundle for a private HTTPS Git host")
         parse.add_argument("--answer", choices=("prepare", "keep"), default="prepare")
-    parse.add_argument("--state", type=Path, default=Path("/var/lib/subspace-rehearsal"))
+    parse.add_argument("--state", type=Path,
+                       default=Path("/var/lib/subspace-rehearsal-handoff" if handoff else "/var/lib/subspace-rehearsal"))
     parse.add_argument("--out", type=Path, default=Path("/root/engineer-acceptance"))
     parse.add_argument("--marker", type=Path, default=Path("/etc/subspace-disposable"))
     parse.add_argument("--lock", type=Path, default=Path("/run/subspace-engineer-acceptance.lock"))
