@@ -12,7 +12,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from engineer_update_runner_test import ProductionFixture, runner
-from engineer_forge import CredentialUnavailable, Forge
+from engineer_forge import CredentialUnavailable
 from engineer_git import GroupUncertain, run
 from engineer_integrate import Integrator
 from engineer_inventory_fixture import git
@@ -30,6 +30,8 @@ class ForkPublicationTests(ProductionFixture):
         fx = self.fork_publication()
         plan = self.prepare_publication(fx)
         self.assertEqual((fx.mint, fx.transport.requests), ([], []))
+        prepared = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((prepared.state, prepared.failures), (StepState.WAITING, 0))
         self.assertEqual(fx.run(101)["state"], "waiting")
         self.assertEqual(fx.mint, [True])
         [pull] = fx.local.pulls()
@@ -51,10 +53,12 @@ class ForkPublicationTests(ProductionFixture):
         fx = self.fork_publication()
         plan = self.prepare_publication(fx)
         fx.local.lose_next_create = True
-        self.assertEqual(fx.run(101)["state"], "failed")
+        self.assertEqual(fx.run(101)["state"], "waiting")
         checkpoint = fx.read(plan)["external"]["integration"]
         self.assertEqual((checkpoint["phase"], checkpoint["number"]), ("publish", None))
-        self.assertEqual(fx.read(plan)["result"]["reason"], "Unconfirmed")
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((step.due, step.failures), (161, 0))
+        self.assertIn("did not return a readable response", step.result["error"])
         [pull] = fx.local.pulls()
         head = fx.local.ref(fx.remote, pull["head"])
         [store] = self.state.glob("fork-*.git")
@@ -98,8 +102,8 @@ class ForkPublicationTests(ProductionFixture):
         fx = self.fork_publication()
         plan = self.prepare_publication(fx)
         fx.local.lose_next_create = True
-        self.assertEqual(fx.run(101)["state"], "failed")
-        self.assertEqual(fx.read(plan)["result"]["reason"], "Unconfirmed")
+        self.assertEqual(fx.run(101)["state"], "waiting")
+        self.assertIn("did not return a readable response", fx.read(plan)["result"]["error"])
         [pull] = fx.local.pulls()
         merged = fx.local.merge(fx.remote, pull["number"], method="squash")
         unchanged = fx.local.ref(fx.remote, pull["head"])
@@ -296,7 +300,10 @@ class ForkPublicationTests(ProductionFixture):
             return reply(method, path, query=query, data=data)
 
         with patch.object(fx.transport, "reply", side_effect=move):
-            self.assertEqual(fx.run(101)["state"], "failed")
+            self.assertEqual(fx.run(101)["state"], "waiting")
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual(step.failures, 0)
+        self.assertIn("does not yet report the tested commit", step.result["error"])
         self.assertEqual(len(moved), 1)
         self.assertNotIn(("POST", "/pulls"), fx.transport.requests)
 
@@ -341,7 +348,8 @@ class ForkPublicationTests(ProductionFixture):
 
         def production(cache):
             self.cache = SourceCache(cache, launch, schemes=("file",), temporary=True)
-            publication = PublicationCredentials("app", [transport.repository], "/fixture", mint=token)
+            publication = PublicationCredentials("app", [transport.repository], "/fixture", mint=token,
+                                                 opener=transport.open)
             return self.production(snapshot=snapshot, integrate_step=step, publication=publication,
                                    check_group=os.getgid(), check_runner=checks)
 
@@ -350,8 +358,6 @@ class ForkPublicationTests(ProductionFixture):
 
         self.enterContext(patch("engineer_integrate.remote_key", side_effect=integration_key))
         self.enterContext(patch.object(runner, "remote_key", side_effect=publication_key))
-        self.enterContext(patch("engineer_update_credentials.Forge",
-                                side_effect=lambda repo, supply: Forge(repo, supply, opener=transport.open)))
         self.enterContext(patch("engineer_integrate.installer_checks", return_value=()))
 
         def advance(now, *, db=self.db, cache=self.root / "sources"):
@@ -400,11 +406,13 @@ class ForkPublicationTests(ProductionFixture):
         self.assertFalse(list(self.state.glob("fork-*.git")))
 
         production = self.production(check_group=os.getgid(), forge_resolver=lambda _: SimpleNamespace(repository=fork))
-        for field, invalid in (("commit", "not-a-sha"), ("branch", "bad branch")):
+        for field, invalid, diagnostic in (("commit", "not-a-sha", "a full commit SHA is required"),
+                                           ("branch", "bad branch", "invalid branch name")):
             component = base["components"]["subspace"]
             with patch.dict(component, {field: invalid}):
                 outcome = production.integrate(plan, "subspace", None)
-            self.assertEqual((outcome.state, outcome.result), (StepState.FAILED, {"reason": "ForgeError"}))
+            self.assertEqual((outcome.state, outcome.result),
+                             (StepState.FAILED, {"reason": "ForgeError", "error": diagnostic}))
         with patch.object(production, "fork_store", side_effect=StoreUnavailable("fixture: untrusted state")):
             blocked = production.integrate(plan, "subspace", None)
         self.assertEqual(blocked.state, StepState.BLOCKED)

@@ -54,6 +54,13 @@ class Read(unittest.TestCase):
     def read(self, db=None, **ids):
         return read(db or self.db, **{"deploy": 3, "plan": 7, "check": 1, **ids})
 
+    def corrupt(self, statement):
+        # Model a legacy or damaged journal without relaxing the production reader or writer.
+        self.db.execute("PRAGMA foreign_keys = OFF")
+        with self.db:
+            self.db.execute(statement)
+        self.db.execute("PRAGMA foreign_keys = ON")
+
     def test_a_stored_deploy_plan_and_check_are_read_under_their_own_ids(self):
         self.assertEqual(self.read(), Snapshot(
             Deploy(id=3, key=KEY, plan=7, scope="fleet", state="done", target=SELECTED, phase=PHASE,
@@ -123,8 +130,7 @@ class Read(unittest.TestCase):
                                 ("UPDATE deploys SET plan=-7 WHERE id=3", "deploy")):
             with self.subTest(statement=statement):
                 self.setUp()
-                self.db.execute(statement)
-                self.db.commit()
+                self.corrupt(statement)
                 self.assertIs(getattr(self.read(), part), Refusal.MALFORMED)
 
     def test_the_connections_factories_play_no_part_and_stay_as_they_were(self):
@@ -230,8 +236,7 @@ class Read(unittest.TestCase):
         for statement, part in cases:
             with self.subTest(statement=statement):
                 self.setUp()
-                self.db.execute(statement)
-                self.db.commit()
+                self.corrupt(statement)
                 snapshot = self.read()
                 self.assertIs(getattr(snapshot, part), Refusal.MALFORMED)
                 self.assertEqual(sum(isinstance(found, Refusal) for found in snapshot), 1, "only that row")
