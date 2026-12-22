@@ -89,6 +89,7 @@ from engineer_deploy_executor import DIGEST, frozen, plain, write_set
 from engineer_deploy_model import DeployState
 from engineer_deploy_proof_reader import Check, Deploy, PlanRow, Refusal, Snapshot
 import engineer_deploys as deploys
+from engineer_installed_pins import COMPONENTS
 from engineer_plan_model import PlanState
 from engineer_plans import digest
 from git_source import remote_key
@@ -196,6 +197,11 @@ def validate_target(snapshot, held):
     return target_digest
 
 
+class Scope(NamedTuple):
+    pins: dict[str, str]
+    deployment: bool
+
+
 def admission(snapshot, *, held, config, request, drift):
     """Return local pins or the refusal that prevents collecting a fresh batch."""
     deploy, _, check = snapshot
@@ -213,7 +219,9 @@ def admission(snapshot, *, held, config, request, drift):
         return Reason.REQUEST
     if not request.requested > deploy.phase["done"] or drift is not None and not request.requested > drift:
         return Reason.REUSED  # Pending or not: a check coalesced onto an earlier request never answers this one.
-    return pins
+    if writes.deployment and not pins.keys() <= set(COMPONENTS):
+        return Reason.UNCOVERED
+    return Scope(pins=pins, deployment=writes.deployment)
 
 
 def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age, now):
@@ -230,9 +238,9 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
     if type(deploy) is Deploy and "deployment" in deploy.target and type(sample) is not InstalledDeployment:
         refusal = validate_target(snapshot, held)
         return refusal if isinstance(refusal, Reason) else Reason.UNCOVERED
-    pins = admission(snapshot, held=held, config=config, request=request, drift=drift)
-    if isinstance(pins, Reason):
-        return pins
+    scope = admission(snapshot, held=held, config=config, request=request, drift=drift)
+    if isinstance(scope, Reason):
+        return scope
     if check.verification is None:
         return Reason.PENDING
     record = checked(check.verification, request.requested, now, expected)
@@ -240,17 +248,20 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
         return Reason.STALE if record is Outcome.STALE else Reason.INVALID
     if check.at != record["at"]:
         return Reason.STALE
-    return evaluate(deploy=deploy, held=held, pins=pins, request=request, record=record, gathered=gathered,
+    return evaluate(deploy=deploy, held=held, scope=scope, request=request, record=record, gathered=gathered,
                     max_age=max_age, now=now)
 
 
-def evaluate(*, deploy, held, pins, request, record, gathered, max_age, now):
+def evaluate(*, deploy, held, scope, request, record, gathered, max_age, now):
     """Judge one checked record against its admitted local scope, including evidence behind negative results."""
     if gathered is None or not identity(gathered.request) or gathered.request != request:
         return Reason.EVIDENCE_MISSING
     used = {entry["name"]: entry["at"] for entry in record["checks"]}
     revision_at = used.get("revisions", record["at"])
-    sample = gathered.deployment if "deployment" in deploy.target else None
+    pins = scope.pins
+    sample = gathered.deployment if scope.deployment else None
+    if scope.deployment and type(sample) is not InstalledDeployment:
+        return Reason.UNCOVERED
 
     def fresh(value, limit):
         return stamp(value) is not None and request.requested < value <= limit and 0 <= now - value <= max_age
@@ -272,7 +283,7 @@ def evaluate(*, deploy, held, pins, request, record, gathered, max_age, now):
         if (type(sample.repository) is not str or type(sample.commit) is not str
                 or remote_key(sample.repository) != remote_key(pin["repository"]) or sample.commit != pin["commit"]):
             return Reason.PIN_MISMATCH
-        if type(sample.components) is not dict:
+        if type(sample.components) is not dict or not set(COMPONENTS) <= sample.components.keys():
             return Reason.EVIDENCE_MISSING
         for name, commit in pins.items():
             repo = deploy.target["components"][name]["repository"]
@@ -280,15 +291,14 @@ def evaluate(*, deploy, held, pins, request, record, gathered, max_age, now):
                 return Reason.EVIDENCE_MISSING
             if sample.components.get(name) != (remote_key(repo), commit):
                 return Reason.PIN_MISMATCH
+    if any(name in record["revisions"] and record["revisions"][name] != commit for name, commit in pins.items()):
+        return Reason.PIN_MISMATCH
     if record["healthy"] is False:
         return Reason.UNHEALTHY
     if record["healthy"] is not True:
         return Reason.UNKNOWN  # checked() derives true only from complete evidence, never from a cut-down result.
-    for name, commit in pins.items():
-        if name not in record["revisions"]:
-            return Reason.PIN_MISSING
-        if record["revisions"][name] != commit:
-            return Reason.PIN_MISMATCH
+    if not pins.keys() <= record["revisions"].keys():
+        return Reason.PIN_MISSING
     return Proof(deploy=deploy.id, key=deploy.key, plan=held.plan, digest=held.digest, check=request.check,
                  run=request.run, requested=request.requested, at=record["at"], pins=tuple(sorted(pins.items())),
                  deployment_commit=sample.commit if sample else None)

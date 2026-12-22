@@ -43,17 +43,17 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
     before = snapshot()
     if type(before) is Refusal:
         return Unsettled(Outcome.LOCKED if before is Refusal.LOCKED else Reason.UNREADABLE)
-    pins = admission(before, held=held, config=config, request=request, drift=drift)
-    if isinstance(pins, Reason):
-        return Unsettled(pins)
+    initial = admission(before, held=held, config=config, request=request, drift=drift)
+    if isinstance(initial, Reason):
+        return Unsettled(initial)
     if before.check.verification is not None:
         return Unsettled(Outcome.ALREADY)
     if now <= request.requested:
         return Unsettled(Reason.EVIDENCE_STALE)
     sample = None
-    if "deployment" in before.deploy.target:
-        if not pins.keys() <= set(installed.COMPONENTS):
-            return Unsettled(Reason.UNCOVERED)
+    if initial.deployment:
+        # The receipt and either installed pin may be the oldest observation in this batch.
+        sampled_at = int(clock())
         try:
             local = capture()
         except ValueError:
@@ -67,7 +67,6 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
             return Unsettled(Reason.PIN_MISMATCH)
         try:
             observed = observe()
-            sampled_at = int(clock())
         except Exception:  # noqa: BLE001 - unavailable observation
             return Unsettled(Outcome.UNAVAILABLE)
         if type(observed) is not dict or not set(installed.COMPONENTS) <= observed.keys():
@@ -101,7 +100,7 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
         record = checked(batch.verification, request.requested, at, expected)
         if isinstance(record, Outcome):
             return record
-        verdict = evaluate(deploy=current.deploy, held=held, pins=scope, request=request, record=record,
+        verdict = evaluate(deploy=current.deploy, held=held, scope=scope, request=request, record=record,
                            gathered=gathered, max_age=max_age, now=at)
         if isinstance(verdict, Reason) and verdict not in (Reason.UNHEALTHY, Reason.UNKNOWN):
             return verdict

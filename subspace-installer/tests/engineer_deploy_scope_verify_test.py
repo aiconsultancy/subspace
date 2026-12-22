@@ -240,6 +240,24 @@ class Prove(unittest.TestCase):
         self.assertIs(self.recheck(receipt, failed).verdict, Reason.UNHEALTHY)
         self.assertFalse(self.snapshot().check.verification["healthy"])
 
+    def test_slow_observation_cannot_refresh_an_older_half_of_the_pair(self):
+        receipt = self.pending_batch()
+        clock = mock.Mock(return_value=GATHERED)
+
+        def observe():
+            clock.return_value = GATHERED + 301
+            return receipt.components
+
+        def collect():
+            at = int(clock())
+            return Collected(self.verification(at=at), dict.fromkeys(EXPECTED, at), {"subspace": at})
+
+        result = rechecks.settle_and_prove(
+            self.db, deploy=3, held=self.held, config=self.config, request=ADMITTED, expected=EXPECTED,
+            collect=collect, drift=DRIFT, max_age=300, clock=clock, capture=lambda: receipt, observe=observe)
+        self.assertIs(result.outcome, Reason.EVIDENCE_STALE)
+        self.assertIsNone(self.snapshot().check.verification)
+
     def test_bad_config_does_not_consume_a_pending_check(self):
         receipt = self.pending_batch()
         self.config.clear()
@@ -283,7 +301,7 @@ class Prove(unittest.TestCase):
         self.use(target, deployment=True)
         repo = target["deployment"]["repository"]
         sample = scope_verify.InstalledDeployment(request=ADMITTED, repository=repo, commit=A, at=GATHERED,
-                                                  components={"subspace": (pin("subspace")["repository"], A)})
+                                                  components={n: (pin(n)["repository"], A) for n in installed.COMPONENTS})
         gathered = self.gathered()._replace(deployment=sample)
         self.assertIs(self.prove(gathered=gathered), Reason.SCOPE)
         self.config["deploymentRepositoryUrl"] = repo + ".git"
