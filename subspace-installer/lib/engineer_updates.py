@@ -844,20 +844,21 @@ class Planner:
                     floor = max(floor, old.get("version", 1))
 
             def observe(row):
-                nonlocal decision, external
+                nonlocal found, external
                 external = {"scope": scope, "decision": identity, "identifier": identifier, "version": row["version"]}
                 # Even a rejected edit must prevent an older acceptance from being replayed.
                 if not self.store.save_proposal(plan.id, context, scope, external):
                     raise DecisionsUnavailable("Lost claim while recording the decision version")
                 verified_proposal(row, body, self.decisions.recorder)
-                if not self.store.save_proposal(plan.id, context, scope, external, verified=attached(row)):
-                    raise DecisionsUnavailable("Lost claim before decision attachment")
-                decision = self.store.decision(plan.id, key)
+                found = attached(row)
 
             external = {"scope": scope, "decision": identity, "identifier": identifier, "version": floor}
             if not self.store.save_proposal(plan.id, context, scope, external):
                 raise DecisionsUnavailable("Lost claim before reading the decision")
             result = poll(client, identity, record["options"], floor, observe=observe)
+            if not self.store.save_proposal(plan.id, context, scope, external, verified=found):
+                raise DecisionsUnavailable("Lost claim before decision attachment")
+            decision = self.store.decision(plan.id, key)
         except ProposalRefused as error:
             self.store.save_proposal(plan.id, context, scope, {})
             action = refusal_action(error.status, error.problem)

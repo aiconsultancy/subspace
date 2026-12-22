@@ -47,6 +47,7 @@ class QuestionTests(unittest.TestCase):
                         acceptedByUserId=ADMIN, recordedByUserId=recorder, selectedOptionId="certificate",
                         madeByAgentName=None, madeByAgentRank=None, madeByAgentModel=None)
         decisions.verified_proposal(accepted, proposal, recorder)
+        decisions.verified_proposal(dict(accepted, status="superseded", acceptedByUserId=None), proposal, recorder)
         for field, value in (("recordedByUserId", ADMIN), ("madeByUserId", recorder), ("status", "proposed"),
                              ("choices", {}), ("acceptedByUserId", PROJECT), ("madeByAgentRank", "crew"),
                              ("selectedOptionId", None), ("decision", "Different question")):
