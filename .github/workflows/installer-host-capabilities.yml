@@ -60,7 +60,22 @@ jobs:
           echo "ENGINEER_PAIR_TEST_BUN_SHA256=$(sha256sum "$stage/bun" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
       - name: Run the tests
         run: |
-          for suite in engineer_install_test engineer_status_publish_test engineer_pair_runner_test; do
+          for suite in host_capabilities_test engineer_install_test engineer_status_publish_test engineer_pair_runner_test; do
             /usr/bin/python3 -B "tests/$suite.py"
           done
           /usr/bin/python3 -B tests/web_test.py MigrationTests.test_activation_shares_earlier_previews_once
+      - name: Require that every target test ran
+        # A skip for any other reason (no bubblewrap, no staged Bun) would let the job pass without them.
+        working-directory: subspace-installer/tests
+        run: >-
+          /usr/bin/python3 -B -c "import sys, unittest;
+          ids = sys.argv[1:];
+          result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(ids));
+          ok = result.wasSuccessful() and not result.skipped and result.testsRun == len(ids);
+          print(f'{result.testsRun} of {len(ids)} target tests ran, {len(result.skipped)} skipped');
+          sys.exit(0 if ok else 1)"
+          engineer_install_test.SettingsTests.test_status_needs_an_enabled_build_and_a_capable_shared_operator_gateway
+          engineer_status_publish_test.Gathered.test_only_the_redacted_snapshot_crosses_the_group_boundary
+          engineer_pair_runner_test.PairTests.test_real_engineer_enabled_plan_in_namespace
+          engineer_pair_runner_test.PairTests.test_guest_pair_build_writes_only_in_private_projection
+          web_test.MigrationTests.test_activation_shares_earlier_previews_once

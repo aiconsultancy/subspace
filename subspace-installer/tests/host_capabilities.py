@@ -51,12 +51,17 @@ def setgid_directories():
 
 def namespace_loopback():
     """Whether bubblewrap can bring up loopback in a new network namespace. Without bubblewrap the test's own
-    skip applies; any failure but the refused loopback address counts as capable."""
+    skip applies; any failure but the refused loopback address counts as capable. With REQUIRED set, the probe must
+    run and succeed: a missing bubblewrap, one that cannot start or finish, or any failed run raises."""
+    permission = "loopback in a new network namespace"
+    required = os.environ.get(REQUIRED) == "1"
     if not BWRAP.is_file():
-        return True
+        return _granted(not required, f"{permission} ({BWRAP} is missing)")
     try:
         result = subprocess.run((str(BWRAP), "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "/bin/true"),
                                 capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        return True
-    return _granted(result.returncode == 0 or NO_LOOPBACK not in result.stderr, "loopback in a new network namespace")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return _granted(not required, f"{permission} (bubblewrap did not run: {type(error).__name__})")
+    if required and result.returncode != 0:
+        return _granted(False, f"{permission} (bubblewrap exited {result.returncode}: {result.stderr.strip()[-200:]})")
+    return _granted(result.returncode == 0 or NO_LOOPBACK not in result.stderr, permission)
