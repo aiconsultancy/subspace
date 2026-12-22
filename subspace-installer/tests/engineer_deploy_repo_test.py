@@ -20,11 +20,12 @@ from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_deploy_repo import (Absent, Blocked, Delete, DeploymentStore, DeployRepoError, Keep,  # noqa: E402
                                   Missing, Move, Pin, Present, Text, Unchanged, Unusable, Write, deployed,
                                   pins_url_variable, template_action, trust_file)
-from engineer_deploy_repo import GIVE_BACK, IGNORED  # noqa: E402
+from engineer_deploy_repo import GIVE_BACK, IGNORED, reclaim_as_root  # noqa: E402
 from engineer_git import object_id, run  # noqa: E402
 from engineer_update_fixture import (CHECKS, KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
                                      git, load_runtime, run_check_locally, tag)
 from engineer_update_policy import preserve_defaults  # noqa: E402
+from systemd_fake import Units, client, unit_command  # noqa: E402
 
 IDENTITY = ("Example Engineer", "engineer@example.com")
 HELPER = TEMPLATE_HELPER.removeprefix("deployment-repo/template/")
@@ -48,6 +49,19 @@ def run_locally(check, worktree, *, private_copy=False, writable=None):
         return run_check_locally(check, worktree)
     with tempfile.TemporaryDirectory() as private:
         return run_check_locally(check, shutil.copytree(worktree, Path(private) / "copy"))
+
+
+def unexpected_reclaim(path):
+    raise AssertionError(f"{path} needed a root reclaim")
+
+
+def as_root_would(path):
+    """A root reclaim's effect, as the test's own user can have it on its own files: open every directory, remove."""
+    for folder in (path, *Path(path).rglob("*")):
+        if folder.is_dir() and not folder.is_symlink():
+            folder.chmod(0o700)
+    shutil.rmtree(path)
+    return True
 
 
 def move(subspace, stargate, subspace_release="", stargate_release=""):
@@ -79,7 +93,8 @@ class Fixture(unittest.TestCase):
         git("clone", "--quiet", "--bare", str(remote), str(store))
         store.chmod(0o700)
         (scratch / "private").mkdir(mode=0o700)
-        return (DeploymentStore(run, run_locally, store, self.sources, identity, scratch / "private", os.getgid(), run),
+        return (DeploymentStore(run, run_locally, store, self.sources, identity, scratch / "private", os.getgid(), run,
+                                reclaim_root=unexpected_reclaim),
                 git("rev-parse", "main", cwd=store))
 
     def workdir(self):
@@ -469,6 +484,112 @@ class DeploymentUpdateTest(Fixture):
         self.assertEqual((after.st_uid, after.st_gid, stat.S_IMODE(after.st_mode)),
                          (before.st_uid, before.st_gid, 0o600), "owner, group and mode are the outside file's own")
         self.assertEqual(outside.read_text(), "not the deployment's")
+
+    def test_a_script_killed_before_its_hand_back_leaves_nothing_the_next_run_reads_or_needs_cleared(self):
+        # The script makes a nested directory only it can open, then dies without its hand-back: the Engineer, which
+        # cannot open it, reclaims it as root, and a later run in the same scratch area starts from a fresh projection.
+        killed = ("import os, signal\nos.makedirs('deployment/private/inner')\n"
+                  "open('deployment/private/inner/partial', 'w').write('half')\n"
+                  "os.chmod('deployment/private', 0)\nos.kill(os.getppid(), signal.SIGKILL)\n"
+                  "os.kill(os.getpid(), signal.SIGKILL)\n")
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": killed + UPDATE_PINS_TAIL},
+                             "chore: a pin script that is killed mid-run")
+        deployment, base = self.store(self.remote)
+        reclaimed = []
+
+        def root(path):
+            reclaimed.append(path)
+            return as_root_would(path)
+
+        killing = replace(deployment, reclaim_root=root)
+        root_area = self.workdir()
+        with self.assertRaisesRegex(DeployRepoError, "did not succeed"), killing.scratch(root_area) as workdir:
+            killing.prepare(base, self.move, workdir)
+        self.assertEqual([path.name for path in reclaimed], ["deployment"])
+        self.assertEqual(list(root_area.iterdir()), [], "the bounded scratch is free again")
+        # A reclaim that fails never hides the script's own failure and receipt: it is noted on them.
+        with self.assertRaisesRegex(DeployRepoError, "update-pins.py .* did not succeed") as failed:
+            replace(deployment, reclaim_root=lambda path: False).prepare(base, self.move, self.workdir())
+        self.assertIsNotNone(failed.exception.receipt)
+        self.assertEqual(failed.exception.cleanup, ["could not reclaim deployment from the scratch area"])
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": UPDATE_PINS_TAIL}, "chore: the plain script")
+        deployment, base = self.store(self.remote)
+        with deployment.scratch(root_area) as workdir:
+            prepared = deployment.prepare(base, self.move, workdir)
+        tree = git("ls-tree", "-r", "--name-only", prepared.commit, cwd=deployment.store).split()
+        self.assertFalse([name for name in tree if "private" in name or "partial" in name])
+        self.assertEqual(list(root_area.iterdir()), [])
+
+    def test_every_reclaim_runs_and_the_first_failure_is_raised_when_nothing_else_failed(self):
+        deployment, _ = self.store(self.remote)
+        tried = []
+
+        def refuse(path):
+            tried.append(path.name)
+            return False
+
+        root = self.workdir()
+        first, second = root / "first", root / "second"
+        for path in (first, second):
+            (path / "closed").mkdir(parents=True)
+            (path / "closed").chmod(0)
+        with self.assertRaisesRegex(DeployRepoError, "could not reclaim first") as failed:
+            with replace(deployment, reclaim_root=refuse).reclaiming(first, second):
+                pass
+        self.assertEqual(tried, ["first", "second"], "the second is reclaimed even though the first failed")
+        self.assertEqual(failed.exception.cleanup, ["could not reclaim second from the scratch area"])
+        for path in (first, second):
+            (path / "closed").chmod(0o700)
+
+    def test_a_reclaim_failure_is_raised_even_inside_a_callers_exception_handler(self):
+        # An exception the caller is handling is not the block's: a block that succeeded still raises its reclaim
+        # failure, and an unexpected error from one reclaim neither skips the next nor escapes as itself.
+        deployment, _ = self.store(self.remote)
+        tried = []
+
+        def refuse(path):
+            tried.append(path.name)
+            if path.name == "first":
+                raise RuntimeError("fixture")
+            return False
+
+        root = self.workdir()
+        first, second = root / "first", root / "second"
+        for path in (first, second):
+            (path / "closed").mkdir(parents=True)
+            (path / "closed").chmod(0)
+        self.addCleanup(lambda: [(path / "closed").chmod(0o700) for path in (first, second)])
+        try:
+            raise KeyError("handled by the caller")
+        except KeyError:
+            with self.assertRaisesRegex(DeployRepoError, "could not reclaim first .*RuntimeError") as failed:
+                with replace(deployment, reclaim_root=refuse).reclaiming(first, second):
+                    pass
+        self.assertEqual(tried, ["first", "second"])
+        self.assertEqual(failed.exception.cleanup, ["could not reclaim second from the scratch area"])
+        # The block's own error is what the caller sees, with every reclaim failure noted on it.
+        tried.clear()
+        with self.assertRaisesRegex(ValueError, "the block's") as failed:
+            with replace(deployment, reclaim_root=refuse).reclaiming(first, second):
+                raise ValueError("the block's")
+        self.assertEqual(tried, ["first", "second"])
+        self.assertEqual(len(failed.exception.__notes__), 2)
+
+    def test_the_root_reclaim_can_write_only_the_parent_and_never_follows_or_crosses_filesystems(self):
+        launches = []
+
+        def spawn(argv, **options):
+            launches.append(argv)
+            return client(argv, **options)
+
+        self.assertTrue(reclaim_as_root(Path("/srv/scratch/deployment-x/deployment"), spawn=spawn, run=Units()))
+        [argv] = launches
+        self.assertEqual(unit_command(argv), ("/usr/bin/rm", "-rf", "--one-file-system", "--",
+                                                        "/srv/scratch/deployment-x/deployment"))
+        for setting in ("ProtectSystem=strict", "PrivateNetwork=yes", "ReadWritePaths=/srv/scratch/deployment-x",
+                        "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER"):
+            self.assertIn(f"--property={setting}", argv)
+        self.assertFalse(any(arg.startswith(("--property=User=", "--property=DynamicUser=")) for arg in argv))
 
     def test_every_pin_must_be_a_commit_its_store_holds_before_any_script_runs(self):
         deployment, base = self.store(self.remote)

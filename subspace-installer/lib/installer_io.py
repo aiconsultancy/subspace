@@ -35,6 +35,29 @@ def unreadable(message):
     return (Deferred if os.geteuid() != 0 else Invalid)(message)
 
 
+class NotRegular(ValueError):
+    """read_regular opened something other than a regular file."""
+
+
+class TooLarge(ValueError):
+    """read_regular found more than its limit."""
+
+
+def read_regular(path, limit, *, dir_fd=None):
+    """(bytes, os.stat_result) of the regular file at path (relative to dir_fd, if given), read with no link followed
+    and at most limit bytes. Raises OSError when it cannot open path (ELOOP for a link), NotRegular for anything but
+    a regular file (opened without blocking, so a FIFO cannot hang it) and TooLarge past limit."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise NotRegular(f"{path} is not a regular file")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise TooLarge(f"{path} is larger than {limit} bytes")
+    return data, info
+
+
 def installed_exactly(path, content, mode, uid, gid):
     try:
         info = path.lstat()

@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -25,8 +26,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from engineer_deploy_repo import DeploymentStore  # noqa: E402
-from engineer_deploy_repo_test import IDENTITY, run_locally  # noqa: E402
+from engineer_deploy_repo import DeploymentStore, reclaim_as_root  # noqa: E402
+from engineer_deploy_repo_test import IDENTITY, UPDATE_PINS_TAIL, run_locally  # noqa: E402
 from engineer_forge import CredentialUnavailable, Forge, PublicationScopeError  # noqa: E402
 from engineer_git import GroupUncertain, Result, Terminated, run  # noqa: E402
 from engineer_inventory_fixture import url  # noqa: E402
@@ -41,6 +42,7 @@ from engineer_source_cache import SURVEY_STORE, UPDATE_STORE, SourceCache, Store
 from engineer_update_fixture import KIT_FIX, TEMPLATE_HELPER, LocalForge, ResponseLost, git, tag  # noqa: E402
 import engineer_update_runner as runner  # noqa: E402
 import engineer_updates as updates  # noqa: E402
+from systemd_fake import Units, client, unit_command  # noqa: E402
 
 REPO = "example-org/fleet-deployment"
 URL = f"https://github.com/{REPO}.git"
@@ -206,7 +208,7 @@ class DeployStepTestCase(PlannerTestCase):
             private.mkdir(mode=0o700)
         yield DeploymentStore(self.transport, self.run_check, store, {"subspace": self.fx.subspace_oss,
                                                            "stargate": self.fx.stargate_oss}, IDENTITY, private,
-                              CHECK_GID, run)
+                              CHECK_GID, run, reclaim_as_root)
 
     def transport(self, argv, env, **kwargs):
         """The Engineer's Git, with the push's GitHub URL mapped to LocalForge's bare repository as Git resolves it."""
@@ -398,6 +400,14 @@ class MergeVerificationTests(DeployStepTestCase):
         self.forge.merge(REPO, 1, "squash")  # A clean merge, but not of the inputs that were tested.
         self.assertEqual(self.plan()["state"], "blocked")
         self.assertIsNone(updates.show(self.db, plan)["selected"])
+
+
+def spawned(action):
+    """A spawn (subprocess.Popen's signature) whose client has already ended, successfully, once action ran."""
+    def spawn(argv, **options):
+        action(argv, **options)
+        return client(argv, **options)
+    return spawn
 
 
 class ProductionDeployTests(DeployStepTestCase):
@@ -778,6 +788,88 @@ class ProductionDeployTests(DeployStepTestCase):
         self.assertEqual(git("rev-list", "--parents", "-n", "1", merged, cwd=destination).split()[-1], tested)
         self.assertIn("not the tested update landed on its base", self.deploy(plan).result["action"])
         self.assertIsNone(updates.show(self.db, plan)["selected"])
+
+    def test_a_killed_scripts_leftovers_are_reclaimed_as_root_through_the_services_sudo_launchers(self):
+        # Position 103 at the production store: Production.deployment_store's reclaim reaches systemd through
+        # supervisor and privileged (sudo), as the update service, which runs as the Engineer account, must.
+        self.fx.clean_release()
+        remote = self.remote()
+        killed = ("import os, signal\nos.makedirs('deployment/private/inner')\n"
+                  "os.chmod('deployment/private', 0)\nos.kill(os.getppid(), signal.SIGKILL)\n"
+                  "os.kill(os.getpid(), signal.SIGKILL)\n")
+        self.fx.commit_files(remote, {"scripts/update-pins.py": killed + UPDATE_PINS_TAIL}, "chore: a killed script")
+        self.base["deployment"]["commit"] = git("rev-parse", "main", cwd=remote)
+        launched = []
+
+        def supervisor(argv, **options):
+            # sudo -- systemd-run …: the root unit's rm, done here as root would, on what the test user owns.
+            launched.append(argv)
+            target = Path(argv[-1])
+            for path in (target, *target.rglob("*")):
+                if path.is_dir() and not path.is_symlink():
+                    path.chmod(0o700)
+            shutil.rmtree(target)
+
+        with patch.object(runner, "supervisor", side_effect=spawned(supervisor)), \
+                patch.object(runner, "privileged", Units()):
+            result = self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(result["state"], "failed")
+        [argv] = launched
+        self.assertTrue(any(arg.startswith("--unit=subspace-engineer-reclaim-") for arg in argv), argv)
+        self.assertEqual(unit_command(argv)[:-1], ("/usr/bin/rm", "-rf", "--one-file-system", "--"))
+        self.assertEqual(Path(argv[-1]).name, "deployment")
+        self.assertEqual(list(self.scratch.iterdir()), [], "the bounded scratch is free again")
+        self.assertEqual(self.forge.pulls(REPO), [])
+        self.assertNotIn("cleanup", self.deploy(result["plan"]).result)
+
+    def test_a_failed_reclaim_after_a_failed_script_is_kept_in_the_steps_result(self):
+        # The script's own failure is the step's error; the scratch area it left occupied is said beside it.
+        self.fx.clean_release()
+        remote = self.remote()
+        killed = ("import os, signal\nos.makedirs('deployment/private/inner')\n"
+                  "os.chmod('deployment/private', 0)\nos.kill(os.getpid(), signal.SIGKILL)\n")
+        self.fx.commit_files(remote, {"scripts/update-pins.py": killed + UPDATE_PINS_TAIL}, "chore: a killed script")
+        self.base["deployment"]["commit"] = git("rev-parse", "main", cwd=remote)
+        left = []
+
+        def supervisor(argv, **options):
+            left.append(Path(argv[-1]))  # the root unit ran, and removed nothing
+
+        with patch.object(runner, "supervisor", side_effect=spawned(supervisor)), \
+                patch.object(runner, "privileged", Units()):
+            result = self.plan_with(self.production(self.deployment_forge))
+        for private in (found for path in left for found in path.rglob("private")):
+            private.chmod(0o700)
+        self.assertEqual(result["state"], "failed")
+        step = self.deploy(result["plan"]).result
+        self.assertRegex(step["error"], "did not succeed")
+        self.assertEqual(step["cleanup"], [f"could not reclaim {path.name} from the scratch area" for path in left])
+        self.assertEqual(left[0].name, "deployment")
+
+    def test_a_script_whose_unit_cannot_be_controlled_keeps_its_cleanup_in_the_steps_result(self):
+        # Sol P3: the launcher could not confirm the script's unit stopped (OSError from stop_unit). That is a
+        # deployment error, so reclaiming the scratch area it left occupied is still said beside it.
+        self.fx.clean_release()
+        self.base["deployment"]["commit"] = git("rev-parse", "main", cwd=self.remote())
+        check_runner = self.run_check
+
+        def uncontrolled(check, worktree, *, writable=None, **options):
+            if writable is None:
+                return check_runner(check, worktree, writable=writable, **options)
+            closed = writable / "private"
+            closed.mkdir()
+            closed.chmod(0)
+            self.addCleanup(closed.chmod, 0o700)
+            raise OSError("Could not confirm unit stopped")
+
+        self.run_check = uncontrolled
+        with patch.object(runner, "supervisor", side_effect=spawned(lambda argv, **options: None)), \
+                patch.object(runner, "privileged", Units()):
+            result = self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(result["state"], "failed")
+        step = self.deploy(result["plan"]).result
+        self.assertRegex(step["error"], "could not be run to an end: OSError")
+        self.assertIn("could not reclaim deployment from the scratch area", step["cleanup"])
 
     def test_a_restart_after_publication_continues_the_same_branch_and_pull_request(self):
         self.fx.clean_release()

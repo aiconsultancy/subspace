@@ -1,6 +1,7 @@
 """Offline tests of the transient unit boundary and bounded receipt."""
 
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -15,8 +16,12 @@ from unittest.mock import patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_checks import COPY_IN, PRIVATE_COPY, Check, LIMIT, read_checks, run_check  # noqa: E402
-from engineer_model import ENGINEER_CHECK_GROUP, STATE, UPDATE, UPDATE_SCRATCH, check_group_id  # noqa: E402
+from engineer_checks import (COPY_IN, MANIFEST_BYTES, PRIVATE_COPY, TAIL_BYTES, TOOLS, Check,  # noqa: E402
+                            Resolvers, network_resolvers, parse_checks, read_checks, run_check)
+from engineer_model import (ENGINEER_CHECK_GROUP, ENGINEER_PATH, STATE, UPDATE, UPDATE_SCRATCH,  # noqa: E402
+                            check_group_id)
+import network  # noqa: E402
+from systemd_fake import Units, unit_command  # noqa: E402
 from engineer_repair_paths import included_makefiles, makefile_arguments, protected_paths  # noqa: E402
 from engineer_scratch import Probe, bounded_scratch, run_check_group  # noqa: E402
 
@@ -119,18 +124,39 @@ def guest_export(owner, group, probe, mountinfo):
         assert (receipt.outcome, receipt.exit_code) == ("exited", 0), receipt.tail
 
 
+def started(argv):
+    """The start line a unit writes before its command (engineer_systemd.REACHED)."""
+    return f"{argv[argv.index('-c') + 2]}\n".encode()
+
+
+def ended(code):
+    """systemctl for units that ended with exit status code (systemd_fake.Units)."""
+    return Units(result="success" if code == 0 else "exit-code", status=code,
+                 active="inactive" if code == 0 else "failed")
+
+
+def command_of(argv):
+    """The unit's command after its start line (engineer_systemd.REACHED)."""
+    return unit_command(argv)
+
+
 class FleetVM:
     def __init__(self, chunks=(), exit_code=0):
         self.chunks, self.exit_code = chunks, exit_code
         self.launches = []
+        self.units = ended(exit_code)
 
     def spawn(self, argv, **kwargs):
         if argv[0] != "/usr/bin/systemd-run":
             raise AssertionError(argv)
         self.launches.append((argv, kwargs))
         # A real pipe exercises streaming, not the host service manager or the requested command.
-        emit = f"import os; [os.write(1, chunk) for chunk in {self.chunks!r}]; raise SystemExit({self.exit_code})"
+        chunks = (started(argv), *self.chunks)
+        emit = f"import os; [os.write(1, chunk) for chunk in {chunks!r}]; raise SystemExit({self.exit_code})"
         return subprocess.Popen((sys.executable, "-B", "-c", emit), **kwargs)
+
+    def run(self, *argv, **options):
+        return self.units(*argv, **options)
 
 
 class ManifestTests(unittest.TestCase):
@@ -323,7 +349,7 @@ class ManifestTests(unittest.TestCase):
             manifest.write_text(json.dumps({"checks": [{"name": "fixture", "run": ["test", "-f", "example"],
                                                          "timeoutSeconds": 12}]}))
             self.assertEqual(read_checks(root), (Check("fixture", ("test", "-f", "example"), 12),))
-            for content in ('{"checks": [], "checks": []}', ' ' * (LIMIT + 1), '{"checks": "shell"}'):
+            for content in ('{"checks": [], "checks": []}', ' ' * (MANIFEST_BYTES + 1), '{"checks": "shell"}'):
                 with self.subTest(length=len(content)), self.assertRaises(ValueError):
                     manifest.write_text(content)
                     read_checks(root)
@@ -348,6 +374,16 @@ class ManifestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read_checks(root)
 
+    def test_a_missing_worktree_or_an_unknown_row_field_is_a_validation_error(self):
+        with self.assertRaisesRegex(ValueError, "accessible, dedicated worktree"):
+            run_check(Check("fixture", ("true",), 3), Path("/nonexistent/fixture-worktree"), spawn=FleetVM().spawn)
+        for row in ({"name": "x", "run": ["true"]}, {"name": "x", "run": ["true"], "timeoutSeconds": 3, "shell": 1},
+                    {"name": "x", "run": "true", "timeoutSeconds": 3}, ["x"]):
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "Expected name, run and timeoutSeconds"):
+                Check.from_json(row)
+        self.assertEqual(Check.from_json({"name": "x", "run": ["true"], "timeoutSeconds": 3}),
+                         Check("x", ("true",), 3), "Check's own defaults fill what a row leaves out")
+
     def test_rejects_shell_shapes_invalid_limits_and_network_values(self):
         for args in (("test\n", ("true",), 3, False), ("test", ("",), 3, False),
                      ("test", ("KEY=value",), 3, False), ("test", ("true",), True, False),
@@ -356,13 +392,24 @@ class ManifestTests(unittest.TestCase):
                 Check(*args)
 
 
+    def test_an_argument_that_is_not_strict_utf8_is_refused_when_the_manifest_is_read(self):
+        # JSON can escape a lone surrogate, which passes as a str but cannot be encoded for exec.
+        lone = '{"checks": [{"name": "fixture", "run": ["echo", "\\ud800"], "timeoutSeconds": 3}]}'
+        with self.assertRaisesRegex(ValueError, "bounded argument array"):
+            parse_checks(lone)
+        with self.assertRaisesRegex(ValueError, "bounded argument array"):
+            Check("fixture", ("echo\udcff",), 3)
+        paired = '{"checks": [{"name": "fixture", "run": ["echo", "\\ud83d\\ude80"], "timeoutSeconds": 3}]}'
+        self.assertEqual(parse_checks(paired)[0].run, ("echo", "\U0001f680"))
+
+
 class RunnerTests(unittest.TestCase):
     def test_invocation_does_not_inherit_credentials_or_expand_arguments(self):
         vm = FleetVM()
         worktree = Path("/srv")  # The fake never runs there.
         check = Check("fixture", ("python3", "tests/example.py", "$PASSWORD", "a b"), 12)
         with patch.dict(os.environ, {"PASSWORD": "fictional-secret"}):
-            receipt = run_check(check, worktree, spawn=vm.spawn)
+            receipt = run_check(check, worktree, spawn=vm.spawn, run=vm.run)
         self.assertEqual(receipt.exit_code, 0)
         self.assertEqual(receipt.outcome, "exited")
         [(argv, options)] = vm.launches
@@ -378,13 +425,13 @@ class RunnerTests(unittest.TestCase):
     def test_a_private_copy_runs_in_the_unit_s_own_tmpfs_and_leaves_the_tree_read_only(self):
         vm = FleetVM()
         check = Check("build", ("sh", "-c", "mkdir build"), 12, memory_mib=512)
-        run_check(check, Path("/srv"), private_copy=True, spawn=vm.spawn)
+        run_check(check, Path("/srv"), private_copy=True, spawn=vm.spawn, run=vm.run)
         [(argv, _)] = vm.launches
-        self.assertIn("--property=TemporaryFileSystem=/run:ro /dev/shm:mode=1777,size=256M "
+        self.assertIn("--property=TemporaryFileSystem=/run:mode=0755,size=1M /dev/shm:mode=1777,size=256M "
                       f"{PRIVATE_COPY}:mode=1777,size=512M", argv)
         self.assertFalse(any(arg.startswith(("--property=ReadWritePaths", "--property=WorkingDirectory"))
                              for arg in argv), "the tree is never writable by the check")
-        command = argv[argv.index("--") + 1:]
+        command = command_of(argv)
         self.assertEqual(command[command.index("/bin/sh"):],
                          ("/bin/sh", "-c", COPY_IN.replace("$", "$$"), "/srv", "sh", "-c", "mkdir build"))
 
@@ -412,8 +459,8 @@ class RunnerTests(unittest.TestCase):
     def test_a_writable_projection_is_the_only_writable_path_and_keeps_output_group_readable(self):
         vm = FleetVM()
         check = Check("script", ("python3", "-B", "deployment/scripts/update-pins.py"), 10)
-        run_check(check, Path("/srv"), spawn=vm.spawn)
-        run_check(check, Path("/srv"), writable=Path("/srv/deployment"), spawn=vm.spawn)
+        run_check(check, Path("/srv"), spawn=vm.spawn, run=vm.run)
+        run_check(check, Path("/srv"), writable=Path("/srv/deployment"), spawn=vm.spawn, run=vm.run)
         (plain, _), (projected, _) = vm.launches
         self.assertIn("--property=UMask=0077", plain)
         self.assertIn("--property=ReadWritePaths=/srv", plain)
@@ -423,13 +470,13 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("--property=WorkingDirectory=/srv", projected)
         for outside in (Path("/srv"), Path("/srv/../etc"), Path("/etc")):
             with self.subTest(writable=outside), self.assertRaises(ValueError):
-                run_check(check, Path("/srv"), writable=outside, spawn=vm.spawn)
+                run_check(check, Path("/srv"), writable=outside, spawn=vm.spawn, run=vm.run)
         self.assertEqual(len(vm.launches), 2)
 
     def test_literal_dollars_use_execstart_escaping_supported_by_systemd_252(self):
         vm = FleetVM()
         check = Check("literal", ("echo", "$NAME", "before${NAME}after", "$$", "", "two words"), 10)
-        run_check(check, Path("/srv"), spawn=vm.spawn)
+        run_check(check, Path("/srv"), spawn=vm.spawn, run=vm.run)
         [(argv, _)] = vm.launches
         self.assertFalse(any(arg.startswith("--expand-environment") for arg in argv))
         self.assertEqual(argv[-len(check.run):], ("echo", "$$NAME", "before$${NAME}after", "$$$$", "", "two words"))
@@ -438,14 +485,99 @@ class RunnerTests(unittest.TestCase):
         vm = FleetVM()
         check = Check("fixture", ("true",), 10, True)
         with self.assertRaises(ValueError):
-            run_check(check, Path("/srv"), spawn=vm.spawn)
+            run_check(check, Path("/srv"), spawn=vm.spawn, run=vm.run)
         self.assertEqual(vm.launches, [])
-        run_check(check, Path("/srv"), allow_network=True, spawn=vm.spawn)
+        run_check(check, Path("/srv"), allow_network=True, spawn=vm.spawn, run=vm.run, resolvers=Resolvers)
         self.assertIn("--property=PrivateNetwork=no", vm.launches[0][0])
+
+    def test_a_network_check_reads_a_private_file_naming_only_the_addresses_it_may_reach(self):
+        # Sol P3: one read gives IPAddressAllow and the file the check's /etc/resolv.conf leads to, written privately
+        # and read-only, so a refresh of the host's file meanwhile changes neither, and it names nothing else.
+        ip = ipaddress.ip_address
+        upstream = Resolvers("/run/systemd/resolve/stub-resolv.conf", (ip("192.0.2.53"), ip("2001:db8::53")))
+        for online, allowed in ((True, True), (False, False)):
+            with self.subTest(online=online):
+                vm = FleetVM()
+                seen = []
+                launch = vm.spawn
+
+                def spawn(argv, **options):
+                    binds = [arg.removeprefix("--property=BindReadOnlyPaths=") for arg in argv
+                             if arg.startswith("--property=BindReadOnlyPaths=")]
+                    for bind in binds:
+                        source, _, target = bind.partition(":")
+                        seen.append((Path(source), target, Path(source).read_text(),
+                                     stat.S_IMODE(Path(source).stat().st_mode)))
+                    return launch(argv, **options)
+
+                run_check(Check("fixture", ("true",), 10, online), Path("/srv"), allow_network=online,
+                          spawn=spawn, run=vm.run, resolvers=lambda: upstream)
+                [(argv, _)] = vm.launches
+                self.assertEqual("--property=IPAddressAllow=192.0.2.53 2001:db8::53" in argv, allowed)
+                if allowed:
+                    [(source, target, text, mode)] = seen
+                    self.assertEqual((target, text, mode), ("/run/systemd/resolve/stub-resolv.conf",
+                                                            "nameserver 192.0.2.53\nnameserver 2001:db8::53\n", 0o444))
+                    self.assertFalse(source.exists(), "the private file goes with the run")
+                else:
+                    self.assertEqual(seen, [])
+        vm = FleetVM()
+        run_check(Check("fixture", ("true",), 10, True), Path("/srv"), allow_network=True, spawn=vm.spawn, run=vm.run,
+                  resolvers=Resolvers)
+        self.assertFalse(any(arg.startswith(("--property=IPAddressAllow=", "--property=BindReadOnlyPaths="))
+                             for arg in vm.launches[0][0]))
+
+    def test_a_network_checks_resolvers_come_from_one_read_and_never_include_a_local_or_metadata_one(self):
+        # Wherever the host's resolv.conf leads (resolved, resolvconf, NetworkManager, or a regular file), and with
+        # no file at all, which is no resolvers here but stays an error for the installer's own policy.
+        ip = ipaddress.ip_address
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            upstream, managed, host = root / "upstream.conf", root / "managed.conf", root / "resolv.conf"
+            managed.write_text("nameserver 127.0.0.53\nnameserver 192.0.2.1\n")
+            host.symlink_to(managed)
+            self.assertEqual(network_resolvers(upstream, host), Resolvers(str(managed), (ip("192.0.2.1"),)),
+                             "without resolved's upstream list, the host's own file, less the stub, where it leads")
+            upstream.write_text("nameserver 169.254.169.254\nnameserver fd00:ec2::254\nnameserver fe80::1%eth0\n"
+                                "nameserver ::1\nnameserver 10.0.0.2\n")
+            self.assertEqual(network_resolvers(upstream, host), Resolvers(str(managed), (ip("10.0.0.2"),)),
+                             "resolved's upstream list, bound where the host's resolv.conf leads")
+            host.unlink()
+            host.write_text("nameserver 192.0.2.9\n")
+            self.assertEqual(network_resolvers(root / "none", host), Resolvers(str(host), (ip("192.0.2.9"),)))
+            self.assertEqual(network_resolvers(root / "none", root / "none"), Resolvers())
+            upstream.write_text("nameserver 127.0.0.53\n")
+            self.assertEqual(network_resolvers(upstream, root / "none"), Resolvers(), "none left is none")
+            with self.assertRaises(FileNotFoundError):
+                network.resolvers(root / "none")
+
+    def test_supplied_tools_are_first_on_path_and_bound_read_only_in_the_units_own_run(self):
+        # Never in the checked tree: the unit's /run is a root-owned tmpfs the dynamic user cannot write.
+        worktree, tools = Path("/srv/fixture-worktree"), Path("/srv/fixture-tools")
+        directories = {worktree}
+        check = Check("fixture", ("bun", "test"), 10)
+        vm = FleetVM()
+        with patch.object(Path, "resolve", lambda path, strict=False: path), \
+                patch.object(Path, "is_dir", lambda path: path in directories):
+            with self.assertRaisesRegex(ValueError, "tools need an existing directory"):
+                run_check(check, worktree, spawn=vm.spawn, run=vm.run, tools=tools)
+            directories.add(tools)
+            run_check(check, worktree, spawn=vm.spawn, run=vm.run, tools=tools)
+            run_check(check, worktree, spawn=vm.spawn, run=vm.run)
+        with self.assertRaisesRegex(ValueError, "tools need an existing directory"):
+            run_check(check, Path("/srv"), spawn=vm.spawn, run=vm.run, tools=Path("/nonexistent/fixture-tools"))
+        (argv, _), (plain, _) = vm.launches
+        self.assertEqual(TOOLS, "/run/engineer-tools")
+        self.assertIn(f"--property=BindReadOnlyPaths={tools}:{TOOLS}", argv)
+        self.assertIn(f"PATH={TOOLS}:{ENGINEER_PATH}", argv)
+        self.assertIn("--property=TemporaryFileSystem=/run:mode=0755,size=1M /dev/shm:mode=1777,size=256M", argv)
+        self.assertFalse(any(arg.startswith("--property=BindReadOnlyPaths=") for arg in plain))
+        self.assertIn(f"PATH={ENGINEER_PATH}", plain)
 
     def test_network_enabled_checks_still_deny_loopback_and_private_ranges(self):
         vm = FleetVM()
-        run_check(Check("network", ("true",), 10, True), Path("/srv"), allow_network=True, spawn=vm.spawn)
+        run_check(Check("network", ("true",), 10, True), Path("/srv"), allow_network=True, spawn=vm.spawn, run=vm.run,
+                  resolvers=Resolvers)
         [(argv, _)] = vm.launches
         prefix = "--property=IPAddressDeny="
         denied = {network for arg in argv if arg.startswith(prefix) for network in arg.removeprefix(prefix).split()}
@@ -454,19 +586,19 @@ class RunnerTests(unittest.TestCase):
 
     def test_resource_default_and_memory_ceiling(self):
         vm = FleetVM()
-        run_check(Check("default", ("true",), 10), Path("/srv"), spawn=vm.spawn)
+        run_check(Check("default", ("true",), 10), Path("/srv"), spawn=vm.spawn, run=vm.run)
         argv = vm.launches[0][0]
         self.assertIn("--property=MemoryMax=1024M", argv)
         self.assertIn("--property=MemorySwapMax=0", argv)
         self.assertIn("--property=ReadOnlyPaths=/tmp /var/tmp", argv)
-        self.assertIn("--property=TemporaryFileSystem=/run:ro /dev/shm:mode=1777,size=256M", argv)
+        self.assertIn("--property=TemporaryFileSystem=/run:mode=0755,size=1M /dev/shm:mode=1777,size=256M", argv)
         self.assertIn("TMPDIR=/dev/shm", argv)
         with tempfile.TemporaryDirectory() as worktree:
             path = Path(worktree) / ".subspace" / "engineer-checks.json"
             path.parent.mkdir()
             path.write_text('{"checks":[{"name":"fixture","run":["true"],"timeoutSeconds":10,"memoryMiB":4096}]}')
             (limit,) = read_checks(Path(worktree))
-        run_check(limit, Path("/srv"), spawn=vm.spawn)
+        run_check(limit, Path("/srv"), spawn=vm.spawn, run=vm.run)
         self.assertIn("--property=MemoryMax=4096M", vm.launches[1][0])
         for invalid in (4097, 0, True):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
@@ -478,12 +610,13 @@ class RunnerTests(unittest.TestCase):
         # Do not put an oversized payload in an executable's argv.
         def spawn(argv, **kwargs):
             self.assertEqual(argv[0], "/usr/bin/systemd-run")
-            source = f"import os; os.write(2, {prefix!r}); os.write(1, b'\\xff' * {70 * 1024}); raise SystemExit(1)"
+            source = (f"import os; os.write(1, {started(argv)!r}); os.write(2, {prefix!r}); "
+                      f"os.write(1, b'\\xff' * {70 * 1024}); raise SystemExit(1)")
             return subprocess.Popen((sys.executable, "-B", "-c", source), **kwargs)
 
-        result = run_check(Check("fixture", ("true",), 12), Path("/srv"), spawn=spawn)
+        result = run_check(Check("fixture", ("true",), 12), Path("/srv"), spawn=spawn, run=ended(1))
         self.assertEqual(result.sha256, hashlib.sha256(b"".join(chunks)).hexdigest())
-        self.assertLessEqual(len(result.tail.encode()), LIMIT)
+        self.assertLessEqual(len(result.tail.encode()), TAIL_BYTES)
         self.assertEqual((result.outcome, result.exit_code), ("exited", 1))
 
     def test_exit_codes_and_diagnostics_are_recorded_without_classification(self):
@@ -491,8 +624,9 @@ class RunnerTests(unittest.TestCase):
                              (1, b"no such file or directory"), (1, b"<<<<<<< fixture\n")):
             with self.subTest(code=code, output=output):
                 vm = FleetVM((output,), code)
-                result = run_check(Check("fixture", ("true",), 12), Path("/srv"), spawn=vm.spawn)
+                result = run_check(Check("fixture", ("true",), 12), Path("/srv"), spawn=vm.spawn, run=vm.run)
                 self.assertEqual((result.outcome, result.exit_code), ("exited", code))
+                self.assertEqual(result.wire()["unitResult"], "exit-code", "the unit's own verdict is the evidence")
                 self.assertEqual(result.tail, output.decode())
                 self.assertNotIn("failure", result.wire())
 
@@ -507,7 +641,8 @@ class RunnerTests(unittest.TestCase):
         vm = FleetVM()
         target = UPDATE_SCRATCH / "projection"
         with patch.object(Path, "resolve", return_value=target), patch.object(Path, "is_dir", return_value=True):
-            run_check(Check("script", ("true",), 12), target, writable=target / "deployment", spawn=vm.spawn)
+            run_check(Check("script", ("true",), 12), target, writable=target / "deployment", spawn=vm.spawn,
+                      run=vm.run)
         [(argv, _)] = vm.launches
         self.assertIn(f"--property=BindReadOnlyPaths={target}:/mnt/engineer-worktree", argv)
         self.assertIn(f"--property=BindPaths={target}/deployment:/mnt/engineer-worktree/deployment", argv)
@@ -518,7 +653,7 @@ class RunnerTests(unittest.TestCase):
         vm = FleetVM()
         target = UPDATE_SCRATCH / "projection"
         with patch.object(Path, "resolve", return_value=target), patch.object(Path, "is_dir", return_value=True):
-            run_check(Check("fixture", ("true",), 12), target, spawn=vm.spawn)
+            run_check(Check("fixture", ("true",), 12), target, spawn=vm.spawn, run=vm.run)
         [(argv, _)] = vm.launches
         self.assertIn(f"--property=BindPaths={target}:/mnt/engineer-worktree", argv)
         self.assertIn("--property=WorkingDirectory=/mnt/engineer-worktree", argv)
@@ -527,17 +662,17 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(any("-/var/lib/subspace-fleet" in arg for arg in argv if "InaccessiblePaths=" in arg))
 
     def test_client_timeout_requests_cleanup_of_the_same_named_unit(self):
-        stops = []
-        def run(*argv, timeout):
-            stops.append((argv, timeout))
-
         vm = FleetVM()
-        with patch("engineer_systemd._read_output", side_effect=subprocess.TimeoutExpired([], 1)):
-            result = run_check(Check("fixture", ("true",), 1), Path("/srv"), spawn=vm.spawn, run=run)
+        vm.units = Units(active="active", result="success")
+        with patch("engineer_systemd._read_output", return_value=False):
+            result = run_check(Check("fixture", ("true",), 1), Path("/srv"), spawn=vm.spawn, run=vm.run)
         [(args, _)] = vm.launches
         unit = next(arg.removeprefix("--unit=") for arg in args if arg.startswith("--unit="))
-        self.assertEqual(stops, [(("/usr/bin/systemctl", "stop", "--", unit), 10)])
-        self.assertEqual((result.outcome, result.exit_code), ("timedOut", None))
+        # Its verdict, then a stop that replaces any queued start and is confirmed, then its reset.
+        self.assertEqual(vm.units.verbs, [("show", unit), ("show", unit), ("stop", unit), ("show", unit),
+                                          ("reset-failed", unit)])
+        self.assertIn(("/usr/bin/systemctl", "stop", "--job-mode=replace", "--", unit), vm.units.commands)
+        self.assertEqual((result.outcome, result.exit_code, result.unit_result), ("timedOut", None, None))
 
 
 if __name__ == "__main__":

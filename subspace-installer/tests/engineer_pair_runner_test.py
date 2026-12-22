@@ -2,10 +2,12 @@
 
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,8 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_pair as pair  # noqa: E402
 import engineer_pair_stage as stage  # noqa: E402
 import engineer_scratch as scratch_module  # noqa: E402
-from engineer_checks import Check, CheckReceipt  # noqa: E402
+from engineer_checks import TOOLS, Check, CheckReceipt  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
+import engineer_update_runner as runner  # noqa: E402
+from systemd_fake import Units, unit_command  # noqa: E402
 from engineer_source_test import copy_payload  # noqa: E402
 from fixture import example_config, officer_secrets  # noqa: E402
 from payload import manifest_text, read_payload  # noqa: E402
@@ -49,22 +53,25 @@ class FleetVM:
         self.launches = []
         self.results = {}
         self.checked = []
+        self.tools = []
         self.wrote = []
-        self.stops = []
+        self.units = Units(active="active", result="success")  # a unit not recorded below is still running
         self.children = []
+        self.check_launches = []
 
-    def stop(self, *argv, timeout):
-        self.stops.append((argv, timeout))
+    def stop(self, *argv, timeout=8, capture=False):
+        """systemctl (systemd_fake.Units): each launched unit's verdict, and the stops and resets."""
+        return self.units(*argv, timeout=timeout, capture=capture)
 
     def launch(self, argv, **kwargs):
         self.launches.append((argv, kwargs))
-        if argv[0] != "/usr/bin/systemd-run" or argv[argv.index("--") + 1] != str(BWRAP):
+        if argv[0] != "/usr/bin/systemd-run" or unit_command(argv)[0] != str(BWRAP):
             raise AssertionError(argv)
         app_at = argv.index("--bind")
         app = Path(argv[app_at + 1])
         if not app.is_relative_to(self.base) or argv[app_at + 2] != str(pair.APP):
             raise AssertionError(argv)
-        inner = argv[argv.index("--") + 1:]
+        inner = unit_command(argv)
         exec_argv = inner[inner.index("--") + 1:]
         if exec_argv[2:5] == ("-B", "/engineer-lib/engineer_pair_stage.py", "stage-pins"):
             phase = "stage-pins"
@@ -89,14 +96,28 @@ class FleetVM:
             phase = "stargate-dependencies"
             self.cache_available = (app / stage.BUN_CACHE / "fixture").exists()
         else:
-            raise AssertionError(exec_argv)
+            # A check in its projection (engineer_pair.projection_check): its PATH and read-only binds as given.
+            phase = exec_argv[0]
+            binds = {inner[i + 2]: Path(inner[i + 1]) for i, flag in enumerate(inner) if flag == "--ro-bind"}
+            path = next(inner[i + 2] for i, flag in enumerate(inner) if flag == "--setenv" and inner[i + 1] == "PATH")
+            tools = binds.get(TOOLS)
+            self.check_launches.append((app, tuple(exec_argv), path,
+                                        tools and stargate_source.file_digest(tools / "bun")))
         self.wrote.append(app)
         child = MagicMock(spec=subprocess.Popen)
+        # The client's output: the unit's start line (engineer_systemd.REACHED), then the end of the stream.
+        read, write = os.pipe()
+        os.write(write, f"{argv[argv.index('-c', argv.index('--')) + 2]}\n".encode())
+        os.close(write)
+        child.stdout = open(read, "rb")
         value = self.results.get(phase, 0)
         if isinstance(value, Exception):
-            child.wait.side_effect = value
+            # A client still running at its deadline, which ends once killed; its unit is still running.
+            child.wait.side_effect = [value, -9]
+            child.poll.return_value = None
         else:
-            child.wait.return_value = value
+            child.wait.return_value = child.poll.return_value = value
+            self.units.ended(next(arg.removeprefix("--unit=") for arg in argv if arg.startswith("--unit=")), value)
         self.children.append(child)
         return child
 
@@ -106,8 +127,10 @@ class FleetVM:
         shutil.copytree(source, path)
         yield path
 
-    def check(self, check, worktree):
+    def check(self, check, worktree, tools=None):
         self.checked.append((check, worktree))
+        # The tools a check is given, as they are while it runs: the scratch goes with the pair.
+        self.tools.append(None if tools is None else (tools, stargate_source.file_digest(tools / "bun")))
         return CheckReceipt.of(check.name, Outcome("exited", self.results.get(check.name, 0), 0), sha256="fixture")
 
 
@@ -300,16 +323,55 @@ class PairTests(unittest.TestCase):
             self.assertNotIn("/etc/subspace-fleet", argv)
             self.assertNotIn("/var/lib/subspace-fleet", [argv[index + 1] for index, value in enumerate(argv)
                                                        if value in {"--bind", "--ro-bind"}])
-            self.assertEqual(options["stdout"], subprocess.DEVNULL)
-            self.assertEqual(options["stderr"], subprocess.DEVNULL)
+            # Read for the start line, and the rest dropped: no phase's output is kept.
+            self.assertEqual((options["stdout"], options["stderr"]), (subprocess.PIPE, subprocess.STDOUT))
         with patch.object(scratch_module.shutil, "which", return_value="/usr/bin/shellcheck"):
             expected = (*scratch_module.installer_checks(),
                         Check("fixture", ("test", "-f", "fixture"), 12),
                         Check("fixture", ("test", "-f", "fixture"), 12))
         self.assertEqual(tuple(check for check, _ in self.vm.checked), expected)
         self.assertEqual([r.name for r in results[-2:]], ["repository:fixture", "stargate:fixture"])
+        # Bun is verified as a copy in the pair's scratch, and only that copy is installed with or checked against.
+        bun = Path(deps[deps.index(str(pair.BUN_INPUT)) - 1])
+        self.assertTrue(bun.is_relative_to(self.root) and bun != self.sources.bun, bun)
+        *others, (tools, digest) = self.vm.tools
+        self.assertEqual(others, [None] * len(others))
+        self.assertEqual((tools, digest), (bun.parent, self.sources.bun_digest))
+        self.assertFalse(any((path / TOOLS.lstrip("/")).exists() or (path / "stargate/.subspace-engineer-tools")
+                             .exists() for path in self.vm.wrote), "nothing is added to a checked tree")
         self.assertFalse(any(path.exists() for path in self.vm.wrote))
         self.assertTrue((self.sources.bun_cache / "fixture").exists())
+
+    def test_production_pair_runs_stargate_checks_in_its_sandbox_with_the_verified_bun_first_on_path(self):
+        # Production.pair as the update service runs it: the real run_pair and projection_check, with only the sudo
+        # launchers (supervisor, privileged) standing in for systemd.
+        stores = {"https://example.test/fixture/subspace.git": self.sources.subspace_mirror,
+                  REPO: self.sources.stargate_mirror}
+
+        @contextmanager
+        def work_store(repo, pins):
+            yield SimpleNamespace(path=stores[repo])
+
+        production = SimpleNamespace(
+            cache=SimpleNamespace(work_store=work_store), scratch=SimpleNamespace(path=self.root), state=self.state_dir,
+            inputs=SimpleNamespace(bun=self.sources.bun, bun_digest=self.sources.bun_digest,
+                                   bun_cache=self.sources.bun_cache, fleet=self.inputs.config,
+                                   fixture_secrets=self.inputs.fixture_secrets),
+            pair_runner=partial(pair.run_pair, probe=self.probe))
+        selected = {"components": {
+            "subspace": {"repository": "https://example.test/fixture/subspace.git", "commit": SUBSPACE},
+            "stargate": {"repository": REPO, "commit": STARGATE, "release": "v1.2.3"}}}
+        with patch.object(runner, "supervisor", self.vm.launch), patch.object(runner, "privileged", self.vm.stop), \
+                patch.object(pair.shutil, "which", return_value=None):
+            outcome = runner.Production.pair(production, selected)
+        self.assertIs(outcome.state, runner.StepState.DONE, outcome)
+        gateway = [(path, digest) for app, argv, path, digest in self.vm.check_launches
+                   if argv == ("test", "-f", "fixture") and app.name == "checkout" and digest is not None]
+        self.assertEqual(gateway, [(f"{TOOLS}:{pair.ENGINEER_PATH}", self.sources.bun_digest)])
+        self.assertTrue(all(path == pair.ENGINEER_PATH for app, argv, path, digest in self.vm.check_launches
+                            if digest is None), "only Stargate's checks get the tools")
+        self.assertEqual(len([launch for launch in self.vm.check_launches if launch[1] == ("test", "-f", "fixture")]),
+                         2, "the repository's check and Stargate's")
 
     def test_engineer_enabled_plan_receives_only_synthetic_system_files(self):
         self.inputs = engineer_fixture()
@@ -331,7 +393,30 @@ class PairTests(unittest.TestCase):
         results = self.run_pair()
         self.assertEqual([r.exit_code for r in results[:3]], [0, 1, 1])
         self.assertEqual(next(r for r in results if r.name == "installer:policy").exit_code, 1)
-        self.assertFalse(any(r.name.startswith("stargate:") for r in results))
+        skipped = [r for r in results if r.name.startswith("stargate:")]
+        self.assertEqual([(r.name, r.outcome, r.reason) for r in skipped],
+                         [("stargate:fixture", "notRun", "Stargate's dependencies did not install.")])
+        self.assertFalse(any(worktree.name == "stargate" for _, worktree in self.vm.checked))
+
+    def test_a_refused_manifest_is_one_receipt_and_the_other_phases_go_on(self):
+        launch = self.vm.launch
+
+        def malformed(argv, **kwargs):
+            child = launch(argv, **kwargs)
+            manifest = self.vm.wrote[-1] / "stargate/.subspace/engineer-checks.json"
+            if manifest.exists():
+                manifest.write_text('{"checks": "shell"}')
+            return child
+
+        self.vm.launch = malformed
+        results = self.run_pair()
+        names = [r.name for r in results]
+        self.assertEqual(names[:3], ["stage-pins", "installer-plan", "stargate-dependencies"])
+        self.assertIn("repository:fixture", names)
+        refused = next(r for r in results if r.name == "stargate:manifest")
+        self.assertEqual((refused.outcome, refused.reason),
+                         ("notRun", "Expected an Engineer check list of at most 64 checks."))
+        self.assertFalse(any(name.startswith("stargate:") and name != "stargate:manifest" for name in names))
 
     def test_rejects_bad_pin_live_mirror_or_projection_into_private_app(self):
         for bad in (replace(self.sources, subspace="main"), replace(self.sources, bun=Path("/etc"))):
@@ -369,7 +454,7 @@ class PairTests(unittest.TestCase):
         [(argv, _)] = self.vm.launches
         unit = next(arg.removeprefix("--unit=") for arg in argv if arg.startswith("--unit="))
         self.vm.children[0].kill.assert_called_once_with()
-        self.assertEqual(self.vm.stops, [(("/usr/bin/systemctl", "stop", "--", unit), 10)])
+        self.assertEqual(self.vm.units.stopped("stop"), [unit])
         self.assertEqual(self.vm.checked, [])
 
     def test_real_local_mirror_staging_keeps_exact_commits_and_tag(self):
@@ -410,6 +495,21 @@ class PairTests(unittest.TestCase):
               patch.object(stargate_source, "install_dependencies", side_effect=lambda *_: lock.write_text("changed")),
               self.assertRaisesRegex(stargate_source.Invalid, "lockfile changed")):
             stage.install_deps()
+
+    def test_the_staged_bun_is_copied_without_following_a_link_or_changing_anything_outside(self):
+        # Sol P3: a staged Bun replaced by a link after the path checks: the copy refuses it, and the file it points
+        # at keeps its mode.
+        outside = self.root / "outside"
+        outside.write_bytes(b"not bun")
+        outside.chmod(0o600)
+        staged = self.root / "staged-link"
+        staged.symlink_to(outside)
+        with self.assertRaises(OSError):
+            pair._verified_bun(SimpleNamespace(bun=staged, bun_digest="0" * 64), self.root / "tools-link")
+        self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o600)
+        self.assertFalse((self.root / "tools-link/bun").exists())
+        bun = pair._verified_bun(self.sources, self.root / "tools")
+        self.assertEqual(stat.S_IMODE(bun.stat().st_mode), 0o755)
 
     def test_dependency_stage_uses_writable_private_cache_and_bundle_output(self):
         app = self.root / "app"
