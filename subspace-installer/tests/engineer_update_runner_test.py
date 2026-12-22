@@ -40,7 +40,7 @@ from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
 from engineer_update_deploy import DeployRepoStep, Run  # noqa: E402
 from engineer_update_fixture import AMBIENT_PROXY, FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
-from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
+from engineer_updates import Baseline, Outcome as PlannerOutcome, done  # noqa: E402
 
 
 def token_object(text):
@@ -661,6 +661,9 @@ class InputTests(unittest.TestCase):
         with patch.object(runner, "base_from_inventory", return_value=base), patch.object(runner, "check") as check:
             production.run(None)
             check.assert_called_once()
+            baseline = check.call_args.kwargs["baseline"]
+            self.assertIsInstance(baseline, Baseline)
+            self.assertEqual(baseline.fresh(), base)
 
     def test_scoped_run_routes_fork_and_frozen_deployment_callbacks_to_distinct_forges(self):
         fork, deployment = "example-org/fork", "example-other/deployment"
@@ -697,8 +700,9 @@ class InputTests(unittest.TestCase):
                                                                             "incorporatedUpstream": "b" * 40}},
                 "deployment": {"repository": deploy_url, "commit": "d" * 40}}
 
-        def check(db, steps, *, base, **_):
-            base = base()
+        def check(db, steps, *, baseline, **_):
+            self.assertIsInstance(baseline, Baseline)
+            base = baseline.fresh()
             plan = SimpleNamespace(base=base, target={"stargate": {"repository": "https://github.com/example/upstream.git",
                                                                   "commit": "c" * 40}})
             steps.integrate(plan, "stargate", SimpleNamespace(store=None))

@@ -61,6 +61,17 @@ class Checkpoint:
     superseded: tuple = ()
     intended: str | None = None
 
+    @staticmethod
+    def published(external):
+        pull = external.get("pull") if isinstance(external, dict) else None
+        return type(pull) is int and pull > 0
+
+    @classmethod
+    def closed_unmerged(cls, external, result):
+        """The planner may replace this publication, but a retry can still follow it if reopened."""
+        return (cls.published(external) and cls.published(result) and result["pull"] == external["pull"]
+                and result.get("closedWithoutMerge") is True)
+
     @classmethod
     def resume(cls, external, inputs):
         """The stored checkpoint for these inputs, or a new one that remembers the stored pull request it replaces."""
@@ -271,8 +282,9 @@ class Run:
         require_commit(pull.commit, checkpoint.head, "the deployment pull request")
         reference = {"pull": pull.number, "testedHead": checkpoint.head}
         if pull.state == "closed":
-            return Outcome(StepState.BLOCKED, {**reference, "action": f"pull request #{pull.number} was closed "
-                                                                    "without merging; reopen it"}), ()
+            return Outcome(StepState.BLOCKED, {**reference, "closedWithoutMerge": True,
+                                               "action": f"pull request #{pull.number} was closed "
+                                                         "without merging; reopen it"}), ()
         if pull.state == "open" and checkpoint.intended is not None:
             return None, ()  # The intended commit never landed: deliver it, as it is.
         failed, state = forge_checks(self.step.forge.checks(checkpoint.head))

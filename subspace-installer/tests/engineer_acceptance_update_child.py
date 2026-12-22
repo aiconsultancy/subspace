@@ -16,7 +16,7 @@ sys.path.insert(0, str(LIB))
 
 from engineer_install import UPDATE_START_TIMEOUT  # noqa: E402
 from engineer_plans import PlanStore, StepState  # noqa: E402
-from engineer_updates import Steps, check as check_plan, done  # noqa: E402
+from engineer_updates import Baseline, Steps, check as check_plan, done  # noqa: E402
 
 def phase(scratch):
     # This file is written by a different transient process from the planner test.
@@ -43,7 +43,7 @@ def timeout_plan(scratch, *, pause=None):
             return done()
 
         steps = Steps(lambda _: target, lambda *_: {}, effective, lambda _: done())
-        outcome = check_plan(db, steps, scope=scope, base=base, state_dir=scratch)
+        outcome = check_plan(db, steps, scope=scope, baseline=Baseline.fixed(base), state_dir=scratch)
         if prior is None or outcome != {"plan": prior.id, "state": "ready"}:
             return False
         settled = plans.step(prior.id, "effective")

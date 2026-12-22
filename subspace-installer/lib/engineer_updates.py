@@ -3,7 +3,7 @@
 one plan for it in the plan store, and moves that plan step by step to READY, with exact build inputs, or to the
 state that says what it waits on. It never deploys: SUB-175 deploys a READY plan.
 
-    check(db, steps, scope=…, base=…, state_dir=…, decisions=None)   one run, under updates.lock
+    check(db, steps, scope=…, baseline=…, state_dir=…, decisions=None)   one run, under updates.lock
     show(db, plan_id)                                                the plan, its steps and decisions
     status(db)                                                       the plans in flight and the latest ready ones
     target_digest(selected)                                          what a rollout pins a READY plan by
@@ -93,6 +93,17 @@ class ForkInput:
 
 
 @dataclass(frozen=True)
+class Baseline:
+    """Produce a fresh base, or independently prove that a recorded one still describes the installation."""
+    fresh: Callable[[], dict]
+    proves: Callable[[dict], bool]
+
+    @classmethod
+    def fixed(cls, base: dict):
+        return cls(lambda: base, lambda _: False)
+
+
+@dataclass(frozen=True)
 class Steps:
     """The planner's seams, each with typed inputs: base and target are the plan's, answers {key: option}."""
     resolve: Callable[[dict], dict | None]  # base -> target {component: {repository, tag, commit}}, or None
@@ -176,16 +187,15 @@ class Planner:
         self.store = PlanStore(db, clock)
         self.steps, self.decisions, self.clock = steps, decisions, clock
 
-    def check(self, scope, base):
+    def check(self, scope, baseline: Baseline):
         """Plan the scope's newest candidate and advance its plan in flight: {"plan", "state"}, or no plan."""
-        if callable(base):
-            published = self.published_deployment(scope)
-            if published is not None:
-                # The default branch may already contain the tested pins. Prove the running installation
-                # against this plan, but never let newer declarations replace the publication's inputs.
-                base(published.base)
-                return self.continue_plan(published)
-            base = base()
+        from engineer_update_deploy import STEP, Checkpoint  # The deploy step imports the Outcome seam defined here.
+
+        active = self.store.active(scope)
+        deploy = self.store.step(active.id, STEP) if active and active.base.get("deployment") else None
+        # A published PR keeps its inputs only when fresh evidence proves its original installation.
+        base = (active.base if deploy and Checkpoint.published(deploy.external) and baseline.proves(active.base)
+                else baseline.fresh())
         self.store.invalidate_ready(scope, base)
         try:
             target = self.steps.resolve(base)
@@ -209,25 +219,15 @@ class Planner:
                                   report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
             return {"plan": plan.id, "state": PlanState.SUPERSEDED.value}
         if (plan.state in (PlanState.FAILED, PlanState.BLOCKED) and plan.base == base and self.store.queued(scope)
-                and any(step.state in (StepState.FAILED, StepState.BLOCKED) and step.due == HELD
+                and any(step.state in (StepState.FAILED, StepState.BLOCKED)
+                        and (step.due == HELD or
+                             step.name == STEP and Checkpoint.closed_unmerged(step.external, step.result))
                         for step in self.store.steps(plan.id))):
             self.store.transition(plan, PlanState.SUPERSEDED,
                                   report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
             plan = self.store.active(scope) or self.store.promote(scope)
         if plan.base != base:
             self.store.refresh_base(plan, base)
-        return self.continue_plan(plan)
-
-    def published_deployment(self, scope):
-        plan = self.store.active(scope)
-        if plan is None or not plan.base.get("deployment"):
-            return None
-        step = self.store.step(plan.id, "deploy-repo")
-        external = step.external if step else None
-        pull = external.get("pull") if isinstance(external, dict) else None
-        return plan if type(pull) is int and pull > 0 else None
-
-    def continue_plan(self, plan):
         self.store.recover_running(plan.id)
         state, selected = self.advance(self.store.get(plan.id))
         plan = self.store.get(plan.id)  # Evaluation moves the version: transition from what is stored now.
@@ -235,7 +235,7 @@ class Planner:
             self.store.transition(plan, state, selected, report=lambda run_id: self.report(run_id, plan, state))
             plan = self.store.get(plan.id)
         if plan.state in FINAL:
-            self.store.promote(plan.scope)
+            self.store.promote(scope)
         return {"plan": plan.id, "state": plan.state.value}
 
     @staticmethod
@@ -470,13 +470,13 @@ class Planner:
         return answered(answer.option, external)
 
 
-def check(db, steps, *, scope, base, state_dir, decisions=None, clock=time.time):
-    """One run under updates.lock. A base reader builds a fresh base or verifies a published plan's base."""
+def check(db, steps, *, scope, baseline: Baseline, state_dir, decisions=None, clock=time.time):
+    """One planner run under updates.lock; busy if locked or initial discovery needs a retry."""
     with updates_lock(state_dir) as held:
         if not held:
             return {"busy": True}
         try:
-            return Planner(db, steps, decisions, clock).check(scope, base)
+            return Planner(db, steps, decisions, clock).check(scope, baseline)
         except RetryableStoreError:
             return {"busy": True}
 

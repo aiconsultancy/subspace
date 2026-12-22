@@ -40,7 +40,7 @@ from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
 from engineer_update_deploy import DeployRepoStep
 from engineer_update_policy import Reason
-from engineer_updates import Decisions, Outcome, Steps, check, compared, kept_defaults, release_target, show
+from engineer_updates import Baseline, Decisions, Outcome, Steps, check, compared, kept_defaults, release_target, show
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern
@@ -161,21 +161,25 @@ def deployment_base(snapshot, deployment):
     return {"repository": deployment, "commit": head}
 
 
-def verify_recorded_base(snapshot, inputs, deployment, base):
-    """The active publication's base is frozen; only fresh evidence may prove the same installation."""
-    current = deployment_base(snapshot, deployment)
-    if remote_key(current["repository"]) != remote_key(base["deployment"]["repository"]):
-        raise ValueError("The deployment repository changed since the update was published")
+def proves_recorded_base(snapshot, inputs, deployment, base):
+    """Whether fresh evidence independently proves the installation the publication was prepared for."""
+    try:
+        current = deployment_base(snapshot, deployment)
+    except ValueError:
+        return False
+    if remote_key(current["repository"]) != remote_key(base["deployment"].get("repository")):
+        return False
     if base.get("settingsDigest") != digest(inputs.wire()):
-        raise ValueError("Compatibility inputs changed since the update was published")
+        return False
     for name in NAMES:
         local = snapshot.components.get(name)
-        running = local.running if local else None
-        entry = base["components"][name]
-        repo = remote_key(entry["repository"])
-        if (running is None or running.commit != entry["commit"] or repo is None
+        running = local.observed_installation if local else None
+        entry = base["components"].get(name, {})
+        repo = remote_key(entry.get("repository"))
+        if (running is None or running.commit != entry.get("commit") or repo is None
                 or running.repository not in (None, repo)):
-            raise ValueError(f"The running component revision for {name} is not proved at the published baseline")
+            return False
+    return True
 
 
 def privileged(*argv, **options):
@@ -377,24 +381,27 @@ class Production:
         return Steps(self.resolve, compared(self.cache, partial(save_detail, self.state)), self.effective, self.pair,
                      integrate=self.integrate, deploy_repo=self.deploy)
 
-    def baseline(self, deployment, recorded=None):
-        if recorded is None:
-            base = base_from_inventory(self.snapshot, self.inputs, deployment)
-        else:
-            verify_recorded_base(self.snapshot, self.inputs, deployment, recorded)
-            base = recorded
-        if self.publication:
-            remotes = (*base["forks"].values(), *([deployment] if deployment else []))
-            urls = {remote_key(remote) for remote in remotes}
-            allowed = {f"https://github.com/{repo}" for repo in self.publication.repositories}
-            if urls != allowed:
-                raise ValueError("Publication scope does not match the proved fork and deployment remotes")
-            self.forges = dict.fromkeys(self.publication.repositories)
+    def publication_matches(self, deployment, base):
+        if self.publication is None:
+            return True
+        remotes = (*base["forks"].values(), *([deployment] if deployment else []))
+        return {remote_key(remote) for remote in remotes} == {f"https://github.com/{repo}" for repo in self.forges}
+
+    def fresh_base(self, deployment):
+        base = base_from_inventory(self.snapshot, self.inputs, deployment)
+        if not self.publication_matches(deployment, base):
+            raise ValueError("Publication scope does not match the proved fork and deployment remotes")
         return base
 
+    def proves_base(self, deployment, recorded):
+        return (proves_recorded_base(self.snapshot, self.inputs, deployment, recorded)
+                and self.publication_matches(deployment, recorded))
+
     def run(self, db, deployment=None, *, clock=time.time):
-        base = partial(self.baseline, deployment) if deployment else self.baseline(None)
-        return check(db, self.steps(), scope=self.scope, base=base, state_dir=self.state,
+        if self.publication is not None:
+            self.forges = dict.fromkeys(self.publication.repositories)
+        baseline = Baseline(partial(self.fresh_base, deployment), partial(self.proves_base, deployment))
+        return check(db, self.steps(), scope=self.scope, baseline=baseline, state_dir=self.state,
                      decisions=self.decisions, clock=clock)
 
 
