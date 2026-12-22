@@ -43,11 +43,33 @@ class Crash(BaseException):
 
 
 class Pause:
+    """A pause whose hold() keeps another writer (take) from changing the generation until the block ends."""
+
     def __init__(self):
-        self.generation = GENERATION
+        self.generation, self.holding, self.entering = GENERATION, False, None
 
     def owns(self, generation):
         return generation == self.generation
+
+    @contextmanager
+    def hold(self, generation):
+        if self.entering:
+            self.entering()
+        if generation != self.generation or self.holding:
+            yield False
+            return
+        self.holding = True
+        try:
+            yield True
+        finally:
+            self.holding = False
+
+    def take(self, generation):
+        """Another pause writer: refused while a hold is held."""
+        if self.holding:
+            return False
+        self.generation = generation
+        return True
 
 
 class Store:
@@ -64,8 +86,9 @@ class Installation:
     real adapter keeps its own receipt. A simulated persistence only: a plain write, no fsync, so it stands for a
     receipt that survived a process stop (the Crash fixture), not for crash durability of a real store."""
 
-    def __init__(self, path, guard_of):
-        self.path, self.guard_of, self.applied, self.crash, self.during = path, guard_of, [], None, None
+    def __init__(self, path, guard_of, pause):
+        self.path, self.guard_of, self.pause = path, guard_of, pause
+        self.applied, self.crash, self.during = [], None, None
         if not path.exists():
             self.save({name: None if value is Prior.ABSENT else value for name, value in PREVIOUS.items()}, None)
 
@@ -84,8 +107,9 @@ class Installation:
     def apply(self, intent):
         guard = self.guard_of()
         revisions, _ = self.load()
-        if guard.lease() != intent.lease or revisions != dict(intent.baseline):
-            return  # Checked atomically with the first effect: not ours to do.
+        if (guard.lease() != intent.lease or self.pause.generation != intent.generation
+                or revisions != dict(intent.baseline)):
+            return  # Checked together, atomically with the first effect: not ours to do.
         self.applied.append(intent.id)
         if self.during:
             self.during()
@@ -119,7 +143,7 @@ class Guarded(unittest.TestCase):
         self.db = sqlite3.connect(self.root / "engineer.sqlite3")
         self.addCleanup(lambda: self.db.close())
         self.time, self.pause, self.store, self.guard = 1000, Pause(), Store(), None
-        self.installation = Installation(self.root / "installed.json", lambda: self.guard)
+        self.installation = Installation(self.root / "installed.json", lambda: self.guard, self.pause)
         self.deploy = self.applying()
 
     def clock(self):
@@ -249,10 +273,10 @@ class Guarded(unittest.TestCase):
             ran = []
             self.assertFalse(guard.guarded(token, GENERATION, lambda: ran.append(1)), "apply needs the pause")
             self.assertTrue(guard.guarded(token, None, lambda: True), "recovery needs the lease alone")
-            self.pause.owns = lambda generation: 1 / 0
-            self.assertFalse(guard.guarded(token, GENERATION, lambda: ran.append(1)), "an unknown pause")
+            self.pause.hold = lambda generation: 1 / 0
+            self.assertFalse(guard.guarded(token, GENERATION, lambda: ran.append(1)), "a pause that cannot be held")
             self.assertEqual(ran, [])
-            del self.pause.owns
+            del self.pause.hold
             self.pause.generation = GENERATION
             self.assertFalse(guard.guarded(token, GENERATION, lambda: guard.guarded(token, None, lambda: True)),
                              "one section at a time")
@@ -341,14 +365,107 @@ class Guarded(unittest.TestCase):
                     self.guard = guard
                     self.refused(guard, None)
 
+    def test_one_guard_per_acquisition_even_nested_or_after_the_first_ends(self):
+        nested = []
+
+        def second():  # A second wrapper over the same acquisition, made while the first is inside its effect.
+            with guards.held(self.guard_lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                             db=self.db) as other:
+                ran, before = [], self.journal()
+                nested.append((other.lease(), other.guarded(other.lease(), None, lambda: ran.append(1)),
+                               other.retain(self.handoff(deploys.get(self.db, id=self.deploy), True)),
+                               other.handoff(None, True), ran))
+                self.assertIs(tick(self.db, self.deploy, Ports(other, self.installation, Identities()),
+                                   clock=self.clock), Outcome.DENIED)
+                self.assertEqual(self.journal(), before)
+        self.installation.during = second
+        with reapplier.Lease(self.spawn) as lease:
+            self.guard_lease = lease
+            with guards.held(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                             db=self.db) as guard:
+                self.guard = guard
+                self.assertIs(tick(self.db, self.deploy, Ports(guard, self.installation, Identities()),
+                                   clock=self.clock), Outcome.MIGRATING)
+            self.assertEqual(nested, [(None, False, None, None, [])], "the nested wrapper never served")
+            self.assertEqual(len(self.installation.applied), 1)
+            with guards.held(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                             db=self.db) as late:
+                self.assertIsNone(late.lease(), "the acquisition stays claimed after its guard ends")
+        with self.held() as fresh:
+            self.assertIsNotNone(fresh.lease(), "a genuinely new acquisition can be claimed")
+        reused, grants = reapplier.Lease(self.spawn), []
+        for _ in range(2):  # The same Lease object, entered again: each grant is a new acquisition.
+            with reused:  # Left unclosed, as if leaked: only the acquisition can tell the grants apart.
+                grants.append((tuple(reused.descriptors), guards.InstallationGuard(
+                    reused, self.locks, pause=self.pause, store=self.store, handoff=self.handoff, db=self.db)))
+                self.assertIsNotNone(grants[-1][1].lease())
+                if len(grants) == 2:
+                    self.assertEqual(grants[0][0], grants[1][0], "the same descriptor numbers and files")
+                    self.assertIsNone(grants[0][1].lease(), "an earlier grant's guard never serves a later one")
+
+    def test_losing_the_lease_or_the_state_while_the_pause_is_held_runs_nothing(self):
+        def end_lease():
+            self.guard_lease.__exit__()
+
+        def end_guard():
+            self.guard.close()
+
+        def open_transaction():
+            self.db.execute("INSERT INTO status (key, value) VALUES ('x', '1')")
+
+        for hook in (end_lease, end_guard, open_transaction):
+            with self.subTest(hook=hook.__name__):
+                self.setUp()
+                before, entered = self.journal(), []
+                self.pause.entering = lambda: entered.append(hook())
+                with reapplier.Lease(self.spawn) as lease:
+                    self.guard_lease = lease
+                    with guards.held(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                                     db=self.db) as guard:
+                        self.guard = guard
+                        outcome = tick(self.db, self.deploy, Ports(guard, self.installation, Identities()),
+                                       clock=self.clock)
+                self.db.rollback()
+                self.assertEqual(len(entered), 1, "lost inside the pause's callback")
+                self.assertIn(outcome, (Outcome.DENIED, Outcome.BLOCKED))
+                self.assertEqual((self.journal(), self.installation.applied, self.step()), (before, [], None),
+                                 "no intent, effect or receipt")
+
+    def test_no_other_pause_writer_changes_the_generation_through_effect_and_settlement(self):
+        taken, transition = [], deploys.transition
+        self.installation.during = lambda: taken.append(("effect", self.pause.take("gen-other")))
+
+        def settling(db, deploy_id, state, **fields):
+            if state is DeployState.MIGRATING:
+                taken.append(("settle", self.pause.take("gen-other")))
+            return transition(db, deploy_id, state, **fields)
+        with patch.object(deploys, "transition", settling):
+            self.assertIs(self.tick(), Outcome.MIGRATING)
+        self.assertEqual(taken, [("effect", False), ("settle", False)])
+        self.assertEqual(self.pause.generation, GENERATION)
+        self.assertTrue(self.pause.take("gen-other"), "free once the section ends")
+
+    def test_recovery_needs_the_lease_alone_and_never_consults_the_pause(self):
+        def refuse(*_):
+            raise AssertionError("the pause was consulted")
+        self.pause.owns = self.pause.hold = self.pause.take = refuse
+        self.db.execute("INSERT INTO deploy_steps (deploy, step, state, evidence) VALUES (?, ?, 'failed', '{}')",
+                        (self.deploy, f"apply:{ENTRY}"))
+        self.db.commit()
+        self.assertIs(self.tick(), Outcome.RECOVERING)
+        self.assertEqual(self.installation.applied, [])
+
     def test_the_guard_serves_only_the_thread_that_owns_it(self):
         with self.held() as guard:
             token, seen = guard.lease(), []
+            deploy = deploys.get(self.db, id=self.deploy)
+            handoff = self.handoff(deploy, True)
             other = threading.Thread(target=lambda: seen.extend(
-                (guard.lease(), guard.guarded(token, None, lambda: seen.append("ran")))))
+                (guard.lease(), guard.guarded(token, None, lambda: seen.append("ran")),
+                 guard.handoff(deploy, True), guard.fenced(handoff), guard.retain(handoff))))
             other.start()
             other.join()
-            self.assertEqual(seen, [None, False])
+            self.assertEqual(seen, [None, False, None, None, None])
             self.assertEqual(guard.lease(), token, "still this owner's")
 
     def test_a_durable_receipt_settles_under_the_next_owner_without_a_second_effect(self):

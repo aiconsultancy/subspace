@@ -131,11 +131,14 @@ LEASE_UNAVAILABLE = "installer lock lease unavailable"
 class Lease:
     """Own both locked file descriptions through the commit. The root broker (engineer_reapply_unit.py --lease)
     transfers them and can exit. lock is FREE once both arrived, HELD when the broker found an installer holding one,
-    else UNKNOWN, with why."""
+    else UNKNOWN, with why. lock keeps its answer after the block; holding the locks is descriptors, which the block's
+    end closes and empties. acquisition identifies one grant: a new object for each FREE acquisition, None before one
+    and once the block ends, so a holder can tell a lease it was given from a later acquisition of the same object."""
 
     def __init__(self, spawn):
         self.spawn, self.lock, self.released, self.why = spawn, LockState.UNKNOWN, False, None
         self.descriptors = array("i")
+        self.acquisition = None
 
     def __enter__(self):
         try:
@@ -146,6 +149,7 @@ class Lease:
         return self
 
     def __exit__(self, *_):
+        self.acquisition = None
         for descriptor in self.descriptors:
             os.close(descriptor)
         del self.descriptors[:]
@@ -168,7 +172,7 @@ class Lease:
                         self.descriptors.frombytes(data[:len(data) // size * size])
                 truncated = bool(msg_flags & socket.MSG_CTRUNC)
                 if message == LEASE_GRANTED and len(self.descriptors) == LEASE_DESCRIPTORS and not truncated:
-                    self.lock = LockState.FREE
+                    self.lock, self.acquisition = LockState.FREE, object()
                 else:
                     had_descriptors = bool(self.descriptors)
                     self.__exit__()
