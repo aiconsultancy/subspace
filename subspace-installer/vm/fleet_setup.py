@@ -3262,6 +3262,10 @@ def dev_sign_in(environment):
     return environment.get("ENABLE_DEV_AUTH") == "true" and "dev" in providers
 
 
+def api_quote_end(quote):
+    return re.compile(rf"(?:[^\\{quote}]|\\.)*{quote}")
+
+
 def api_env_assignments(text):
     """Keep raw Compose dotenv values, including whole quoted multiline assignments."""
     lines = iter(enumerate(text.removeprefix("\ufeff").replace("\r\n", "\n").split("\n"), 1))
@@ -3271,12 +3275,14 @@ def api_env_assignments(text):
         match = API_ENV_ASSIGNMENT.fullmatch(line)
         require(match is not None, f"Invalid api.env assignment at line {number}. The API was not stopped.")
         key, value = match.groups()
-        value = value or ""
+        if value is None:
+            yield key, None  # Bare names can inherit from Compose's environment.
+            continue
         if value.startswith(("'", '"')):
             quote = value[0]
             # Keep escapes, interpolation and comments raw. A delimiter preceded
             # by an escape does not finish the assignment.
-            closing = re.compile(rf"(?:[^\\{quote}]|\\.)*{quote}")
+            closing = api_quote_end(quote)
             parts = [value]
             segment = value[1:]
             while (end := closing.match(segment)) is None:
@@ -3295,13 +3301,15 @@ def api_env_assignments(text):
 
 def api_settings(assignments):
     """Interpret only literal settings used in setup decisions. Leave other Compose expressions untouched."""
-    settings = dict(assignments)
+    settings = {key: value if value is not None else os.environ.get(key, "") for key, value in assignments}
     for key in DEV_AUTH.keys() | {"AGENT_PORT", "AGENT_ORGANISATION", "AGENT_TOKEN_AUDIENCE"}:
         if key not in settings:
             continue
         raw = settings[key]
         if raw.startswith(("'", '"')):
-            value = raw[1:raw.rindex(raw[0])]
+            end = api_quote_end(raw[0]).match(raw, 1)
+            require(end is not None, f"Unterminated value for {key} in api.env.")
+            value = raw[1:end.end() - 1]
         else:
             value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].strip()
         require(not any(c in value for c in ("$", "\\", "\n")),
@@ -3316,7 +3324,8 @@ def render_api_env(environment, *, signed, original, owned):
     keep = {key for key, value in previous.items() if key not in owned and environment.get(key) == value}
     pairs = [(key, str(value)) for key, value in environment.items() if key not in keep]
     pairs.extend((key, raw) for key, raw in original if key in keep)
-    rendered = (SIGNED_LOCAL_API + "\n" if signed else "") + "".join(f"{key}={value}\n" for key, value in pairs)
+    rendered = (SIGNED_LOCAL_API + "\n" if signed else "") + "".join(
+        f"{key}\n" if value is None else f"{key}={value}\n" for key, value in pairs)
     require(list(api_env_assignments(rendered)) == pairs, "Could not render api.env as complete assignments.")
     return rendered
 
@@ -3514,7 +3523,8 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
         merged.pop(key, None)
     merged.update(hook)
     irc_volumes = irc_hook_files(hook, secret_store)
-    owned = set(connection) | API_IRC_HOOK_SETTINGS | {MIGRATION_RETRY_SETTING}
+    # Unchanged operator hooks can reference earlier values in the file.
+    owned = set(connection) | {MIGRATION_RETRY_SETTING}
     write_private(INPUTS / "api.env", render_api_env(merged, signed=mode.signed, original=mode.original, owned=owned))
     if external:
         ca = ""

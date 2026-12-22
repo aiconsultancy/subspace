@@ -3728,6 +3728,23 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         self.assertIn("AUDIENCE=one\nWORKOS_AUDIENCE=${AUDIENCE}\nAUDIENCE=two\n", written)
         self.assertTrue(fleet_setup.dev_auth_enabled())
 
+    def test_operator_hook_keeps_its_dependencies_and_unset_values(self):
+        answers, _ = self.answers()
+        text = ("IRC_ENDPOINTS=irc.example.com:6697\nIRC_AUTH_SERVERS=${IRC_ENDPOINTS}\n"
+                "OPTIONAL\nMESSAGE=${OPTIONAL-fallback}\n")
+        self.private("api.env", text)
+        self.up(answers)
+        self.assertIn(text, (fleet_setup.INPUTS / "api.env").read_text())
+
+    def test_production_and_sign_in_ignore_quotes_in_trailing_comments(self):
+        answers, _ = self.answers()
+        self.private("api.env", 'NODE_ENV="production" # "live"\nENABLE_DEV_AUTH="true" # "yes"\n'
+                     f'AGENT_PORT={fleet_setup.AGENT_API_PORT}\n')
+        mode = fleet_setup.api_mode(answers)
+        self.assertEqual(mode.environment["NODE_ENV"], "production")
+        self.assertTrue(mode.dev_sign_in)
+        self.assertFalse(mode.listener)
+
     def test_external_postgres_uses_short_health_grace(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
         self.up(answers)
