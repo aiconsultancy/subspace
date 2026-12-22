@@ -76,14 +76,9 @@ def began(db, deploy, entry):
     """Retirement can precede the apply intent. After interruption it needs the same lease-only recovery."""
     row = db.execute("SELECT state, evidence, receipt FROM deploy_steps WHERE deploy=? AND step=?",
                      (deploy, f"service-identities-off:{entry}")).fetchone()
-    if row is None or tuple(row) == ("pending", None, None):
-        return False
-    if row[0] in ("skipped", "done") and row[2] is None:
-        try:
-            return json.loads(row[1])["retire"] is not None
-        except (KeyError, TypeError, ValueError, RecursionError):
-            return True
-    return True
+    # Only an absent or untouched step proves nothing began. Recovery is conservative
+    # when the fence has gone and the original evidence can no longer be checked.
+    return row is not None and tuple(row) != ("pending", None, None)
 
 
 def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, restore=False, started=False):

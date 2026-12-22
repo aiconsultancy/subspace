@@ -204,6 +204,15 @@ class Tick(unittest.TestCase):
         self.assertEqual(record["receipt"], self.identities.calls[0].id)
         self.assertEqual(record["state"], "done")
 
+    def test_incomplete_retirement_evidence_cannot_bypass_recovery_on_pause_loss(self):
+        deploy_id = self.applying()
+        self.db.execute("INSERT INTO deploy_steps (deploy, step, state, evidence) VALUES (?, ?, 'done', ?)",
+                        (deploy_id, f"service-identities-off:{ENTRY}", json.dumps({"retire": None})))
+        self.db.commit()
+        self.guard.generation = None
+        self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual(self.port.applied, [])
+
     def test_a_lost_pause_after_retirement_requires_recovery_before_apply(self):
         deploy_id = self.applying()
         self.identities.required = True

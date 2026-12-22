@@ -305,7 +305,8 @@ class Driver:
             return Outcome.BLOCKED
         revisions, receipt = seen
         if kind == "none" and (receipt == intent.id or revisions != dict(handoff.previous)):
-            return self.recovering(entry, attempts, Failure.OUTSIDE)
+            failure = Failure.APPLY if retirement.began(self.db, self.id, entry) else Failure.OUTSIDE
+            return self.recovering(entry, attempts, failure)
         if kind != "none" and (seen != (dict(intent.pins), intent.id) or kind == "done" and saved != intent.id):
             return self.recovering(entry, attempts, Failure.APPLY)
         status = retirement.retire_once(self.db, self.id, self.ports.identities, handoff, intent.id, intent.pins,
