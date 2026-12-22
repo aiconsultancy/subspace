@@ -127,16 +127,21 @@ export const problemTypes = {
   /** The ordered result changed since the cursor was issued (409). */
   staleCursor: "urn:subspace:problem:stale-cursor",
 } as const;
-/** Preserve the shared routes' legacy fallback except where callers rely on a specific type. */
-export function sharedProblemType(status: number, path: string, type: string): string {
+
+/** Only the two typed proposal conflicts publish a header alongside the problem document. */
+export function sharedProblem(method: string, path: string, status: number, type: string) {
   if (
-    (status === 404 && path.startsWith("/api/v1/decisions/")) ||
-    type === problemTypes.initiativeAccessRequired ||
-    type === problemTypes.decisionProjectArchived ||
-    type === problemTypes.decisionServiceAssigneeUnavailable
+    method === "POST" &&
+    path === "/api/v1/decisions" &&
+    status === 409 &&
+    (type === problemTypes.decisionProjectArchived ||
+      type === problemTypes.decisionServiceAssigneeUnavailable)
   )
-    return type;
-  return `https://httpstatuses.com/${status}`;
+    return { type, publish: true };
+  const preserve =
+    (status === 404 && path.startsWith("/api/v1/decisions/")) ||
+    type === problemTypes.initiativeAccessRequired;
+  return { type: preserve ? type : `https://httpstatuses.com/${status}`, publish: false };
 }
 
 type ProblemType = (typeof problemTypes)[keyof typeof problemTypes];

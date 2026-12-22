@@ -718,14 +718,12 @@ class DecisionTests(PlannerTestCase):
         route = api.route
 
         def refused(method, path, query, sent):
-            return (409, problem) if method == "POST" else route(method, path, query, sent)
+            return (409, "private text") if method == "POST" else route(method, path, query, sent)
 
         for kind, advice in (("decision-project-archived", "unarchive the project"),
                              ("decision-service-assignee-unavailable", "replace the service assignee"),
                              ("unknown", "check the project"), (None, "check the project")):
-            problem = {"detail": "private text"}
-            if kind:
-                problem["type"] = f"urn:subspace:problem:{kind}"
+            api.conflict_header = f"urn:subspace:problem:{kind}" if kind else None
             with patch.object(api, "route", refused):
                 first = self.check(decisions=decisions)
             step = self.step(first["plan"], f"decide:{QUESTION.key}")
