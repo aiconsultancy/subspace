@@ -94,13 +94,15 @@ def app_jwt(metadata, key):
     return (signing_input + b"." + encode(result.stdout)).decode()
 
 
-def app_material(directory, filenames):
+def app_material(directory, filenames, *, read=None):
     """Check local material without a network request or signing."""
+    if read is None:
+        read = private_read
     metadata_file, key_file = filenames
     key = directory / key_file
     try:
-        raw = private_read(directory / metadata_file)
-        private_read(key)
+        raw = read(directory / metadata_file)
+        read(key)
     except OSError:
         raise GitHubAppError("Could not read the GitHub App metadata or key.") from None
     try:
@@ -116,8 +118,8 @@ def app_material(directory, filenames):
 
 
 def installation_token(directory, permissions, repositories=None, opener=None, *,
-                       filenames=("github-app.json", "github-app.pem"), repository_owner=None):
-    metadata, key = app_material(directory, filenames)
+                       filenames=("github-app.json", "github-app.pem"), repository_owner=None, read=None):
+    metadata, key = app_material(directory, filenames, read=read)
     installation = metadata["installationId"]
     body = {"permissions": permissions}
     if repositories:
