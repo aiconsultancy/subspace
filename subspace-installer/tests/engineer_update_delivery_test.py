@@ -319,7 +319,7 @@ class PendingMigrationTest(unittest.TestCase):
         self.assertEqual(wire["pending"], {"intended": "a" * 40, "delivered": True, "observations": 0,
                                            "visibility_polls": 2, "redeliveries": 0, "attempted": True,
                                            "create_attempted": True, "create_polls": 0, "refused": None,
-                                           "reconcile_started": None, "reconcile_passes": 0})
+                                           "reconcile_started": None, "reconcile_passes": 0, "create_recovered": False})
         self.assertNotIn("create_pull", wire)
         self.assertNotIn("intended", wire)
         self.assertEqual(Checkpoint.resume(wire, "digest").wire(), wire)
