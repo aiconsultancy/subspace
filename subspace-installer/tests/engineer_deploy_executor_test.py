@@ -250,7 +250,7 @@ class Driver(unittest.TestCase):
     def test_interrupted_apply_distinguishes_confirmed_loss_from_outage(self):
         from engineer_deploy_apply_test import Crash
 
-        for change in ("absent", "retaken", "withdrawn", "unverified", "unreadable", "intact"):
+        for change in ("absent", "retaken", "withdrawn", "unverified", "malformed", "unreadable", "intact"):
             with self.subTest(change):
                 self.setUp()
                 deploy_id, ports = self.through_apply()
@@ -268,6 +268,9 @@ class Driver(unittest.TestCase):
                     self.plans.invalidate_ready(plan.scope, {"moved": True})
                 elif change == "unverified":
                     self.capture.reply = replace(self.capture.points[self.entry(deploy_id)], verified=False)
+                elif change == "malformed":
+                    self.capture.reply = replace(self.capture.points[self.entry(deploy_id)], verified=False, artefacts=())
+                    expected = apply.Outcome.BLOCKED
                 elif change == "unreadable":
                     self.quiesce.reply = None
                     expected = apply.Outcome.BLOCKED

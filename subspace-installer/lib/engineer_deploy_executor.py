@@ -188,7 +188,7 @@ def ready_digest(db, deploy):
         selected, target_digest = digest(json.loads(row[1])), digest(deploy["target"])
         if selected != target_digest:
             return None
-    except (deploys.DeployRefused, ValueError, TypeError):
+    except (deploys.DeployRefused, ValueError, TypeError, RecursionError):
         return None
     return target_digest
 
@@ -249,16 +249,13 @@ def projected(seen, entry, generation, writes):
             or not all(type(item) is str for item in (*footprint.components, *footprint.settings))
             or not isinstance(seen.revisions, Mapping) or not all(type(name) is str for name in seen.revisions)):
         raise Unknown("capture-unproved")
-    if (seen.entry != entry or seen.pause != generation or not seen.verified or tuple(footprint) != tuple(writes)
-            or set(seen.revisions) != set(writes.components)):
-        raise Contradiction("capture-unproved")
-    revisions = {name: prior(seen.revisions[name]) for name in writes.components}
-    if writes.deployment:
-        deployment = {"deployment": prior(seen.deployment)}
-    elif seen.deployment is None:
-        deployment = {}
-    else:
-        raise Contradiction("capture-unproved")
+    # First validate the response against its own declared footprint. An incomplete
+    # observation cannot establish loss, even if it includes a negative verdict.
+    if (set(seen.revisions) != set(footprint.components)
+            or footprint.deployment != (seen.deployment is not None)):
+        raise Unknown("capture-unproved")
+    revisions = {name: prior(seen.revisions[name]) for name in footprint.components}
+    deployment = {"deployment": prior(seen.deployment)} if footprint.deployment else {}
     artefacts = list(seen.artefacts) if type(seen.artefacts) in (tuple, list) else []
     if (not plain(seen.handle, STORE_ID) or not plain(seen.data_point, STORE_ID)
             or not plain(seen.config_digest, DIGEST) or not 0 < len(artefacts) <= ARTEFACTS
@@ -268,6 +265,8 @@ def projected(seen, entry, generation, writes):
               "configDigest": seen.config_digest, "dataPoint": seen.data_point}
     if len(json.dumps(record).encode()) > deploys.EVIDENCE_LIMIT:
         raise Unknown("capture-unproved")  # A deterministic refusal, never a truncated proof.
+    if seen.entry != entry or seen.pause != generation or not seen.verified or footprint != writes:
+        raise Contradiction("capture-unproved")
     return record
 
 
