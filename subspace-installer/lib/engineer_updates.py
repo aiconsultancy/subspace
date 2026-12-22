@@ -44,7 +44,7 @@ from engineer_plan_model import PLAN_FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
 from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, Stream, recommended_stargate, release_candidates
 from engineer_repository_lease import RetryableStoreError
-from engineer_update_policy import Reason, preserve_defaults
+from engineer_update_policy import Reason, preserve_defaults, refusal_action
 from fleet_validate import COMMIT_SHA
 from git_source import remote_key
 
@@ -860,8 +860,8 @@ class Planner:
             result = poll(client, identity, record["options"], floor, observe=observe)
         except ProposalRefused as error:
             self.store.save_proposal(plan.id, context, scope, {})
-            return Outcome(StepState.WAITING, {**record, "error": error_text(error),
-                                               "action": error.action}, {}, retry_after=60)
+            action = refusal_action(error.status, error.problem)
+            return Outcome(StepState.WAITING, {**record, "error": error_text(error), "action": action}, {}, retry_after=60)
         except DecisionsUnavailable as error:
             return Outcome(StepState.WAITING, {**record, "error": error_text(error), "action": "retry or answer locally"})
         except InvalidDecision as error:

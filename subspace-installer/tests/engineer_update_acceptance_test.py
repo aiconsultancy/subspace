@@ -721,9 +721,11 @@ class DecisionTests(PlannerTestCase):
             return (409, problem) if method == "POST" else route(method, path, query, sent)
 
         for kind, advice in (("decision-project-archived", "unarchive the project"),
-                             ("decision-assignee-unavailable", "replace the service assignee"),
-                             ("unknown", "check the project"), ("x" * 8193, "check the project")):
-            problem = {"type": f"urn:subspace:problem:{kind}", "detail": "private text"}
+                             ("decision-service-assignee-unavailable", "replace the service assignee"),
+                             ("unknown", "check the project"), (None, "check the project")):
+            problem = {"detail": "private text"}
+            if kind:
+                problem["type"] = f"urn:subspace:problem:{kind}"
             with patch.object(api, "route", refused):
                 first = self.check(decisions=decisions)
             step = self.step(first["plan"], f"decide:{QUESTION.key}")

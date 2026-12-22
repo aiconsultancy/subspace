@@ -153,7 +153,7 @@ import {
   updateChannels,
   updateInitiative,
 } from "./initiatives";
-import { endpointErrors, problem, problemTypes, Unavailable } from "./problems";
+import { endpointErrors, problem, sharedProblemType, Unavailable } from "./problems";
 import { Email, Name, NullableString, PageQuery, pageOf, Slug, Uuid } from "./validation";
 
 import {
@@ -827,15 +827,16 @@ const sharedProblems = (unauthorised: string) =>
         );
         // The enrolment routes' own refusals say which enrolment token was refused, and why.
         const keepDetail = path === enrolmentPath || path === enrolmentCheckPath;
+        const sharedType = sharedProblemType(status, path, type);
+        // Clients can act on a definitive conflict without waiting for its optional body.
+        const headers =
+          status === 409
+            ? HttpServerResponse.setHeader(withCorrelation, "Subspace-Problem-Type", sharedType)
+                .headers
+            : withCorrelation.headers;
         return HttpServerResponse.jsonUnsafe(
           {
-            type:
-              (status === 404 && path.startsWith("/api/v1/decisions/")) ||
-              type === problemTypes.initiativeAccessRequired ||
-              type === problemTypes.decisionProjectArchived ||
-              type === problemTypes.decisionAssigneeUnavailable
-                ? type
-                : `https://httpstatuses.com/${status}`,
+            type: sharedType,
             title,
             status,
             detail: status === 401 && !keepDetail ? unauthorised : detail,
@@ -846,7 +847,7 @@ const sharedProblems = (unauthorised: string) =>
           },
           {
             status: response.status,
-            headers: withCorrelation.headers,
+            headers,
             contentType: "application/problem+json",
           },
         );

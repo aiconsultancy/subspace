@@ -219,3 +219,14 @@ def decision_reason(situation):
     if any(path and path[0] in DECISION_ROOTS for other in others for path in settings_diff(first, other, {}, {})):
         return Reason.BEHAVIOUR_CHOICE
     return None
+
+
+def refusal_action(status, problem):
+    """Only allowlisted conflict types affect advice. Never journal response text."""
+    if status != 409:
+        return "check enrolment or answer locally"
+    if problem == "urn:subspace:problem:decision-project-archived":
+        return "unarchive the project or answer locally"
+    if problem == "urn:subspace:problem:decision-service-assignee-unavailable":
+        return "ask an administrator to replace the service assignee or answer locally"
+    return "check the project in Subspace Decisions or answer locally"

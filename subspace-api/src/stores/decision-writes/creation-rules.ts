@@ -159,7 +159,7 @@ export function serviceProposalRules(
         return yield* Effect.fail(
           typedProblem(
             409,
-            problemTypes.decisionAssigneeUnavailable,
+            problemTypes.decisionServiceAssigneeUnavailable,
             "Neither this service identity's assignee nor the administrator who enrolled it can answer in this project. Ask an administrator to replace its assignee.",
           ),
         );

@@ -96,8 +96,10 @@ export const problemTypes = {
   uploadInProgress: "urn:subspace:problem:upload-in-progress",
   /** A caller's idempotency key that already added evidence to a different issue (409). */
   idempotencyKeyReused: "urn:subspace:problem:idempotency-key-reused",
+  /** The project cannot accept new decisions while archived (409). */
   decisionProjectArchived: "urn:subspace:problem:decision-project-archived",
-  decisionAssigneeUnavailable: "urn:subspace:problem:decision-assignee-unavailable",
+  /** Neither the service assignee nor its enrolling administrator can answer (409). */
+  decisionServiceAssigneeUnavailable: "urn:subspace:problem:decision-service-assignee-unavailable",
   legacyDecisionMissing: "https://httpstatuses.com/404",
 
   /** A pairing invite that is unknown, malformed, expired, revoked or already used (401). */
@@ -125,6 +127,18 @@ export const problemTypes = {
   /** The ordered result changed since the cursor was issued (409). */
   staleCursor: "urn:subspace:problem:stale-cursor",
 } as const;
+/** Preserve the shared routes' legacy fallback except where callers rely on a specific type. */
+export function sharedProblemType(status: number, path: string, type: string): string {
+  if (
+    (status === 404 && path.startsWith("/api/v1/decisions/")) ||
+    type === problemTypes.initiativeAccessRequired ||
+    type === problemTypes.decisionProjectArchived ||
+    type === problemTypes.decisionServiceAssigneeUnavailable
+  )
+    return type;
+  return `https://httpstatuses.com/${status}`;
+}
+
 type ProblemType = (typeof problemTypes)[keyof typeof problemTypes];
 const knownTypes: ReadonlySet<string> = new Set(Object.values(problemTypes));
 

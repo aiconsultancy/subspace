@@ -651,11 +651,14 @@ class FakeDecisionsAPI:
                     self.send_response(status)
                     self.send_header("Content-Type", kind)
                     self.send_header("Content-Length", str(len(data)))
+                    if status == 409 and isinstance(body, dict) and "type" in body:
+                        self.send_header("Subspace-Problem-Type", body["type"])
                     self.end_headers()
                     self.wfile.write(data)
 
             def problem(self, status, detail):
-                self.reply(status, {"status": status, "detail": detail}, "application/problem+json")
+                body = detail if isinstance(detail, dict) else {"detail": detail}
+                self.reply(status, {"status": status, **body}, "application/problem+json")
 
             def authorised(self):
                 scheme, _, token = self.headers.get("Authorization", "").partition(" ")

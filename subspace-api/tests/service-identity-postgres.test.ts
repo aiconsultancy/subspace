@@ -670,8 +670,29 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     const refused = await api.call("/api/v1/decisions", await as(stranded), "POST", proposal());
     expect(refused.status).toBe(409);
     const conflict = await refused.json();
-    expect(conflict.type).toBe("urn:subspace:problem:decision-assignee-unavailable");
+    expect(conflict.type).toBe("urn:subspace:problem:decision-service-assignee-unavailable");
+    expect(refused.headers.get("Subspace-Problem-Type")).toBe(conflict.type);
     expect(conflict.detail).toContain("replace its assignee");
+  });
+
+  test("an archived project returns a typed refusal", async () => {
+    const { key } = await enrolled("Engineer-archive");
+    await database.client.query(
+      "UPDATE projects SET archived_at = now(), archived_by_user_id = $1 WHERE id = $2",
+      [adminId, own],
+    );
+    try {
+      const response = await api.call("/api/v1/decisions", await as(key), "POST", proposal());
+      expect(response.status).toBe(409);
+      const type = "urn:subspace:problem:decision-project-archived";
+      expect(response.headers.get("Subspace-Problem-Type")).toBe(type);
+      expect((await response.json()).type).toBe(type);
+    } finally {
+      await database.client.query(
+        "UPDATE projects SET archived_at = NULL, archived_by_user_id = NULL WHERE id = $1",
+        [own],
+      );
+    }
   });
 
   /** An officer of fleet alpha signing with its own key, enrolled with a fleet enrolment token. */

@@ -63,25 +63,10 @@ class DecisionMissing(DecisionsUnavailable):
 class ProposalRefused(DecisionsUnavailable):
     """The API definitively refused a proposal without committing it."""
 
-    action = "check enrolment or answer locally"
-
-
-def refused(error):
-    """Only allowlisted problem types can change the advice. Never journal response text."""
-    result = ProposalRefused(f"Decisions API answered {error.code}")
-    if error.code == 409:
-        result.action = "check the project in Subspace Decisions or answer locally"
-        try:
-            raw = error.read(8193)
-            problem = json.loads(raw) if len(raw) <= 8192 else None
-            kind = problem.get("type") if isinstance(problem, dict) else None
-            if kind == "urn:subspace:problem:decision-project-archived":
-                result.action = "unarchive the project or answer locally"
-            elif kind == "urn:subspace:problem:decision-assignee-unavailable":
-                result.action = "ask an administrator to replace the service assignee or answer locally"
-        except (HTTPException, OSError, ValueError, RecursionError):
-            pass  # The refusal stands even if its explanation was lost.
-    return result
+    def __init__(self, error):
+        super().__init__(f"Decisions API answered {error.code}")
+        self.status = error.code
+        self.problem = error.headers.get("Subspace-Problem-Type") if error.headers else None
 
 
 class CreateUncertain(DecisionsUnavailable):
@@ -244,7 +229,7 @@ class DecisionsClient:
                 if method == "GET" and error.code == 404:
                     raise DecisionMissing("Decisions API answered 404") from None
                 if method == "POST" and error.code in (400, 401, 403, 404, 405, 409, 413, 415, 422):
-                    raise refused(error) from None
+                    raise ProposalRefused(error) from None
             # Only the status: a problem body can quote what was sent.
             raise DecisionsUnavailable(f"Decisions API answered {error.code}") from None
         except (HTTPException, URLError, OSError, ValueError) as error:
