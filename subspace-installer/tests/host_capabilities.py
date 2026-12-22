@@ -9,7 +9,7 @@ on the prefix.
 Each probe reports a refusal only when the host denies the permission (EPERM). Any other failure reports the
 capability as present, so the test runs and fails as it would without the probe. With REQUIRED set in the environment
 (to 1), as the hosted workflow that runs these tests sets it, a refusal raises HostCapabilityRefused instead, so the
-run fails rather than skips.
+run fails rather than skips, and so does any inconclusive failure (a failed chown or a chmod error other than EPERM).
 """
 
 import errno
@@ -86,7 +86,9 @@ def _setgid_probe(required):
         try:
             probe.chmod(0o2750)
         except PermissionError as error:
-            return _granted(error.errno != errno.EPERM, "setgid directories")
+            if error.errno != errno.EPERM:
+                raise  # Not the refusal probed for: inconclusive (below), so under REQUIRED it raises.
+            return _granted(False, "setgid directories")
         # A host can also accept the chmod and clear the bit (a filesystem mounted nosuid, or one that ignores it):
         # the directory is no setgid directory either way, so this is the same refusal.
         return _granted(bool(probe.stat().st_mode & stat.S_ISGID),

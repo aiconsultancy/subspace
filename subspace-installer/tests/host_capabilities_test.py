@@ -29,7 +29,9 @@ class Probes(unittest.TestCase):
         environ = {key: item for key, item in os.environ.items() if key != h.REQUIRED}
         if value is not None:
             environ[h.REQUIRED] = value
-        self.enterContext(patch.dict(os.environ, environ, clear=True))
+        patcher = patch.dict(os.environ, environ, clear=True)  # not enterContext, which needs Python 3.11
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_unset_a_refusal_skips_and_any_other_failure_runs_the_test(self):
         self.required(None)
@@ -50,6 +52,10 @@ class Probes(unittest.TestCase):
         self.required("1")
         with patch.object(Path, "chmod", chmod_raising(errno.EPERM)), \
                 self.assertRaisesRegex(h.HostCapabilityRefused, f"^{h.SKIP_PREFIX}.*setgid directories"):
+            h.setgid_directories()
+        # Sol P2 on #668: any other chmod PermissionError proves nothing, so it raises too.
+        with patch.object(Path, "chmod", chmod_raising(errno.EACCES)), \
+                self.assertRaisesRegex(h.HostCapabilityRefused, "the probe failed: PermissionError EACCES"):
             h.setgid_directories()
         with patch.object(Path, "is_file", lambda path: False), \
                 self.assertRaisesRegex(h.HostCapabilityRefused, "is missing"):
