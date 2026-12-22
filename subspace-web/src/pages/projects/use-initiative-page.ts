@@ -31,9 +31,12 @@ export function useInitiativePage(initiativeId: string, tabTitle: string) {
   const archived =
     initiative?.archived === true || initiative?.ancestorArchived === true;
 
-  const initiatives = useInitiatives({ includeArchived: archived });
+  // Keep the hierarchy mounted when this branch is archived or restored.
+  const initiatives = useInitiatives({ includeArchived: true });
 
-  const list = initiatives.data ?? [];
+  const list = (initiatives.data ?? []).filter(
+    (item) => archived || (!item.archived && !item.ancestorArchived),
+  );
 
   const projects = (directory.data ?? []).filter(
     (project) =>

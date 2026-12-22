@@ -1,11 +1,11 @@
-import { initiativeReads } from "./read-keys.ts";
+import { initiativeKeys } from "./keys.ts";
 
-export const initiativeListKey = [...initiativeReads, "list"] as const;
+export const initiativeListKey = [...initiativeKeys.all, "list"] as const;
 
 export const initiativeArchiveKey = [
-  ...initiativeReads,
+  ...initiativeKeys.all,
   "including-archived",
 ] as const;
 
 export const initiativeDailyUpdatesKey = (id: string) =>
-  [...initiativeReads, id, "daily-updates"] as const;
+  [...initiativeKeys.all, id, "daily-updates"] as const;

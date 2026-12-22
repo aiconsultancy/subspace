@@ -1,7 +1,7 @@
-import { initiativeDetailKey, initiativeReads } from "./read-keys.ts";
+const initiativeReads = ["initiatives"] as const;
 
-/** Query keys for initiatives. */
+/** The shell needs only the detail key and access reset prefix. */
 export const initiativeKeys = {
   all: initiativeReads,
-  detail: initiativeDetailKey,
+  detail: (id: string) => [...initiativeReads, "detail", id] as const,
 };

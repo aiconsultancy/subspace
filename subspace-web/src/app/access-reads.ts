@@ -7,7 +7,7 @@
  */
 import { decisionReads } from "@/integrations/decisions/read-keys.ts";
 import { documentReads } from "@/integrations/documents/read-keys.ts";
-import { initiativeReads } from "@/integrations/initiatives/read-keys.ts";
+import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { issueReads } from "@/integrations/issues/read-keys.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 import { refKeys } from "@/integrations/refs/keys.ts";
@@ -16,7 +16,7 @@ import { clearMermaidCache } from "@/lib/markdown/mermaid-reset.ts";
 import type { QueryClient } from "@tanstack/react-query";
 
 const recordReads = [
-  initiativeReads,
+  initiativeKeys.all,
   // Resolved key tiles, with the records they name.
   refKeys.all,
   issueReads,
