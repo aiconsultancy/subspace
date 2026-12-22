@@ -57,7 +57,7 @@ from engineer_model import BOOTSTRAP_CHECKOUT
 from engineer_observe import (Observed, Roster, containers, observe_deployed, observe_gateway, process_reader,
                               read_input, read_unit)
 from engineer_repository_lease import SourceError
-from engineer_source_cache import credential_config, source_cache
+from engineer_source_cache import credential_config, source_cache, survey_path
 import engineer_trust
 from engineer_trust import named_uids, trusted_uids
 from fleet_validate import Invalid, plain_absolute
@@ -126,6 +126,14 @@ def redact(value):
     if isinstance(value, dict):
         return {key: redact(item) for key, item in value.items()}
     return value
+
+
+def deployment_inventory_path(config):
+    """Read the fleet's own survey snapshot, or a named repository directly for local-only inventory."""
+    if config.get("deploymentRepositoryUrl"):
+        return survey_path(config["stateDir"])
+    path = config.get("deploymentRepository")
+    return Path(path) if path else None
 
 
 def host_for(config, runner=run, fetch=True, *, schemes=("https",), process=None, credentials=()):
@@ -550,7 +558,7 @@ def inventory(config, host, *, deployment_failure=None, plans=None):
 def inventory_snapshot(config, host, *, deployment_failure=None, plans=None):
     """The inventory of every component a validated configuration and the installed files name."""
     entries = inventory_components(config["components"])
-    deployment_path = config.get("deploymentRepository")
+    deployment_path = deployment_inventory_path(config)
     repositories = Repositories(host, {deployment_path: (PINS,)} if deployment_path else {})
     evidence = list(host.notes)
     pinned, named, deployment, deployment_head = NOTHING, (), None, None

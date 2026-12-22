@@ -929,13 +929,13 @@ class AcceptanceDryRun(unittest.TestCase):
         (deployment / "pins.json").write_text(json.dumps(pins))
         git("add", "pins.json", cwd=deployment)
         git("commit", "--quiet", "-m", "Fixture pins", cwd=deployment)
-        cache = self.db.parent / "deployment.git"
+        cache = self.db.parent / "deployment-survey.git"
         sources = self.db.parent / "sources"
         sources.mkdir(mode=0o700)
         SourceCache(sources, engineer_git.run, schemes=("file",)).refresh_deployment(deployment.as_uri())
         self.assertEqual(git("remote", cwd=cache), "")
         self.assertEqual(git("rev-parse", "HEAD", cwd=cache), git("rev-parse", "refs/engineer/pin", cwd=cache))
-        settings.update(components=components, deploymentRepository=str(cache),
+        settings.update(components=components, deploymentRepository=str(self.db.parent / "deployment.git"),
                         deploymentRepositoryUrl="https://git.example.com/team/deployment.git")
         self.config_path.write_text(json.dumps(settings))
         payload = {"repo": components["subspace"]["repo"], "commit": components["subspace"]["ref"], "localChanges": False}

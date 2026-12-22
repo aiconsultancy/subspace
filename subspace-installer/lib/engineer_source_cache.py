@@ -28,7 +28,7 @@ from typing import NamedTuple
 from engineer_git import GIT_TIMEOUT, ORIGINAL_OBJECTS, Result, Terminated, git, untrusted_objects
 from engineer_repository_lease import (FetchError, RepositoryLease, RepositoryNeedsRepair, RetryableStoreError, StoreBusy,
                                        check_stop, exclusive_repository)
-from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
+from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_directory, untrusted_path
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
 from git_source import display_url, proof_key
 
@@ -38,10 +38,17 @@ MIRROR_REFS = "refs/engineer/mirror/"
 INPUT_REFS = "refs/engineer/inputs/"
 PIN_REF = "refs/engineer/pin"
 RELEASE_REF = "refs/engineer/release"
+SURVEY_STORE = "deployment-survey.git"
+UPDATE_STORE = "deployment.git"
 MIRROR_TIMEOUT = 600  # Full history and blobs can take longer than the ordinary Git query budget.
+BOUNDARY_PREVIEW = 16  # Keep the reconciliation action within the planner's journal budget.
 
 
 DEPLOYMENT_SOURCE = "engineer.source"  # the deployment store's config key naming where its HEAD came from
+
+
+def survey_path(state):
+    return Path(state) / SURVEY_STORE
 
 
 def deployment_source(repo):
@@ -272,7 +279,7 @@ class SourceCache:
     def store_path(self, repo, store=Store.ANCESTRY):
         """Where repo's store of that kind lives."""
         if store is Store.DEPLOYMENT:
-            return self.root.parent / "deployment.git"
+            return survey_path(self.root.parent)
         return self.root / f"{store.value}{hashlib.sha256(str(proof_key(repo)).encode()).hexdigest()[:24]}.git"
 
     @contextmanager
@@ -304,11 +311,10 @@ class SourceCache:
             yield WorkStore(dest, self.local_objects(dest))
 
     @contextmanager
-    def persistent_work_store(self, repo, into, *, pins=(), recover_locks=False):
+    def persistent_work_store(self, repo, into, *, pins=(), recover_legacy_shallow=False):
         """Refresh and lend a persistent destination under its own lock, without rebuilding an owned store.
 
-        Only an update-owned fork may request abandoned-lock cleanup. The deployment destination shares this
-        lock with the survey and rollout rather than relying on the planner's updates.lock.
+        Remove legacy shallow recovery when upgrades from the shared survey store are no longer supported.
         """
         with self.defer_stop(), exclusive_repository(into, StoreBusy("The persistent Git store is busy")) as handle:
             lease = RepositoryLease(into, handle, self.runner, self.signals)
@@ -317,8 +323,10 @@ class SourceCache:
             try:
                 with self.work_store(repo, pins=pins) as fetched:
                     try:
-                        destination.prepare_destination(into, recover_locks=recover_locks)
-                        destination.refresh_destination(into, fetched.path)
+                        destination.prepare_destination(into)
+                        if recover_legacy_shallow:
+                            destination.recover_legacy_history(into, fetched)
+                        destination.refresh_destination(into, fetched)
                     except OSError as error:
                         raise StoreUnavailable("Could not use the destination Git store") from error
                 yield PersistentWorkStore(into, destination.local_objects(into), lease.run)
@@ -358,7 +366,7 @@ class SourceCache:
             self.signals.clear()
             self._deferring = False
 
-    def prepare_destination(self, into, *, recover_locks=False):
+    def prepare_destination(self, into):
         def private_directory(path):
             info = path.lstat()
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
@@ -368,8 +376,7 @@ class SourceCache:
             try:
                 private_directory(into)
                 self.check_destination(into)
-                if recover_locks:
-                    clear_git_locks(into)
+                clear_git_locks(into)
             except (StoreUnavailable, OSError) as error:
                 raise RepositoryNeedsRepair(into, str(error)) from error
             return
@@ -392,15 +399,51 @@ class SourceCache:
         if not probe.ok or probe.stdout.strip() != "true":
             raise StoreUnavailable("The destination is not a readable bare repository")
 
-    def refresh_destination(self, into, source):
+    def refresh_destination(self, into, mirror):
+        """Copy from work_store's verified full mirror while both repositories are leased."""
+        probe = self.git(into, "rev-parse", "--is-shallow-repository")
+        if not probe.ok or probe.stdout.strip() not in ("true", "false"):
+            raise RetryableStoreError("Could not verify destination history; retry the refresh")
+        if probe.stdout.strip() == "true":
+            raise RepositoryNeedsRepair(into, "history is still shallow; preserve refs and restore complete history")
         # Prune the mirror only. Input pins, preparation owners and Engineer branches outlive source caches.
         # Git must delete a stale parent ref before creating its replacement child; --atomic cannot do both.
         for namespace, flag in ((MIRROR_REFS, "--prune"), (INPUT_REFS, "--atomic")):
-            copied = self.fetch(into, "--quiet", flag, "--no-tags", "--refmap=", "--", str(source),
-                                f"+{namespace}*:{namespace}*", config=(("protocol.file.allow", "always"),),
-                                timeout=MIRROR_TIMEOUT)
+            copied = self.fetch_from_mirror(into, mirror.path, (flag,), f"+{namespace}*:{namespace}*")
             if not copied.ok:
                 raise StoreUnavailable(f"Could not copy into the destination Git store: Git exit {copied.returncode}")
+
+    def fetch_from_mirror(self, into, source, flags, *refs):
+        local = tuple((f"protocol.{scheme}.allow", "never") for scheme in self.schemes if scheme != "file")
+        return self.fetch(into, "--quiet", *flags, "--no-tags", "--refmap=", "--", str(source),
+                          *refs, config=(*local, ("protocol.file.allow", "always"), ("protocol.version", "2")),
+                          timeout=MIRROR_TIMEOUT)
+
+    def recover_legacy_history(self, into, mirror):
+        """Unshallow a legacy deployment store only from the verified and still leased full mirror."""
+        text, why = read_trusted(into / "shallow", trusted_uids())
+        if why:
+            raise RepositoryNeedsRepair(into, f"cannot read its legacy shallow boundaries: {why}")
+        if text is None:
+            return
+        boundaries = text.splitlines()
+        if not boundaries or not all(COMMIT_SHA.fullmatch(commit) for commit in boundaries):
+            raise RepositoryNeedsRepair(into, "legacy shallow metadata is malformed; preserve the repository")
+        # A no-walk listing emits only commit IDs; a missing object or a non-commit cannot match its input ID.
+        query = mirror.objects("rev-list", "--no-walk=unsorted", "--ignore-missing", "--end-of-options", *boundaries, "--")
+        if not query.ok:
+            raise RetryableStoreError("Could not verify shallow boundaries in the local mirror")
+        present = set(query.stdout.splitlines())
+        missing = [commit for commit in boundaries if commit not in present]
+        if missing:
+            listed = ", ".join(missing[:BOUNDARY_PREVIEW])
+            if len(missing) > BOUNDARY_PREVIEW:
+                listed += f" ({len(missing) - BOUNDARY_PREVIEW} more; inspect the shallow file)"
+            raise RepositoryNeedsRepair(into, f"the verified mirror lacks shallow boundaries: {listed}; "
+                                        "restore their source history or preserve refs and reconcile before rebuilding")
+        recovered = self.fetch_from_mirror(into, mirror.path, ("--unshallow", "--no-write-fetch-head"), *boundaries)
+        if not recovered.ok:
+            raise RetryableStoreError("Could not recover shallow history from the verified local mirror")
 
     @contextmanager
     def fetching(self, repo, store=Store.ANCESTRY):
@@ -442,7 +485,7 @@ class SourceCache:
             self._leases[dest] = (lease, lease.run)
             try:
                 if store is Store.DEPLOYMENT:
-                    self.prepare_destination(dest, recover_locks=True)
+                    self.prepare_destination(dest)
                     yield dest
                 else:
                     yield self.prepare_repository(dest)
