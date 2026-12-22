@@ -47,6 +47,10 @@ class EntryTest(unittest.TestCase):
                     target = app / destination
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes((base / source).read_bytes())
+            # The installer checkout contains more modules than the service payload.
+            program = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                       "import engineer_installed_pins, engineer_deploy_apply, engineer_deploy_scope_verify")
+            subprocess.run([sys.executable, "-IB", "-c", program, str(app / "lib")], cwd=app, check=True)
             subprocess.run([sys.executable, "-EBs", planner(app), "--help"], cwd=app,
                            stdout=subprocess.DEVNULL, check=True)
 
