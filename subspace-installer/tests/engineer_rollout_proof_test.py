@@ -221,6 +221,35 @@ class PhaseGateTest(Rollout):
 
 
 class PublicationTest(Rollout):
+    def test_expired_withdrawn_rollout_allows_a_different_plan_after_a_rejected_write(self):
+        a = self.fleets(standby=None)["fleet-a"]
+        self.round()
+        old = a.local()
+        plans = a.rollouts.plans
+        self.assertTrue(plans.withdraw_ready(a.plan, "reverted"))
+        self.time += LEASE
+        selected = {**SELECTED, "settings": {"changed": True}}
+        plan = plans.create(SCOPE, selected, {})
+        plans.transition(plan, PlanState.READY, selected=selected)
+        write = self.exchange.write_rollout
+        self.exchange.write_rollout = lambda *args: False
+        a.rollouts.coordinate()
+        self.assertEqual(a.local(), old)
+        self.assertTrue(plans.withdraw_ready(plans.get(plan.id), "reverted"))
+        replacement = plans.create(SCOPE, {"revision": "new"}, {})
+        plans.transition(replacement, PlanState.READY, selected=selected)
+        self.exchange.write_rollout = write
+        a.rollouts.coordinate()
+        self.assertNotEqual(self.document()["key"], old.key)
+        self.assertEqual(a.local().plan, replacement.id)
+
+    def test_a_skipped_canary_never_counts_as_verified(self):
+        a = self.fleets()["fleet-a"]
+        self.round()
+        rollout = a.local()
+        self.assertTrue(a.store.set_target(rollout.id, a.name, TargetState.SKIPPED, TargetState.PENDING))
+        self.assertEqual(a.rollouts.verdict(rollout, S.CANARY_VERIFY), Verdict.FAILED)
+
     def test_withdrawal_during_status_collection_clears_the_evidence(self):
         a = self.fleets()["fleet-a"]
         self.run_until(lambda: self.state() == S.CANARY.value)

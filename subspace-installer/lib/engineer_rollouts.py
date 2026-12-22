@@ -250,9 +250,14 @@ class RolloutStore:
         """Keep the original binding across a crash or withdrawal during replacement publication.
         The old rollout remains active until the exchange accepts its successor."""
         with self.write() as db:
-            db.execute("INSERT OR IGNORE INTO rollout_intents (key, plan) SELECT ?, id FROM update_plans "
+            inserted = db.execute("INSERT OR IGNORE INTO rollout_intents (key, plan) SELECT ?, id FROM update_plans "
                        "WHERE id=? AND version=? AND state=?", (key, plan.id, plan.version, PlanState.READY.value))
-            return self.intended(key) == plan.id
+            return self.intended(key) == plan.id, inserted.rowcount == 1
+
+    def release_rejected(self, key, plan_id):
+        """Only for this attempt's new intent after a definitive rejection. Never on uncertain delivery."""
+        with self.write() as db:
+            db.execute("DELETE FROM rollout_intents WHERE key=? AND plan=?", (key, plan_id))
 
     def create(self, plan_id, scope, target_digest, waves, shared=(), role=Role.MEMBER, report=None):
         """The rollout for (scope, target_digest, waves, shared), created once from a ready plan whose selected inputs

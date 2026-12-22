@@ -447,6 +447,12 @@ class Rollouts:
             else:
                 # A losing contender must neither supersede the shared plan locally nor open a pins PR.
                 if not self.trusted(document):
+                    # Only a locally identified withdrawn plan permits replacement without adoption.
+                    prior = self.store.find(document["key"])
+                    bound = prior.plan if prior else self.store.intended(document["key"])
+                    if (self.settings.fleet == self.settings.coordinator and bound is not None
+                            and self.plans.get(bound).state is PlanState.SUPERSEDED):
+                        self.rollout_for(document, version=read.version)
                     return
                 claimed = {"holder": self.settings.fleet, "adopting": True, "expires": self.now() + self.settings.lease_seconds}
                 if self.exchange.write_rollout(self.settings.scope, {**document, "lease": claimed}, read.version):
@@ -523,10 +529,15 @@ class Rollouts:
                                "deferredFrom": None, "sharedAt": None, "failedAttempts": {},
                                "targets": dict.fromkeys(names, TargetState.PENDING.value),
                                "lease": {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}}
-                if not self.store.reserve(key, plan) or not self.still_ready(plan.id, replacement["targetDigest"]):
+                reserved, fresh = self.store.reserve(key, plan)
+                if not reserved:
                     return None
-                if (self.exchange.write_rollout(self.settings.scope, replacement, version)
-                        and self.still_ready(plan.id, replacement["targetDigest"])):
+                if (not self.still_ready(plan.id, replacement["targetDigest"])
+                        or not self.exchange.write_rollout(self.settings.scope, replacement, version)):
+                    if fresh:
+                        self.store.release_rejected(key, plan.id)
+                    return None
+                if self.still_ready(plan.id, replacement["targetDigest"]):
                     self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
                                       role=Role.COORDINATOR)
                 return None
@@ -605,8 +616,8 @@ class Rollouts:
         """The verdict of step state for rollout, recording what the fleets' fresh statuses show of its targets."""
         if state is RolloutState.CANARY:
             settled = self.settle(rollout, rollout.waves[0][0], rollout.waves[0][0])
-            return {TargetState.PENDING: Verdict.WAITING, TargetState.FAILED: Verdict.FAILED}.get(settled,
-                                                                                               Verdict.PASSED)
+            return {TargetState.PENDING: Verdict.WAITING, TargetState.FAILED: Verdict.FAILED,
+                    TargetState.SKIPPED: Verdict.FAILED}.get(settled, Verdict.PASSED)
         if state in (RolloutState.CANARY_VERIFY, RolloutState.ROLLING):
             canary = state is RolloutState.CANARY_VERIFY
             wave = rollout.waves[0 if canary else rollout.wave]
@@ -633,6 +644,8 @@ class Rollouts:
         """A fleet's own gate: its fresh healthy observation shows its fleet-local commits (after the shared step,
         one made since), and, with receipt, the canary's done receipt as receipted() requires."""
         state = self.settle(rollout, fleet, fleet)
+        if state is TargetState.SKIPPED:
+            return Verdict.FAILED
         if state is TargetState.HEALTHY:
             status = self.fresh(fleet, rollout)
             if not status:
