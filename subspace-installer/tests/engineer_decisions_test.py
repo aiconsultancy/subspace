@@ -157,6 +157,19 @@ class ClientTests(unittest.TestCase):
                 DecisionsClient(url)
         DecisionsClient("https://api.example.com")
 
+    def test_connection_failure_does_not_reserve_and_connected_post_reserves_once(self):
+        sent = []
+        reserve = lambda: sent.append(True)
+        with patch("socket.create_connection", side_effect=ConnectionRefusedError()):
+            with self.assertRaises(DecisionsUnavailable):
+                self.client.create(body(question()), before_send=reserve)
+        with patch("http.client.HTTPSConnection.connect", side_effect=TimeoutError()):
+            with self.assertRaises(DecisionsUnavailable):
+                DecisionsClient("https://example.com", lambda: TOKEN).create(body(question()), before_send=reserve)
+        self.assertEqual(sent, [])
+        self.client.create(body(question()), before_send=reserve)
+        self.assertEqual(sent, [True])
+
     def test_a_refusal_names_only_its_status(self):
         with self.assertRaises(DecisionsUnavailable) as refused:
             self.client.create({"title": "Update for Example Fleet"})
