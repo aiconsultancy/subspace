@@ -294,13 +294,13 @@ class Planner:
         predecessor = self.review_predecessor(plan)
         if predecessor is not None:
             # This review never publishes. A held historical question must not pin the release stream.
-            if self.different_release_queued(plan) and self.replaceable(plan):
+            if self.executable_successor(plan) and self.replaceable(plan):
                 return self.supersede(plan)
             return self.check_ready_history(plan, predecessor)
         if installed is not None and all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
             return self.supersede(plan)
         deployment = self.store.step(plan.id, "deploy-repo") if self.steps.guarded_deployment else None
-        if deployment and (deployment.result or {}).get("unchanged") and self.different_release_queued(plan):
+        if deployment and (deployment.result or {}).get("unchanged") and self.executable_successor(plan):
             confirmation = self.store.step(plan.id, CONFIRM_DEPLOYMENT)
             if (confirmation and confirmation.due == HELD
                     and (confirmation.result or {}).get("reason") == "PublicationWithdrawn"):
@@ -350,15 +350,19 @@ class Planner:
         return {"plan": plan.id, "state": plan.state.value,
                 **({"action": action} if action else {}), **({"reason": reason} if reason else {})}
 
-    def different_release_queued(self, plan):
+    def executable_successor(self, plan):
         def commits(item):
             return {name: entry["commit"] for name, entry in item.target.items()}
-        return any(commits(other) != commits(plan) for other in self.store.queued(plan.scope))
+        # A new baseline must run the full retest even when the upstream commits are identical.
+        return any(self.review_predecessor(other) is None and
+                   (commits(other) != commits(plan) or any("retestOf" in item for item in other.target.values()))
+                   for other in self.store.queued(plan.scope))
 
     def review_successor(self, predecessor, base):
         active = self.store.active(predecessor.scope)
-        if active and self.review_predecessor(active) == predecessor:
-            return active
+        for other in (active, *self.store.queued(predecessor.scope)):
+            if other and self.review_predecessor(other) == predecessor:
+                return other
         target = {name: {**entry, "replacesPlan": predecessor.id, "reviewVersion": predecessor.version}
                   for name, entry in predecessor.target.items()}
         return self.store.create(predecessor.scope, target, base)
@@ -396,18 +400,23 @@ class Planner:
             return False
         if any(prior.base.get(key) != base.get(key) for key in ("settingsDigest", "forks")):
             return True
-        old = prior.base["components"]
+        old = prior.base.get("components")
+        if not isinstance(old, dict) or not isinstance(prior.selected.get("components"), dict):
+            return False  # Incomplete historical evidence cannot authorise a fresh publication.
         if old.keys() != base["components"].keys():
             return True
         for name, entry in base["components"].items():
             if entry == old[name]:
                 continue
-            applied = prior.selected["components"][name]
+            applied = (prior.selected.get("components") or {}).get(name)
+            if not isinstance(old[name], dict) or not isinstance(applied, dict):
+                return False
+            if not selected_revision(applied, entry["repository"]):
+                return True
             if (entry["commit"] == old[name]["commit"] or entry["commit"] != applied["commit"]
-                    or entry["repository"] != applied["repository"]
                     or entry.get("branch") != old[name].get("branch")):
                 return True
-            if name in base.get("forks", {}) and entry.get("incorporatedUpstream") != prior.target[name]["commit"]:
+            if name in base.get("forks", {}) and entry.get("incorporatedUpstream") != prior.target.get(name, {}).get("commit"):
                 return True
         return False
 
@@ -418,25 +427,40 @@ class Planner:
         The matching target uses the journalled successor for uncertain observations.
         """
         for prior in self.store.ready_for_scope(scope):
-            reason = self.withdrawal_reason(prior, base)
+            try:
+                reason, context = self.withdrawal_inputs(prior, base)
+            except (KeyError, TypeError, AttributeError, ValueError):
+                # Never leave unverifiable evidence eligible. Storage and execution failures propagate.
+                reason = "unreadable deployment evidence; verify the installation and reset the plan"
+            else:
+                if context is not None:
+                    reason = self.steps.deploy_repo(prior, prior.selected, context).withdraw
             if reason:
                 self.store.withdraw_ready(prior, reason)
 
-    def withdrawal_reason(self, prior, base):
-        from engineer_update_deploy import DeploymentContext
+    def withdrawal_inputs(self, prior, base):
+        from engineer_update_deploy import Checkpoint, DeploymentContext
         deployment = (prior.selected or {}).get("deployment")
         if not deployment or not self.steps.deploy_repo:
-            return None
+            return None, None
+        invalid = "the recorded deployment selection is incomplete; verify the installation and reset the plan"
+        components = prior.selected.get("components")
+        if (not selected_revision(deployment, prior.base.get("deployment", {}).get("repository"))
+                or not isinstance(components, dict)
+                or any(not selected_revision(components.get(name), entry["repository"])
+                       for name, entry in prior.base["components"].items())):
+            return invalid, None
         if self.changed_installation(prior, base):
-            return "the installed baseline changed"
+            return "the installed baseline changed", None
         step = self.store.step(prior.id, "deploy-repo")
         if not step or not (step.external or (step.result or {}).get("unchanged")):
-            return None
+            return None, None
+        Checkpoint.load(step.external)
         context = DeploymentContext(mode="withdrawal", guarded=True, may_select=False, may_create=False,
                                     clock=self.store.now, deployment_head=self.steps.deployment_head,
                                     evidence=step.external, unchanged=(step.result or {}).get("unchanged") is True,
                                     selected_commit=deployment["commit"])
-        return self.steps.deploy_repo(prior, prior.selected, context).withdraw
+        return None, context
 
     def discover(self, scope, base):
         """Discover and queue only against the fresh scope baseline."""

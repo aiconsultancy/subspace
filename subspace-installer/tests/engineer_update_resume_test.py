@@ -627,10 +627,35 @@ class ResumeTests(fixtures.ProductionDeployFixture):
 
         selected = git("rev-parse", "refs/heads/main", cwd=self.deployment)
         for path, state in (("README.md", deploy.PublicationState.RECONCILED),
+                            ("agent-kit/bin/subspace_token.mjs", deploy.PublicationState.WITHDRAWN),
+                            ("scripts/update-pins.py", deploy.PublicationState.WITHDRAWN),
                             (deploy.PINS, deploy.PublicationState.WITHDRAWN)):
             self.fx.commit_files(self.deployment, {path: "changed\n"}, "fixture: change a path")
             tip = git("rev-parse", "refs/heads/main", cwd=self.deployment)
             self.assertEqual(deploy.selection_currentness(objects, selected, tip)[0], state)
+            selected = tip
+
+    def test_retest_after_a_held_review_uses_the_new_baseline(self):
+        previous, _ = self.ready_then_reset_default()
+        held = self.run_production()["plan"]
+        self.assert_held(held, "PublicationWithdrawn", "no longer on the default branch", CONFIRM_DEPLOYMENT)
+        production = self.observed_production()
+        base = {**previous.base, "settingsDigest": "b" * 64}
+        with patch.object(production, "fresh_base", return_value=base):
+            self.assertEqual(self.run_production(production), {"plan": held, "state": "superseded"})
+            next_plan = self.run_production(production)["plan"]
+        self.assertEqual(fixtures.PlanStore(self.db).get(next_plan).target["subspace"]["retestOf"], previous.id)
+
+    def test_incomplete_legacy_component_evidence_is_retired_and_reported(self):
+        previous, _ = self.ready_then_reset_default()
+        self.db.execute("UPDATE update_plans SET selected=? WHERE id=?",
+                        (json.dumps({"deployment": previous.selected["deployment"]}), previous.id))
+        self.db.commit()
+        self.fx.newer_release()
+        result = self.run_production()
+        self.assertNotEqual(result["plan"], previous.id)
+        self.assertIs(fixtures.PlanStore(self.db).get(previous.id).state, PlanState.SUPERSEDED)
+        self.assertTrue(any("incomplete" in message for message, in self.db.execute("SELECT message FROM reports")))
 
     def test_partial_rollout_does_not_mask_drift(self):
         plan, old = self.published()

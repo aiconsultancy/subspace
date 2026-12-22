@@ -25,7 +25,15 @@ def merge_currentness(objects, pull, tip):
     return selection_currentness(objects, pull.merged_commit, tip, merged_pull=True)
 
 
+# Runtime inputs from the deployment template and the destinations of agent-kit sync.
+DEPLOYMENT_INPUTS = (PINS, FLEET_INPUTS, "scripts", "agent-kit", ".agents/skills", ".claude/skills",
+                     "fleet", "desktop", "hosting", ".github", ".codex", ".gitignore", ".mcp.json",
+                     "AGENTS.md", "CLAUDE.md", "opencode.json", "runbooks")
+
+
 def selection_currentness(objects, merged, tip, *, merged_pull=False):
+    if not merged_pull and merged == tip:
+        return PublicationState.RECONCILED, None
     shallow = objects("rev-parse", "--is-shallow-repository")
     if not shallow.ok or shallow.stdout.strip() != "false":
         return PublicationState.RETRY, "Fetch the complete deployment default history"
@@ -36,7 +44,7 @@ def selection_currentness(objects, merged, tip, *, merged_pull=False):
         return PublicationState.RETRY, "Verify the complete deployment default history"
     if merged not in commits:
         return PublicationState.WITHDRAWN, "the deployment merge is no longer on the default branch"
-    paths = (PINS, FLEET_INPUTS)
+    paths = DEPLOYMENT_INPUTS
     if merged_pull:
         parent = objects("rev-parse", "--verify", f"{merged}^1")
         if not parent.ok or not COMMIT_SHA.fullmatch(parent.stdout.strip()):
