@@ -16,14 +16,22 @@ export function builtIn(id: string): id is keyof ReviewRequirements {
   return Object.hasOwn(kinds, id);
 }
 
-export const levels = [
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-] as const satisfies readonly NonNullable<ModelRow["reasoning"]>[];
+export type ModelRow = ReviewRequirements["general"][number] & {
+  readonly rowId?: string;
+};
+
+type Level = NonNullable<ModelRow["reasoning"]>;
+
+const reasoningLevels = {
+  minimal: "minimal",
+  low: "low",
+  medium: "medium",
+  high: "high",
+  xhigh: "xhigh",
+  max: "max",
+} satisfies { [Key in Level]: Key };
+
+export const levels = Object.values(reasoningLevels);
 
 export const maxModels = 10;
 export const maxModelLength = 100;
@@ -32,8 +40,6 @@ export const maxApprovers = 20;
 export function validModelName(name: string) {
   return name.length <= maxModelLength && /[\p{L}\p{N}]/u.test(name);
 }
-
-export type ModelRow = ReviewRequirements["general"][number];
 
 type Mode = Project["humanApprovalRules"][string]["mode"] | "single" | "open";
 
@@ -104,7 +110,9 @@ export function validatePolicy({
     )
       return "Approval is no longer required. Enable approval or discard the reviewer changes.";
 
-    if (!canName && latest.reviewers.people.length > 0)
+    const disabling = changes.required === false || changes.frontend === false;
+
+    if (disabling && !canName && latest.reviewers.people.length > 0)
       return "Removing named approvers requires access to the project initiative.";
 
     return null;
@@ -180,7 +188,10 @@ export function policyUpdate(
   if (changes.models && builtIn(id)) {
     body.reviewRequirements = {
       ...reviews,
-      [id]: changes.models.map((row) => ({ ...row, model: row.model.trim() })),
+      [id]: changes.models.map(({ model, reasoning }) => ({
+        model: model.trim(),
+        reasoning,
+      })),
     };
   }
 

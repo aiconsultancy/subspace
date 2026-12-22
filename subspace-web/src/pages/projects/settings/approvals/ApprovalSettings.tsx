@@ -109,8 +109,9 @@ export function ApprovalSettings({
             ) : null}
             {builtIn(id) ? (
               <ModelRows
+                key={id}
                 rows={value.models}
-                editable={editable}
+                showActions={editable}
                 onChange={(models) => {
                   actions.handleEdit({ models });
                 }}
@@ -128,7 +129,7 @@ export function ApprovalSettings({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={!state.canEdit}
+                disabled={!state.canKeep}
                 onClick={actions.handleKeepEdits}
               >
                 Keep my edits

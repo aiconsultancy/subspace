@@ -85,7 +85,7 @@ describe("approval policy changes", () => {
 
   it("replaces a model list without changing duplicate rows or nullable reasoning in other lists", () => {
     const change = policyUpdate(project, "spec", reviews, {
-      models: [{ model: " Updated ", reasoning: "max" }],
+      models: [{ model: " Updated ", reasoning: "max", rowId: "local-only" }],
     });
 
     expect(change).toStrictEqual({
@@ -115,6 +115,18 @@ describe("approval policy changes", () => {
         changes: { reviewers: latest.reviewers },
       }),
     ).toMatch(/unavailable/u);
+  });
+
+  it("allows model-only edits when approval is already off and an old assignment remains", () => {
+    const disabled = { ...latest, frontend: false };
+    expect(
+      validatePolicy({
+        ...unchanged,
+        latest: disabled,
+        value: disabled,
+        changes: { models: disabled.models },
+      }),
+    ).toBeNull();
   });
 
   it("rejects unavailable modes, people and inactive additions", () => {

@@ -4,7 +4,7 @@ import { useApprovalPolicy } from "@/integrations/projects/approval-policy.ts";
 import { useDocumentTypes } from "@/integrations/projects/document-types.ts";
 import { useProject } from "@/integrations/projects/queries.ts";
 import { useSettingsChange } from "@/integrations/projects/settings.ts";
-import { toApiError } from "@/lib/api/errors.ts";
+import { toApiError, unlessGone } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
 import {
@@ -16,11 +16,32 @@ import {
 } from "./policy.ts";
 
 import type { Selection } from "./policy.ts";
-import type { Project } from "@/integrations/projects/types.ts";
+import type { DocumentType, Project } from "@/integrations/projects/types.ts";
 
 interface Draft {
   readonly version: number;
   readonly changes: Partial<Selection>;
+}
+
+function policyTypes(
+  project: Project,
+  id: string,
+  items: readonly DocumentType[],
+) {
+  const active =
+    builtIn(id) || items.some((item) => item.id === id && item.isActive);
+
+  const labels = new Map(Object.entries(kinds));
+
+  for (const item of items)
+    labels.set(item.id, item.isActive ? item.name : `${item.name} (retired)`);
+
+  for (const key of [...project.requiredHumanApprovalTypes, id]) {
+    if (!labels.has(key))
+      labels.set(key, `Unavailable type (…${key.slice(-6)})`);
+  }
+
+  return { active, labels };
 }
 
 export function usePolicy(project: Project, editable: boolean) {
@@ -30,48 +51,47 @@ export function usePolicy(project: Project, editable: boolean) {
   const [id, setId] = useState("design");
   const [draft, setDraft] = useState<Draft | null>(null);
   const write = useSettingsChange(project.key);
-  const people = editable && candidates.isSuccess ? candidates.data.items : [];
+  const requirements = unlessGone(reviews.data, reviews.error);
+  const catalogue = unlessGone(types.data, types.error);
 
-  const matchingVersion = reviews.data?.version === project.version;
+  const eligible = editable
+    ? unlessGone(candidates.data, candidates.error)
+    : undefined;
 
-  const ready =
+  const people = eligible?.items ?? [];
+  const matchingVersion = requirements?.version === project.version;
+  const sources = [reviews, types, detail];
+  const loading = sources.some((query) => query.isFetching) || write.isPending;
+  const failed = sources.some((query) => query.isError);
+
+  // A refresh can arrive between keystrokes. Keep the existing draft editable
+  // until access is revoked. Applying it still needs a verified snapshot.
+  const canEdit =
+    editable &&
+    !write.isPending &&
+    Boolean(catalogue) &&
+    Boolean(requirements) &&
+    (matchingVersion || draft !== null);
+
+  const verified =
+    canEdit &&
     matchingVersion &&
-    !reviews.isError &&
-    !types.isError &&
-    Boolean(types.data) &&
-    !detail.isError;
+    !loading &&
+    sources.every((query) => query.isSuccess);
 
-  const loading =
-    reviews.isPending ||
-    types.isPending ||
-    reviews.isFetching ||
-    write.isPending;
-
-  const canEdit = ready && editable && !write.isPending;
-  const canName = editable && candidates.isSuccess;
+  const canName = eligible !== undefined;
   const stale = draft !== null && draft.version !== project.version;
 
-  const active =
-    builtIn(id) ||
-    types.data?.items.some((item) => item.id === id && item.isActive) === true;
+  const { active, labels } = policyTypes(project, id, catalogue?.items ?? []);
 
-  const labels = new Map(Object.entries(kinds));
-
-  for (const item of types.data?.items ?? [])
-    labels.set(item.id, item.isActive ? item.name : `${item.name} (retired)`);
-
-  for (const key of [...project.requiredHumanApprovalTypes, id]) {
-    if (!labels.has(key))
-      labels.set(key, `Unavailable type (…${key.slice(-6)})`);
-  }
-
-  const latest = reviews.data
-    ? selection(project, id, reviews.data.kinds)
+  const latest = requirements
+    ? selection(project, id, requirements.kinds)
     : null;
 
   const value = latest ? { ...latest, ...draft?.changes } : null;
 
   function edit(change: Partial<Selection>) {
+    if (!canEdit) return;
     write.reset();
     setDraft({
       version: draft?.version ?? project.version,
@@ -92,7 +112,7 @@ export function usePolicy(project: Project, editable: boolean) {
   }
 
   function keepEdits() {
-    if (!draft || !canEdit) return;
+    if (!draft || !verified) return;
     write.reset();
     setDraft({ ...draft, version: project.version });
   }
@@ -104,7 +124,7 @@ export function usePolicy(project: Project, editable: boolean) {
           value,
           latest,
           active,
-          canName,
+          canName: editable && candidates.isSuccess,
           people,
           modes: project.humanApprovalRuleModes,
         })
@@ -114,11 +134,16 @@ export function usePolicy(project: Project, editable: boolean) {
     ? writeProblem(toApiError(write.error), "approval settings")
     : validation;
 
-  const canSave = canEdit && Boolean(draft) && !stale && !validation;
+  const canSave =
+    verified &&
+    Boolean(draft) &&
+    !candidates.isFetching &&
+    !stale &&
+    !validation;
 
   function save() {
-    if (!canSave || !reviews.data || !draft) return;
-    const body = policyUpdate(project, id, reviews.data.kinds, draft.changes);
+    if (!canSave || !draft) return;
+    const body = policyUpdate(project, id, requirements.kinds, draft.changes);
     write.mutate(
       { kind: "details", body },
       {
@@ -147,14 +172,15 @@ export function usePolicy(project: Project, editable: boolean) {
       active,
       canEdit,
       canName,
+      canKeep: verified,
       canSave,
       dirty: Boolean(draft),
       stale,
       pending: write.isPending,
       saved: write.isSuccess,
-      unavailable: !ready && !loading,
+      unavailable: !loading && (!matchingVersion || failed),
       candidateError: editable && candidates.isError,
-      truncated: types.data?.more === true,
+      truncated: catalogue?.more === true,
       error: write.isPending ? null : error,
     },
     actions: {

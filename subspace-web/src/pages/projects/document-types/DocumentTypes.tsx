@@ -6,7 +6,8 @@ import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { useDocumentTypes } from "@/integrations/projects/document-types.ts";
 import { toApiError, unlessGone } from "@/lib/api/errors.ts";
 
-import { TypeEditor } from "./TypeEditor.tsx";
+import { AddType } from "./AddType.tsx";
+import { RowActions } from "./RowActions.tsx";
 
 export function DocumentTypes() {
   const query = useDocumentTypes();
@@ -35,7 +36,7 @@ export function DocumentTypes() {
       {data.more ? (
         <p>Only the first {data.items.length} types are shown.</p>
       ) : null}
-      {data.canManage ? <TypeEditor /> : null}
+      {data.canManage ? <AddType /> : null}
       {data.items.length > 0 ? (
         <ul className="divide-y divide-line">
           {data.items.map((row) => (
@@ -51,7 +52,7 @@ export function DocumentTypes() {
                   </span>
                 )}
               </span>
-              {data.canManage ? <TypeEditor row={row} /> : null}
+              {data.canManage ? <RowActions row={row} /> : null}
             </li>
           ))}
         </ul>

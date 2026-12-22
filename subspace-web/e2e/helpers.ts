@@ -20,18 +20,22 @@ export async function signOut(page: Page) {
     .click();
 }
 
-/** Waits for a dialog's animations, which a measurement would catch half-done. */
-export async function settled(dialog: Locator) {
-  await dialog.evaluate(async (element) => {
-    await Promise.all(
-      element
-        .getAnimations({ subtree: true })
-        .map(
-          async (animation: { readonly finished: Promise<unknown> }) =>
-            animation.finished,
-        ),
-    );
-  });
+/** A state update can cancel and replace a transition while axe waits for it. */
+export async function settled(control: Locator) {
+  await expect
+    .poll(async () =>
+      control.evaluate((element) =>
+        element
+          .getAnimations({ subtree: true })
+          .some(
+            (animation: {
+              readonly pending: boolean;
+              readonly playState: string;
+            }) => animation.pending || animation.playState === "running",
+          ),
+      ),
+    )
+    .toBe(false);
 }
 
 /**
