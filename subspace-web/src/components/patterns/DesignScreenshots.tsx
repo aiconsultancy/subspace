@@ -17,21 +17,9 @@ interface DesignScreenshotsProps {
   readonly target?: ApprovalTarget;
 }
 
-/** Never substitute the first result for a pinned or previously selected design. */
-function resolveDesign<T extends { readonly id: string }>(
-  choices: readonly T[],
-  target: ApprovalTarget | undefined,
-  picked: string | null,
-) {
-  const wanted = target?.documentId ?? picked;
-
-  const design =
-    wanted === null ? choices[0] : choices.find((item) => item.id === wanted);
-
-  return {
-    design,
-    showPicker: !target && choices.some((item) => item.id !== design?.id),
-  };
+interface Selection {
+  readonly id: string;
+  readonly revision: number | null;
 }
 
 /** A decision pins the document by ID. An issue starts on the most recently updated active design. */
@@ -41,10 +29,11 @@ export function DesignScreenshots({
   target,
 }: DesignScreenshotsProps) {
   const designs = useDesigns(issueId);
-  const [picked, setPicked] = useState<string | null>(null);
+  const [picked, setPicked] = useState<Selection | null>(null);
   const data = unlessGone(designs.data, designs.error);
 
-  if (designs.isPending && !target) return null;
+  const wanted = target?.documentId ?? picked?.id;
+  const revision = target?.documentRevision ?? picked?.revision;
 
   const choices = (data?.items ?? [])
     .filter((item) => item.issueId === issueId && item.type === "design")
@@ -54,10 +43,16 @@ export function DesignScreenshots({
         b.updatedAt.localeCompare(a.updatedAt),
     );
 
-  if (!target && !picked && data && !data.more && choices.length === 0)
-    return null;
+  // Without a selection, hide the gallery when designs are absent or unavailable.
+  if (!wanted && !data?.more && choices.length === 0) return null;
 
-  const { design, showPicker } = resolveDesign(choices, target, picked);
+  // Never substitute another design for a pin or an explicit selection.
+  const design =
+    wanted === undefined
+      ? choices[0]
+      : choices.find((item) => item.id === wanted);
+
+  const showPicker = !target && choices.some((item) => item.id !== design?.id);
 
   return (
     <Panel title="Design screenshots">
@@ -70,7 +65,7 @@ export function DesignScreenshots({
           aria-label="Design document"
           value={design?.id ?? ""}
           onChange={(event) => {
-            setPicked(event.target.value);
+            setPicked({ id: event.target.value, revision: null });
           }}
         >
           {design ? null : (
@@ -91,15 +86,21 @@ export function DesignScreenshots({
           key={design.id}
           design={design}
           issueKey={issueKey ?? issueId}
-          pinned={target?.documentRevision ?? null}
-          onPick={setPicked}
+          revision={revision ?? design.revision}
+          onPick={
+            target
+              ? undefined
+              : (number) => {
+                  setPicked({ id: design.id, revision: number });
+                }
+          }
         />
       ) : null}
       {!design && designs.isPending ? <p>Loading design…</p> : null}
       {!design && !designs.isPending ? (
         <Callout tone="warning">
-          {target
-            ? `The design for revision ${String(target.documentRevision)} is unavailable.`
+          {revision
+            ? `The design for revision ${String(revision)} is unavailable.`
             : "The design could not be read."}
         </Callout>
       ) : null}

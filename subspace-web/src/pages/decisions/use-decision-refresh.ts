@@ -1,7 +1,7 @@
 import { useServices } from "@/app/services-context.ts";
-import { issueKeys } from "@/integrations/issues/keys.ts";
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
+import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
   useOnAccessChange,

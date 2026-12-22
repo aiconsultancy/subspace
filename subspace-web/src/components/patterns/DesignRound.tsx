@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
 
 import { NativeSelect } from "@/components/ui/input.tsx";
 import { useRevision, useRevisions } from "@/integrations/documents/queries.ts";
@@ -15,20 +14,19 @@ import type { IssueDesign } from "@/integrations/issues/types.ts";
 interface DesignRoundProps {
   readonly design: IssueDesign;
   readonly issueKey: string;
-  readonly pinned: number | null;
-  readonly onPick: (id: string) => void;
+  readonly revision: number;
+  /** A decision pins a revision and does not offer a picker. */
+  readonly onPick: ((revision: number) => void) | undefined;
 }
 
 /** Read one snapshot, even for the current round. Never replace a missing snapshot with today's design. */
 export function DesignRound({
   design,
   issueKey,
-  pinned,
+  revision,
   onPick,
 }: DesignRoundProps) {
-  const [picked, setPicked] = useState<number | null>(null);
-  const revision = pinned ?? picked ?? design.revision;
-  const history = useRevisions(design.id, pinned === null);
+  const history = useRevisions(design.id, onPick !== undefined);
   const versions = unlessGone(history.data, history.error);
   const snapshot = useRevision(design.id, revision);
   const record = unlessGone(snapshot.data, snapshot.error);
@@ -54,13 +52,12 @@ export function DesignRound({
         >
           {design.reference} · Revision {revision}
         </Link>
-        {pinned === null ? (
+        {onPick ? (
           <NativeSelect
             aria-label="Design round"
             value={revision}
             onChange={(event) => {
-              onPick(design.id);
-              setPicked(Number(event.target.value));
+              onPick(Number(event.target.value));
             }}
           >
             {options.map((number) => (
@@ -81,7 +78,7 @@ export function DesignRound({
           {design.revision}.
         </Callout>
       ) : null}
-      {pinned === null &&
+      {onPick !== undefined &&
       (history.isError || (versions && versions.length < design.revision)) ? (
         <Callout tone="warning">
           Some design rounds could not be listed.
