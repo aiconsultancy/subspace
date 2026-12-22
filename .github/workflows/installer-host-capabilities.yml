@@ -42,6 +42,10 @@ jobs:
         # by default (actions/runner-images#10443), so bubblewrap cannot bring
         # up loopback in a new network namespace. This changes only this
         # disposable runner's kernel setting, for this job.
+        # With the restriction lifted, the runner is a host with no
+        # user-namespace restriction: engineer_pair.py uses the AppArmor pair
+        # profile (#623) only where it is installed, so that path is not
+        # exercised here. It stays covered by the Ubuntu 24.04 guest run.
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Probe the host capabilities
         run: >-
