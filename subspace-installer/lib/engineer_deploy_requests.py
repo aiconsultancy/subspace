@@ -89,12 +89,17 @@ def resume(_peer, frame):
     return args
 
 
-def record(row):
+def record(db, row):
     """Keep installer inputs, free text, recovery data and evidence off the socket."""
-    key = row["decision"].get("key") if isinstance(row["decision"], dict) else None
+    target = digest(row["target"])
+    key = None
+    if row["state"] in ("failed", "restored") and "deploy_decisions" in status.tables(db):
+        pending = db.execute("SELECT key FROM deploy_decisions WHERE deploy=? AND attempt=? AND target_digest=? "
+                             "AND disposition='open'", (row["id"], row["attempts"], target)).fetchone()
+        key = pending[0] if pending else None
     choice = key if isinstance(key, str) and re.fullmatch("[a-f0-9]{24}", key) else None
     return status.run(row, choice=choice, plan=row["plan"], scope=row["scope"], attempt=row["attempts"],
-                      targetDigest=digest(row["target"]), due=row["due"], updated=row["updated"],
+                      targetDigest=target, due=row["due"], updated=row["updated"],
                       pending=row["control"].get("request"))
 
 
@@ -108,7 +113,7 @@ def lookup(db, limit, **args):
         rows = deploys.runs_for_rollout(db, **args, limit=33)
     runs = []
     for row in rows:
-        item = record(row)
+        item = record(db, row)
         # Reserve space for the reply tag and the continuation cursor.
         if len(json.dumps([*runs, item]).encode()) + 96 > limit or len(runs) == 32:
             if not runs:

@@ -356,8 +356,8 @@ def transition_locked(journal, id, state, expected, **fields):
 
 
 def decision_pointer(journal, deploy_id, value):
-    journal.db.execute("UPDATE deploys SET decision=?, updated=?, version=version+1 WHERE id=?",
-                       (encoded(value), journal.now(), deploy_id))
+    # Choice activity must not change the reported deployment completion time.
+    journal.db.execute("UPDATE deploys SET decision=?, version=version+1 WHERE id=?", (encoded(value), deploy_id))
 
 
 def fleet_hold(journal):
