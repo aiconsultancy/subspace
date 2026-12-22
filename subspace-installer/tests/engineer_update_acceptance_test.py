@@ -21,6 +21,7 @@ from engineer_plan_model import PlanState, StepState  # noqa: E402
 from engineer_plans import PlanStore, digest  # noqa: E402
 from engineer_releases import RecommendedStargate, Stream, release_candidates  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
+from engineer_update_deploy import DeploymentContext, publication_generation  # noqa: E402
 from engineer_update_fixture import RUNTIME, TAG_PATTERN, FakeDecisionsAPI, UpdateFixture, load_runtime  # noqa: E402
 from engineer_update_policy import Reason  # noqa: E402
 import engineer_updates as updates  # noqa: E402
@@ -354,7 +355,9 @@ class StepTests(PlannerTestCase):
 
         def deploy_repo(plan, selected, context):
             self.calls.append(("deploy-repo", selected))
-            self.assertEqual(context.name, "deploy-repo")
+            self.assertIsInstance(context, DeploymentContext)
+            self.assertEqual(context.generation, publication_generation(plan, selected))
+            self.assertIsNone(context.publication)
             return done(selected={"deployment": {"repository": "example-org/fleet-deployment", "commit": merged}})
 
         result = self.check(self.steps(integrate=integrate, deploy_repo=deploy_repo))
