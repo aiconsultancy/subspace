@@ -184,7 +184,7 @@ def wait_for(predicate, seconds):
         time.sleep(2)
 
 
-_DRAIN = """
+DRAIN = """
 const [source, action] = Bun.argv.slice(1);
 const { claimMaintenanceDrain, writeMaintenanceDrain } = await import(source);
 const record = JSON.parse(await Bun.stdin.text());
@@ -200,13 +200,11 @@ def drain_source(stargate):
     return source
 
 
-@contextmanager
-def hold_admission(bun, source, users):
-    """Use Stargate's own admission barrier in the gateway and each officer's home."""
+def drain_record(run_id):
     now = int(time.time() * 1000)
-    record = {
+    return {
         "schema": "stargate.maintenance.drain.v1",
-        "runID": f"fleet-checkout-{secrets.token_hex(8)}",
+        "runID": run_id,
         "pid": os.getpid(),
         "job": "operator-update",
         "services": ["gateway", "opencode"],
@@ -215,8 +213,14 @@ def hold_admission(bun, source, users):
         "phase": "draining",
     }
 
+
+@contextmanager
+def hold_admission(bun, source, users):
+    """Use Stargate's own admission barrier in the gateway and each officer's home."""
+    record = drain_record(f"fleet-checkout-{secrets.token_hex(8)}")
+
     def update(user, action, phase):
-        subprocess.run(["runuser", "-u", user, "--", bun, "-e", _DRAIN, str(source), action],
+        subprocess.run(["runuser", "-u", user, "--", bun, "-e", DRAIN, str(source), action],
                        input=json.dumps({**record, "phase": phase}), text=True, timeout=15, check=True)
 
     owners = []

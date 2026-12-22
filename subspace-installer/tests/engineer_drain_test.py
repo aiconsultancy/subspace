@@ -1,0 +1,85 @@
+"""Adapter tests for the executor's per-entry maintenance pause."""
+
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+import engineer_drain as drain
+from engineer_deploy_executor import Owned, Pause, observe
+
+ENTRY = "a" * 16
+OTHER = "b" * 16
+
+
+class FleetDrainTests(unittest.TestCase):
+    def setUp(self):
+        self.markers = {}
+        self.fail_after_claim = None
+        self.idle = self.enterContext(patch.object(drain.fleet_checkout, "local_work_idle", return_value=True))
+        self.enterContext(patch.object(drain.fleet_checkout, "drain_source", return_value="drain.ts"))
+        self.port = drain.FleetDrain("bun", "source", "gateway", "database", {"officer": {}}, {"irc"})
+        self.enterContext(patch.object(self.port, "request", side_effect=self.request))
+
+    def request(self, user, action):
+        if action == "read":
+            return self.markers.get(user)
+        if action == "claim":
+            if user in self.markers:
+                raise OSError("another owner")
+            row = self.port.record
+            self.markers[user] = [row["runID"], row["pid"], row["startedAt"]]
+            if self.fail_after_claim == user:
+                raise subprocess.TimeoutExpired("claim", 15)
+        else:
+            del self.markers[user]
+
+    def test_waits_for_work_and_only_releases_its_own_generation(self):
+        self.assertIs(self.port.observe(ENTRY), Pause.NONE)
+        self.port.apply(ENTRY)
+        self.idle.return_value = False
+        self.assertIs(self.port.observe(ENTRY), Pause.PARTIAL)
+        self.idle.return_value = True
+        first = self.port.observe(ENTRY)
+        self.assertIsInstance(first, Owned)
+        self.port.apply(ENTRY)
+        self.port.undo(OTHER)
+        self.assertEqual(self.port.observe(ENTRY), first)
+        self.port.undo(ENTRY)
+        self.port.undo(ENTRY)
+        self.assertFalse(self.markers)
+        self.port.apply(ENTRY)
+        self.assertNotEqual(self.port.observe(ENTRY), first)
+
+    def test_lost_claim_reply_releases_every_confirmed_marker(self):
+        self.fail_after_claim = "officer"
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.port.apply(ENTRY)
+        self.assertFalse(self.markers)
+        self.assertIs(self.port.observe(ENTRY), Pause.NONE)
+
+    def test_another_owner_is_never_released_on_a_partial_claim(self):
+        self.markers["officer"] = ["foreign", 1, 2]
+        with self.assertRaises(OSError):
+            self.port.apply(ENTRY)
+        self.assertEqual(self.markers, {"officer": ["foreign", 1, 2]})
+
+    def test_partial_loss_during_drain_is_unknown_and_cannot_pass_verification(self):
+        self.port.apply(ENTRY)
+        self.idle.side_effect = lambda *_: bool(self.markers.pop("gateway"))
+        self.assertIsNone(observe(self.port, ENTRY))
+        self.port.undo(ENTRY)
+        self.assertFalse(self.markers)
+
+    def test_timeout_and_process_loss_do_not_prove_a_pause(self):
+        self.port.apply(ENTRY)
+        self.idle.return_value = False
+        with patch.object(drain.time, "monotonic", return_value=self.port.deadline):
+            self.assertIsNone(observe(self.port, ENTRY))
+        with patch.object(drain.os, "getpid", return_value=-1):
+            self.assertIs(self.port.observe(ENTRY), Pause.NONE)
+            self.port.undo(ENTRY)
+        self.assertEqual(len(self.markers), 2)

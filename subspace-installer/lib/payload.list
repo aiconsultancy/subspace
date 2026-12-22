@@ -35,6 +35,7 @@ lib/engineer_plans.py lib/engineer_plans.py 0644
 lib/engineer_deploys.py lib/engineer_deploys.py 0644
 lib/engineer_deploy_status.py lib/engineer_deploy_status.py 0644
 lib/engineer_installed_pins.py lib/engineer_installed_pins.py 0644
+lib/engineer_drain.py lib/engineer_drain.py 0644
 lib/engineer_deploy_executor.py lib/engineer_deploy_executor.py 0644
 lib/engineer_retirement.py lib/engineer_retirement.py 0644
 lib/engineer_deploy_apply.py lib/engineer_deploy_apply.py 0644
