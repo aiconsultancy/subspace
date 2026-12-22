@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_installed_pins import LocalPins, capture, install, read, restore  # noqa: E402
@@ -78,9 +79,12 @@ class InstalledPins(unittest.TestCase):
         for _ in range(2):
             restore(REPO + ".git", before, applied, OBSERVED, **params)
             self.assertEqual(self.read(), before)
-        for _ in range(2):
+        with patch("engineer_installed_pins.sync_directory", side_effect=OSError), self.assertRaises(OSError):
             restore(REPO, None, before, OBSERVED, **params)
-            self.assertFalse(self.path.exists())
+        self.assertFalse(self.path.exists())
+        with patch("engineer_installed_pins.sync_directory") as sync:
+            restore(REPO, None, before, OBSERVED, **params)
+            sync.assert_called_once_with(self.path.parent)
         with self.assertRaises(ValueError):
             restore(REPO, before, applied, OBSERVED, **params)
 
@@ -89,6 +93,10 @@ class InstalledPins(unittest.TestCase):
         owners = {0, os.getuid()}
         with self.assertRaises(ValueError):
             capture(path=self.path / "missing", owners=owners)
+        self.path.parent.chmod(0o1777)
+        with self.assertRaises(ValueError):
+            capture(path=self.path, owners=owners)
+        self.path.parent.chmod(0o700)
         self.path.write_text("invalid")
         with self.assertRaises(ValueError):
             capture(path=self.path, owners=owners)

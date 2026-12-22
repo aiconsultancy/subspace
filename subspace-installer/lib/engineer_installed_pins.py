@@ -9,13 +9,12 @@ needs fresh component observations on the same request.
 """
 
 import json
-import os
 from typing import NamedTuple
 
 from durable_file import sync_directory, write_durable
 from engineer_declare import State, pins
 from engineer_model import ETC
-from engineer_trust import DIRECTORY, INSTALLER_OWNERS, read_trusted, walk
+from engineer_trust import INSTALLER_OWNERS, read_trusted
 from fleet_validate import COMMIT_SHA
 from git_source import remote_key
 from github_policy import github_repository_key
@@ -67,8 +66,16 @@ def record(local):
 def install(repository, commit, pins_text, observed, *, path=INSTALLED):
     """Inside the installer's exclusive section, after verifying the installed pair."""
     local = selection(repository, commit, parse(pins_text))
+    verify_components(local, observed)
+    persist(path, local)
+
+
+def verify_components(local, observed):
     if any(observed.get(name) != pair for name, pair in local.components.items()):
         raise ValueError("Installed components do not match deployment pins")
+
+
+def persist(path, local: LocalPins):
     # Only canonical public-format repository names and commits, no credentials.
     # The Engineer needs read access through its protected parent directory.
     write_durable(path, json.dumps(record(local), sort_keys=True) + "\n", 0o644)
@@ -83,13 +90,13 @@ def decode(row):
 
 def capture(*, path=INSTALLED, owners=INSTALLER_OWNERS):
     """Only a missing leaf in an existing trusted installation means absent."""
-    parent, why = walk(path.parent, owners, DIRECTORY)
-    if parent is None:
-        raise ValueError("Cannot establish deployment directory")
-    os.close(parent)
-    text, why = read_trusted(path, owners)
+    return load(path, owners, require_parent=True)
+
+
+def load(path, owners, *, require_parent):
+    text, why = read_trusted(path, owners, require_parent=require_parent)
     if why:
-        raise ValueError("Cannot establish deployment receipt")
+        raise ValueError(f"Cannot establish deployment receipt: {why}")
     if text is None:
         return None
     try:
@@ -99,8 +106,9 @@ def capture(*, path=INSTALLED, owners=INSTALLER_OWNERS):
 
 
 def read(*, path=INSTALLED, owners=INSTALLER_OWNERS):
+    """Reading the local receipt does not prove that the fleet runs those pins."""
     try:
-        return capture(path=path, owners=owners)
+        return load(path, owners, require_parent=False)
     except ValueError:
         return None
 
@@ -112,20 +120,24 @@ def restore(repository, before, applied, observed, *, path=INSTALLED, owners=INS
     Only the installer's pins receipt is materialised here. Never touch a Git checkout.
     Retrying a lost reply must also flush the directory before reporting success.
     """
-    for local in (applied,) if before is None else (before, applied):
-        if (type(local) is not LocalPins or local.repository != remote_key(repository)
-                or decode(record(local)) != local):
-            raise ValueError("Unrecognised deployment origin or pins")
-    if before is not None and any(observed.get(name) != pair for name, pair in before.components.items()):
-        raise ValueError("Restored components do not match previous deployment")
+    try:
+        for local in (applied,) if before is None else (before, applied):
+            if (type(local) is not LocalPins or local.repository != remote_key(repository)
+                    or decode(record(local)) != local):
+                raise ValueError("Unrecognised deployment origin or pins")
+    except (AttributeError, KeyError, TypeError):
+        raise ValueError("Invalid recovery pins") from None
+    if before is not None:
+        verify_components(before, observed)
     current = capture(path=path, owners=owners)
-    if current != before:
-        if current != applied:
-            raise ValueError("Unexpected deployment during recovery")
-        if before is None:
-            path.unlink()
-        else:
-            install(repository, before.commit, json.dumps(record(before)["pins"]), observed, path=path)
-    sync_directory(path.parent)
+    if current == before:
+        sync_directory(path.parent)
+    elif current != applied:
+        raise ValueError("Unexpected deployment during recovery")
+    elif before is None:
+        path.unlink()
+        sync_directory(path.parent)
+    else:
+        persist(path, before)
     if capture(path=path, owners=owners) != before:
         raise ValueError("Cannot confirm restored deployment")
