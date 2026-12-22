@@ -281,10 +281,10 @@ def fresh_state(parent, identity):
     """A fresh state directory for the Engineer in a fresh, dedicated, root-owned directory that root makes
     traversable (0711) itself. The caller's --state parent is never changed: one that root must make, it makes
     0711; one that exists must already let the Engineer through, every directory from / down, or it is refused."""
-    import tempfile
     from pathlib import Path
 
     from engineer_evidence import Failure
+    from engineer_rehearse_update import anchored_mkdtemp
 
     if not os.path.lexists(parent):
         parent.mkdir(mode=0o711, parents=True)
@@ -298,7 +298,7 @@ def fresh_state(parent, identity):
             raise Failure(f"--state {parent}: {identity.name} cannot traverse {part}, and the rehearsal does not "
                           "change the mode of a directory it did not make: name a --state it can reach, or a new "
                           "path for the rehearsal to make")
-    dedicated = Path(tempfile.mkdtemp(prefix="handoff-", dir=parent))
+    dedicated = anchored_mkdtemp(parent, "handoff-")
     os.chmod(dedicated, 0o711)
     state = dedicated / "state"
     state.mkdir(mode=0o700)
@@ -404,12 +404,13 @@ def rehearse(args, *, run, clock, prepare, owner=engineer_identity):
     from engineer_acceptance import acceptance_lock
     from engineer_acceptance_update import require_disposable
     from engineer_evidence import Evidence, Failure, interrupt_on_termination
-    from engineer_rehearse_update import (refuse_credentials, refuse_used_state, require_engineer_scratch, synthetic_tag,
-                                          versions)
+    from engineer_rehearse_update import (refuse_credentials, refuse_used_state, require_engineer_scratch,
+                                          require_state_chain, synthetic_tag, versions)
 
     if not args.yes:
         sys.exit("engineer-rehearse-handoff: the rehearsal changes the VM: pass --yes")
     refuse_credentials(args, "engineer-rehearse-handoff")
+    require_state_chain(args.state, "engineer-rehearse-handoff")
     require_engineer_scratch(args.scratch, "engineer-rehearse-handoff")
     identity = owner()
     require_owned_mirrors(args, identity)

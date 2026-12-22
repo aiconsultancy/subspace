@@ -43,11 +43,14 @@ import sys
 GUARD = "engineer_prepare_update.py"  # Its archive checks import only os, stat and sys.
 
 
-def untrusted_path(here, siblings, owner=0):
+def untrusted_path(here, siblings, owner=0, root=os.sep):
     """Why a directory from / down to here, or a sibling about to be imported from it, could be changed by anyone
-    but root, or None. Only os and stat: it runs before root imports anything from the archive."""
-    paths, path = [os.sep], os.sep
-    for part in here.split(os.sep)[1:]:
+    but root, or None. Only os and stat: it runs before root imports anything from the archive. A sticky,
+    world-writable directory (/tmp) is refused too. Only tests move root, the top directory checked."""
+    paths, path = [root], root
+    for part in os.path.relpath(here, root).split(os.sep) if here != root else ():
+        if part in ("", ".", ".."):
+            return f"{here} is not below {root}"
         path = os.path.join(path, part)
         paths.append(path)
     for path in (*paths, *(os.path.join(here, name) for name in siblings)):
@@ -146,6 +149,46 @@ def refuse_credentials(args, name):
         sys.exit(f"{name}: --stargate-release must be a Stargate release tag, vX.Y.Z; the value is not shown")
     if any(re.search(TOKEN, value) for value in words.values() if value):
         sys.exit(f"{name}: an input looks like it carries a token; the value is not shown")
+
+
+STATE_ROOT, STATE_OWNER = os.sep, 0  # Only tests move these.
+
+
+def require_state_chain(state, name):
+    """Before anything is created: every directory from / to --state, or to its deepest existing ancestor, must be a
+    real directory of root's that only root can write (the archive guard's chain check)."""
+    existing = os.path.abspath(state)
+    while not os.path.lexists(existing):
+        existing = os.path.dirname(existing)
+    refused = untrusted_path(existing, (), STATE_OWNER, STATE_ROOT)
+    if refused:
+        sys.exit(f"{name}: --state {state} could be replaced by another account: {refused}")
+
+
+def anchored_mkdtemp(parent, prefix):
+    """A fresh directory beneath parent, made with parent held open (O_DIRECTORY|O_NOFOLLOW) and its chain checked
+    again, then proved to be the entry beneath that very directory, so a swap after the check cannot redirect root."""
+    from pathlib import Path
+    import tempfile
+
+    from engineer_evidence import Failure
+
+    parent = Path(os.path.abspath(parent))
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        refused = untrusted_path(str(parent), (), STATE_OWNER, STATE_ROOT)
+        if refused:
+            raise Failure(f"--state {parent} could be replaced by another account: {refused}")
+        held = os.fstat(fd)
+        created = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+        inner = os.stat(created.name, dir_fd=fd, follow_symlinks=False)
+        outer, now = os.lstat(created), os.stat(parent, follow_symlinks=False)
+        if {(inner.st_dev, inner.st_ino), (outer.st_dev, outer.st_ino)} != {(inner.st_dev, inner.st_ino)} \
+                or (now.st_dev, now.st_ino) != (held.st_dev, held.st_ino):
+            raise Failure(f"--state {parent} was swapped while the rehearsal made its directory")
+        return created
+    finally:
+        os.close(fd)
 
 
 class ResolvedElsewhere(Exception):
@@ -330,7 +373,8 @@ def rehearse(args, *, run, clock, make_steps, wall=None, mkdtemp=None):
     if not args.yes:
         sys.exit("engineer-rehearse-update: the rehearsal changes the VM: pass --yes")
     refuse_credentials(args, "engineer-rehearse-update")
-    mkdtemp = mkdtemp or (lambda parent: Path(tempfile.mkdtemp(prefix="rehearsal-", dir=parent)))
+    require_state_chain(args.state, "engineer-rehearse-update")
+    mkdtemp = mkdtemp or (lambda parent: anchored_mkdtemp(parent, "rehearsal-"))
     label = rehearsal_label(args)
     try:
         require_disposable(args.marker)

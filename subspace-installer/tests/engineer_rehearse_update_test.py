@@ -187,6 +187,8 @@ class ResolutionTests(unittest.TestCase):
 class EntryTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # The --state chain is checked from this test's own directory down, as the tester's.
+        self.enterContext(patch.multiple(rehearsal, STATE_ROOT=str(self.root), STATE_OWNER=os.getuid()))
         self.args = arguments(marker=self.root / "marker", lock=self.root / "lock", out=self.root / "evidence",
                               state=self.root / "state", fixtures=self.root, bun=self.root / "bun",
                               bun_cache=self.root)
@@ -236,6 +238,42 @@ class EntryTests(unittest.TestCase):
                 self.assertFalse(self.args.out.exists() or self.args.state.exists())
         self.assertIsNone(rehearsal.refuse_credentials(arguments(deployment=("https://example.com/deploy.git", "a" * 40)),
                                                        "test"))
+
+    def test_a_replaceable_state_ancestor_is_refused_before_anything_is_created(self):
+        (self.root / "real").mkdir()
+        (self.root / "linked").symlink_to(self.root / "real")
+        (self.root / "shared").mkdir()
+        os.chmod(self.root / "shared", 0o775)
+        for ancestor, expect in (("linked", "is not a root-owned"), ("shared", "is not a root-owned")):
+            self.args.state = self.root / ancestor / "rehearsal"
+            with self.subTest(ancestor=ancestor), \
+                    patch("engineer_acceptance_update.require_disposable") as disposable, \
+                    self.assertRaises(SystemExit) as refused:
+                self.rehearse()
+            self.assertIn(f"--state {self.args.state} could be replaced", str(refused.exception))
+            self.assertEqual(disposable.call_count, 0)
+            self.assertFalse(os.path.lexists(self.args.state) or self.args.out.exists())
+        with patch.object(rehearsal, "STATE_OWNER", os.getuid() + 1), self.assertRaises(SystemExit) as refused:
+            self.args.state = self.root / "real" / "rehearsal"
+            self.rehearse()
+        self.assertIn("could be replaced", str(refused.exception))  # not owned by root (here, the tester)
+        self.assertFalse(os.path.lexists(self.args.state))
+
+    def test_a_swapped_state_is_caught_after_its_directory_is_made(self):
+        from engineer_evidence import Failure
+
+        (self.root / "state").mkdir()
+        real = os.stat
+
+        def swapped(path, *rest, **kwargs):  # the parent seen after creation is another directory
+            info = real(path, *rest, **kwargs)
+            if str(path) == str(self.root / "state") and "dir_fd" not in kwargs:
+                return real(self.root, *rest, **kwargs)
+            return info
+
+        with patch("os.stat", swapped), self.assertRaisesRegex(Failure, "was swapped"):
+            rehearsal.anchored_mkdtemp(self.root / "state", "rehearsal-")
+        self.assertTrue(rehearsal.anchored_mkdtemp(self.root / "state", "rehearsal-").is_dir())
 
     def test_without_yes_it_refuses(self):
         self.args.yes = False

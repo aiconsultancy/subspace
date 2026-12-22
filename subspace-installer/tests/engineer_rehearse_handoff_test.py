@@ -38,6 +38,8 @@ class HandoffTests(unittest.TestCase):
             synthetic_release_tag="subspace-desktop-v1.1.0", scratch=UPDATE_SCRATCH,
             marker=self.root / "marker", lock=self.root / "lock", out=self.root / "evidence", state=self.root / "state")
         self.enterContext(patch("engineer_integrate.installer_checks", return_value=()))
+        self.enterContext(patch.multiple("engineer_rehearse_update", STATE_ROOT=str(self.root),
+                                         STATE_OWNER=os.getuid()))
 
     @staticmethod
     def owner(uid=None):
@@ -234,6 +236,21 @@ class HandoffTests(unittest.TestCase):
             self.assertIn("without credentials", str(refused.exception))
             self.assertEqual(disposable.call_count, 0)
             self.assertFalse(self.args.state.exists() or self.args.out.exists())
+
+    def test_a_replaceable_state_ancestor_is_refused_before_anything_is_created(self):
+        (self.root / "real").mkdir()
+        (self.root / "linked").symlink_to(self.root / "real")
+        (self.root / "shared").mkdir()
+        os.chmod(self.root / "shared", 0o770)
+        for ancestor, owner in (("linked", os.getuid()), ("shared", os.getuid()), ("real", os.getuid() + 1)):
+            args = SimpleNamespace(**{**vars(self.args), "state": self.root / ancestor / "handoff"})
+            with self.subTest(ancestor=ancestor), patch("engineer_rehearse_update.STATE_OWNER", owner), \
+                    patch("engineer_acceptance_update.require_disposable") as disposable, \
+                    self.assertRaises(SystemExit) as refused:
+                handoff.rehearse(args, run=None, clock=lambda: 0, prepare=self.prepare, owner=self.owner)
+            self.assertIn("could be replaced by another account", str(refused.exception))
+            self.assertEqual(disposable.call_count, 0)
+            self.assertFalse(os.path.lexists(args.state) or self.args.out.exists())
 
     def test_without_the_disposable_marker_nothing_is_made(self):
         errors = StringIO()
