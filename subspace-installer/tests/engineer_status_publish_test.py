@@ -16,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploy_status as status  # noqa: E402
 import engineer_deploys as deploys  # noqa: E402
+import host_capabilities  # noqa: E402
 from engineer_journal import LAST_PASS, Journal  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 import engineer_status_export as export  # noqa: E402
@@ -342,6 +343,7 @@ class Gathered(unittest.TestCase):
         return publish.gathered(db or self.db, self.config, clock=self.clock, **extra)
 
     @unittest.skipUnless(sys.platform == "linux" and os.getegid() != 0, "Linux gateway group")
+    @unittest.skipUnless(host_capabilities.setgid_directories(), host_capabilities.refused("setgid directories"))
     def test_only_the_redacted_snapshot_crosses_the_group_boundary(self):
         directory = self.root / "engineer-status"
         directory.mkdir()

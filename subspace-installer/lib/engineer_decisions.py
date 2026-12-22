@@ -275,7 +275,12 @@ def ensure(client, question, body, *, may_create=True, before_send=None):
     if not may_create:
         raise CreateUncertain("An earlier proposal may still be committing; it is looked up again")
     try:
-        return client.create(body, before_send=before_send)
+        created = client.create(body, before_send=before_send)
+        try:
+            attached(created)
+        except InvalidDecision as error:
+            raise CreateUncertain("The proposal response has no usable identity or version") from error
+        return created
     except ProposalRefused:
         raise
     except DecisionsUnavailable:
@@ -293,6 +298,22 @@ class Attached:
     id: str
     identifier: str | None
     version: int
+
+
+def recover_candidate(client, project_id, question, history):
+    """Prefer a verified attachment, then a fresh tag match. Keep the saved ID if search missed it."""
+    floors = {row["decision"]: row["version"] for row in history if row["decision"]}
+    if not floors:
+        return None
+    verified = next((row["decision"] for row in history if row["verified"]), None)
+    if verified:
+        return Attached(verified, None, floors[verified])
+    match = client.find(project_id, question.tag)
+    if match is None:
+        identity = next(iter(floors))
+        return Attached(identity, None, floors[identity])
+    candidate = attached(match)
+    return Attached(candidate.id, candidate.identifier, max(candidate.version, floors.get(candidate.id, 1)))
 
 
 def attached(decision):

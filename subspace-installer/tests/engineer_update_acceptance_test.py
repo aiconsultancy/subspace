@@ -6,9 +6,11 @@ Local only: file:// remotes, a loopback Decisions API and a temporary journal.""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+import importlib.util
 import fcntl
 import json
 from pathlib import Path
+import socket
 import sqlite3
 import sys
 import tempfile
@@ -28,6 +30,7 @@ from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_update_deploy import DeploymentContext  # noqa: E402
 from engineer_update_fixture import RUNTIME, TAG_PATTERN, FakeDecisionsAPI, UpdateFixture, load_runtime  # noqa: E402
 from engineer_update_policy import Reason  # noqa: E402
+import engineer_requests as requests  # noqa: E402
 import engineer_updates as updates  # noqa: E402
 from engineer_updates import Baseline, Decisions, Outcome, Steps, done  # noqa: E402
 from engineer_inventory_fixture import GitTagCatalogue, url  # noqa: E402
@@ -695,6 +698,155 @@ class DecisionTests(PlannerTestCase):
         next(iter(api.decisions.values()))["tags"] = []
         self.check(decisions=self.decisions_for(api))
         self.assertEqual(len(api.decisions), 1)
+
+    def test_only_a_journalled_reask_allows_one_more_ambiguous_send(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        route = api.route
+        step = "decide:" + QUESTION.key
+
+        def uncertain(method, path, query, sent):
+            return (500, {}) if method == "POST" else route(method, path, query, sent)
+
+        with patch.object(api, "route", uncertain):
+            plan = self.check(decisions=decisions)["plan"]
+            attempt = self.step(plan, step).external["attempt"]
+            store = PlanStore(self.db, self.clock)
+            self.assertFalse(store.request_reask(plan, QUESTION.key, attempt, "local:0:root"))
+            self.clock.now += 86400
+            self.check(decisions=decisions)
+            self.assertEqual(self.step(plan, step).result["reask"], attempt)
+            self.assertFalse(store.request_reask(plan, QUESTION.key, "a" * 32, "local:0:root"))
+            frame = {"op": "reask", "plan": plan, "key": QUESTION.key, "attempt": attempt}
+            with patch.object(requests.updates, "UPDATE_ENABLED", True):
+                enabled = importlib.util.module_from_spec(requests.__spec__)
+                requests.__spec__.loader.exec_module(enabled)
+                args = enabled.parser().parse_args(["reask", str(plan), QUESTION.key, attempt])
+                self.assertIs(args.handler, enabled.send_reask)
+            for uid, expected in ((1000, enabled.Reply.NOT_AUTHORISED), (0, enabled.Reply.REASKED),
+                                  (0, enabled.Reply.REASKED)):
+                client, server = socket.socketpair()
+                with client, server, patch.object(enabled, "authorised_name", return_value="root"), \
+                        patch.object(enabled.engineer_grant, "admission_lock"):
+                    def exchange():
+                        self.assertEqual(enabled.receive(client)["reply"], enabled.Reply.READY)
+                        enabled.send(client, frame)
+                        return enabled.receive(client)["reply"]
+
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        response = pool.submit(exchange)
+                        self.assertTrue(enabled.handle(server, store.journal, None, credentials=lambda _: uid))
+                        self.assertEqual(response.result(), expected)
+            with closing(sqlite3.connect(self.state / "engineer.sqlite3")) as restarted:
+                self.check(decisions=decisions, db=restarted)
+                self.clock.now += 86400
+                self.check(decisions=decisions, db=restarted)
+            self.assertFalse(store.request_reask(plan, QUESTION.key, attempt, "local:0:root"))
+        self.assertEqual(sum(r["method"] == "POST" for r in api.requests), 2)
+        self.assertEqual(self.db.execute("SELECT actor, consumed IS NOT NULL FROM decision_attempts WHERE requested IS NOT NULL").fetchall(),
+                         [("local:0:root", 1)])
+
+    def test_another_endpoint_attachment_allows_retry_until_a_malformed_match(self):
+        first, second = self.enterContext(FakeDecisionsAPI()), self.enterContext(FakeDecisionsAPI())
+        plan = self.check(decisions=self.decisions_for(first))["plan"]
+        decisions = self.decisions_for(second)
+        route = second.route
+        step = "decide:" + QUESTION.key
+
+        def uncertain(method, path, query, sent):
+            return (500, {}) if method == "POST" else route(method, path, query, sent)
+
+        with patch.object(second, "route", uncertain):
+            self.check(decisions=decisions)
+        self.clock.now += 86400
+        self.check(decisions=decisions)
+        attempt = self.step(plan, step).result["reask"]
+        store = PlanStore(self.db, self.clock)
+        self.assertTrue(store.request_reask(plan, QUESTION.key, attempt, "local:0:root"))
+        with patch.object(decisions.client, "find", return_value={"tags": [QUESTION.tag]}):
+            self.check(decisions=decisions)
+        self.clock.now += 86400
+        self.check(decisions=decisions)
+        self.assertFalse(store.request_reask(plan, QUESTION.key, attempt, "local:0:root"))
+        self.assertNotIn("reask", self.step(plan, step).result)
+        self.assertEqual(sum(r["method"] == "POST" for r in second.requests), 1)
+
+    def test_retry_candidate_survives_restart_before_its_first_read(self):
+        from engineer_decisions import DecisionsUnavailable
+
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        step = "decide:" + QUESTION.key
+        route = api.route
+
+        def uncertain(method, path, query, sent):
+            return (500, {}) if method == "POST" else route(method, path, query, sent)
+
+        with patch.object(api, "route", uncertain):
+            plan = self.check(decisions=decisions)["plan"]
+        self.clock.now += 86400
+        self.check(decisions=decisions)
+        attempt = self.step(plan, step).result["reask"]
+        self.assertTrue(PlanStore(self.db, self.clock).request_reask(plan, QUESTION.key, attempt, "local:0:root"))
+        with patch.object(decisions.client, "get", side_effect=DecisionsUnavailable("offline")):
+            self.check(decisions=decisions)
+        self.assertEqual(self.step(plan, step).external["version"], 1)
+        api.answer("D-1", "certificate")
+        self.clock.now += 86400
+        with closing(sqlite3.connect(self.state / "engineer.sqlite3")) as restarted, \
+                patch.object(decisions.client, "find", return_value=None):
+            self.assertEqual(self.check(decisions=decisions, db=restarted)["state"], "ready")
+        self.assertEqual(sum(r["method"] == "POST" for r in api.requests), 2)
+
+    def test_scoped_reask_yields_to_a_local_answer(self):
+        first = self.enterContext(FakeDecisionsAPI())
+        second = self.enterContext(FakeDecisionsAPI())
+        step = "decide:" + QUESTION.key
+        attempts = []
+        for api in (first, second):
+            route = api.route
+
+            def uncertain(method, path, query, sent):
+                return (500, {}) if method == "POST" else route(method, path, query, sent)
+
+            with patch.object(api, "route", uncertain):
+                plan = self.check(decisions=self.decisions_for(api))["plan"]
+                attempts.append(self.step(plan, step).external["attempt"])
+        self.assertNotEqual(*attempts)
+        self.check(decisions=self.decisions_for(first))
+        self.assertNotIn("reask", self.step(plan, step).result)
+        self.clock.now += 86400
+        self.check(decisions=self.decisions_for(first))
+        self.assertEqual(self.step(plan, step).result["reask"], attempts[0])
+        store = PlanStore(self.db, self.clock)
+        self.assertTrue(store.request_reask(plan, QUESTION.key, attempts[0], "local:0:root"))
+        self.assertTrue(store.answer(plan, QUESTION.key, "certificate", by="local:0:root", wake=step))
+        self.check(decisions=self.decisions_for(first))
+        for api in (first, second):
+            self.assertEqual(sum(r["method"] == "POST" for r in api.requests), 1)
+
+    def test_refused_reask_never_releases_the_original_uncertain_send(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        route = api.route
+        statuses = iter([500, 409])
+
+        def refuse(method, path, query, sent):
+            return (next(statuses), {}) if method == "POST" else route(method, path, query, sent)
+
+        with patch.object(api, "route", refuse):
+            plan = self.check(decisions=decisions)["plan"]
+            self.clock.now += 86400
+            self.check(decisions=decisions)
+            attempt = self.step(plan, "decide:" + QUESTION.key).result["reask"]
+            self.assertTrue(PlanStore(self.db).request_reask(plan, QUESTION.key, attempt, "local:0:root"))
+            self.check(decisions=decisions)
+        self.clock.now += 86400
+        self.check(decisions=decisions)
+        self.assertEqual(sum(r["method"] == "POST" for r in api.requests), 2)
+        self.assertFalse(api.created())
+        self.assertNotIn("reask", self.step(plan, "decide:" + QUESTION.key).result)
+        self.assertEqual(self.db.execute("SELECT refusal_status FROM decision_attempts WHERE consumed IS NULL").fetchone(), (409,))
 
     def test_switching_endpoints_cannot_erase_an_ambiguous_proposal(self):
         first = self.enterContext(FakeDecisionsAPI())

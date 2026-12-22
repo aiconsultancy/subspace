@@ -10,7 +10,12 @@ import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
 import { liveChange } from "./issues-rules.ts";
-import { activityOf, commentOf, todoOf } from "./issues-shapes.ts";
+import {
+  activityOf,
+  commentOf,
+  threadArchivedAt,
+  todoOf,
+} from "./issues-shapes.ts";
 import {
   canEdit,
   findIssue,
@@ -103,6 +108,9 @@ function addComment(
       errors: { parentCommentId: ["Reply to a comment on this issue."] },
     });
 
+  if (parent?.archivedAt)
+    return problem(409, "Restore this thread before replying.");
+
   const comment: CommentRecord = {
     id: nextId(),
     issueId: issue.id,
@@ -113,6 +121,7 @@ function addComment(
     createdAt: new Date().toISOString(),
     editedAt: null,
     deletedAt: null,
+    archivedAt: null,
     resolvedById: null,
     resolvedAt: null,
     mediaIds: [],
@@ -133,6 +142,9 @@ function editComment(
   comment: CommentRecord,
   body: Readonly<Record<string, unknown>>,
 ) {
+  if (threadArchivedAt(comment))
+    return problem(409, "Restore this thread before changing it.");
+
   if (comment.authorId !== signedInPerson().id || comment.deletedAt !== null)
     return forbidden();
 
@@ -163,6 +175,9 @@ function resolveComment(
 ) {
   if (!canEdit(issue.projectKey)) return forbidden();
 
+  if (threadArchivedAt(comment))
+    return problem(409, "Restore this thread before changing it.");
+
   if (comment.parentCommentId !== null)
     return problem(409, "Resolve the thread from its first comment.");
 
@@ -187,6 +202,60 @@ function resolveComment(
   liveChange(issue, "issueCommentResolved");
 
   return null;
+}
+
+function archiveThread(
+  issue: IssueRecord,
+  comment: CommentRecord,
+  body: Readonly<Record<string, unknown>> | null,
+) {
+  if (!canEdit(issue.projectKey)) return forbidden();
+
+  if (issue.archivedAt !== null)
+    return problem(
+      409,
+      "Unarchive the issue and project before changing comments.",
+    );
+
+  if (signedInPerson().kind !== "human")
+    return problem(403, "Only a person may archive or restore a thread.");
+
+  if (comment.parentCommentId !== null)
+    return problem(400, "Archiving applies to root threads.");
+
+  const { archived, version } = body ?? {};
+
+  if (
+    typeof archived !== "boolean" ||
+    (version !== undefined &&
+      (typeof version !== "number" ||
+        !Number.isInteger(version) ||
+        version < 1 ||
+        version > 2_147_483_647))
+  )
+    return problem(400, "The request contains invalid fields.");
+
+  if (version !== undefined && version !== comment.version)
+    return problem(409, "The comment version is stale.", {
+      currentVersion: comment.version,
+    });
+
+  if (archived !== (comment.archivedAt !== null)) {
+    comment.archivedAt = archived ? new Date().toISOString() : null;
+    comment.version += 1;
+    recordActivity(
+      issue,
+      archived ? "comment.archived" : "comment.restored",
+      signedInPerson().id,
+      { commentId: comment.id },
+    );
+    liveChange(
+      issue,
+      archived ? "issueCommentArchived" : "issueCommentRestored",
+    );
+  }
+
+  return HttpResponse.json(commentOf(comment));
 }
 
 function setTodo(
@@ -265,14 +334,21 @@ export const handlers = [
 
       if (!issue) return notFound();
 
+      const url = new URL(request.url);
+      const archived = url.searchParams.get("archived");
+
+      if (archived !== null && archived !== "true" && archived !== "false")
+        return problem(400, "The request contains invalid fields.");
+
       const roots = issueStore().comments.filter(
         (comment) =>
           comment.issueId === issue.id &&
           comment.parentCommentId === null &&
+          (comment.archivedAt !== null) === (archived === "true") &&
           (comment.deletedAt === null || hasReplies(comment)),
       );
 
-      return commentsJson(roots, new URL(request.url));
+      return commentsJson(roots, url);
     }),
   ),
 
@@ -308,6 +384,18 @@ export const handlers = [
       return body
         ? addComment(issue, body)
         : problem(400, "Send a JSON object.");
+    }),
+  ),
+
+  http.patch(
+    "*/api/v1/issues/:reference/comments/:commentId",
+    mockRoute(async ({ params, request }) => {
+      const issue = issueFor(params["reference"]);
+      const comment = issue && commentById(issue, params["commentId"]);
+
+      if (!issue || !comment) return notFound();
+
+      return archiveThread(issue, comment, await readObject(request));
     }),
   ),
 

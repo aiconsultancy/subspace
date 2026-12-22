@@ -2,9 +2,11 @@
  * What the signed-in persona may see, by the API mode. Handlers use these
  * rules so every area of the mock agrees on scope.
  */
+import { issueThreadArchiveFeature } from "@/integrations/identity/types.ts";
+
 import { initiatives } from "./fixtures/initiatives.ts";
 import { personaPeople } from "./fixtures/people.ts";
-import { projects } from "./fixtures/projects.ts";
+import { projects } from "./handlers/project-store.ts";
 import { mockState } from "./state.ts";
 
 import type {
@@ -32,16 +34,24 @@ export const decisionLifecycleFeature = "decisionLifecycle";
 export const features = [
   accessContractFeature,
   decisionLifecycleFeature,
+  issueThreadArchiveFeature,
   "projectEvidence",
   "globalSearch",
   "fleetAccess",
 ];
 
-/** True when the persona belongs to no initiative and is not an admin. */
+/** True when the persona is not an admin and has no initiative or project access. */
 export function waitsForAccess() {
   const person = signedInPerson();
 
-  return !person.isAdmin && Object.keys(person.roles).length === 0;
+  return (
+    !person.isAdmin &&
+    Object.keys(person.roles).length === 0 &&
+    !projects.some(
+      (project) =>
+        !project.archived && directProjectAccess(project) !== undefined,
+    )
+  );
 }
 
 function accessFor(role: InitiativeRole | null, admin: boolean) {
@@ -68,6 +78,23 @@ function organisationAccess(admin: boolean) {
     canManageMembers: admin,
     canTransferOwnership: admin,
   } satisfies InitiativeAccess;
+}
+
+function directProjectAccess(project: Project) {
+  if (
+    accessMode() !== "scoped" ||
+    !signedInPerson().contributingProjectKeys?.includes(project.key)
+  )
+    return;
+
+  return {
+    role: "contributor",
+    source: "direct",
+    fromInitiativeId: null,
+    canEditWork: true,
+    canManageSettings: false,
+    canManageMembers: false,
+  } satisfies Project["access"];
 }
 
 /**
@@ -126,11 +153,16 @@ export function memberInitiatives(): MemberInitiative[] {
 
 /** Projects the persona may read. */
 export function readableProjects(): Project[] {
-  return projects.filter(
-    (project) =>
-      project.initiativeId !== null &&
-      initiativeAccess(project.initiativeId) !== undefined,
-  );
+  return projects.flatMap((project) => {
+    const access = directProjectAccess(project);
+
+    if (access) return [{ ...project, access }];
+
+    return project.initiativeId !== null &&
+      initiativeAccess(project.initiativeId) !== undefined
+      ? [project]
+      : [];
+  });
 }
 
 export function canReadProject(key: string) {
@@ -155,8 +187,21 @@ export function readableProject(reference: string) {
  * administrators only.
  */
 export function canEditProject(project: Project) {
+  if (directProjectAccess(project)) return true;
+
   if (project.initiativeId === null)
     return accessMode() === "organisation" || signedInPerson().isAdmin;
 
   return initiativeAccess(project.initiativeId)?.canEditWork === true;
+}
+
+/** The human project lead with write access, or an administrator. */
+export function canManageProject(project: Project) {
+  const person = signedInPerson();
+
+  return (
+    person.kind === "human" &&
+    canEditProject(project) &&
+    (person.isAdmin || person.id === project.leadId)
+  );
 }

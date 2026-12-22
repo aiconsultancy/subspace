@@ -1,4 +1,4 @@
-/** Where a signed-in person lands by default. */
+/** The direct link to My issues, also the default when project landing does not apply. */
 export const homePath = "/issues/mine";
 
 /* Pages that must never be a destination after sign-in. */

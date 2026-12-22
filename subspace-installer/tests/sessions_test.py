@@ -1038,7 +1038,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
         self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
         # Source readers use only the optional read credential; repair units do not load it.
-        expected = {name: [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
+        expected = {name: [f"LoadCredential=git-credentials:{credential}", r"SetCredential=git-credentials:\n"]
                     for name in (runtime.engineer_model.SURVEY, runtime.engineer_model.UPDATE)}
         for name in runtime.engineer_install.UNITS:
             unit = (self.systemd / name).read_text()

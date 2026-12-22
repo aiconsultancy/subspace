@@ -140,4 +140,67 @@ describe("fetchThreads", () => {
     expect(abortedSiblings).toBeGreaterThan(0);
     expect(requested.length).toBeLessThanOrEqual(MAX_THREAD_REPLY_CONCURRENCY);
   });
+
+  it("pages archived roots and reads each reply page with its own cursor", async () => {
+    const services = createTestServices();
+    await signInAs(services, "admin");
+    const queries: (string | null)[][] = [];
+    const replies: (string | null)[] = [];
+
+    server.use(
+      http.get("*/api/v1/issues/PLAT-99/comments", ({ request }) => {
+        const query = new URL(request.url).searchParams;
+        const cursor = query.get("cursor");
+        queries.push([query.get("archived"), cursor]);
+
+        return rootPage(cursor);
+      }),
+      http.get(
+        "*/api/v1/issues/PLAT-99/comments/first/replies",
+        ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get("cursor");
+          replies.push(cursor);
+
+          return replyPage(cursor);
+        },
+      ),
+    );
+
+    const threads = await fetchThreads(services.api, "PLAT-99", true);
+
+    expect(queries).toStrictEqual([
+      ["true", null],
+      ["true", "second"],
+    ]);
+    expect(replies).toStrictEqual([null, "reply-2"]);
+    expect(threads.map(({ root }) => root.id)).toStrictEqual([
+      "first",
+      "second",
+    ]);
+    expect(threads[0]?.replies.map((reply) => reply.id)).toStrictEqual([
+      "reply-1",
+      "reply-2",
+    ]);
+  });
 });
+
+function rootPage(cursor: string | null) {
+  return HttpResponse.json({
+    items: [
+      {
+        id: cursor ?? "first",
+        parentCommentId: null,
+        hasReplies: cursor === null,
+        createdAt: cursor === null ? "2026-11-28" : "2026-11-29",
+      },
+    ],
+    nextCursor: cursor === null ? "second" : null,
+  });
+}
+
+function replyPage(cursor: string | null) {
+  return HttpResponse.json({
+    items: [{ id: cursor ?? "reply-1", parentCommentId: "first" }],
+    nextCursor: cursor === null ? "reply-2" : null,
+  });
+}

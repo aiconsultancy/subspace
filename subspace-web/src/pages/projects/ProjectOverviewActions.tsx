@@ -27,6 +27,14 @@ export function ProjectOverviewActions({
           </Link>
         </Button>
       ) : null}
+      <Button asChild size="sm" variant="outline">
+        <Link
+          to="/projects/$projectKey/settings"
+          params={{ projectKey: project.key }}
+        >
+          Project settings
+        </Link>
+      </Button>
     </>
   );
 }

@@ -86,6 +86,14 @@ On a design decision the gallery stays on the revision named by the decision.
 Warnings identify newer revisions, archived designs and missing screenshots.
 See the [design screenshots change record](docs/changes/screenshot-rounds/README.md).
 
+## Project settings
+
+Open a project and choose **Project settings** for its details, issue
+workflow and estimates. To restore an archived project, open **Projects**,
+choose **Archived projects**, then select its name. See
+[project settings](docs/changes/project-settings/README.md) for permissions
+and how to handle concurrent edits.
+
 ## Project evidence
 
 In the main menu, **Work** lists **My issues**, **Issues**, **Decisions**,
@@ -254,6 +262,12 @@ this browser. A project in the address takes precedence. Choose **All projects**
 to group the list by state type across workflows. The board and manually
 ordered backlog are available for one project at a time.
 
+If you sign in with direct Contributor access and no initiative membership,
+Subspace opens your last accessible project or your only active project.
+If you can choose between several projects, select one to save it as your
+default. **All projects** opens **My issues** at sign-in. See the
+[contributor landing change record](docs/changes/contributor-landing/README.md).
+
 Open **Filters** to select several assignees or owners. Assignee includes
 people, agents, **Assigned to me** and **Unassigned**. Owner offers people,
 **Owned by me** and **No owner**. Issues match any selection in each
@@ -285,6 +299,11 @@ switches; oldest first puts the box under the threads. Replies in a thread stay 
 saved in this browser under `localStorage` `subspace.comments.order`
 (`newest` or `oldest`; newest until one is chosen). Details:
 [the change record](docs/changes/comment-order/README.md).
+
+To move a conversation out of **Active**, choose **Archive thread** on
+its first comment. In **Archived**, use **Restore thread** to bring it
+back with its replies and resolution status. See
+[archiving issue conversations](docs/changes/archive-conversations/README.md).
 
 ## Decision outcomes
 

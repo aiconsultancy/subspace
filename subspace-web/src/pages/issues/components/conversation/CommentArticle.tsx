@@ -35,7 +35,11 @@ export function CommentArticle({
   const { id, tabIndex, ref } = useCommentAnchor(comment.id);
   const author = comment.actualAuthor;
   const deleted = comment.deletedAt !== null;
-  const editing = conversation.editingId === comment.id;
+
+  const editing =
+    canDiscuss &&
+    !conversation.archive.archived &&
+    conversation.editingId === comment.id;
 
   return (
     <article
@@ -92,7 +96,7 @@ export function CommentArticle({
           tiles={issueFiles(comment.media).map((file) => ({ file }))}
         />
       )}
-      {canDiscuss && !deleted && !editing ? (
+      {canDiscuss && !editing ? (
         <CommentActions
           comment={comment}
           thread={thread}

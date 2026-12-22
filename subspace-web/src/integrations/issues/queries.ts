@@ -206,24 +206,26 @@ export function useActivity({ id }: EvidenceIssue, enabled: boolean) {
   });
 }
 
-export function useThreads(key: string, enabled: boolean) {
+export function useThreads(key: string, enabled: boolean, archived = false) {
   const { api } = useServices();
 
   return useQuery({
-    queryKey: issueKeys.threads(key),
-    queryFn: async () => fetchThreads(api, key),
+    queryKey: archived
+      ? issueKeys.archivedThreads(key)
+      : issueKeys.threads(key),
+    queryFn: async () => fetchThreads(api, key, archived),
     enabled,
   });
 }
 
-export function useWorkflow(projectKey: string | null) {
+export function useWorkflow(projectKey: string | null, staleTime?: number) {
   const { api } = useServices();
 
   return useQuery({
     queryKey: issueKeys.workflow(projectKey ?? ""),
     queryFn: async () => fetchWorkflow(api, projectKey ?? ""),
     enabled: projectKey !== null,
-    staleTime: 5 * 60_000,
+    staleTime: staleTime ?? 5 * 60_000,
   });
 }
 
