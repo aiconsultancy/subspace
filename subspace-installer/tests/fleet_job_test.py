@@ -60,7 +60,7 @@ class FleetJobTests(unittest.TestCase):
             [record] = self.fleet.records(officer)
             self.assertEqual((record["officer"], record["crew"], record["label"], record["state"], record["step"]),
                              (officer, "claude-1", f"check:{officer}", "finished", "step-one"))
-            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o750)
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), self.fleet.officer_mode)
             for path in directory.iterdir():
                 info = path.stat()
                 self.assertEqual((stat.S_IMODE(info.st_mode), info.st_gid), (0o640, directory.stat().st_gid), path)
@@ -314,6 +314,64 @@ class FleetJobTests(unittest.TestCase):
             stdout.flush()
             copied = stdout.buffer.getvalue()
         self.assertEqual(copied, b"first line\nfinal child output\n")
+
+    def logs(self):
+        return self.base / "home-alpha" / ".local" / "state" / "subspace" / "fleet-jobs"
+
+    def test_the_log_directory_is_made_exactly_0700(self):
+        logs = self.logs()
+        for mode in (0o750, 0o2700):
+            with self.subTest(mode=oct(mode)):
+                logs.mkdir(parents=True, exist_ok=True)
+                try:
+                    logs.chmod(mode)
+                except PermissionError:
+                    self.skipTest(f"this file system refuses mode {oct(mode)}")
+                if stat.S_IMODE(logs.stat().st_mode) != mode:
+                    self.skipTest(f"this file system does not keep mode {oct(mode)}")
+                completed = self.fleet.run("alpha", "run", "--label", "check:demo", "--", "true")
+                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                self.assertEqual(stat.S_IMODE(logs.stat().st_mode), 0o700)
+
+    def test_a_log_directory_that_is_a_symbolic_link_is_left_alone(self):
+        target = self.base / "elsewhere"
+        target.mkdir()
+        target.chmod(0o750)
+        logs = self.logs()
+        logs.parent.mkdir(parents=True)
+        logs.symlink_to(target)
+        completed = self.fleet.run("alpha", "run", "--label", "check:demo", "--", "true")
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual((logs.is_symlink(), stat.S_IMODE(target.stat().st_mode)), (True, 0o750))
+
+    def test_a_log_directory_whose_descriptor_will_not_close_is_still_made_0700(self):
+        logs = self.base / "logs"
+        logs.mkdir()
+        logs.chmod(0o750)
+        real_close, closes = os.close, []
+
+        def failing_close(fd):
+            closes.append(fd)
+            real_close(fd)
+            raise OSError(5, "Input/output error")
+
+        with mock.patch.object(fleet_job.os, "close", failing_close):
+            fleet_job.private_directory(logs)
+        self.assertEqual(len(closes), 1)
+        self.assertEqual(stat.S_IMODE(logs.stat().st_mode), 0o700)
+
+    def test_the_fixture_makes_the_installers_ledger_whatever_the_umask(self):
+        (self.base / "under-umask-077").mkdir()
+        previous = os.umask(0o077)
+        try:
+            fleet = Fleet(self.base / "under-umask-077")
+        finally:
+            os.umask(previous)
+        self.assertEqual(os.umask(previous), previous)  # Restored.
+        self.assertIn(fleet.officer_mode, (0o2750, 0o750))
+        self.assertEqual(stat.S_IMODE(fleet.root.stat().st_mode), 0o750)
+        for officer in OFFICERS:
+            self.assertEqual(stat.S_IMODE((fleet.root / officer).stat().st_mode), fleet.officer_mode)
 
     def test_a_label_outside_the_pattern_is_refused(self):
         for label in ("check:Desktop", "deploy:api", "check:api --token=x", "check:", "check:a/b", "push:a b"):
