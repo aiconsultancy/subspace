@@ -24,6 +24,10 @@ The ports (Ports) are injected; their production adapters are not defined yet:
   previous revisions (a commit, or ABSENT for confirmed not installed); None when there is none. It must match the
   deploy record exactly (entry, scope, target, previous, and the recovery handle the record holds); anything else is
   invalid. It is copied into the driver's own immutable values once checked.
+- guard.retain(handoff) pins the verified recovery point, its artefacts and data through the entire guarded
+  section, including receipt settlement. It is idempotent for that entry. True guarantees retention, False
+  confirms loss and any other answer is unknown. A point-in-time existence check is insufficient. Refuse
+  deletion, expiry and replacement while pinned. Leaving the section does not authorise deletion.
 - guard.fenced(handoff) says True (the entry still owns the pause under that generation) or False (confirmed lost).
 - apply.observe(components) gives Installed: the current revision of each component (a commit, or ABSENT) and the
   intent ID of the last apply it completed, if any.
@@ -133,6 +137,7 @@ class Guard(Protocol):
     def lease(self) -> str | None: ...
     def guarded(self, lease: str, generation: str | None, write) -> Outcome | bool: ...
     def handoff(self, deploy: Mapping, admit: bool) -> Handoff | executor.Refusal | None: ...
+    def retain(self, handoff: Handoff) -> bool: ...
     def fenced(self, handoff: Handoff) -> bool: ...
 
 
@@ -297,6 +302,9 @@ class Driver:
             return self.recover(entry, attempts, Failure.APPLY if begun else Failure.OUTSIDE)
         if kind == "foreign":
             return self.recover(entry, attempts, Failure.APPLY)
+        target = deploy["target"]
+        if "deployment" in target or target.get("settings"):
+            return Outcome.UNSUPPORTED
         # Outside the lock only establish the recovery evidence. Check permission for new
         # effects inside the guarded section, after all external reads.
         handoff = self.assess(deploy, started=kind != "none")
@@ -304,9 +312,6 @@ class Driver:
             return handoff
         if isinstance(handoff, Failure):
             return self.recover(entry, attempts, handoff)
-        target = deploy["target"]
-        if "deployment" in target or target.get("settings"):
-            return Outcome.UNSUPPORTED
         pins = MappingProxyType({name: target["components"][name]["commit"] for name in handoff.components})
         bound = {"scope": handoff.scope, "generation": handoff.generation, "recovery": handoff.recovery,
                  "components": list(handoff.components), "target": handoff.target}
@@ -329,6 +334,12 @@ class Driver:
         handoff = checked(raw, deploy)
         if handoff is None or expected is not None and handoff != expected:
             return Failure.APPLY if begun else Outcome.STALE
+        if expected is not None:
+            retained = self.ask(self.ports.guard.retain, handoff)
+            if retained is False:
+                return Failure.APPLY if begun else Failure.OUTSIDE
+            if retained is not True:
+                return Outcome.BLOCKED
         fence = self.ask(self.ports.guard.fenced, handoff)
         if fence is True:
             return handoff

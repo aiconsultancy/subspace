@@ -48,6 +48,9 @@ class FakeGuard:
         self.given.append(given)  # The port keeps its own objects, and may change them later.
         return given
 
+    def retain(self, handoff):
+        return self.held and bool(handoff.recovery)
+
     def fenced(self, handoff):
         if self.fence is not NOREPLY:
             return self.fence
@@ -212,6 +215,18 @@ class Tick(unittest.TestCase):
         self.guard.generation = None
         self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
         self.assertEqual(self.port.applied, [])
+
+    def test_unavailable_retention_never_starts_an_effect(self):
+        for required in (False, True):
+            with self.subTest(required):
+                self.setUp()
+                deploy_id = self.applying()
+                self.identities.required = required
+                self.guard.retain = lambda handoff: None
+                self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
+                self.guard.retain = lambda handoff: False
+                self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+                self.assertFalse(self.identities.calls or self.port.applied)
 
     def test_changed_installation_during_admission_prevents_disable(self):
         deploy_id = self.applying()
