@@ -29,6 +29,8 @@ export function activeRailItem(
 
   if (under("/decisions")) return "decisions";
 
+  if (under("/documents")) return "documents";
+
   if (under("/project-evidence")) return "projectEvidence";
 
   if (under("/admin/people")) return "people";

@@ -20,6 +20,7 @@ const pages = [
     "Project evidence",
   ],
   ["/projects?initiative=core", "/_shell/projects/", "Projects"],
+  ["/documents", "/_shell/documents/", "Documents"],
   ["/projects/SUB", "/_shell/projects/$projectKey/", "SUB"],
   [
     "/projects/SUB/documents/doc-1",

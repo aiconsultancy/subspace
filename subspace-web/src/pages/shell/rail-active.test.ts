@@ -17,7 +17,8 @@ describe("activeRailItem", () => {
     ["/decisions/D-00042-PLAT", {}, "decisions"],
     ["/admin/people", {}, "people"],
     ["/admin/access", { initiative: "abc" }, "access"],
-    ["/documents/PLAT-DOC-4", {}, null],
+    ["/documents", {}, "documents"],
+    ["/documents/PLAT-DOC-4", {}, "documents"],
     ["/issuesx", {}, null],
   ] as const)("marks %s %o as %s", (pathname, search, item) => {
     expect(activeRailItem(pathname, search)).toBe(item);

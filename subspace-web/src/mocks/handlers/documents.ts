@@ -14,7 +14,7 @@ import { personOf } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
-import { findIssue } from "./issues-store.ts";
+import { findIssue, keyOf } from "./issues-store.ts";
 
 import type {
   FixtureIssueDocument,
@@ -70,7 +70,49 @@ function detail(document: FixtureIssueDocument) {
   };
 }
 
+function includesSearch(search: string, values: readonly (string | null)[]) {
+  return values.some((value) => value?.toLowerCase().includes(search));
+}
+
 export const handlers = [
+  http.get<{ reference: string }>(
+    "*/api/v1/projects/:reference/issue-documents",
+    mockRoute(({ params, request }) => {
+      const project = readableProject(params.reference);
+
+      if (!project) return problem(404, "Project not found.");
+
+      const url = new URL(request.url);
+      const q = url.searchParams.get("q")?.trim().toLowerCase() ?? "";
+
+      const items = issueDocuments
+        .flatMap((document) => {
+          const issue = findIssue(document.issueId);
+
+          if (issue?.projectKey !== project.key) return [];
+
+          const { content: _content, ...row } = detail(document);
+          const issueReference = keyOf(issue);
+
+          return includesSearch(q, [
+            row.title,
+            row.reference,
+            issueReference,
+            row.type,
+            row.subtype,
+          ])
+            ? [{ ...row, issueReference }]
+            : [];
+        })
+        .toSorted(
+          (left, right) =>
+            right.createdAt.localeCompare(left.createdAt) ||
+            left.id.localeCompare(right.id),
+        );
+
+      return pageResponse(items, url);
+    }),
+  ),
   http.get<{ project: string }>(
     "*/api/v1/projects/:project/documents",
     mockRoute(({ params, request }) => {
@@ -78,11 +120,18 @@ export const handlers = [
 
       if (!project) return problem(404, "Project not found.");
 
+      const url = new URL(request.url);
+      const q = url.searchParams.get("q")?.trim().toLowerCase() ?? "";
+
       const items = projectDocuments
-        .filter((document) => document.projectKey === project.key)
+        .filter(
+          (document) =>
+            document.projectKey === project.key &&
+            includesSearch(q, [document.title]),
+        )
         .map(({ projectKey: _key, content: _content, ...summary }) => summary);
 
-      const page = paginate(items, new URL(request.url));
+      const page = paginate(items, url);
 
       if (page instanceof Response) return page;
 

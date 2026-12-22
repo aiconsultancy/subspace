@@ -147,6 +147,14 @@ export function Rail({
           icon="projects"
           active={active === "projects"}
         />
+        <RailItem
+          collapsed={collapsed}
+          onNavigate={onNavigate}
+          to="/documents"
+          label="Documents"
+          icon="documents"
+          active={active === "documents"}
+        />
         {projectEvidence ? (
           <RailItem
             collapsed={collapsed}
