@@ -512,7 +512,7 @@ class ForgeCheckTests(DeployStepTestCase):
             original = engineer_update_deploy.Run.record
 
             def interrupt(run, checkpoint):
-                if checkpoint.pending is not None:
+                if checkpoint.pending is not None and checkpoint.pending.intended != checkpoint.head:
                     raise SystemExit("before recording intent")
                 return original(run, checkpoint)
 
@@ -745,7 +745,7 @@ class ProductionDeployTests(ProductionDeployFixture):
         record = engineer_update_deploy.Run.record
 
         def interrupt(run, checkpoint):
-            if checkpoint.pending is not None:
+            if checkpoint.pending is not None and checkpoint.pending.intended != checkpoint.head:
                 raise SystemExit("after local repair, before push intent")
             record(run, checkpoint)
 
