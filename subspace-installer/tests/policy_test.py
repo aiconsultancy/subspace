@@ -6,7 +6,6 @@ import io
 import ipaddress
 import json
 import os
-import pwd
 import re
 import shutil
 import ssl
@@ -64,13 +63,6 @@ def selection_args(verb, work):
     stage = work / f"stage-{verb}"
     stage.mkdir(exist_ok=True)
     return ["--stage", str(stage)]
-
-
-def engineer_grant_under(work):
-    """The Engineer admission grant under work/etc, owned by the test's user: a run never reads or locks the host's
-    grant, which a fleet VM with the Engineer installed has, and the lock beside it."""
-    return patch.multiple(runtime.engineer_grant, OWNER=os.getuid(),
-                          PATH=work / "etc" / runtime.engineer_grant.FILENAME)
 
 
 # Tests never reach the network: Git's anonymous repository check is replaced here; RepositoryAccessTests
@@ -749,6 +741,13 @@ def copy_installer_payload(copy):
     for name, data in read_payload(package, optional=False).items():
         (copy / name).parent.mkdir(parents=True, exist_ok=True)
         (copy / name).write_bytes(data)
+
+
+def fresh_host_installer(copy):
+    """copy_installer_payload, with the copy's install.sh and runtime.py pointed at a directory no runner has for
+    every installed path (setup_stubs.hostless_installer), for a test that runs its whole dry run."""
+    copy_installer_payload(copy)
+    setup_stubs.hostless_installer(copy, setup_stubs.ABSENT)
 
 
 class FleetPolicyTests(unittest.TestCase):
@@ -1709,7 +1708,7 @@ class FleetPolicyTests(unittest.TestCase):
         # The installer script stops with the same words before it changes anything.
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
-            copy_installer_payload(copy)
+            fresh_host_installer(copy)
             script = copy / "install.sh"
             secrets = Path(directory) / "fleet.secrets.json"
             secrets.write_text(json.dumps(api_secrets()))
@@ -1750,7 +1749,7 @@ class FleetPolicyTests(unittest.TestCase):
         config["api"] = {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
-            copy_installer_payload(copy)
+            fresh_host_installer(copy)
             script = copy / "install.sh"
             secrets = Path(directory) / "fleet.secrets.json"
             secrets.write_text(json.dumps(api_secrets()))
@@ -3726,9 +3725,8 @@ class PlainNamesTests(setup_stubs.OfflineStargateTest):
                 path.chmod(0o600)
             # On a new VM the installer stops before anything else, dry run or not.
             for verb in ("plan", "prepare"):
-                with self.subTest(verb), patch.object(runtime, "ETC", work / "etc"), \
-                        patch.object(runtime, "STATE", work / "state"), patch.object(runtime, "SESSIONS", work / "none"), \
-                        engineer_grant_under(work), \
+                with self.subTest(verb), setup_stubs.empty_host(work), \
+                        patch.object(runtime, "SESSIONS", work / "none"), \
                         self.assertRaisesRegex(Invalid, "Crew vireo claude-1, vireo claude-2, vireo codex-1, vireo codex-2 "
                                                "have no name"):
                     runtime.main([verb, *selection_args(verb, work), *map(str, paths), "false"])
@@ -3974,8 +3972,7 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
     def main(self, verb, readable):
         output = io.StringIO()
         (self.work / "stage").mkdir(exist_ok=True)
-        with patch.object(runtime, "ETC", self.work / "etc"), patch.object(runtime, "STATE", self.work / "state"), \
-                engineer_grant_under(self.work), \
+        with setup_stubs.empty_host(self.work), \
                 patch.object(runtime, "readable_without_credentials", side_effect=readable) as check, \
                 patch.object(runtime, "require_officer_tool_sources"), contextlib.redirect_stdout(output):
             runtime.main([verb, *selection_args(verb, self.work), str(self.work / "fleet.json"),
@@ -4095,9 +4092,9 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
             credentials.assert_not_called()
             self.assertEqual(read["callerUid"], 2001)
             self.assertEqual(read["checkoutUid"], 2006)
-            self.assertEqual(read["checkout"], "/var/lib/subspace-fleet/references/atlas/private")
+            self.assertEqual(read["checkout"], f"{runtime.STATE}/references/atlas/private")
             self.assertEqual(read["gitRunner"], ["/usr/sbin/runuser", "-u", "ss-fleet-repos", "--"])
-            self.assertEqual(public["expectedOrigin"], "/var/lib/subspace-fleet/repositories/public.git")
+            self.assertEqual(public["expectedOrigin"], f"{runtime.STATE}/repositories/public.git")
             write = runtime.repository_refresh_policy("refresh_origin", "private", "2001")
             self.assertEqual(write["gitEnvironment"]["fixture"], "bounded")
             credentials.assert_called_once_with(runtime.APP / "lib/github_app.py",
@@ -4398,9 +4395,7 @@ class OfficerModelTests(setup_stubs.OfflineStargateTest):
         def main(verb):
             output = io.StringIO()
             (work / "stage").mkdir(exist_ok=True)
-            with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
-                    engineer_grant_under(work), \
-                    contextlib.redirect_stdout(output):
+            with setup_stubs.empty_host(work), contextlib.redirect_stdout(output):
                 runtime.main([verb, *selection_args(verb, work), str(work / "fleet.json"),
                               str(work / "fleet.secrets.json"), "false"])
             return output.getvalue()
@@ -4563,7 +4558,7 @@ class IrcCertificateTests(setup_stubs.OfflineStargateTest):
         cfg = validate(self.config, self.SECRETS)
         for person in cfg["members"]:
             registration, environment = runtime.irc_agent(cfg, person, {"directory": "/w"})
-            self.assertEqual(registration["clientPemFile"], f"/etc/subspace-fleet/irc-certs/{person['id']}.pem")
+            self.assertEqual(registration["clientPemFile"], f"{runtime.IRC_CERTS}/{person['id']}.pem")
             self.assertNotIn("passwordEnv", registration)
             self.assertEqual(environment, {})
             entry = runtime.irc_officer(cfg, stargate_features(cfg), person, registration)
@@ -4583,7 +4578,7 @@ class IrcCertificateTests(setup_stubs.OfflineStargateTest):
         self.config["captains"][0].update(harness={"type": "claude-sdk", "family": "claude"},
                                           crew={"claude": {"count": 0}, "codex": {"count": 0}})
         cfg = validate(self.config, self.SECRETS)
-        me = pwd.getpwuid(os.getuid())
+        me = fixture.this_account()
         owners = {runtime.GATEWAY: me, "ss-ouzel": me}
 
         certs = self.work / "irc-certs"
@@ -5662,7 +5657,7 @@ install_releases "$scratch"
         self.assertIn('runtime=${installer_lib:?}/runtime.py', dispatch)
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
-            copy_installer_payload(copy)
+            fresh_host_installer(copy)
             (copy / "lib/web.py").unlink()
             fleet = Path(directory) / "fleet.json"
             fleet.write_text(json.dumps(example_config()))
@@ -5677,7 +5672,7 @@ install_releases "$scratch"
     def test_dry_run_never_writes_bytecode_into_the_payload_even_on_refusal(self):
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
-            copy_installer_payload(copy)
+            fresh_host_installer(copy)
             (copy / "lib/runtime.py").write_text("import os, payload\nraise SystemExit(int(os.environ['FIXTURE_EXIT']))\n")
             fleet = Path(directory) / "fleet.json"
             fleet.write_text("{}")

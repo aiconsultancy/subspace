@@ -132,8 +132,12 @@ def flint_ready(pinned):
     return FLINT_MCP.is_file() and FLINT_RENDER.is_file() and flint_package_ready(pinned)
 
 
+# The screenshot tools, each a key of state() and a part of plan_lines(), in that order.
+TOOLS = ("node", "playwright", "mermaid", "flint", "chromium")
+
+
 def state(pinned):
-    """What is installed already."""
+    """What is installed already: {tool: whether it is} for each of TOOLS."""
     return {"node": node(pinned).is_file(), "playwright": installed_version("playwright") == pinned["playwright"],
             "mermaid": installed_version("mermaid") == pinned["mermaid"] and MERMAID_WRAPPER.is_file(),
             "flint": flint_ready(pinned),
@@ -167,11 +171,11 @@ def plan_lines(enabled, pinned, distribution, present=None, done=None):
              f"officers and crew. Mermaid {pinned['mermaid']} uses the same Chromium via {MERMAID_WRAPPER}. "
              f"Flint {pinned[FLINT_PACKAGE]} provides local chart MCP, authoring skills and {FLINT_RENDER}."]
     missing = [name for name in wanted if name not in present]
+    labels = {"node": f"Node {pinned['node']}", "playwright": f"Playwright {pinned['playwright']}",
+              "mermaid": f"Mermaid {pinned['mermaid']}", "flint": f"Flint {pinned[FLINT_PACKAGE]}",
+              "chromium": "Chromium"}
     parts = ([f"{len(missing)} of {len(wanted)} packages ({', '.join(missing)})"] if missing else []) + [
-        label for key, label in (("node", f"Node {pinned['node']}"), ("playwright", f"Playwright {pinned['playwright']}"),
-                                 ("mermaid", f"Mermaid {pinned['mermaid']}"),
-                                 ("flint", f"Flint {pinned[FLINT_PACKAGE]}"),
-                                 ("chromium", "Chromium")) if not done[key]]
+        labels[key] for key in TOOLS if not done[key]]
     lines.append("  This run installs: " + "; ".join(parts) + "." if parts else "  Installed already.")
     if distribution not in pinned["packages"]:
         lines.append(f"  This installer has no package list for {distribution or 'this distribution'}: it installs "

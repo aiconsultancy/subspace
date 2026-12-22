@@ -3,8 +3,9 @@
 Each module installs them from setUpModule; unittest removes them when the module's tests end, so under
 'unittest discover' no stand-in outlives its module."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -13,6 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import runtime
+import screenshots
 from stargate_source import PreparedStargate, StagedStargate, checkout_path, release_row, selected_checkout
 
 BUN_ASSET = release_row("bun").checksum  # The pinned Bun release publication checks a prepared one against.
@@ -95,8 +97,85 @@ def write_empty_plan(*_, result=None, **_options):
         result.write_text(json.dumps(runtime.PlanResult(None, (), False, False, False).wire()))
 
 
-class OfflineStargateTest(unittest.TestCase):
-    """Isolate unrelated plan/render tests; each test can opt back into real source checks."""
+def engineer_grant_under(work):
+    """The Engineer admission grant under work/etc, owned by the test's user: a run never reads or locks the host's
+    grant, which a fleet VM with the Engineer installed has, and the lock beside it."""
+    return patch.multiple(runtime.engineer_grant, OWNER=os.getuid(),
+                          PATH=work / "etc" / runtime.engineer_grant.FILENAME)
+
+
+# A directory no runner has: a copied installer's application destination (hostless_installer), whose protection
+# check then passes the same way everywhere.
+ABSENT = Path("/nonexistent/subspace-fleet-fixture")
+
+
+def hostless_installer(copy, root, wrapped="", etc=None):
+    """A copied installer (copy, its install.sh and lib/) whose whole run, child processes included, reads no host
+    installation: install.sh's application directory (ABSENT's) and settings directory, and its runtime.py's
+    settings, state, registrations and Engineer grant, all under root (absent unless the test makes them), with etc
+    (root/etc by default) the settings directory both read, and no screenshot tools installed. runtime.py moves behind a
+    wrapper that sets them, listed in the payload as the wrapped module, runtime_impl.py; wrapped is more of its
+    Python, run before main."""
+    etc = root / "etc" if etc is None else etc
+    script = copy / "install.sh"
+    text = script.read_text()
+    for name, path, moved in (("app", "/opt/subspace-fleet", ABSENT / "app"), ("etc", "/etc/subspace-fleet", etc)):
+        line = f"\n{name}={path}\n"
+        if text.count(line) != 1:
+            raise AssertionError(f"install.sh sets {name} once")
+        text = text.replace(line, f"\n{name}={moved}\n")
+    script.write_text(text)
+    entry = copy / "lib/runtime.py"
+    entry.rename(entry.with_name("runtime_impl.py"))
+    with (copy / "lib/payload.list").open("a") as stream:
+        stream.write("lib/runtime_impl.py lib/runtime_impl.py 0644\n")
+    entry.write_text(f"""import os
+import sys
+from pathlib import Path
+import runtime_impl as runtime
+runtime.ETC = Path({str(etc)!r})
+runtime.STATE = Path({str(root / "state")!r})
+runtime.SESSIONS = runtime.ETC / "sessions"
+runtime.IRC_CERTS = runtime.ETC / "irc-certs"
+runtime.engineer_grant.PATH = runtime.ETC / runtime.engineer_grant.FILENAME
+runtime.engineer_grant.OWNER = os.getuid()
+runtime.screenshots.state = lambda pinned: dict.fromkeys(runtime.screenshots.TOOLS, False)
+{wrapped}
+runtime.cli(sys.argv[1:])
+""")
+
+
+@contextmanager
+def empty_host(root=None):
+    """The host's installed fleet as an empty one under root (a new temporary directory by default): no test reads or
+    locks the installed inputs, registrations, Engineer grant or screenshot tools of the machine it runs on, which a
+    check user may not be able to read and which would make the result depend on that machine. The one owner of
+    this isolation: a test that patches any of these itself, in setUp or later, still wins."""
+    with ExitStack() as stack:
+        if root is None:
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            (root / "etc").mkdir()
+            (root / "state").mkdir()
+        etc = root / "etc"
+        stack.enter_context(patch.multiple(runtime, ETC=etc, STATE=root / "state", IRC_CERTS=etc / "irc-certs",
+                                           SESSIONS=etc / "sessions"))
+        stack.enter_context(engineer_grant_under(root))
+        # Nothing installed: the plan never runs the host's Node to check the screenshot tools.
+        stack.enter_context(patch.object(screenshots, "state", lambda pinned: dict.fromkeys(screenshots.TOOLS, False)))
+        yield root
+
+
+class HostlessTest(unittest.TestCase):
+    """A test with the host's installed fleet replaced by an empty one (empty_host) for its whole run."""
+
+    def run(self, result=None):
+        with empty_host():
+            return super().run(result)
+
+
+class OfflineStargateTest(HostlessTest):
+    """Isolate unrelated plan/render tests from the network (and, as a HostlessTest, from the host); each test can opt
+    back into real source checks."""
 
     def run(self, result=None):
         def stage(_app, selected, directory, _hint, **_):

@@ -1531,7 +1531,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.start(patch.object(runtime, "AGENT_SOCKETS", sockets))
         self.start(feature("subspace_agents", True))
         (self.state / "gateway").mkdir()  # account() makes it on a VM
-        self.start(patch.object(runtime.pwd, "getpwnam", return_value=runtime.pwd.getpwuid(os.getuid())))
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=fixture.this_account()))
         servers = {4096 + index: FakeOpenCode() for index in range(3)}
         self.start(patch.object(runtime.sessions, "OpenCode",
                                 side_effect=lambda url, _password: servers[int(url.rsplit(":", 1)[1])]))
@@ -1782,7 +1782,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
                          runtime.crew_options(cfg, cfg["members"][1], self.state, 4097, "ses_fixture"))
 
     def use_snapshot_checkout(self, config):
-        self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=fixture.this_account()))
         runtime.render_proxy.side_effect = self.render_proxy
         config["stargate"] = {**config.get("stargate", {}), "ref": "b" * 40}
         source = stargate_generation(config["stargate"]["ref"], runtime.STARGATE_REPO) / "src/backends/quota"
@@ -1932,7 +1932,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         stage.mkdir()
         for name in ("proxy.json", *runtime.USAGE_COLLECTOR_FILES):
             (stage / name).write_text("{}\n")
-        self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=fixture.this_account()))
         self.start(patch.object(runtime, "stop_units", return_value=True))
         events, own_file, write = [], runtime.own_file, runtime.write
         with patch.object(runtime, "own_file", side_effect=lambda path, *a, **k: (
@@ -2324,7 +2324,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         certificates.mkdir(exist_ok=True)
         self.start(patch.object(runtime, "IRC_CERTS", certificates))
         self.start(patch.object(runtime, "new_irc_bundle", side_effect=lambda account: self.bundles[account]))
-        self.start(patch.object(runtime.pwd, "getpwnam", return_value=runtime.pwd.getpwuid(os.getuid())))
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=fixture.this_account()))
         servers = {4096: FakeOpenCode(), 4097: FakeOpenCode()}
         self.start(patch.object(runtime.sessions, "OpenCode",
                                 side_effect=lambda url, _password: servers[int(url.rsplit(":", 1)[1])]))

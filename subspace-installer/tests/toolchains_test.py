@@ -885,7 +885,7 @@ class BuildHealthTests(unittest.TestCase):
                 (package / ".gitignore").write_text("target\n")
                 build_health.checkpoint(link)
                 self.assertFalse(link.is_symlink())
-                self.assertEqual(next(self.home.glob(".git/saved-link-*/target")).readlink(), Path("missing"))
+                self.assertEqual((next(self.home.glob(".git/saved-link-*")) / "target").readlink(), Path("missing"))
                 link.mkdir()
                 with self.assertRaises(ValueError):
                     build_health.checkpoint(link)
@@ -1162,8 +1162,7 @@ class ScreenshotTests(unittest.TestCase):
             (work / "fleet.json").chmod(0o600)
             stage = work / f"stage-{value}"
             stage.mkdir()
-            with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
-                    patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
+            with setup_stubs.empty_host(work), \
                     patch.object(screenshots, "release", return_value="ubuntu:24.04"), \
                     patch.object(runtime, "require_stargate_capabilities"), \
                     patch.object(runtime, "prepare_stargate_install"), \

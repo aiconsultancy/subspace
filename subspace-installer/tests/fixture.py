@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import os
 import pwd
 import re
 import shutil
@@ -36,6 +37,13 @@ def passwd(accounts):
     with patch.object(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid={"root": 0, **accounts}[name])), \
             patch.object(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name=names[uid])):
         yield
+
+
+def this_account():
+    """A passwd entry for the test's own UID and GID, made up: a check user may have no passwd entry, and the
+    host's entry, its home included, is never the fixture's."""
+    return pwd.struct_passwd(("fixture-check", "x", os.getuid(), os.getgid(), "", "/nonexistent",
+                              "/usr/sbin/nologin"))
 
 
 def firewall_users(cfg, *, collector=False):
