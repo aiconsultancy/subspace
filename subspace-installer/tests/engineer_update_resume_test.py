@@ -595,6 +595,12 @@ class ResumeTests(fixtures.ProductionDeployFixture):
 
         with patch.object(fixtures.PlanStore, "transition", stop), self.assertRaises(SystemExit):
             self.run_production()
+        for broken in ("{", "[]"):
+            with self.db:
+                self.db.execute("UPDATE plan_steps SET result=? WHERE plan=? AND step=?", (broken, plan, CONFIRM_DEPLOYMENT))
+            self.assertEqual(self.run_production()["reason"], "PublicationIdentityUnproved")
+        with self.db:
+            self.db.execute("UPDATE plan_steps SET result=NULL WHERE plan=? AND step=?", (plan, CONFIRM_DEPLOYMENT))
         self.revert_merge(merged)
         self.assertNotEqual(self.run_production()["state"], "ready")
         self.assertFalse(fixtures.PlanStore(self.db).ready_for_scope("fleet"))
@@ -722,6 +728,15 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.fx.newer_release()
         self.run_production()
         self.assertIs(fixtures.PlanStore(self.db).get(previous.id).state, PlanState.SUPERSEDED)
+
+    def test_old_repository_is_not_eligible_for_rollout(self):
+        previous, _ = self.ready_then_reset_default()
+        production = self.observed_production()
+        other = {**previous.base["deployment"], "repository": "https://github.com/example/other"}
+        with patch.object(production, "fresh_base", return_value={**previous.base, "deployment": other}):
+            self.run_production(production)
+        self.assertIs(fixtures.PlanStore(self.db).get(previous.id).state, PlanState.SUPERSEDED)
+        self.assertTrue(any("repository changed" in message for message, in self.db.execute("SELECT message FROM reports")))
 
     def test_receipt_identity_uses_the_canonical_repository(self):
         entry = {"repository": "git@github.com:Example/Repo.git", "commit": "a" * 40}

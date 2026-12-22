@@ -308,22 +308,25 @@ class Planner:
             return self.check_ready_history(plan, predecessor)
         if installed is not None and all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
             return self.supersede(plan)
-        deployment = self.store.step(plan.id, "deploy-repo") if self.steps.guarded_deployment else None
-        if deployment and fresh and self.executable_successor(plan):
-            # Only a positively withdrawn publication releases the scope. Unknown, closed and failed remain held.
-            def withdrawn(receipt):
-                return (receipt and receipt.due == HELD and isinstance(receipt.result, dict)
-                        and receipt.result.get("reason") == "PublicationWithdrawn")
-
-            if withdrawn(deployment):
-                return self.supersede(plan)
-            try:
-                confirmation = self.store.step(plan.id, CONFIRM_DEPLOYMENT)
-            except json.JSONDecodeError:
-                return self.finish(plan, PlanState.BLOCKED, reason="PublicationIdentityUnproved",
-                                   action="Unreadable confirmation; verify the deployment or reset the plan")
-            if withdrawn(confirmation):
-                return self.supersede(plan)
+        deployment = None
+        if self.steps.guarded_deployment:
+            successor = fresh and self.executable_successor(plan)
+            for name in ("deploy-repo", CONFIRM_DEPLOYMENT):
+                try:
+                    receipt = self.store.step(plan.id, name)
+                except json.JSONDecodeError:
+                    return self.invalid_receipt(plan)
+                if receipt is None:
+                    continue
+                if any(value is not None and not isinstance(value, dict)
+                       for value in (receipt.result, receipt.external, receipt.selected)):
+                    return self.invalid_receipt(plan)
+                if successor and receipt.due == HELD and (receipt.result or {}).get("reason") == "PublicationWithdrawn":
+                    return self.supersede(plan)
+                if name == "deploy-repo":
+                    deployment = receipt
+                    if deployment.due == HELD:
+                        break
         if deployment is not None and deployment.due == HELD:
             result = deployment.result or {}
             action = result.get("action") or "The deployment publication could not be verified; reconcile the pull request or reset the plan"
@@ -368,6 +371,10 @@ class Planner:
             plan = self.store.get(plan.id)
         return {"plan": plan.id, "state": plan.state.value,
                 **({"action": action} if action else {}), **({"reason": reason} if reason else {})}
+
+    def invalid_receipt(self, plan):
+        return self.finish(plan, PlanState.BLOCKED, reason="PublicationIdentityUnproved",
+                           action="Unreadable deployment receipt; verify it or reset the plan")
 
     def executable_successor(self, plan):
         def commits(item):
@@ -503,6 +510,8 @@ class Planner:
                        or not recorded_revision(components.get(name), entry.get("repository"))
                        for name, entry in prior.base["components"].items())):
             return invalid, None
+        if base and base.get("deployment") and not recorded_revision(deployment, base["deployment"]["repository"]):
+            return "the configured deployment repository changed", None
         if self.changed_installation(prior, base):
             return "the installed baseline changed", None
         step = self.deployment_receipt(prior)
