@@ -491,5 +491,68 @@ class ReapplyUnitTest(unittest.TestCase):
         self.assertEqual(self.receipt_record(), {"started": True, "exit": 0})
 
 
+class LockOwnership(unittest.TestCase):
+    """The broker's locked(): the lock taken is the path's own file, under parents only root controls (here the test
+    account stands in for root, in a private temporary root)."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / "run"
+        self.root.mkdir(mode=0o755)
+        self.lock = self.root / "lock" / "subspace-fleet.lock"
+        self.lock.parent.mkdir(mode=0o755)
+        patcher = patch.object(reapply, "ROOT", os.geteuid())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def contend(self):
+        """Whether a real other process could take the lock now."""
+        with open(self.lock, "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+    def test_the_lock_is_created_held_and_keeps_its_identity_across_holders(self):
+        with reapply.locked(self.lock) as first:
+            identity = os.fstat(first).st_ino
+            self.assertEqual(os.stat(self.lock).st_ino, identity)
+            self.assertFalse(self.contend(), "a competing holder is excluded")
+        with reapply.locked(self.lock) as second:
+            self.assertEqual(os.fstat(second).st_ino, identity, "the same file, never replaced")
+        self.lock.parent.chmod(0o1777)  # Sticky and owned by root, as /run/lock is.
+        with reapply.locked(self.lock) as third:
+            self.assertIsNotNone(third)
+
+    def test_a_lock_replaced_while_being_taken_is_refused_and_released(self):
+        flock = fcntl.flock
+
+        def replacing(descriptor, operation):
+            flock(descriptor, operation)
+            self.lock.rename(self.lock.with_name("old.lock"))
+            self.lock.touch(mode=0o644)  # The path now names a file nobody holds.
+        with patch.object(reapply.fcntl, "flock", replacing), self.assertRaises(OSError):
+            with reapply.locked(self.lock):
+                self.fail("never yielded")
+        with open(self.lock.with_name("old.lock"), "a") as old:
+            fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)  # The refused description was closed: free again.
+
+    def test_an_unprotected_or_symlinked_parent_is_refused_before_anything_is_created(self):
+        for unsafe in ("writable", "symlinked"):
+            with self.subTest(unsafe=unsafe):
+                if unsafe == "writable":
+                    self.lock.parent.chmod(0o775)  # Group-writable and not sticky.
+                    path = self.lock
+                else:
+                    self.lock.parent.chmod(0o755)
+                    (self.root / "linked").symlink_to(self.lock.parent)
+                    path = self.root / "linked" / "subspace-fleet.lock"
+                with self.assertRaises(OSError), reapply.locked(path):
+                    self.fail("never yielded")
+                self.assertFalse(self.lock.exists(), "refused before the lock file was created")
+
+
 if __name__ == "__main__":
     unittest.main()
