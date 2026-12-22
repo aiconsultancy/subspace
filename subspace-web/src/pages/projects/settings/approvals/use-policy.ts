@@ -7,7 +7,13 @@ import { useSettingsChange } from "@/integrations/projects/settings.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
-import { builtIn, kinds, policyUpdate, selection } from "./policy.ts";
+import {
+  builtIn,
+  kinds,
+  policyUpdate,
+  selection,
+  validatePolicy,
+} from "./policy.ts";
 
 import type { Selection } from "./policy.ts";
 import type { Project } from "@/integrations/projects/types.ts";
@@ -26,12 +32,20 @@ export function usePolicy(project: Project, editable: boolean) {
   const write = useSettingsChange(project.key);
   const people = editable && candidates.isSuccess ? candidates.data.items : [];
 
+  const matchingVersion = reviews.data?.version === project.version;
+
   const ready =
-    reviews.data?.version === project.version &&
+    matchingVersion &&
     !reviews.isError &&
     !types.isError &&
     Boolean(types.data) &&
     !detail.isError;
+
+  const loading =
+    reviews.isPending ||
+    types.isPending ||
+    reviews.isFetching ||
+    write.isPending;
 
   const canEdit = ready && editable && !write.isPending;
   const canName = editable && candidates.isSuccess;
@@ -83,45 +97,18 @@ export function usePolicy(project: Project, editable: boolean) {
     setDraft({ ...draft, version: project.version });
   }
 
-  function problem() {
-    if (!draft || !value || !latest) return null;
-
-    if (!active && value.required && !latest.required)
-      return "Only active document types can be required.";
-
-    if (value.models.some((row) => !/[\p{L}\p{N}]/u.test(row.model)))
-      return "Enter a name for every model.";
-    const { mode, people: ids } = value.reviewers;
-
-    if (value.required || value.frontend) {
-      if (!draft.changes.reviewers) return null;
-
-      if (!canName) return "Approver choices are unavailable.";
-
-      if (
-        (mode === "all" || mode === "any") &&
-        !project.humanApprovalRuleModes?.includes(mode)
-      )
-        return "Choose an available approval method.";
-
-      if (mode !== "open" && ids.length === 0)
-        return "Choose at least one approver.";
-
-      if (ids.some((person) => !people.some((item) => item.userId === person)))
-        return "Replace unavailable reviewers before changing this rule.";
-    } else if (
-      draft.changes.reviewers &&
-      draft.changes.required === undefined &&
-      draft.changes.frontend === undefined
-    ) {
-      return "Approval is no longer required. Enable approval or discard the reviewer changes.";
-    } else if (!canName && latest.reviewers.people.length > 0)
-      return "Removing named approvers requires access to the project initiative.";
-
-    return null;
-  }
-
-  const validation = problem();
+  const validation =
+    draft && value && latest
+      ? validatePolicy({
+          changes: draft.changes,
+          value,
+          latest,
+          active,
+          canName,
+          people,
+          modes: project.humanApprovalRuleModes,
+        })
+      : null;
 
   const error = write.error
     ? writeProblem(toApiError(write.error), "approval settings")
@@ -133,7 +120,7 @@ export function usePolicy(project: Project, editable: boolean) {
     if (!canSave || !reviews.data || !draft) return;
     const body = policyUpdate(project, id, reviews.data.kinds, draft.changes);
     write.mutate(
-      { kind: "approvals", body },
+      { kind: "details", body },
       {
         onSuccess: () => {
           setDraft(null);
@@ -142,40 +129,41 @@ export function usePolicy(project: Project, editable: boolean) {
     );
   }
 
+  function handleRefresh() {
+    void detail.refetch();
+    void reviews.refetch();
+    void types.refetch();
+
+    if (editable) void candidates.refetch();
+  }
+
   return {
     id,
     labels,
-    choose,
     value,
     latest,
-    active,
     people,
-    canEdit,
-    canName,
-    canSave,
-    handleSave: save,
-    edit,
-    handleDiscard: discard,
-    handleKeepEdits: keepEdits,
-    dirty: Boolean(draft),
-    stale,
-    pending: write.isPending,
-    saved: write.isSuccess,
-    unavailable:
-      !ready &&
-      !reviews.isPending &&
-      !types.isPending &&
-      !reviews.isFetching &&
-      !write.isPending,
-    candidateError: editable && candidates.isError,
-    truncated: types.data?.more === true,
-    handleRefresh: () => {
-      void detail.refetch();
-      void reviews.refetch();
-      void types.refetch();
-
-      if (editable) void candidates.refetch();
+    state: {
+      active,
+      canEdit,
+      canName,
+      canSave,
+      dirty: Boolean(draft),
+      stale,
+      pending: write.isPending,
+      saved: write.isSuccess,
+      unavailable: !ready && !loading,
+      candidateError: editable && candidates.isError,
+      truncated: types.data?.more === true,
+      error: write.isPending ? null : error,
     },
-    error: write.isPending ? null : error,
+    actions: {
+      handleChoose: choose,
+      handleEdit: edit,
+      handleSave: save,
+      handleDiscard: discard,
+      handleKeepEdits: keepEdits,
+      handleRefresh,
+    },
   };
 }

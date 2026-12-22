@@ -8,9 +8,17 @@ import { toApiError } from "@/lib/api/errors.ts";
 
 import { projectKeys } from "./keys.ts";
 
+import type { ApiErrorKind } from "@/lib/api/errors.ts";
 import type { CreateDocumentType, EditDocumentType } from "./types.ts";
 
-const catalogue = ["project-document-types"] as const;
+const catalogue = projectKeys.documentTypes;
+
+const refreshOn = new Set<ApiErrorKind>([
+  "versionConflict",
+  "refused",
+  "forbidden",
+  "notFound",
+]);
 
 /** Retired types remain valid references on older documents and approval rules. */
 export function useDocumentTypes(enabled = true) {
@@ -58,11 +66,7 @@ export function useDocumentTypeChange() {
       );
     },
     onError: async (error) => {
-      if (
-        ["versionConflict", "refused", "forbidden", "notFound"].includes(
-          toApiError(error).kind,
-        )
-      )
+      if (refreshOn.has(toApiError(error).kind))
         await queryClient.invalidateQueries({ queryKey: catalogue });
     },
   });

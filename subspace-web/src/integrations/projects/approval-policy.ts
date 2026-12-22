@@ -7,10 +7,9 @@ import { projectKeys } from "./keys.ts";
 export function useApprovalPolicy(reference: string, editable: boolean) {
   const { api } = useServices();
   const params = { path: { reference } };
-  const key = projectKeys.project(reference);
 
   const reviews = useQuery({
-    queryKey: [...key, "review-requirements"],
+    queryKey: projectKeys.reviews(reference),
     queryFn: async () =>
       api.unwrap(
         api.client.GET("/api/v1/projects/{reference}/review-requirements", {
@@ -20,7 +19,7 @@ export function useApprovalPolicy(reference: string, editable: boolean) {
   });
 
   const candidates = useQuery({
-    queryKey: [...key, "approval-candidates"],
+    queryKey: projectKeys.candidates(reference),
     queryFn: async () =>
       api.unwrap(
         api.client.GET(

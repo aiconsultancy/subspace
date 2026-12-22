@@ -9,7 +9,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useServices } from "@/app/services-context.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 
-import { projectKeys } from "./keys.ts";
+import { projectReads } from "./read-keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -55,13 +55,13 @@ export function projectByKey(projects: readonly Project[], key: string) {
  */
 export function projectDirectoryQuery(api: ApiClient) {
   return queryOptions({
-    queryKey: projectKeys.directory,
+    queryKey: projectReads.directory,
     queryFn: async () => fetchProjectDirectory(api),
   });
 }
 
 export function cachedProjectDirectory(queryClient: QueryClient) {
-  return queryClient.getQueryData<readonly Project[]>(projectKeys.directory);
+  return queryClient.getQueryData<readonly Project[]>(projectReads.directory);
 }
 
 /** Loads the directory afresh. */

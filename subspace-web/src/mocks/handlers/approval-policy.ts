@@ -206,18 +206,25 @@ export function policyChanges(project: Project, body: Record<string, unknown>) {
 
   if (result instanceof Response) return result;
 
+  let reviews: ReviewRequirements | undefined;
+
   if ("reviewRequirements" in body) {
     const parsed = parseModels(body["reviewRequirements"]);
 
     if (!parsed)
       return problem(400, "Check the review models and reasoning levels.");
-    models.set(project.key, parsed);
+    reviews = parsed;
   }
 
   return {
-    ...result,
-    requiredHumanApprovalTypes,
-    requireFrontendDesignApproval: frontend,
+    patch: {
+      ...result,
+      requiredHumanApprovalTypes,
+      requireFrontendDesignApproval: frontend,
+    },
+    commitReviews: () => {
+      if (reviews) models.set(project.key, reviews);
+    },
   };
 }
 

@@ -16,7 +16,7 @@ import type {
 } from "./types.ts";
 
 type Change =
-  | { kind: "details" | "approvals"; body: ProjectUpdate & { version: number } }
+  | { kind: "details"; body: ProjectUpdate & { version: number } }
   | { kind: "archive" | "unarchive"; version: number }
   | { kind: "workflow"; body: WorkflowUpdate }
   | { kind: "remove"; stateId: string; query: DeleteState };
@@ -29,7 +29,6 @@ async function writeSettings(
   const params = { path: { reference } };
 
   switch (change.kind) {
-    case "approvals":
     case "details": {
       return api.unwrap(
         api.client.PUT("/api/v1/projects/{reference}", {
@@ -84,13 +83,16 @@ async function writeSettings(
 
 async function refreshSettings(client: QueryClient, projectKey: string) {
   await Promise.all(
-    [projectKeys.directory, projectKeys.project(projectKey), issueKeys.all].map(
-      async (queryKey) => client.invalidateQueries({ queryKey }),
-    ),
+    [
+      projectKeys.directory,
+      projectKeys.project(projectKey),
+      issueKeys.all,
+      documentReads,
+    ].map(async (queryKey) => client.invalidateQueries({ queryKey })),
   );
 }
 
-/** Refresh both the project and any issues moved by changes to workflow or estimates. */
+/** Project settings can affect issues, document approvals and model review status. */
 export function settingsCallbacks(
   queryClient: QueryClient,
   projectKey: string,
@@ -118,17 +120,9 @@ export function settingsCallbacks(
 export function useSettingsChange(projectKey: string) {
   const { api, sessionResets, queryClient } = useServices();
 
-  const callbacks = settingsCallbacks(queryClient, projectKey);
-
   return useSessionMutation(sessionResets, {
     mutationFn: async (change: Change) =>
       writeSettings(api, projectKey, change),
-    onError: callbacks.onError,
-    onSuccess: async (saved, change) => {
-      await callbacks.onSuccess(saved);
-
-      if (change.kind === "approvals")
-        await queryClient.invalidateQueries({ queryKey: documentReads });
-    },
+    ...settingsCallbacks(queryClient, projectKey),
   });
 }

@@ -16,6 +16,23 @@ export function builtIn(id: string): id is keyof ReviewRequirements {
   return Object.hasOwn(kinds, id);
 }
 
+export const levels = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const satisfies readonly NonNullable<ModelRow["reasoning"]>[];
+
+export const maxModels = 10;
+export const maxModelLength = 100;
+export const maxApprovers = 20;
+
+export function validModelName(name: string) {
+  return name.length <= maxModelLength && /[\p{L}\p{N}]/u.test(name);
+}
+
 export type ModelRow = ReviewRequirements["general"][number];
 
 type Mode = Project["humanApprovalRules"][string]["mode"] | "single" | "open";
@@ -48,6 +65,69 @@ export function selection(
       : { mode: person ? "single" : "open", people: person ? [person] : [] },
     models: builtIn(id) ? reviews[id] : [],
   };
+}
+
+interface PolicyValidation {
+  readonly changes: Partial<Selection>;
+  readonly value: Selection;
+  readonly latest: Selection;
+  readonly active: boolean;
+  readonly canName: boolean;
+  readonly people: readonly ApprovalCandidate[];
+  readonly modes: Project["humanApprovalRuleModes"];
+}
+
+/** Unchanged assignments survive model edits even if the candidates are no longer available. */
+export function validatePolicy({
+  changes,
+  value,
+  latest,
+  active,
+  canName,
+  people,
+  modes,
+}: PolicyValidation) {
+  if (!active && value.required && !latest.required)
+    return "Only active document types can be required.";
+
+  if (value.models.length > maxModels)
+    return `Choose at most ${maxModels} models.`;
+
+  if (value.models.some((row) => !validModelName(row.model)))
+    return "Enter a name for every model.";
+
+  if (!value.required && !value.frontend) {
+    if (
+      changes.reviewers &&
+      changes.required === undefined &&
+      changes.frontend === undefined
+    )
+      return "Approval is no longer required. Enable approval or discard the reviewer changes.";
+
+    if (!canName && latest.reviewers.people.length > 0)
+      return "Removing named approvers requires access to the project initiative.";
+
+    return null;
+  }
+
+  if (!changes.reviewers) return null;
+
+  if (!canName) return "Approver choices are unavailable.";
+  const { mode, people: ids } = value.reviewers;
+
+  if ((mode === "all" || mode === "any") && !modes?.includes(mode))
+    return "Choose an available approval method.";
+
+  if (mode !== "open" && ids.length === 0)
+    return "Choose at least one approver.";
+
+  if (ids.length > maxApprovers || new Set(ids).size !== ids.length)
+    return `Choose up to ${maxApprovers} distinct approvers.`;
+
+  if (ids.some((person) => !people.some((item) => item.userId === person)))
+    return "Replace unavailable reviewers before changing this rule.";
+
+  return null;
 }
 
 /** Only replace changed maps. Entries for other types, including retired ones, must survive. */

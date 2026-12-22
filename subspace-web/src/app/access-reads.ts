@@ -8,7 +8,7 @@
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { documentReads } from "@/integrations/documents/read-keys.ts";
 import { issueReads } from "@/integrations/issues/read-keys.ts";
-import { projectKeys } from "@/integrations/projects/keys.ts";
+import { projectReads } from "@/integrations/projects/read-keys.ts";
 import { refKeys } from "@/integrations/refs/keys.ts";
 import { clearMermaidCache } from "@/lib/markdown/mermaid-reset.ts";
 
@@ -21,7 +21,8 @@ const recordReads = [
   decisionKeys.details,
   documentReads,
   // A project's own reads, its documents among them.
-  projectKeys.perProject,
+  projectReads.perProject,
+  projectReads.documentTypes,
 ] as const;
 
 /** Forgets every record read under the access that just changed. */

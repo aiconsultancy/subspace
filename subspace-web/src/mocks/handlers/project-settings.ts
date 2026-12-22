@@ -124,7 +124,10 @@ function update(project: Project, body: Record<string, unknown>) {
 
   if (policy instanceof Response) return policy;
 
-  return HttpResponse.json(saveProject(project, { ...patch, ...policy }));
+  const saved = saveProject(project, { ...patch, ...policy.patch });
+  policy.commitReviews();
+
+  return HttpResponse.json(saved);
 }
 
 export const handlers = [

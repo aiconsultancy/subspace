@@ -18,38 +18,40 @@ export function ApprovalSettings({
   readonly project: Project;
   readonly editable: boolean;
 }) {
-  const policy = usePolicy(project, editable);
-  const { value, id, latest } = policy;
+  const { value, id, latest, people, labels, state, actions } = usePolicy(
+    project,
+    editable,
+  );
 
   return (
     <Panel title="Document approvals" headingLevel={2}>
       <FormField id="approval-type" label="Document type">
         <NativeSelect
           id="approval-type"
-          disabled={policy.dirty || policy.pending}
+          disabled={state.dirty || state.pending}
           value={id}
           onChange={(event) => {
-            policy.choose(event.target.value);
+            actions.handleChoose(event.target.value);
           }}
         >
-          {Array.from(policy.labels, ([key, label]) => (
+          {Array.from(labels, ([key, label]) => (
             <option key={key} value={key}>
               {label}
             </option>
           ))}
         </NativeSelect>
       </FormField>
-      {policy.truncated ? (
+      {state.truncated ? (
         <Callout tone="info">
           Only the first 2,000 types and existing requirements are shown.
         </Callout>
       ) : null}
-      {policy.unavailable || policy.candidateError ? (
+      {state.unavailable || state.candidateError ? (
         <Callout tone="warning">
-          {policy.unavailable
+          {state.unavailable
             ? "The latest approval settings could not be verified."
             : "Approvers are unavailable. Existing assignments are kept."}
-          <Button size="sm" variant="link" onClick={policy.handleRefresh}>
+          <Button size="sm" variant="link" onClick={actions.handleRefresh}>
             Refresh settings
           </Button>
         </Callout>
@@ -57,16 +59,16 @@ export function ApprovalSettings({
       {value && latest ? (
         <>
           <fieldset
-            disabled={!policy.canEdit}
+            disabled={!state.canEdit}
             className="flex min-w-0 flex-col gap-3 text-sm"
           >
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"
                 checked={value.required}
-                disabled={!policy.active && !latest.required}
+                disabled={!state.active && !latest.required}
                 onChange={(event) => {
-                  policy.edit({ required: event.target.checked });
+                  actions.handleEdit({ required: event.target.checked });
                 }}
               />
               Require human approval
@@ -77,13 +79,13 @@ export function ApprovalSettings({
                   type="checkbox"
                   checked={value.frontend}
                   onChange={(event) => {
-                    policy.edit({ frontend: event.target.checked });
+                    actions.handleEdit({ frontend: event.target.checked });
                   }}
                 />
                 Require frontend design approval
               </label>
             ) : null}
-            {policy.active ? null : (
+            {state.active ? null : (
               <p className="text-muted-foreground">
                 Existing requirements can remain. Once removed, this type must
                 be active before you can require it again.
@@ -92,11 +94,11 @@ export function ApprovalSettings({
             {value.required || value.frontend ? (
               <HumanReviewers
                 selection={value.reviewers}
-                editable={policy.canName}
-                candidates={policy.people}
+                editable={state.canName}
+                candidates={people}
                 modes={project.humanApprovalRuleModes}
                 onChange={(reviewers) => {
-                  policy.edit({ reviewers });
+                  actions.handleEdit({ reviewers });
                 }}
               />
             ) : null}
@@ -110,7 +112,7 @@ export function ApprovalSettings({
                 rows={value.models}
                 editable={editable}
                 onChange={(models) => {
-                  policy.edit({ models });
+                  actions.handleEdit({ models });
                 }}
               />
             ) : (
@@ -119,41 +121,41 @@ export function ApprovalSettings({
               </p>
             )}
           </fieldset>
-          {policy.stale && !policy.pending ? (
+          {state.stale && !state.pending ? (
             <Callout tone="warning">
               This project changed. Current settings for this type are{" "}
-              {describeSelection(latest, policy.people)}.
+              {describeSelection(latest, people)}.
               <Button
                 size="sm"
                 variant="outline"
-                disabled={!policy.canEdit}
-                onClick={policy.handleKeepEdits}
+                disabled={!state.canEdit}
+                onClick={actions.handleKeepEdits}
               >
                 Keep my edits
               </Button>
             </Callout>
           ) : null}
-          {policy.error ? <Callout tone="error">{policy.error}</Callout> : null}
+          {state.error ? <Callout tone="error">{state.error}</Callout> : null}
           {editable ? (
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 size="sm"
-                disabled={!policy.canSave}
-                onClick={policy.handleSave}
+                disabled={!state.canSave}
+                onClick={actions.handleSave}
               >
                 Save approval settings
               </Button>
-              {policy.dirty ? (
+              {state.dirty ? (
                 <Button
                   size="sm"
                   variant="ghost"
-                  disabled={policy.pending}
-                  onClick={policy.handleDiscard}
+                  disabled={state.pending}
+                  onClick={actions.handleDiscard}
                 >
                   Discard approval edits
                 </Button>
               ) : null}
-              {policy.saved ? <output>Approval settings saved.</output> : null}
+              {state.saved ? <output>Approval settings saved.</output> : null}
             </div>
           ) : null}
         </>

@@ -1,7 +1,7 @@
 import { FormField } from "@/components/patterns/FormField.tsx";
 import { NativeSelect } from "@/components/ui/input.tsx";
 
-import { reviewerName } from "./policy.ts";
+import { maxApprovers, reviewerName } from "./policy.ts";
 
 import type {
   ApprovalCandidate,
@@ -94,7 +94,7 @@ export function HumanReviewers({
           disabled={!editable || !choices.includes(mode)}
         >
           <legend className="mb-2 text-sm font-medium">
-            Approvers · {people.length} of 20 selected
+            Approvers · {people.length} of {maxApprovers} selected
           </legend>
           {ids.map((id) => {
             const checked = people.includes(id);
@@ -104,7 +104,7 @@ export function HumanReviewers({
                 <input
                   type="checkbox"
                   checked={checked}
-                  disabled={!checked && people.length >= 20}
+                  disabled={!checked && people.length >= maxApprovers}
                   onChange={() => {
                     onChange({
                       mode,

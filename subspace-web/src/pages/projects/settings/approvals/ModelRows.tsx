@@ -2,9 +2,9 @@ import { FormField } from "@/components/patterns/FormField.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input, NativeSelect } from "@/components/ui/input.tsx";
 
-import type { ModelRow } from "./policy.ts";
+import { levels, maxModelLength, maxModels, validModelName } from "./policy.ts";
 
-const levels = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+import type { ModelRow } from "./policy.ts";
 
 export function ModelRows({
   rows,
@@ -27,7 +27,7 @@ export function ModelRows({
       {rows.map((row, index) => {
         const number = String(index + 1);
         const id = `model-${number}`;
-        const valid = /[\p{L}\p{N}]/u.test(row.model);
+        const valid = validModelName(row.model);
 
         return (
           <div
@@ -41,7 +41,7 @@ export function ModelRows({
             >
               <Input
                 id={id}
-                maxLength={100}
+                maxLength={maxModelLength}
                 readOnly={!editable}
                 aria-invalid={!valid}
                 aria-describedby={valid ? undefined : `${id}-error`}
@@ -109,7 +109,7 @@ export function ModelRows({
           size="sm"
           variant="outline"
           className="self-start"
-          disabled={rows.length >= 10}
+          disabled={rows.length >= maxModels}
           onClick={() => {
             onChange([...rows, { model: "", reasoning: null }]);
           }}

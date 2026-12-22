@@ -70,9 +70,9 @@ function save(input: unknown, typeId?: string) {
   if (previous) types[types.indexOf(previous)] = saved;
   else types.push(saved);
 
-  for (const doc of projectDocuments) {
+  for (const [index, doc] of projectDocuments.entries()) {
     if (doc.documentType?.id === saved.id)
-      projectDocuments[projectDocuments.indexOf(doc)] = {
+      projectDocuments[index] = {
         ...doc,
         documentType: {
           id: saved.id,
