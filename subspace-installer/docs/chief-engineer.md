@@ -451,6 +451,14 @@ fleet. If `fleet.json` already stands for the fleet as installed, set
 `"installedIsFixture": true` in `options.json` instead. The runner refuses a
 fixture directory with neither, or both. Refresh `installed.json` whenever the
 installed fleet's settings change, such as after an upgrade.
+
+Before scheduling updates, install a baseline that includes the isolated
+installer checks and their simulated systemd retirement test. An older
+checkout can require a root-owned host executable inside a user namespace
+where its owner is unmapped. That check will fail. Upgrade the baseline
+through the existing installer and repeat the pair checks. The Engineer
+runs the selected commit's own tests unchanged.
+
 Never copy the live fleet's secrets or token files into this directory. With
 an approved Bun binary and frozen cache staged outside the live installation,
 root can publish the compatibility inputs without starting an update:

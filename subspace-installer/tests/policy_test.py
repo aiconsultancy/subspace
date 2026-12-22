@@ -4952,6 +4952,13 @@ class PayloadInstallTests(unittest.TestCase):
                 self.assertEqual(result.stdout.splitlines(), expected)
                 self.assertEqual("the Chief Engineer survey did not start" in result.stderr, rc != 0)
 
+    def test_update_cleanup_refuses_an_untrusted_systemctl(self):
+        path = Path("/usr/bin/systemctl")
+        with patch.object(runtime.engineer_install, "walk", return_value=(None, "untrusted owner")) as walk:
+            with self.assertRaisesRegex(Invalid, "protected root-owned systemctl"):
+                runtime.engineer_install.checked_cleanup_program(path)
+        walk.assert_called_once_with(path, {0})
+
     def test_engineer_units_reconcile_after_sudo_even_if_the_fleet_check_fails(self):
         installer = Path(__file__).resolve().parents[1]
         script = (installer / "install.sh").read_text()
@@ -4964,7 +4971,10 @@ class PayloadInstallTests(unittest.TestCase):
         activate = script[render:script.index('\n', check + 1)]
         # Exercise retirement even with a mount left by an enabled build. The shipped dormant build does not
         # emit that mount. The daily check, survey, update preparation and mount units have no [Install].
-        with patch.object(runtime.engineer_install, "UPDATE_ENABLED", True):
+        # This test simulates systemd. The pair namespace deliberately maps the real systemctl's
+        # owner to nobody, so provide the simulated cleanup command only while rendering its units.
+        with (patch.object(runtime.engineer_install, "UPDATE_ENABLED", True),
+              patch.object(runtime.engineer_install, "checked_cleanup_program", return_value=Path("/usr/bin/systemctl"))):
             files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                                         Path("/etc/subspace-fleet/engineer.json"),
                                                         Path("/opt/subspace-fleet"), owner=(990, 990), memory_mib=4096, kernel="6.1")

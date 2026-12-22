@@ -27,7 +27,7 @@ from engineer_integrate import Fork, Integrator, RepairNotConfirmed
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER_IDENTITY, STATE, SUDO,
                             check_group_id)
-from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, pair_inputs, projection_check, run_pair
+from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, pair_inputs, run_pair
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
 from engineer_releases import (CatalogueError, GitHubReleases, RecommendedStargate, ReleaseCatalogue, Stream,
@@ -358,7 +358,6 @@ class Production:
                                 installed=self.inputs.installed_fleet if selected.get("upgrade") else None)
             receipts = self.pair_runner(sources, inputs, self.scratch.path, state_dir=self.state,
                                         check_workspace=check_workspace,
-                                        check_runner=partial(projection_check, spawn=supervisor, run=privileged),
                                         spawn=supervisor, run=privileged)
         summary = [{"name": record.name, "status": record.outcome, "exitCode": record.exit_code,
                     **({"reason": record.reason} if record.reason else {})} for record in receipts]
