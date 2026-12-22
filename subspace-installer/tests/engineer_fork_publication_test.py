@@ -20,7 +20,7 @@ from engineer_plan_model import StepState
 from engineer_repository_lease import intent_path
 from engineer_source_cache import SourceCache, Store, StoreUnavailable
 from engineer_update_credentials import PublicationCredentials
-from engineer_update_fixture import LocalForge, LocalTransport, run_check_locally
+from engineer_update_fixture import LocalForge, LocalTransport, PagedPublicationLookup, run_check_locally
 from engineer_updates import BACKOFF, HELD
 from git_source import remote_key
 
@@ -192,6 +192,21 @@ class ForkPublicationTests(ProductionFixture):
         self.assertIsNone(fx.local.ref(fx.remote, pull["head"]))
         self.assertEqual((len(fx.pushes), len(fx.local.pulls()), fx.transport.requests.count(("POST", "/pulls"))),
                          (1, 1, 1))
+
+    def test_paginated_final_fork_lookup_refuses_before_creating(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        paginated = PagedPublicationLookup(fx.transport.open, fx.local, fx.remote, fx.transport._pull,
+                                           lambda: len(fx.pushes) == 1)
+        with patch.object(fx.transport, "open", side_effect=paginated):
+            result = fx.run(101)
+        self.assertNotIn(("POST", "/pulls"), fx.transport.requests)
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("paginated pull request lookup", fx.read(plan)["result"]["error"])
+        self.assertEqual(paginated.pages, ["1"])
+        [pull] = fx.local.pulls()
+        self.assertEqual((pull["number"], pull["state"]), (paginated.pull["number"], "closed"))
 
     def test_non_default_fork_base_blocks_before_push(self):
         self.fixture.clean_release()

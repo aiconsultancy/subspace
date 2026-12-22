@@ -12,6 +12,7 @@ from engineer_inventory_fixture import git
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
 from engineer_update_deploy import DELIVERY_POLLS, MAX_REDELIVERIES, REDELIVERY_POLLS, Checkpoint
+from engineer_update_fixture import PagedPublicationLookup
 from engineer_updates import HELD
 
 
@@ -154,6 +155,18 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         self.assertEqual(self.github.requests[before:], [("GET", "/pulls")])
         self.assertIsNone(self.forge.ref(fixture.REPO, pull["head"]))
         self.assertEqual((self.push_count, self.github.posts, len(self.forge.pulls(fixture.REPO))), (1, 1, 1))
+
+    def test_paginated_final_deployment_lookup_refuses_before_creating(self):
+        paginated = PagedPublicationLookup(self.github.open, self.forge, fixture.REPO, self.github.row,
+                                           lambda: self.push_count == 1)
+        with patch.object(self.github, "open", side_effect=paginated):
+            result = self.plan()
+        self.assertEqual(self.github.posts, 0)
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("paginated pull request lookup", self.deploy(result["plan"]).result["error"])
+        self.assertEqual(paginated.pages, ["1"])
+        [pull] = self.forge.pulls(fixture.REPO)
+        self.assertEqual((pull["number"], pull["state"]), (paginated.pull["number"], "closed"))
 
     def test_422_no_commits_refuses_without_a_second_lookup(self):
         self.github.post_error = (422, Message(), b'{"errors":[{"message":"No commits between base and head: fixture"}]}')
