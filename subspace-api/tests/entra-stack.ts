@@ -20,7 +20,7 @@ export function applyMigrations(url: string, migrationsFolder?: string) {
   return Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* Database;
-      yield* migratePostgres(db, { folder: migrationsFolder });
+      yield* migratePostgres(db, { admission: { close: Effect.void }, folder: migrationsFolder });
     }).pipe(Effect.provide(databaseLayer(url, 2))),
   );
 }

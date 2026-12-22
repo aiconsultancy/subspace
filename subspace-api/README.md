@@ -604,19 +604,49 @@ and both API ports (including loopback), and refuses to migrate if it sees
 any other client session in the target database. This is a pre-check,
 not a fence against reconnects. All API instances on every host that can
 access the database must stay stopped until the migration completes.
+Start a single migrator before scaling out. Without `--require-idle`, a second migrator retries the
+advisory lock only within its retry budget and exits with status 4 if the
+first still owns the lock. With `--require-idle`, another client causes exit 6.
+Retry after the first completes. A migration
+that has already started its DDL can run beyond that budget.
 
-The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for
-DDL. This does not limit how long an acquired statement runs, nor guarantee
-that a concurrently running writer cannot become a deadlock victim. On a
-lock timeout it rolls back the transaction and retries with capped, jittered
-backoff. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets the retry window from
-the first timeout (integer 1–1800, default 300). On exhaustion it reports
-possible relation lock holders from the same pool after rollback. Let readers,
+With a limited migration role, PostgreSQL can hide the backend type of
+sessions owned by other roles. The check then refuses role-owned sessions,
+including workers such as `pg_cron`, but ignores hidden role-less processes.
+If the database administrator wants the migrator to distinguish those
+workers from clients, `pg_read_all_stats` grants the necessary visibility.
+`pg_monitor` also includes that privilege but grants broader access. Neither
+grant is needed to refuse an ordinary client session.
+
+The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for the
+idle check and DDL. Admission (connection, idle check, advisory lock and
+migration history) has a deadline separate from DDL execution. The first
+admission has at most five seconds, or less if the retry setting is lower;
+later admissions share the remaining retry window. If admission stalls, the
+CLI closes its migration connection without starting DDL.
+
+On a lock timeout during the service credential scope change, the migrator
+can let PostgreSQL make an interruptible autovacuum yield on the public
+`agent_credentials` table when it has no descendants. It
+probes only that table in a separate short transaction, when it sees no other
+clients and enough retry time remains. It never uses the longer wait for
+DDL. PostgreSQL does not interrupt anti-wraparound
+autovacuum for a lock waiter. A limited role that cannot see the worker's
+backend type keeps the short wait. These waits do not limit how long an
+acquired statement runs, nor guarantee that a concurrent writer cannot
+become a deadlock victim. On a lock timeout it rolls back the transaction
+and retries with capped, jittered backoff. The migration advisory lock is
+also tried without waiting and retried
+within the same window. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets that window
+from the first contention (integer 1–1800, default 300). On exhaustion the CLI
+reports only PID, address and start time for possible relation lock holders
+from the same pool after rollback. Let readers,
 backups or vacuum finish and retry; do not broaden database permissions for
 a lock timeout. If raising the window, size platform startup and rollout
 deadlines for the longer budget and the migration's execution time.
-The managed Compose installer derives its health-check start period and
-outer wait from this setting, including the operator override.
+Standalone Compose sets its health-check start period to this window plus
+five minutes for migration execution and startup. The managed Compose
+installer also derives its outer wait from the setting.
 
 ### The membership command
 
@@ -3068,6 +3098,12 @@ organisation slug named in `AGENT_ORGANISATION`. Run `tests/api.test.ts`,
 backend. SQLite startup and store tests also run without an external API or
 PostgreSQL server. The PostgreSQL migration test creates an isolated database
 on the server named in `TEST_DATABASE_URL`.
+To exercise cancellation of a real autovacuum worker, run
+`tests/service-identity-upgrade.test.ts` with `TEST_MIGRATION_AUTOVACUUM=1`
+against a disposable PostgreSQL started with `autovacuum_naptime=1s` and
+`deadlock_timeout=100ms`. Also set `log_line_prefix='%p '` and `lc_messages=C`,
+and point `TEST_MIGRATION_AUTOVACUUM_LOG` at its server log. The fixture
+checks cancellation of the observed worker and changes only its own database.
 The sign-in, username, IRC, agent key, enrolment, pairing and device tests need only
 `TEST_DATABASE_URL`: each creates an isolated database there and runs the API
 in-process, trusting a fictional Entra tenant whose keys only the test holds. The

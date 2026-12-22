@@ -213,9 +213,9 @@ test.skipIf(!testDatabase)(
       );
       for (let attempt = 0; attempt < 2; attempt++)
         await Effect.runPromise(
-          Effect.flatMap(Database, (db) => migratePostgres(db)).pipe(
-            Effect.provide(databaseLayer(database.url, 2)),
-          ),
+          Effect.flatMap(Database, (db) =>
+            migratePostgres(db, { admission: { close: Effect.void } }),
+          ).pipe(Effect.provide(databaseLayer(database.url, 2))),
         );
       expect(
         (await client.query("SELECT identifier, status, answer_provenance FROM project_decisions"))
