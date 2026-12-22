@@ -3745,6 +3745,15 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         self.assertTrue(mode.dev_sign_in)
         self.assertFalse(mode.listener)
 
+    def test_listener_off_preserves_operator_node_env_expression(self):
+        answers, _ = self.answers()
+        self.private("api.env", "FLEET_ENV=development\nNODE_ENV=${FLEET_ENV}\n")
+        self.up({**answers, "agentListener": False})
+        written = (fleet_setup.INPUTS / "api.env").read_text()
+        self.assertIn("FLEET_ENV=development\nNODE_ENV=${FLEET_ENV}\n", written)
+        with self.assertRaisesRegex(fleet_setup.SetupError, "literal NODE_ENV"):
+            fleet_setup.api_mode({**answers, "agentListener": True})
+
     def test_external_postgres_uses_short_health_grace(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
         self.up(answers)

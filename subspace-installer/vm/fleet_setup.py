@@ -3312,9 +3312,10 @@ def api_settings(assignments):
             value = raw[1:end.end() - 1]
         else:
             value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].strip()
-        require(not any(c in value for c in ("$", "\\", "\n")),
-                f"Use a literal value for {key} in api.env so setup can check it.")
-        settings[key] = value
+        # Expressions remain operator-owned. Only a listener decision needs
+        # proof that the deployment is outside production.
+        if not any(c in value for c in ("$", "\\", "\n")):
+            settings[key] = value
     return settings
 
 
@@ -3373,6 +3374,9 @@ def api_environment(answers, environment, external=False, *, original=None):
         # an operator who turns development sign-in off turns it off too.
         merged["AGENT_PORT"] = ""
         merged.pop("AGENT_ORGANISATION", None)
+    if merged.get("AGENT_PORT"):
+        require(not any(c in merged.get("NODE_ENV", "") for c in ("$", "\\", "\n")),
+                "Use a literal NODE_ENV for the agent listener so setup can check production mode.")
     if merged.get("NODE_ENV") == "production":
         merged["AGENT_PORT"] = ""
     listener = str(merged.get("AGENT_PORT", "")) == str(AGENT_API_PORT)
