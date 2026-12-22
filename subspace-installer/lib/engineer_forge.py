@@ -103,6 +103,10 @@ class BranchMissing(VisibilityLag):
     """An acknowledged first push is not visible at the Engineer ref."""
 
 
+class BranchMoved(VisibilityLag):
+    """The last ref read before creating a PR did not return the tested SHA."""
+
+
 class CreateLag(VisibilityLag):
     """A complete lookup did not find the PR after an attempted create; never repeat that POST."""
 
@@ -624,7 +628,7 @@ class Publication:
             if visible is None:
                 raise BranchMissing("The Engineer branch is not visible; it may be missing or the ref read may lag")
             if visible != commit:
-                raise VisibilityLag("The Engineer branch does not yet report the tested commit")
+                raise BranchMoved("The Engineer branch does not yet report the tested commit")
             title, body = message()
             if before_create is not None:
                 before_create()

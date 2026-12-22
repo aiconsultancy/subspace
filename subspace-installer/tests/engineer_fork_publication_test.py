@@ -21,6 +21,7 @@ from engineer_repository_lease import intent_path
 from engineer_source_cache import SourceCache, Store, StoreUnavailable
 from engineer_update_credentials import PublicationCredentials
 from engineer_update_fixture import LocalForge, LocalTransport, run_check_locally
+from engineer_updates import BACKOFF, HELD
 from git_source import remote_key
 
 
@@ -117,8 +118,10 @@ class ForkPublicationTests(ProductionFixture):
             self.assertEqual(fx.read(plan)["external"]["integration"]["number"], pull["number"])
             self.assertEqual(fx.run(due + 61, db=db, cache=fresh), {"plan": plan, "state": "ready"})
         self.assertNotIn(("GET", ""), fx.transport.requests[before:])
+        self.assertEqual(fx.transport.requests[before], ("GET", "/pulls"))
         self.assertEqual(fx.local.ref(fx.remote, pull["head"]), unchanged)
         self.assertEqual(len(fx.pushes), 1)
+        self.assertEqual(len(fx.local.pulls()), 1)
         self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
         self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], merged)
 
@@ -301,10 +304,31 @@ class ForkPublicationTests(ProductionFixture):
 
         with patch.object(fx.transport, "reply", side_effect=move):
             self.assertEqual(fx.run(101)["state"], "waiting")
-        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
-        self.assertEqual(step.failures, 0)
-        self.assertIn("does not yet report the tested commit", step.result["error"])
+
+        def step():
+            return runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+
+        for observation in range(1, 5):
+            waiting = step()
+            self.assertEqual((waiting.state, waiting.failures), (StepState.WAITING, 0))
+            self.assertEqual(waiting.external["integration"]["ref_polls"], observation)
+            self.assertIn("does not yet report the tested commit", waiting.result["error"])
+            fx.run(waiting.due)
+
+        refused = step()
+        self.assertEqual((refused.state, refused.failures), (StepState.BLOCKED, 1))
+        self.assertEqual(refused.external["integration"]["ref_polls"], 5)
+        self.assertIn("Restore the tested Engineer branch", refused.result["action"])
+        # A recorded refusal is local, even on the generic charged backoff.
+        # Once the planner holds it, advancing the clock cannot retry it.
+        requests = fx.transport.requests.copy()
+        for _ in BACKOFF:
+            fx.run(step().due)
+        self.assertEqual((step().state, step().failures, step().due), (StepState.BLOCKED, 3, HELD))
+        fx.run(refused.due + sum(BACKOFF) + 60)
+        self.assertEqual(fx.transport.requests, requests)
         self.assertEqual(len(moved), 1)
+        self.assertEqual(len(fx.pushes), 1)
         self.assertNotIn(("POST", "/pulls"), fx.transport.requests)
 
     def prepare_publication(self, fixture):

@@ -20,8 +20,8 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import (CREATE_POLLS, BaseBranchUnavailable, CreateLag, CreateRejected, ForgeError, Pull, PushRejected, branch_ref,
-                            commit_sha, merge_record)
+from engineer_forge import (CREATE_POLLS, BaseBranchUnavailable, BranchMissing, BranchMoved, CreateLag, CreateRejected,
+                            ForgeError, Pull, PushRejected, branch_ref, commit_sha, merge_record)
 from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Terminated, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
@@ -104,6 +104,7 @@ class Fork:
 
 
 MAX_PUSH_ATTEMPTS = 3  # One initial push and two ambiguous redeliveries; reads do not spend this budget.
+MAX_REF_OBSERVATIONS = 5  # Only completed reads of a missing or wrong-SHA ref before PR creation count.
 
 
 class Phase(str, Enum):
@@ -128,6 +129,7 @@ class Checkpoint:
     delivered: bool = False
     create_attempted: bool = False
     create_polls: int = 0
+    ref_polls: int = 0
     refused: str | None = None
 
     @classmethod
@@ -157,6 +159,8 @@ class Checkpoint:
                 raise IntegrationError("The stored integration has no checked candidate")
         if (saved.phase is Phase.FOLLOW or saved.number is not None) and (type(saved.number) is not int or saved.number < 1):
             raise IntegrationError("The stored integration has no pull request number")
+        if type(saved.ref_polls) is not int or not 0 <= saved.ref_polls <= MAX_REF_OBSERVATIONS:
+            raise IntegrationError("The stored integration has an invalid ref observation count")
         return saved
 
     def external(self):
@@ -265,6 +269,14 @@ class ForgePublication:
                                   observing_create=checkpoint.create_attempted,
                                   before_create=lambda: record(create_attempted=True),
                                   retry_create=lambda: record(create_attempted=False))
+        except (BranchMissing, BranchMoved):
+            polls = checkpoint.ref_polls + 1
+            if polls < MAX_REF_OBSERVATIONS:
+                record(ref_polls=polls)
+                raise
+            action = "Restore the tested Engineer branch before resetting the plan; its ref did not report the tested commit"
+            record(ref_polls=polls, refused=action)
+            raise PushRejected(action) from None
         except CreateLag:
             polls = checkpoint.create_polls + 1
             if polls < CREATE_POLLS:
@@ -727,7 +739,7 @@ class Integrator:
                 publication = ForgePublication(self.forge, self.mirror, fork, runner=self.runner)
                 if checkpoint.phase is Phase.PUBLISH:
                     if checkpoint.refused is not None and context.previous.attempts == 0:
-                        record(refused=None, push_attempts=0, create_attempted=False, create_polls=0)
+                        record(refused=None, push_attempts=0, create_attempted=False, create_polls=0, ref_polls=0)
                     pull = self._publish(plan, fork, publication, checkpoint, record)
                     checkpoint = replace(checkpoint, phase=Phase.FOLLOW, number=pull.number)
                     outcome = Outcome(StepState.WAITING)
