@@ -791,7 +791,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
             self.assertEqual(self.calls, calls)
             self.assertEqual(len(self.forge.pulls(REPO)), 1)
         fresh = self.observed_production((self.candidate, self.fx.st2))
-        with patch.object(fresh, "resolve", return_value=None):
+        with patch.object(fresh, "resolve", side_effect=OSError("catalogue offline")):
             result = self.run_production(fresh)
         self.assertFalse(store.discoveries("fleet"))
         self.assertEqual(result["state"], "waiting")

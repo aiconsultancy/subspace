@@ -75,7 +75,7 @@ class Outcome:
     block: Literal["operator", "refusal"] | None = None
     hold: bool = False
     withdraw: str | None = None
-    confirmed_tip: bool = False  # Only a reconciled READY merge at the surveyed deployment tip.
+    confirmed_merge: str | None = None  # Merge commit rechecked during READY review.
 
     def __post_init__(self):
         if (self.state is StepState.BLOCKED) != (self.block is not None):
@@ -465,7 +465,8 @@ class Planner:
                 if context is not None:
                     observed = self.steps.deploy_repo(prior, prior.selected, context)
                     reason = observed.withdraw
-                    if not reason and rolling is None and observed.confirmed_tip:
+                    if (not reason and rolling is None and observed.confirmed_merge
+                            and observed.confirmed_merge == self.steps.deployment_head):
                         rolling = prior
                     if (observed.result or {}).get("reason") == "PublicationIdentityUnproved":
                         reason = "unproved deployment identity; verify the installation and reset the plan"
@@ -492,7 +493,7 @@ class Planner:
 
     def observe_release(self, prior):
         """During rollout remember raw releases only. Never choose a retest on the old base."""
-        target = self.steps.resolve(prior.base)
+        target = self.resolve_release(prior.scope, prior.base)
         if target and proved_new_release(prior.target, target):
             installed = prior.base["components"]
             if any(target[n]["commit"] != (installed[n].get("incorporatedUpstream") or installed[n]["commit"])
@@ -503,12 +504,6 @@ class Planner:
         """Discover and queue only against the fresh scope baseline."""
         if not self.steps.guarded_deployment:
             self.store.invalidate_ready(scope, base)
-        try:
-            target = self.steps.resolve(base)
-        except Exception:
-            if self.store.active(scope) is None:
-                raise
-            target = None  # The pinned release can still progress through a discovery outage.
         installed = {name: entry.get("incorporatedUpstream") or entry["commit"] for name, entry in base["components"].items()}
         if self.steps.guarded_deployment:
             for key, plan_id, saved in self.store.discoveries(scope):
@@ -517,8 +512,16 @@ class Planner:
                         and proved_new_release(prior.target, saved)):
                     self.queue_release(scope, base, installed, saved)
                 self.store.forget_release(key)
-        self.queue_release(scope, base, installed, target)
+        self.queue_release(scope, base, installed, self.resolve_release(scope, base))
         return installed
+
+    def resolve_release(self, scope, base):
+        try:
+            return self.steps.resolve(base)
+        except Exception:
+            if self.store.active(scope) is None and not self.store.queued(scope):
+                raise
+            return None  # A pinned release can still progress through a catalogue outage.
 
     def queue_release(self, scope, base, installed, target):
         if target is not None and any(entry["commit"] != installed.get(name) for name, entry in target.items()):

@@ -506,7 +506,7 @@ class DeployRepoStep:
             hold = publication_hold("PublicationAlreadySelected",
                                     "The same target already has a deployment; review the earlier READY plan or reset the plan",
                                     review.checkpoint.wire())
-            return replace(hold, confirmed_tip=not context.unchanged and commit == context.deployment_head)
+            return replace(hold, confirmed_merge=None if context.unchanged else commit)
         if not context.may_select:
             return publication_hold("PublicationGenerationUnproved",
                                     "The selected deployment's installation baseline is not proved; verify it or reset the plan",
