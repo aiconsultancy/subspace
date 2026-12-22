@@ -170,15 +170,6 @@ export function enrolServiceAgentWith(
   });
 }
 
-/** After retirement, require the same grant, a fresh certificate and a current administrator. */
-export function restoreServiceAgentWith(
-  store: ServiceAgentStore,
-  member: Caller,
-  payload: Restoration,
-) {
-  return store.restore(member, payload);
-}
-
 /** Store-owned operation. Neither the insert nor the audit can be caught by a caller inside the lock. */
 export function restoreLocked(tx: RestorationEdits, member: Caller, payload: Restoration) {
   return Effect.gen(function* () {

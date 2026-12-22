@@ -1,9 +1,6 @@
 import { eq } from "drizzle-orm";
 import { signedInAs } from "../src/identity";
-import {
-  enrolServiceAgentWith,
-  restoreServiceAgentWith,
-} from "../src/stores/service-agents/policy";
+import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
 import { users } from "../src/db/sqlite-schema";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { serviceAgentStoreSqlite } from "../src/stores/service-agents/sqlite";
@@ -14,7 +11,7 @@ import type { AgentListener } from "../src/agent-listener";
 import { openSqlite } from "../src/db/sqlite";
 import { serviceRouteRefusal } from "../src/service-access";
 import { findAgentsSqlite } from "../src/stores/agent-directory/sqlite";
-import { agentKey, agentToken } from "./certificates";
+import { agentKey, agentToken, certificateDer, pem } from "./certificates";
 import {
   enableServiceIdentitiesForTest,
   seedServiceIdentityForTest,
@@ -372,7 +369,7 @@ test("a retired SQLite service identity needs the switch and a fresh key, consum
               };
               const store = serviceAgentStoreSqlite(sqliteIssueActivity(db, () => Effect.void));
               return yield* Effect.result(
-                restoreServiceAgentWith(store, caller, {
+                store.restoreServiceAgent(caller, {
                   agentId,
                   projectId: own,
                   version: agent!.version,
@@ -391,6 +388,8 @@ test("a retired SQLite service identity needs the switch and a fresh key, consum
         _tag: "Failure",
         failure: { status: 409 },
       });
+      const renewed = pem(certificateDer(key.kind, key, { subject: "renewed" }));
+      expect(await restore(renewed)).toMatchObject({ _tag: "Failure", failure: { status: 409 } });
       file.run(
         "CREATE TRIGGER reject_restore_audit BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT, 'fixture'); END",
       );

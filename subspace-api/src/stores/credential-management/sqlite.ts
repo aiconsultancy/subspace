@@ -1,3 +1,6 @@
+import type { Member } from "../../identity";
+import type { ServiceWrite } from "../service-switch/guard";
+import { reissueServiceCredential } from "./policy";
 import { and, asc, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
@@ -68,6 +71,14 @@ export function credentialReadsSqlite(db: Pick<SqliteDatabase, "select">): Crede
  * `BEGIN IMMEDIATE`, so it needs no lock of its own.
  */
 export function credentialEditsSqlite(tx: SqliteTransaction): CredentialEdits {
+  return edits(tx, false);
+}
+
+export function serviceReissueSqlite(tx: SqliteTransaction, lease: ServiceWrite, member: Member) {
+  return reissueServiceCredential(tx, lease, member, (locked) => edits(locked, true));
+}
+
+function edits(tx: SqliteTransaction, restoreService: boolean): CredentialEdits {
   return {
     ...credentialReadsSqlite(tx),
     // The conflict target is the active-fingerprint index alone, and its update never runs: a
@@ -75,7 +86,7 @@ export function credentialEditsSqlite(tx: SqliteTransaction): CredentialEdits {
     insert: (values) =>
       tx
         .insert(agentCredentials)
-        .values(values)
+        .values({ ...values, restoreService })
         .onConflictDoUpdate({
           target: [agentCredentials.fingerprint],
           targetWhere: isNull(agentCredentials.revokedAt),

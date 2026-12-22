@@ -149,7 +149,7 @@ const reviewed = {
   ],
 };
 
-describe("the shipped API has no activation operation (a tripwire)", () => {
+describe("service activation remains inaccessible to routes (a tripwire)", () => {
   test("all stage-to-stage inputs are reviewed", () => {
     expect(image.split("\n").filter((line) => /^\s*(?:copy|add)\b.*--from/iu.test(line))).toEqual([
       "COPY --from=web package.json pnpm-lock.yaml pnpm-workspace.yam[l] .pnpmfile.cj[s] .npmr[c] ./",
@@ -195,8 +195,8 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
       "drizzle/20261222135346_service_reactivation/migration.sql",
       "src/db/sqlite-schema.ts",
       "src/schema.ts",
-      "src/stores/credential-management/contract.ts",
-      "src/stores/credential-management/policy.ts",
+      "src/stores/credential-management/postgres.ts",
+      "src/stores/credential-management/sqlite.ts",
     ]);
     expect(
       Object.fromEntries(
@@ -220,9 +220,29 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
   test("the guarded enrolment policy has no shipped caller", () => {
     expect(
       shipped()
-        .filter(({ text }) => /\b(?:enrol|restore)ServiceAgentWith\b/u.test(text))
+        .filter(({ text }) => /\benrolServiceAgentWith\b/u.test(text))
         .map(({ path }) => path),
     ).toEqual(["src/stores/service-agents/policy.ts"]);
+  });
+
+  test("only the two guarded adapters implement restoration and nothing calls it", () => {
+    const references = (pattern: RegExp) =>
+      shipped()
+        .flatMap(({ path, text }) => [...text.matchAll(pattern)].map(() => path))
+        .sort();
+    expect(references(/\brestoreServiceAgent\b/gu)).toEqual([
+      "src/stores/service-agents/contract.ts",
+      "src/stores/service-agents/postgres.ts",
+      "src/stores/service-agents/sqlite.ts",
+    ]);
+    expect(references(/\brestoreLocked\b/gu)).toEqual([
+      "src/stores/service-agents/contract.ts",
+      "src/stores/service-agents/policy.ts",
+      "src/stores/service-agents/postgres.ts",
+      "src/stores/service-agents/postgres.ts",
+      "src/stores/service-agents/sqlite.ts",
+      "src/stores/service-agents/sqlite.ts",
+    ]);
   });
 
   test("only the enrolment policy calls the guarded store", () => {

@@ -39,6 +39,8 @@ const sqliteTriggers = [
   "service_agent_reactivation",
   "service_credential_insert",
   "service_credential_update",
+  "service_restore",
+  "service_restore_insert_only",
 ];
 
 const expectServiceRefusal = async (response: Response) => {

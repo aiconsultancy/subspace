@@ -69,7 +69,7 @@ export interface Restoration {
 type Restored = ReturnType<typeof import("./policy").restoreLocked>;
 
 export interface ServiceAgentStore {
-  readonly restore: (
+  readonly restoreServiceAgent: (
     member: import("../../people").Caller,
     payload: Restoration,
   ) => Effect.Effect<

@@ -78,11 +78,7 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
   });
 }
 
-function insertCredential(
-  edits: CredentialEdits,
-  values: CertificateRegistration,
-  restoreService = false,
-) {
+function insertCredential(edits: CredentialEdits, values: CertificateRegistration) {
   return Effect.gen(function* () {
     const { certificate } = values;
     const scopes = [...new Set(values.scopes)].sort();
@@ -93,7 +89,6 @@ function insertCredential(
         problem(409, "This certificate was revoked. Generate a new key and certificate."),
       );
     const row = yield* edits.insert({
-      restoreService,
       organisationId: values.organisationId,
       userId: values.userId,
       fingerprint: certificate.fingerprint,
@@ -175,22 +170,22 @@ export function reissueServiceCredential<T extends Parameters<typeof requireServ
       if (!(yield* edits.isServiceAgent(organisationId, userId)))
         return yield* Effect.fail(serviceIdentitiesDisabled());
       const previous = yield* edits.listCredentials(organisationId, userId);
+      if (previous.some((row) => row.publicKey === certificate.publicKey))
+        return yield* Effect.fail(
+          problem(409, "Generate a new service key, not another certificate for a previous key."),
+        );
       if (previous.some((row) => row.revokedAt === null))
         return yield* Effect.fail(
           problem(409, "Retire existing service keys before issuing a replacement."),
         );
-      const credential = yield* insertCredential(
-        edits,
-        {
-          organisationId,
-          userId,
-          certificate,
-          label,
-          scopes: ["decisions"],
-          createdById: actor.id,
-        },
-        true,
-      );
+      const credential = yield* insertCredential(edits, {
+        organisationId,
+        userId,
+        certificate,
+        label,
+        scopes: ["decisions"],
+        createdById: actor.id,
+      });
       yield* auditCredential(
         edits,
         actor,

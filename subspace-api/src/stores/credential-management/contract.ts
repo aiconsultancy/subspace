@@ -9,7 +9,6 @@ export type CredentialRow = typeof agentCredentials.$inferSelect;
 
 /** A credential ready to write: its certificate checked, its scopes sorted and unique. */
 export interface CredentialInsert {
-  readonly restoreService?: boolean;
   readonly organisationId: string;
   readonly userId: string;
   readonly fingerprint: string;

@@ -1,9 +1,6 @@
 import { eq } from "drizzle-orm";
 import { signedInAs } from "../src/identity";
-import {
-  enrolServiceAgentWith,
-  restoreServiceAgentWith,
-} from "../src/stores/service-agents/policy";
+import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
 import { users } from "../src/schema";
 import { serviceAgentStorePostgres } from "../src/stores/service-agents/postgres";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -560,7 +557,7 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
             tokenExpiresAt: Date.now() + 60000,
           };
           return yield* Effect.result(
-            restoreServiceAgentWith(serviceAgentStorePostgres(db), caller, {
+            serviceAgentStorePostgres(db).restoreServiceAgent(caller, {
               agentId: deactivated.agentId,
               projectId: own,
               version: retired!.version,
