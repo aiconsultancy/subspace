@@ -47,7 +47,8 @@ def _hook(event, args):
         tests = [f"{os.path.basename(frame.filename)}:{frame.lineno} {frame.name}"
                  for frame in traceback.extract_stack()[:-1]
                  if "/tests/" in os.path.abspath(frame.filename) and frame.name.startswith(("test", "setUp"))]
-        with open(os.environ.get("NO_HOST_LOG", "/dev/stderr"), "a") as log:
+        destination = os.environ.get("NO_HOST_LOG", "/dev/stderr")
+        with open("/dev/stderr" if denied(destination) else destination, "a") as log:
             log.write(f"NO-HOST {event} {path} | {tests[-1] if tests else '?'} | pid {os.getpid()}\n")
         raise PermissionError(13, "Permission denied (no host)", path)
 

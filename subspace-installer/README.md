@@ -3456,9 +3456,12 @@ entry point from it:
 
 ```sh
 sudo install -d -m 0700 /root/subspace-archive
-sudo install -d -m 0755 /root/subspace-archive/source
-git -c tar.umask=0022 archive HEAD | sudo tar -x --no-same-permissions -C /root/subspace-archive/source
-sudo /root/subspace-archive/source/subspace-installer/tests/engineer_prepare_update.py --yes
+(
+  set -eo pipefail
+  source_dir=$(sudo mktemp -d /root/subspace-archive/source.XXXXXXXX)
+  git -c tar.umask=0022 archive HEAD | sudo tar -x --no-same-permissions -C "$source_dir"
+  sudo "$source_dir/subspace-installer/tests/engineer_prepare_update.py" --yes
+)
 ```
 
 For offline tests, `tests/no_host.py` is a diagnostic, not a sandbox. It

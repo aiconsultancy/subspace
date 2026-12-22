@@ -133,12 +133,14 @@ def hostless_installer(copy, root, wrapped="", etc=None):
 import sys
 from pathlib import Path
 import runtime_impl as runtime
+runtime.APP = runtime.installer_io.APP = Path({str(ABSENT / "app")!r})
 runtime.ETC = Path({str(etc)!r})
 runtime.STATE = Path({str(root / "state")!r})
 runtime.SESSIONS = runtime.ETC / "sessions"
 runtime.IRC_CERTS = runtime.ETC / "irc-certs"
 runtime.engineer_grant.PATH = runtime.ETC / runtime.engineer_grant.FILENAME
 runtime.engineer_grant.OWNER = os.getuid()
+runtime.screenshots.installed_packages = lambda names: set()
 runtime.screenshots.state = lambda pinned: dict.fromkeys(runtime.screenshots.TOOLS, False)
 {wrapped}
 runtime.cli(sys.argv[1:])
@@ -161,6 +163,7 @@ def empty_host(root=None):
                                            SESSIONS=etc / "sessions"))
         stack.enter_context(engineer_grant_under(root))
         # Nothing installed: the plan never runs the host's Node to check the screenshot tools.
+        stack.enter_context(patch.object(screenshots, "installed_packages", lambda names: set()))
         stack.enter_context(patch.object(screenshots, "state", lambda pinned: dict.fromkeys(screenshots.TOOLS, False)))
         yield root
 
