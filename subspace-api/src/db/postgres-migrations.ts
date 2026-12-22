@@ -83,7 +83,7 @@ function reportLockHolders(db: Db) {
       sql`
     SELECT a.backend_type, l.pid, a.state, array_agg(DISTINCT c.relname::text ORDER BY c.relname::text) AS relations
     FROM pg_locks l
-    JOIN pg_stat_activity a ON a.pid = l.pid AND a.datname = current_database()
+    JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid AND a.datname = current_database()
     JOIN pg_class c ON c.oid = l.relation
     JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE l.granted AND l.locktype = 'relation' AND l.pid <> pg_backend_pid()
@@ -120,15 +120,22 @@ export class MigrationClientsPresent extends Error {
   }
 }
 
+// Non-members can see usesysid, but not backend_type. Treat a hidden role-owned
+// session as a client: it could also be an extension worker. Hidden role-less
+// processes (such as autovacuum) are not client sessions.
+export const migrationClientPredicate = sql`(
+  backend_type = 'client backend' OR (backend_type IS NULL AND usesysid IS NOT NULL)
+)`;
+
 function requireIdleDatabase(db: Db) {
   return db
     .execute<MigrationClient>(
       sql`
     SELECT application_name, host(client_addr) AS client_addr,
            to_char(backend_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS backend_start
-    FROM pg_stat_activity
+    FROM pg_catalog.pg_stat_activity
     WHERE datname = current_database() AND pid <> pg_backend_pid()
-      AND (backend_type = 'client backend' OR (backend_type IS NULL AND usesysid IS NOT NULL))
+      AND ${migrationClientPredicate}
       ORDER BY pid
   `,
       "objects",

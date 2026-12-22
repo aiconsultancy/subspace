@@ -1,9 +1,15 @@
 import { expect, test } from "bun:test";
+import { Database as SQLite } from "bun:sqlite";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { Cause } from "effect";
 import { join } from "node:path";
 import { DeadlockError, LockTimeoutError, SqlError } from "effect/sql/SqlError";
-import { isMigrationLockTimeout, migrationLockRetrySeconds } from "../src/db/postgres-migrations";
+import {
+  isMigrationLockTimeout,
+  migrationClientPredicate,
+  migrationLockRetrySeconds,
+} from "../src/db/postgres-migrations";
 
 const driverError = (code: string) =>
   Object.assign(new Error("canceling statement due to lock timeout"), { code });
@@ -41,6 +47,25 @@ test("the PostgreSQL lock retry override is a bounded count of seconds", () => {
     expect(() => migrationLockRetrySeconds(invalid)).toThrow(
       "SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS",
     );
+});
+
+test("the idle check distinguishes hidden role-owned sessions from role-less workers", () => {
+  using db = new SQLite(":memory:");
+  const { sql } = new PgDialect().sqlToQuery(migrationClientPredicate);
+  expect(
+    db
+      .query(`
+    WITH activity(label, backend_type, usesysid) AS (VALUES
+      ('client', 'client backend', 1),
+      ('hidden client or extension worker', NULL, 2),
+      ('visible extension worker', 'pg_cron worker', 3),
+      ('visible autovacuum', 'autovacuum worker', NULL),
+      ('hidden role-less worker', NULL, NULL)
+    )
+    SELECT label FROM activity WHERE ${sql} ORDER BY label
+  `)
+      .values(),
+  ).toEqual([["client"], ["hidden client or extension worker"]]);
 });
 
 test("the migration CLI reports invalid PostgreSQL configuration before opening a connection", () => {

@@ -604,6 +604,13 @@ and both API ports (including loopback), and refuses to migrate if it sees
 any other client session in the target database. This is a pre-check,
 not a fence against reconnects. All API instances on every host that can
 access the database must stay stopped until the migration completes.
+With a limited migration role, PostgreSQL can hide the backend type of
+sessions owned by other roles. The check then refuses role-owned sessions,
+including workers such as `pg_cron`, but ignores hidden role-less processes.
+If the database administrator wants the migrator to distinguish those
+workers from clients, `pg_read_all_stats` grants the necessary visibility.
+`pg_monitor` also includes that privilege but grants broader access. Neither
+grant is needed to refuse an ordinary client session.
 
 The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for
 DDL. This does not limit how long an acquired statement runs, nor guarantee

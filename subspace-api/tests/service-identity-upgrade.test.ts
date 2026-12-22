@@ -474,9 +474,7 @@ test.skipIf(!testDatabase)(
   20_000,
 );
 
-test
-  .skipIf(!testDatabase)
-  .each(["another role's session", "an idle database", "only background workers"] as const)(
+test.skipIf(!testDatabase).each(["another role's session", "an idle database"] as const)(
   "external migration as a limited database owner with %s",
   async (scenario) => {
     const database = await isolatedDatabase("service_idle", false);
@@ -497,16 +495,13 @@ test
       ownerUrl.password = password;
 
       const blocked = scenario === "another role's session";
-      const background = scenario === "only background workers";
-      if (background) {
-        // Model the role-less row an unprivileged user sees for autovacuum, without
-        // changing server-wide maintenance settings or waiting on its scheduler.
-        // Real pg_stat_activity rows still use the querying role's visibility.
+      if (blocked) {
+        // A genuine other-role connection remains visible in pg_catalog even
+        // when an empty view wins unqualified name resolution.
         await client.query("CREATE SCHEMA idle_fixture");
-        await client.query(`CREATE VIEW idle_fixture.pg_stat_activity WITH (security_invoker = true) AS
+        await client.query(`CREATE VIEW idle_fixture.pg_stat_activity AS
           SELECT pid, backend_type, client_addr, backend_start, usesysid, datname, application_name
-          FROM pg_catalog.pg_stat_activity
-          UNION ALL SELECT -1, NULL::text, NULL::inet, NULL::timestamptz, NULL::oid, current_database(), NULL::text`);
+          FROM pg_catalog.pg_stat_activity WHERE false`);
         await client.query(`GRANT USAGE ON SCHEMA idle_fixture TO "${role}"`);
         await client.query(`GRANT SELECT ON idle_fixture.pg_stat_activity TO "${role}"`);
         await client.query(
@@ -523,14 +518,18 @@ test
           FROM pg_roles WHERE rolname = current_user`)
           ).rows,
         ).toEqual([{ rolsuper: false, reads_all: false }]);
-        if (background)
+        if (blocked) {
+          expect((await owner.query("SELECT pid FROM pg_stat_activity")).rows).toEqual([]);
+          const other = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
           expect(
             (
               await owner.query(
-                "SELECT backend_type, usesysid FROM pg_stat_activity WHERE pid = -1",
+                "SELECT backend_type, usesysid FROM pg_catalog.pg_stat_activity WHERE pid = $1",
+                [other.rows[0]!.pid],
               )
             ).rows,
-          ).toEqual([{ backend_type: null, usesysid: null }]);
+          ).toEqual([{ backend_type: null, usesysid: expect.any(Number) }]);
+        }
       } finally {
         await owner.end();
       }
