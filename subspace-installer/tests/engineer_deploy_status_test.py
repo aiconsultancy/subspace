@@ -17,6 +17,7 @@ import engineer  # noqa: E402
 import engineer_deploy_status as status  # noqa: E402
 import engineer_deploys as deploys  # noqa: E402
 from engineer_journal import LAST_PASS, Journal  # noqa: E402
+from engineer_model import CompletedPass, HeldPass  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 
 UNKNOWN = {"fleet": None, "components": {}, "health": {"at": None, "ok": None, "failing": []}, "activeRun": None,
@@ -55,6 +56,41 @@ class Snapshot(unittest.TestCase):
             with self.subTest(checks=checks):
                 journal.set_status(LAST_PASS, {"at": 1050, "checks": checks})
                 self.assertEqual(self.snapshot()["health"], {"at": 1050, "ok": expected, "failing": []})
+
+    def test_only_a_completed_pass_with_every_check_passing_is_healthy(self):
+        journal, at = Journal(self.db), 1050
+        cases = [(CompletedPass(at, {"api": True, "gateway": True}, (), 7).to_status(), True),  # as the journal writes
+                 ({"at": at, "lastRunID": 7, "installerLock": "free", "checks": {"api": True}, "faults": []}, True),
+                 ({"at": at, "checks": {"api": True}}, True),  # an older pass: no faults, no run
+                 (CompletedPass(at, {"api": True}, ("gateway",), 7).to_status(), False),  # a fault recorded
+                 (HeldPass(at, 1000, {"api": True}, ()).to_status(), None),  # deferred: not a completed pass
+                 ({"at": at, "checks": {"api": True}, "deferred": ""}, None),  # deferred, even empty
+                 ({"at": at, "checks": {"api": True}, "deferred": True}, None),  # a malformed deferral
+                 ({"at": at, "checks": {"api": True}, "faults": "gateway"}, None),  # malformed faults
+                 ({"at": at, "checks": {"api": True}, "faults": [1]}, None),
+                 ({"at": at, "checks": {"api": True}, "lastRunID": -1}, None),
+                 ({"at": at, "checks": {"api": True}, "heldSince": 1000}, None),  # held metadata on a completed one
+                 ({"at": at, "checks": {"api": True, "irc": None}}, None),  # a check not seen
+                 ({"at": at, "checks": {"api": 1}}, None), ({"at": at, "checks": {}}, None)]
+        for last, ok in cases:
+            with self.subTest(last=last):
+                journal.set_status(LAST_PASS, last)
+                self.assertEqual(self.snapshot()["health"], {"at": at, "ok": ok, "failing": []})
+        for last in (None, "pass", {"checks": {"api": True}}, {"at": "1050", "checks": {"api": True}},
+                     {"at": True, "checks": {"api": True}}, {"at": -1, "checks": {"api": True}},
+                     {"at": 2**63, "checks": {"api": True}}, {"at": at, "checks": ["api"]}):
+            with self.subTest(last=last):
+                journal.set_status(LAST_PASS, last)
+                self.assertEqual(self.snapshot()["health"], {"at": None, "ok": None, "failing": []})
+
+    def test_an_observed_failure_is_false_whatever_else_the_pass_holds(self):
+        journal = Journal(self.db)
+        for last in (HeldPass(1050, 1000, {"api": True, "gateway": False}, ("gateway",)).to_status(),
+                     {"at": 1050, "checks": {"api": True, "gateway": False}, "deferred": ""},
+                     {"at": 1050, "checks": {"gateway": False}, "faults": "malformed"}):
+            with self.subTest(last=last):
+                journal.set_status(LAST_PASS, last)
+                self.assertEqual(self.snapshot()["health"], {"at": 1050, "ok": False, "failing": ["gateway"]})
 
     def test_deferred_pass_retains_observed_failure_without_displaying_private_probe(self):
         Journal(self.db).set_status(LAST_PASS, {"at": 1050, "checks": {"Subspace API": False}, "deferred": True})
