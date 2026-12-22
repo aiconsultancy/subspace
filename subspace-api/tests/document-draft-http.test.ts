@@ -128,6 +128,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const draftPath = `/projects/DRAFT/document-drafts/project/${doc.id}`;
       const revisions = `${path}/${doc.id}/revisions`;
       expect(await call<State>(200, draftPath, editor)).toEqual({ latestRevision: 1, draft: null });
+      await call(400, draftPath, admin, "PUT", { ...next, token: null });
       const first = await call<State>(200, draftPath, admin, "PUT", next);
       expect(first.draft?.title).toBe("Revised document");
       const privateRead = await api.call(`/api/v1${draftPath}`, editor.token);
@@ -143,8 +144,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
         ),
       );
       expect(tabs.map((res) => res.status).sort()).toEqual([200, 409]);
-      const saved = await call<State>(200, draftPath);
-      expect(saved.draft!.token).not.toBe(token);
+      const winning = await call<State>(200, draftPath);
+      expect(winning.draft!.token).not.toBe(token);
+      const saved = await call<State>(200, draftPath, admin, "PUT", {
+        ...next,
+        token: winning.draft!.token,
+        content: "Recovered from the other tab.",
+      });
+      expect(saved.draft!.token).not.toBe(winning.draft!.token);
       await call(409, `${draftPath}/publish`, admin, "POST", { token });
       const max = "é".repeat(65_536);
       await call(400, draftPath, editor, "PUT", { ...next, content: max + "a" });
@@ -161,6 +168,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await call(409, `${draftPath}/publish`, admin, "POST", { token: saved.draft!.token });
       expect(await call(200, draftPath)).toMatchObject({ latestRevision: 2, draft: saved.draft });
       await call(200, `${draftPath}/discard`, admin, "POST", { token: saved.draft!.token });
+      await call(409, draftPath, admin, "PUT", next);
       const unchanged = await call<State>(200, draftPath, admin, "PUT", {
         baseRevision: 2,
         title: "Revised document",

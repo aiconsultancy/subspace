@@ -6,20 +6,18 @@ import { requireDocument } from "../document-reads/policy";
 import type { DocumentWriteStore } from "../issue-document-writes/contract";
 import { changeDocumentWith, issueDocumentEditRefusal } from "../issue-document-writes/policy";
 import type { ProjectDocumentReads } from "../project-document-references/contract";
-import type { draftQueries } from "./queries";
-
-export type DraftTarget = { project: string; kind: "issue" | "project"; documentId: string };
-export type Draft = { token: string; baseRevision: number; title: string; content: string };
-export type DraftAction =
-  | { kind: "read" }
-  | { kind: "save"; input: Omit<Draft, "token"> & { token?: string } }
-  | { kind: "discard" | "publish"; token: string };
+import type { Draft, DraftAction, DraftStore, DraftTarget } from "./contract";
 
 type Store = {
-  drafts: ReturnType<typeof draftQueries>;
+  drafts: DraftStore;
   issues: DocumentWriteStore;
   projects: ProjectDocumentReads;
 };
+
+type Current = { latestRevision: number; title: string; content: string } & (
+  | { kind: "issue" }
+  | { kind: "project"; version: number }
+);
 
 const unavailable = () => problem(404, "Document unavailable for editing.");
 const stale = (latest: number) =>
@@ -37,44 +35,76 @@ function editableProject(store: DocumentWriteStore, reference: string) {
   );
 }
 
-function editableDocument(store: Store, member: Member, target: DraftTarget) {
+function editableIssueDocument(
+  store: DocumentWriteStore,
+  member: Member,
+  id: string,
+  hostId: string,
+) {
   return Effect.gen(function* () {
-    const host = yield* editableProject(store.issues, target.project);
-    if (target.kind === "issue") {
-      const refusal = issueDocumentEditRefusal(member);
-      if (refusal) return yield* Effect.fail(refusal);
-      const { doc, rev } = yield* requireDocument(store.issues.documents, target.documentId);
-      const issue = yield* store.issues.issue(doc.issueId);
-      if (doc.archivedAt || !issue || issue.archivedAt || issue.projectId !== host.id)
-        return yield* Effect.fail(unavailable());
-      return {
-        latest: doc.currentRevision,
-        title: rev.title,
-        content: rev.content,
-        version: doc.currentRevision,
-      };
-    }
+    const refusal = issueDocumentEditRefusal(member);
+    if (refusal) return yield* Effect.fail(refusal);
+    const { doc, rev } = yield* requireDocument(store.documents, id);
+    const issue = yield* store.issue(doc.issueId);
+    if (doc.archivedAt || !issue || issue.archivedAt || issue.projectId !== hostId)
+      return yield* Effect.fail(unavailable());
+    return {
+      kind: "issue",
+      latestRevision: doc.currentRevision,
+      title: rev.title,
+      content: rev.content,
+    } satisfies Current;
+  });
+}
+
+function editableProjectDocument(store: Store, id: string, hostId: string) {
+  return Effect.gen(function* () {
     const policy = yield* store.projects.scope();
-    const row = yield* store.projects.read(host.id, target.documentId, policy);
+    const row = yield* store.projects.read(hostId, id, policy);
     if (!row || row.document.archivedAt || !row.document.sourceProjectIds.length)
       return yield* Effect.fail(unavailable());
     for (const id of row.document.sourceProjectIds) {
       if (!isUuid(id)) return yield* Effect.fail(unavailable());
-      if (id !== host.id) yield* editableProject(store.issues, id);
+      if (id !== hostId) yield* editableProject(store.issues, id);
     }
     return {
-      latest: row.document.revisionNumber,
+      kind: "project",
+      latestRevision: row.document.revisionNumber,
       title: row.title,
       content: row.content,
       version: row.document.version,
-    };
+    } satisfies Current;
+  });
+}
+
+function publishDraft(store: Store, member: Member, id: string, document: Current, draft: Draft) {
+  return Effect.gen(function* () {
+    const { latestRevision } = document;
+    if (draft.baseRevision !== latestRevision) return yield* Effect.fail(stale(latestRevision));
+    if (document.title === draft.title && document.content === draft.content) return latestRevision;
+    if (
+      latestRevision === 2147483647 ||
+      (document.kind === "project" && document.version === 2147483647)
+    )
+      return yield* Effect.fail(limit());
+    if (document.kind === "issue") {
+      const published = yield* changeDocumentWith(store.issues, member, id, draft);
+      return published.revision;
+    }
+    const next = yield* store.drafts.advanceProjectDocument(latestRevision, document.version);
+    if (next === undefined) return yield* Effect.fail(stale(latestRevision));
+    yield* store.drafts.appendProjectRevision(next, draft);
+    return next;
   });
 }
 
 export function useDraft(store: Store, member: Member, target: DraftTarget, action: DraftAction) {
   return Effect.gen(function* () {
-    const document = yield* editableDocument(store, member, target);
-    const latestRevision = document.latest;
+    const host = yield* editableProject(store.issues, target.project);
+    const document = yield* target.kind === "issue"
+      ? editableIssueDocument(store.issues, member, target.documentId, host.id)
+      : editableProjectDocument(store, target.documentId, host.id);
+    const { latestRevision } = document;
     const draft = yield* store.drafts.read();
     if (action.kind === "read") return { latestRevision, draft: draft ?? null };
     const token = action.kind === "save" ? action.input.token : action.token;
@@ -90,28 +120,10 @@ export function useDraft(store: Store, member: Member, target: DraftTarget, acti
       return { latestRevision, draft: saved };
     }
     if (!draft) return yield* Effect.fail(problem(409, "The draft was removed.", latestRevision));
-    let publishedRevision = latestRevision;
-    if (action.kind === "publish") {
-      if (draft.baseRevision !== latestRevision) return yield* Effect.fail(stale(latestRevision));
-      if (document.title !== draft.title || document.content !== draft.content) {
-        if (latestRevision === 2147483647 || document.version === 2147483647)
-          return yield* Effect.fail(limit());
-        if (target.kind === "issue") {
-          const published = yield* changeDocumentWith(
-            store.issues,
-            member,
-            target.documentId,
-            draft,
-          );
-          publishedRevision = published.revision;
-        } else {
-          const next = yield* store.drafts.advanceProjectDocument(latestRevision, document.version);
-          if (next === undefined) return yield* Effect.fail(stale(latestRevision));
-          yield* store.drafts.appendProjectRevision(next, draft);
-          publishedRevision = next;
-        }
-      }
-    }
+    const publishedRevision =
+      action.kind === "publish"
+        ? yield* publishDraft(store, member, target.documentId, document, draft)
+        : latestRevision;
     yield* store.drafts.discard();
     return { latestRevision: publishedRevision, draft: null };
   });

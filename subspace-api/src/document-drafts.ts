@@ -7,7 +7,8 @@ import { Version } from "./initiative-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { lockInitiativeWrites } from "./organisation-lock";
 import { endpointErrors } from "./problems";
-import { type DraftAction, type DraftTarget, useDraft } from "./stores/document-drafts/policy";
+import type { DraftAction, DraftTarget } from "./stores/document-drafts/contract";
+import { useDraft } from "./stores/document-drafts/policy";
 import { draftQueries } from "./stores/document-drafts/queries";
 import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
 import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite";
@@ -22,7 +23,7 @@ const Draft = Schema.Struct({ ...body, token: Uuid });
 const Save = Schema.Struct({
   ...body,
   title: Schema.Trim.pipe(Schema.decodeTo(body.title)),
-  token: Schema.optional(Uuid),
+  token: Schema.optionalKey(Uuid),
 });
 const Finish = Schema.Struct({ token: Uuid });
 const State = Schema.Struct({ latestRevision: Version, draft: Schema.NullOr(Draft) });
@@ -34,6 +35,8 @@ export function documentDraft(member: Member, target: DraftTarget, action: Draft
       db.transaction(
         (tx) =>
           Effect.gen(function* () {
+            // Keep permissions and archive state valid through commit, including private saves.
+            // This also serialises competing first saves before a draft row exists.
             if (!readOnly) yield* lockInitiativeWrites(tx, member.organisationId);
             const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
             return yield* useDraft(

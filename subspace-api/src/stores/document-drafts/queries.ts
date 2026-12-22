@@ -2,14 +2,14 @@ import { sql, type SQL } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
 import type { Member } from "../../identity";
-import type { Draft, DraftTarget } from "./policy";
+import type { Draft, DraftStore, DraftTarget } from "./contract";
 
 type Execute = <A extends Record<string, unknown>>(
   statement: SQL,
 ) => Effect.Effect<readonly A[], EffectDrizzleQueryError>;
 
 /** Every statement runs inside the transaction that checked edit access. */
-export function draftQueries(execute: Execute, member: Member, target: DraftTarget) {
+export function draftQueries(execute: Execute, member: Member, target: DraftTarget): DraftStore {
   const organisation = member.organisationId.toLowerCase();
   const author = member.id.toLowerCase();
   const document = target.documentId.toLowerCase();

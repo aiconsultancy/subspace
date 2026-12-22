@@ -22324,7 +22324,8 @@ export interface operations {
                     baseRevision: number;
                     title: string;
                     content: string;
-                    token?: string | null;
+                    /** Format: uuid */
+                    token?: string;
                 };
             };
         };

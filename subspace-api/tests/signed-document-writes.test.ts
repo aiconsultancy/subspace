@@ -165,18 +165,14 @@ async function signedDocumentWrites(
   }
 }
 
-test.skipIf(!testDatabase)(
-  "signed document writes on PostgreSQL",
-  async () => {
-    const database = await isolatedDatabase("signed_document_writes");
-    try {
-      await signedDocumentWrites(database.url, {});
-    } finally {
-      await database.drop();
-    }
-  },
-  20_000,
-);
+test.skipIf(!testDatabase)("signed document writes on PostgreSQL", async () => {
+  const database = await isolatedDatabase("signed_document_writes");
+  try {
+    await signedDocumentWrites(database.url, {});
+  } finally {
+    await database.drop();
+  }
+});
 
 test("signed document writes on SQLite", async () => {
   const database = await isolatedSqliteDatabase();
@@ -188,4 +184,4 @@ test("signed document writes on SQLite", async () => {
   } finally {
     await database.drop();
   }
-}, 20_000);
+});
