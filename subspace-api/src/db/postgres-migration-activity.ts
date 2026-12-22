@@ -44,7 +44,7 @@ export function letAutovacuumYield(db: Db, deadline: number) {
       // trusted path used to look at the activity and lock catalogs.
       const [resolved] = yield* tx.execute<{ oid: number | null }>(
         sql`SELECT pg_catalog.to_regclass('public.agent_credentials')::pg_catalog.oid AS oid
-          WHERE pg_catalog.to_regclass('agent_credentials') = pg_catalog.to_regclass('public.agent_credentials')`,
+          WHERE pg_catalog.to_regclass('agent_credentials') OPERATOR(pg_catalog.=) pg_catalog.to_regclass('public.agent_credentials')`,
         "objects",
       );
       if (!resolved?.oid) return;

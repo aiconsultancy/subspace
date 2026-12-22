@@ -203,7 +203,9 @@ test.each([
           }
           if (sql.includes("AS oid")) {
             expect(sql).toContain("pg_catalog.to_regclass('public.agent_credentials')");
-            expect(sql).toContain("pg_catalog.to_regclass('agent_credentials') =");
+            expect(sql).toContain(
+              "pg_catalog.to_regclass('agent_credentials') OPERATOR(pg_catalog.=)",
+            );
             return Effect.succeed([{ oid: 42 }]);
           }
           if (sql.includes("pg_catalog.set_config('statement_timeout'")) {

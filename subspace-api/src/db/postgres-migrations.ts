@@ -5,7 +5,7 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import { sql } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { migrate } from "drizzle-orm/effect-postgres/migrator";
-import { Cause, Deferred, Effect, Result } from "effect";
+import { Cause, Effect, Result } from "effect";
 import { isSqlError } from "effect/sql/SqlError";
 import { fileURLToPath } from "node:url";
 import type { Database } from "../db";
@@ -154,23 +154,21 @@ function withAdmission<A, E>(
   transaction: (admit: Effect.Effect<void, MigrationLocksBusy>) => Effect.Effect<A, E>,
 ) {
   return Effect.gen(function* () {
-    const admitted = yield* Deferred.make<void>();
     const timedOut = new MigrationLocksBusy(undefined);
     const remaining = deadline - performance.now();
     if (remaining <= 0) return yield* Effect.fail(timedOut);
-    let expired = false;
-    const admit = Effect.suspend(() =>
-      expired || performance.now() >= deadline
-        ? Effect.fail(timedOut)
-        : Effect.asVoid(Deferred.succeed(admitted, undefined)),
-    );
-    const watchdog = Effect.raceFirst(
-      Effect.as(Deferred.await(admitted), false),
-      Effect.as(Effect.sleep(remaining), true),
-    ).pipe(
-      Effect.flatMap((done) => {
-        if (!done || Deferred.isDoneUnsafe(admitted)) return Effect.never;
-        expired = true;
+    // Each contender checks and changes the state in one synchronous turn.
+    // In particular, closing the socket cannot race a later admission.
+    let state: "waiting" | "admitted" | "expired" = "waiting";
+    const admit = Effect.suspend(() => {
+      if (state !== "waiting" || performance.now() >= deadline) return Effect.fail(timedOut);
+      state = "admitted";
+      return Effect.void;
+    });
+    const watchdog = Effect.sleep(remaining).pipe(
+      Effect.flatMap(() => {
+        if (state !== "waiting") return Effect.never;
+        state = "expired";
         // The CLI owns this connection and can close its transport even when a
         // transaction-control command is masked by the driver.
         return Effect.andThen(close, Effect.fail(timedOut));
@@ -179,7 +177,7 @@ function withAdmission<A, E>(
     return yield* Effect.raceFirst(
       transaction(admit).pipe(
         Effect.catchCause((cause): Effect.Effect<never, E | MigrationLocksBusy> =>
-          expired ? Effect.fail(timedOut) : Effect.failCause(cause),
+          state === "expired" ? Effect.fail(timedOut) : Effect.failCause(cause),
         ),
       ),
       watchdog,
@@ -263,14 +261,14 @@ export function migratePostgres(
       deadline ??= now + retrySeconds * 1000;
       // This is the application's own migration statement, not a session SQL lookup.
       // Exclude the guard and both our and Drizzle's migration history queries.
-      if (vacuumBlocked && deadline - now > admissionMargin) {
-        const until = deadline;
+      if (vacuumBlocked && deadline - now > 2 * admissionMargin) {
+        const until = deadline - admissionMargin;
         yield* withAdmission(until, close, () => Effect.ignore(letAutovacuumYield(db, until)));
       }
       const remaining = deadline - performance.now();
-      if (remaining <= admissionMargin) break;
+      if (remaining <= admissionMargin + 10) break;
       const delay = backoff * (0.5 + Math.random() * 0.5);
-      yield* Effect.sleep(Math.min(delay, remaining / 2));
+      yield* Effect.sleep(Math.min(delay, (remaining - admissionMargin) / 2));
       backoff = Math.min(backoff * 2, 4000);
     }
     const sampled = yield* Effect.result(
