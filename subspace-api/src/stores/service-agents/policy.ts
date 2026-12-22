@@ -18,12 +18,22 @@ import type { ServiceAgentStore, Restoration, RestorationEdits } from "./contrac
 const adminOnly = () =>
   problem(403, "Only an organisation administrator may replace a service identity's assignee.");
 
+/** An administrator's change of a service identity's assignee. */
 export interface ServiceReassignment {
   readonly assigneeId: string;
+  /** The agent's version the change was made against, as the agent routes take it; omitted for an
+   * unversioned change. */
   readonly version?: number | undefined;
 }
 
-/** Change only the assignee under the organisation's lock, never the identity's standing or keys. */
+/**
+ * Replaces a service identity's assignee under the organisation's lock, never its standing or keys:
+ * only a person who administers the organisation, as they stand under the lock, and only with an
+ * assignee who can answer in its project, which never changes (`validateAssignee`). The agent's
+ * version is checked and advanced as any agent change's is (`agentById`, `updateRegistration`), so
+ * a change made against an older version is refused (409), and the change is audited under the
+ * stored agent ID.
+ */
 export function reassignServiceAgentWith(
   store: ServiceAgentStore,
   member: Caller,
@@ -33,6 +43,8 @@ export function reassignServiceAgentWith(
   return Effect.gen(function* () {
     if (!isAdministrator(member)) return yield* Effect.fail(adminOnly());
     const organisationId = member.organisationId;
+    // The stored form: the path's UUID may come in either case, and the audit row and response
+    // must name the agent as it is stored.
     const id = agentId.toLowerCase();
     return yield* store.transaction(member, (tx) =>
       Effect.gen(function* () {

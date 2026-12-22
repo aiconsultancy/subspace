@@ -6,7 +6,13 @@
  * - only the inventoried files mention the switch table, each exactly as often as reviewed;
  * - every write of the switch, in Drizzle, an `sql` template or migration SQL, is one of the reviewed
  *   forms that set it off, with no upsert that could set it on;
- * - only the guarded stores insert service rows, no route enrols and only the guarded stores write reactivation marks;
+ * - the only shipped writes of `service_agents` are the two service identity stores' insert of a new
+ *   row (enrolment, behind the guarded transaction) and update of its assignee (reassignment); no
+ *   other code updates or deletes one;
+ * - no route calls the enrolment policy, and only it opens the guarded enrolment store;
+ * - restoration is implemented by the two service identity stores and nothing calls it;
+ * - only the two credential stores insert into `agent_credentials` or write reactivation marks,
+ *   which only the schemas and their migrations otherwise name;
  * - the command refuses `enable` before it reads a database.
  */
 import { describe, expect, test } from "bun:test";
