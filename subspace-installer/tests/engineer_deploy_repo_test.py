@@ -936,7 +936,7 @@ class PreservedDefaultsTest(Fixture):
         before = self.validate(self.fx.base)(inputs)
         candidate = self.fx.default_change_release()
         validate = self.validate(candidate)
-        preserved, remaining = preserve_defaults(before, validate(inputs), inputs, validate)
+        preserved, remaining = preserve_defaults(before, validate(inputs), inputs, validate, {})
         self.assertEqual((preserved, remaining), ({("stargate", "exampleTimeout"): 30}, {}))
         deployment, base = self.store(self.fx.fleet_deployment(inputs))
         update = move(candidate, self.fx.st2, tag("1.1.0"), "v0.2.0")

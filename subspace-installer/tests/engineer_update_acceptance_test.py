@@ -91,7 +91,7 @@ class PlannerTestCase(unittest.TestCase):
             except ValueError:
                 return None
 
-        return updates.kept_defaults(before(inputs, {}, check_files=False), candidate(inputs), inputs, candidate)
+        return updates.kept_defaults(before(inputs, {}, check_files=False), candidate(inputs), inputs, candidate, {})
 
     def pair_test(self, selected):
         self.calls.append(("pair-test", selected))

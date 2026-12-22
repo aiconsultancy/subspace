@@ -32,6 +32,7 @@ from engineer_inventory_fixture import GitTagCatalogue, git, github_fixture_cach
 from engineer_releases import GitHubReleases  # noqa: E402
 from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL  # noqa: E402
 from engineer_observe import Observation, Observed  # noqa: E402
+from engineer_pair import INSTALLED, Effective, interface, upgrade_mode  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
 from engineer_repository_lease import StoreNeedsReconciliation, intent_path  # noqa: E402
 from engineer_scratch import Scratch  # noqa: E402
@@ -39,7 +40,14 @@ from engineer_source_cache import CacheBusy, SourceCache, Store  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
 from engineer_update_deploy import DeployRepoStep, Run  # noqa: E402
-from engineer_update_fixture import AMBIENT_PROXY, FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
+from engineer_update_fixture import (  # noqa: E402
+    AMBIENT_PROXY,
+    RUNTIME,
+    FakeDecisionsAPI,
+    UpdateFixture,
+    load_runtime,
+    tag,
+)
 from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
 
 
@@ -60,9 +68,10 @@ class ProductionFixture(unittest.TestCase):
         self.db_path = self.state / "engineer.sqlite3"
         self.db = self.enterContext(closing(sqlite3.connect(self.db_path)))
         self.calls = []
+        self.installed = []
         self.inputs = runner.UpdateInputs.from_json({"fleet": {"irc": {"auth": "password"}},
             "fixtureSecrets": {"proxyKey": "fixture-only"}, "bun": str(self.root / "staged-bun"),
-            "bunDigest": "9" * 64, "bunCache": str(self.root / "staged-cache")})
+            "bunDigest": "9" * 64, "bunCache": str(self.root / "staged-cache"), "installedIsFixture": True})
 
     def report(self, repo, commit, release, *, changes=False, oss=None):
         desired = Declaration("fixture", "deployment" if oss else "engineer", State.PIN, repo, commit, release)
@@ -78,14 +87,38 @@ class ProductionFixture(unittest.TestCase):
             "stargate": self.report(self.fixture.stargate_oss.as_uri(), self.fixture.st1, "v0.1.0")})
 
     def effective(self, mirror, commit, inputs, scratch, **kwargs):
+        """engineer_pair.effective_settings' report from the fixture runtime at commit: its settings, validated as
+        the real verb is, from the upgrade's installed fleet.json (--installed) only when that runtime declares it
+        (ENGINEER_INTERFACE); its own input-path map; and whether it was evaluated as an upgrade. self.installed
+        records what reached validate()."""
         self.calls.append(("effective", commit))
         self.assertEqual(inputs.fixture_secrets, {"proxyKey": "fixture-only"})
+        self.assertIn("repo", inputs.config["stargate"])
+        self.assertIn("ref", inputs.config["stargate"])
         self.assertEqual(scratch, self.scratch)
-        validate = load_runtime(mirror, commit)["validate"]
+        loaded = load_runtime(mirror, commit)
+        # The mode as production decides it: engineer_pair.interface on the revision's runtime.py.
+        tree = Path(self.enterContext(TemporaryDirectory()))
+        (tree / RUNTIME).parent.mkdir(parents=True)
+        (tree / RUNTIME).write_text(git("show", f"{commit}:{RUNTIME}", cwd=mirror))
+        upgrade = upgrade_mode(inputs.installed, interface(tree))
+        installed = inputs.installed if upgrade else None
+        self.installed.append(installed)
         try:
-            return validate(inputs.config, inputs.fixture_secrets, check_files=False)
+            settings = loaded["validate"](inputs.config, inputs.fixture_secrets, check_files=False,
+                                          installed=installed)
         except ValueError:
             return None
+        report = {"settings": settings, "inputPaths": json.loads(json.dumps(loaded.get("EFFECTIVE_INPUT_PATHS", {})))}
+        return Effective.from_report(report, upgrade)
+
+    def declaring(self, *interface, on=None):
+        """A Subspace revision whose fixture runtime declares interface (ENGINEER_INTERFACE), on on's runtime (the
+        base's by default)."""
+        remote = self.fixture.subspace_oss
+        text = git("show", f"{on or self.fixture.base}:{RUNTIME}", cwd=remote)
+        return self.fixture.commit_files(remote, {RUNTIME: text + f"\nENGINEER_INTERFACE = {interface!r}\n"},
+                                         f"fixture: a runtime declaring {interface}")
 
     def pair(self, sources, inputs, scratch, **kwargs):
         self.calls.append(("pair", sources.subspace, sources.stargate.ref))
@@ -404,6 +437,105 @@ def validate(config, *args, **kwargs):
         output.mkdir(parents=True, exist_ok=True)
         (output / "update-runner-ac4-plan.json").write_text(evidence)
 
+    def compare(self, base, candidate, inputs=None):
+        """Production.effective for two Subspace revisions: its outcome."""
+        repo = self.fixture.subspace_oss.as_uri()
+        production = self.production()
+        if inputs is not None:
+            production.inputs = inputs
+        def components(commit):
+            return {"subspace": {"repository": repo, "commit": commit},
+                    "stargate": {"repository": self.fixture.stargate_oss.as_uri(), "commit": self.fixture.st1}}
+        return production.effective({"components": components(base)}, components(candidate), {})
+
+    def test_legacy_base_still_requires_a_candidate_upgrade(self):
+        upgrading, legacy = self.declaring(INSTALLED), self.declaring()
+        for prior, expected in ((upgrading, self.inputs.fleet), (legacy, None)):
+            self.installed.clear()
+            outcome = self.compare(prior, upgrading)
+            self.assertIs(outcome.state, StepState.DONE, outcome)
+            self.assertEqual(self.installed, [expected, self.inputs.fleet])
+            self.assertEqual((outcome.result["mode"], outcome.selected["upgrade"]), ("upgrade", True))
+            self.assertIs(self.compare(prior, legacy).state, StepState.BLOCKED)
+
+    def test_every_revalidation_uses_the_installed_snapshot(self):
+        candidate = self.declaring(INSTALLED, on=self.fixture.default_change_release())
+        outcome = self.compare(self.declaring(INSTALLED), candidate)
+        self.assertIs(outcome.state, StepState.DONE, outcome)
+        self.assertGreaterEqual(len(self.installed), 3)
+        self.assertEqual(self.installed, [self.inputs.fleet] * len(self.installed))
+        self.assertEqual(outcome.selected["settings"], {"stargate.exampleTimeout": 30})
+
+    def test_legacy_defaults_and_removed_explicit_settings_cannot_be_written_back(self):
+        candidate = self.declaring(INSTALLED, on=self.fixture.default_change_release())
+        for base, installed in ((self.declaring(), self.inputs.fleet),
+                                (self.declaring(INSTALLED), {"stargate": {"exampleTimeout": 30}})):
+            with self.subTest(base=base):
+                inputs = replace(self.inputs, installed=installed)
+                with patch.object(runner.Production, "pair", return_value=done()):
+                    outcome = self.compare(base, candidate, inputs)
+                if installed == self.inputs.fleet:
+                    self.assertIs(outcome.state, StepState.BLOCKED)
+                    self.assertNotIn("question", outcome.result)
+                    continue
+                self.assertEqual(outcome.result["remaining"], ["stargate.exampleTimeout"])
+                self.assertNotIn("settings", outcome.selected)
+                self.assertIn("question", outcome.result)
+
+    def test_an_unreported_base_points_to_the_inputs_and_sandbox(self):
+        # Sol P2, Opus P3-2: a base from before this report cannot give an address in an egress setting, so its
+        # effective-config fails; the step says what to do rather than only that it could not verify.
+        failing = self.effective
+        self.effective = lambda mirror, commit, *args, **kwargs: (
+            None if commit == self.fixture.base else failing(mirror, commit, *args, **kwargs))
+        outcome = self.compare(self.fixture.base, self.declaring(INSTALLED))
+        self.assertIs(outcome.state, StepState.BLOCKED)
+        self.assertEqual(outcome.result, {"action": runner.UNREPORTED_BASE})
+        self.assertIn("sandbox", runner.UNREPORTED_BASE)
+
+    def test_a_separately_staged_installed_fleet_is_the_upgrades_baseline(self):
+        # Sol P2: the operator's installed.json, when staged beside the fixture fleet, is what --installed gets.
+        installed = {"irc": {"auth": "certificate", "certificateBundle": "/etc/example/irc.pem"}}
+        wire = {key: value for key, value in self.inputs.wire().items() if key != "installedIsFixture"}
+        inputs = runner.UpdateInputs.from_json({**wire, "installed": installed})
+        self.assertEqual(inputs.wire()["installed"], installed)
+        seen = []
+
+        def capture(sources, pair, scratch, **kwargs):
+            seen.append((pair.config, pair.installed))
+            return self.pair(sources, pair, scratch, **kwargs)
+
+        production = self.production(pair_runner=capture)
+        production.inputs = inputs
+        components = {"subspace": {"repository": self.fixture.subspace_oss.as_uri(), "commit": self.fixture.base},
+                      "stargate": {"repository": self.fixture.stargate_oss.as_uri(), "commit": self.fixture.st1}}
+        outcome = production.effective({"components": components}, components, {})
+        self.assertIs(outcome.state, StepState.DONE, outcome)
+        self.assertIn("question", outcome.result)
+        self.assertEqual(seen, [(installed, installed), (inputs.fleet, installed)])
+
+    def test_the_projection_needs_an_installed_fleet_or_a_declaration_that_the_fixture_is_one(self):
+        wire = {key: value for key, value in self.inputs.wire().items() if key != "installedIsFixture"}
+        for extra in ({}, {"installedIsFixture": False}, {"installed": None},
+                      {"installed": {"irc": {}}, "installedIsFixture": True}):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "Stage installed.json"):
+                runner.UpdateInputs.from_json({**wire, **extra})
+        self.assertIsNone(runner.UpdateInputs.from_json({**wire, "installedIsFixture": True}).installed)
+
+    def test_the_pair_plans_the_upgrade_the_comparison_was(self):
+        # Sol P1: the pair's plan validates as the comparison did. Production.pair gives the selected mode's
+        # installed fleet to the pair runner, which passes it to the plan as --installed.
+        seen = []
+        self.pair = lambda sources, inputs, scratch, **kwargs: seen.append(inputs.installed) or []
+        repo = self.fixture.subspace_oss.as_uri()
+        selected = {"components": {"subspace": {"repository": repo, "commit": self.fixture.base},
+                                   "stargate": {"repository": self.fixture.stargate_oss.as_uri(),
+                                                "commit": self.fixture.st1, "release": "v0.1.0"}}}
+        for upgrade, expected in ((True, self.inputs.fleet), (False, None)):
+            with self.subTest(upgrade=upgrade):
+                self.production().pair({**selected, "upgrade": upgrade})
+                self.assertEqual(seen.pop(), expected)
+
     def test_production_uses_one_path_for_each_publication_step(self):
         production = self.production()
         self.assertEqual(production.steps().integrate, production.integrate)
@@ -544,12 +676,26 @@ class InputTests(unittest.TestCase):
         options.write_text('{"tagPatterns":{"subspace":"v*"},"forkBranches":{"subspace":"release/main"}}')
         destination = runner.projection_path(root / "engineer.json")
         owners = frozenset({0, os.geteuid()})
+        # Sol P2: neither an installed fleet nor a declaration that the fixture is one is refused.
+        with self.assertRaisesRegex(ValueError, "Stage installed.json"):
+            runner.produce_inputs(destination, fixtures=fixtures, bun=bun, bun_cache=cache, owners=owners)
+        (fixtures / "installed.json").write_text('{"irc":{"auth":"certificate"}}')
         runner.produce_inputs(destination, fixtures=fixtures, bun=bun, bun_cache=cache, owners=owners)
+        self.assertEqual(runner.read_object(destination, owners)["installed"], {"irc": {"auth": "certificate"}})
+        (fixtures / "installed.json").unlink()
+        options.write_text('{"tagPatterns":{"subspace":"v*"},"forkBranches":{"subspace":"release/main"},'
+                           '"installedIsFixture":true}')
+        # Through the real verb, as root runs it.
+        with patch.object(runner, "ROOT", owners), patch.object(runner.os, "geteuid", return_value=0), \
+                patch.object(runner, "ENGINEER_CONFIG", root / "etc/engineer.json"):
+            (root / "etc").mkdir()
+            runner.main(["prepare-inputs", "--fixtures", str(fixtures), "--bun", str(bun), "--bun-cache", str(cache)])
+        destination = runner.projection_path(root / "etc/engineer.json")
         published = runner.read_object(destination, owners)
         self.assertEqual(published, runner.UpdateInputs.from_json(published).wire())
         self.assertEqual(published["bunDigest"], runner.file_digest(bun))
         self.assertEqual(published["forkBranches"], {"subspace": "release/main"})
-        options.write_text('{"tagPatterns":{"subspace":"not-a-version"}}')
+        options.write_text('{"tagPatterns":{"subspace":"not-a-version"},"installedIsFixture":true}')
         with self.assertRaises(ValueError):
             runner.produce_inputs(destination, fixtures=fixtures, bun=bun, bun_cache=cache, owners=owners)
         self.assertEqual(runner.read_object(destination, owners), published)

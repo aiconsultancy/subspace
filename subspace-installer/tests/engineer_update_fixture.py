@@ -49,6 +49,7 @@ def runtime_source(stargate, timeout=30, auth=("password", "certificate")):
     release, ref = stargate
     return f'''"""Fixture installer runtime: the recommended Stargate pair and effective settings."""
 
+ENGINEER_INTERFACE = ("effective-config --installed", "plan --installed", "plan --offline")
 STARGATE_RELEASE = "{release}"
 STARGATE_REF = "{ref}"
 DEFAULTS = {{"stargate": {{"exampleTimeout": {timeout}}}, "irc": {{"auth": "{auth[0]}"}}}}
