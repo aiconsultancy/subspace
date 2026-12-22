@@ -136,10 +136,11 @@ class Decisions(Fixture):
         before = deploys.get(self.db, id=self.choice.deploy)
         choices.answer_local(self.db, self.choice, "restore", "root", clock=lambda: before["updated"]+90)
         with self.db:
-            self.db.execute("UPDATE deploys SET decision=?", ('{"key":"' + self.choice.key + '"}',))
+            self.db.execute("UPDATE deploys SET updated=updated+90, decision=?", ('{"key":"' + self.choice.key + '"}',))
         reply = self.handle({"op": "deploy-status", "id": self.choice.deploy}, 0)[1][-1]["runs"][0]
         self.assertIsNone(reply["choice"])
         self.assertEqual(reply["updated"], before["updated"])
+        self.assertEqual(status.snapshot(self.db, CONFIG)["lastRun"]["at"], before["updated"])
 
     def test_cli_deploy_and_plan(self):
         with patch.object(intake.updates, "UPDATE_ENABLED", True):
