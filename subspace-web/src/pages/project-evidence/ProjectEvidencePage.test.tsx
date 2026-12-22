@@ -427,8 +427,8 @@ describe("Project evidence", () => {
       properties.getByRole("combobox", { name: "State" }),
       "Done",
     );
-    await user.click(properties.getByRole("button", { name: "Save state" }));
     await properties.findByRole("button", { name: "Edit state" });
+    expect(properties.queryByRole("button", { name: "Save state" })).toBeNull();
 
     await act(async () => {
       router.history.back();
