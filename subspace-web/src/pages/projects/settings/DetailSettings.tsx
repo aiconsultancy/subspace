@@ -48,6 +48,14 @@ export function DetailSettings({
     save,
   } = useProjectDetails(project, editable);
 
+  const leads = people.data?.filter(
+    (person) => person.kind === "human" && person.id !== project.leadId,
+  );
+
+  const missingLead =
+    current.leadId !== project.leadId &&
+    !leads?.some((person) => person.id === current.leadId);
+
   function latest(field: (typeof changed)[number]) {
     if (field === "leadId") return project.leadName ?? "Unavailable lead";
 
@@ -108,16 +116,16 @@ export function DetailSettings({
             <option value={project.leadId}>
               {project.leadName ?? "Unavailable lead"}
             </option>
-            {people.data
-              ?.filter(
-                (person) =>
-                  person.kind === "human" && person.id !== project.leadId,
-              )
-              .map((person) => (
-                <option key={person.id} value={person.id}>
-                  {person.displayName}
-                </option>
-              ))}
+            {missingLead ? (
+              <option value={current.leadId} disabled>
+                Unavailable lead — choose another
+              </option>
+            ) : null}
+            {leads?.map((person) => (
+              <option key={person.id} value={person.id}>
+                {person.displayName}
+              </option>
+            ))}
           </NativeSelect>
         </FormField>
         <FormField
@@ -204,7 +212,11 @@ export function DetailSettings({
           <Button
             size="sm"
             disabled={
-              changed.length === 0 || pending || !current.name.trim() || stale
+              changed.length === 0 ||
+              missingLead ||
+              pending ||
+              !current.name.trim() ||
+              stale
             }
             onClick={save}
           >

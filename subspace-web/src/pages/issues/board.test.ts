@@ -45,6 +45,24 @@ const cardKeys = (board: BoardModel, name: string) =>
     ?.cards.map((card) => card.issue.identifier);
 
 describe("the issue board", () => {
+  it("orders states by type when each type starts at position zero", () => {
+    const board = buildBoard([], {
+      view: "all",
+      showSubIssues: true,
+      showClosed: false,
+      states: [...states].reverse(),
+    });
+
+    expect(columnNames(board)).toStrictEqual([
+      "Triage",
+      "Backlog",
+      "Todo",
+      "In progress",
+      "In review",
+      "Done",
+    ]);
+  });
+
   it("has a column per workflow state, in the workflow's order", () => {
     const board = buildBoard(platformIssues(), {
       view: "all",

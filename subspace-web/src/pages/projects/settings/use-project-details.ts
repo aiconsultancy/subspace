@@ -18,6 +18,7 @@ const fields = [
 
 type Field = (typeof fields)[number];
 
+// SplitFieldErrors maps API keys to form fields. Both use the same names here.
 const fieldMap = Object.fromEntries(
   fields.map((field) => [field, field] as const),
 );

@@ -18,32 +18,30 @@ export function ProjectListHeader({
 }) {
   const [showArchived, setShowArchived] = useState(false);
 
-  const header = (
-    <PageHeader
-      title="Projects"
-      description={listDescription(scoped)}
-      width="full"
-      actions={
-        archived.length > 0 ? (
-          <Button
-            variant="outline"
-            size="sm"
-            aria-pressed={showArchived}
-            onClick={() => {
-              setShowArchived(!showArchived);
-            }}
-          >
-            Archived projects
-          </Button>
-        ) : null
-      }
-    />
-  );
+  const hasArchived = archived.length > 0;
 
   return (
     <>
-      {header}
-      {showArchived && archived.length > 0 ? (
+      <PageHeader
+        title="Projects"
+        description={listDescription(scoped)}
+        width="full"
+        actions={
+          hasArchived ? (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-pressed={showArchived}
+              onClick={() => {
+                setShowArchived(!showArchived);
+              }}
+            >
+              Archived projects
+            </Button>
+          ) : null
+        }
+      />
+      {showArchived && hasArchived ? (
         <ul
           aria-label="Archived projects"
           className="mb-4 divide-y divide-line"
