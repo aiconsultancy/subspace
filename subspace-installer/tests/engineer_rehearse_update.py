@@ -396,7 +396,7 @@ def parser_commit(value):
     return value
 
 
-def parser(*, handoff=False):
+def parser(*, handoff=False, description=__doc__):
     """The options; the handoff rehearsal (engineer_rehearse_handoff.py) takes no fixtures, Bun, deployment or
     answer."""
     import argparse
@@ -407,7 +407,8 @@ def parser(*, handoff=False):
             raise argparse.ArgumentTypeError("a full commit SHA")
         return value
 
-    parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parse = argparse.ArgumentParser(prog="engineer_rehearse_handoff.py" if handoff else "engineer_rehearse_update.py",
+                                    description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parse.add_argument("--yes", action="store_true")
     for option in () if handoff else ("--fixtures", "--bun", "--bun-cache", "--scratch"):
         parse.add_argument(option, required=True, type=Path)

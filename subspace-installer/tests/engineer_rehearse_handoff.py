@@ -476,7 +476,7 @@ def main(argv=None):
     from engineer_acceptance import command
     from engineer_rehearse_update import parser
 
-    return rehearse(parser(handoff=True).parse_args(argv), run=command, clock=time.monotonic, prepare=guest)
+    return rehearse(parser(handoff=True, description=__doc__).parse_args(argv), run=command, clock=time.monotonic, prepare=guest)
 
 
 if __name__ == "__main__":

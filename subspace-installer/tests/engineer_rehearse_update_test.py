@@ -317,6 +317,8 @@ class ParserTests(unittest.TestCase):
         args = parse.parse_args([*self.REQUIRED, "--synthetic-release-tag", "subspace-desktop-v0.20.2"])
         self.assertEqual((args.synthetic_release_tag, args.scratch), ("subspace-desktop-v0.20.2", Path("s")))
         self.assertEqual(rehearsal.parser(handoff=True).get_default("scratch"), UPDATE_SCRATCH)
+        self.assertEqual((parse.prog, rehearsal.parser(handoff=True, description="the handoff").description),
+                         ("engineer_rehearse_update.py", "the handoff"))
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):  # the update rehearsal names its scratch
             parse.parse_args([arg for arg in self.REQUIRED if arg not in ("--scratch", "s")]
                              + ["--synthetic-release-tag", "subspace-desktop-v0.20.2"])
