@@ -159,34 +159,18 @@ function requireIdleDatabase(db: Db) {
   );
 }
 
-const identifier = '([a-z_][a-z0-9_]*|"[a-z_][a-z0-9_]*")';
-const alterTable = new RegExp(
-  `^\\s*ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?${identifier}(?:\\s*\\.\\s*${identifier})?\\s+(?:ADD|ALTER|DROP|RENAME|SET|RESET|VALIDATE|ENABLE|DISABLE)\\b`,
-  "iu",
-);
-
-/** Use only the target of an unambiguous ALTER TABLE; other forms keep the short wait. */
-function alterTarget(statement: string) {
-  // A foreign key can wait on the referenced relation. Never probe a
-  // second table based on the name at the start of such a statement.
-  if (/\b(?:REFERENCES|FOREIGN\s+KEY|INHERIT|PARTITION|USING\s+INDEX)\b|;\s*\S/iu.test(statement))
-    return undefined;
-  return alterTable
-    .exec(statement)
-    ?.slice(1)
-    .filter(Boolean)
-    .map((part) => (part.startsWith('"') ? part : `"${part.toLowerCase()}"`))
-    .join(".");
-}
-
-function letAutovacuumYield(db: Db, target: string, deadline: number, close: Effect.Effect<void>) {
+// Only this reviewed, single-table constraint change may ask PostgreSQL
+// to yield a vacuum. Other statements retain the normal 1 ms lock wait.
+const credentialScopeMigration = "20261221141231_service_credential_scope";
+function letAutovacuumYield(db: Db, deadline: number, close: Effect.Effect<void>) {
   const probe = db.transaction((tx) =>
     Effect.gen(function* () {
       yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
       // Resolve the DDL's name using the restored migration path, not the
       // trusted path used to look at the activity and lock catalogs.
       const [resolved] = yield* tx.execute<{ oid: number | null }>(
-        sql`SELECT pg_catalog.to_regclass(${target})::pg_catalog.oid AS oid`,
+        sql`SELECT pg_catalog.to_regclass('public.agent_credentials')::pg_catalog.oid AS oid
+          WHERE pg_catalog.to_regclass('agent_credentials') = pg_catalog.to_regclass('public.agent_credentials')`,
         "objects",
       );
       if (!resolved?.oid) return;
@@ -205,7 +189,7 @@ function letAutovacuumYield(db: Db, target: string, deadline: number, close: Eff
         CROSS JOIN pg_catalog.pg_settings s
         WHERE a.datname = current_database() AND a.backend_type = 'autovacuum worker'
           AND s.name = 'deadlock_timeout' AND l.granted AND l.mode = 'ShareUpdateExclusiveLock'
-          AND c.relkind = 'r' AND l.relation = ${resolved.oid}::oid
+          AND c.relkind = 'r' AND NOT c.relhassubclass AND l.relation = ${resolved.oid}::oid
           AND NOT EXISTS (
             SELECT 1 FROM pg_catalog.pg_stat_activity
             WHERE datname = current_database() AND pid <> pg_backend_pid()
@@ -288,23 +272,13 @@ export function migratePostgres(
     folder?: string;
     retrySeconds?: number;
     requireIdle?: boolean;
-    admission?: { firstDeadline: number; close: Effect.Effect<void> };
-  } = {},
+    admission: { firstDeadline?: number; close: Effect.Effect<void> };
+  },
 ) {
   return Effect.gen(function* () {
     const lineage = migrationLineage(folder);
-    const statements = [...lineage.active, ...lineage.legacy].flatMap(({ sql }) => sql);
-    // Do not infer the meaning of an unqualified table name from the initial
-    // path if these migrations explicitly change it.
-    const targets = new Map(
-      statements.some((stmt) =>
-        /\b(?:search_path|set\s+(?:(?:local|session)\s+)?schema|create\s+(?:(?:global|local)\s+)?temp(?:orary)?)\b/iu.test(
-          stmt,
-        ),
-      )
-        ? []
-        : statements.map((stmt) => [stmt, alterTarget(stmt)] as const),
-    );
+    const scope = lineage.active.find(({ name }) => name === credentialScopeMigration);
+    const eligible = scope?.sql.length === 1 ? scope.sql[0] : undefined;
     const migrateOnce = (admit: Effect.Effect<void, MigrationLocksBusy>) =>
       db.transaction((tx) =>
         Effect.gen(function* () {
@@ -319,7 +293,7 @@ export function migratePostgres(
             sql`SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('subspace-api-migrations')) AS acquired`,
             "objects",
           );
-          if (!lock?.acquired) return false;
+          if (!lock?.acquired) return "busy" as const;
           const applied = (yield* appliedNames(tx)) ?? [];
           const plan = migrationPlan(lineage, applied);
           if (lineage.baseline && plan.pending.length > 0 && plan.unknown > 0)
@@ -333,15 +307,15 @@ export function migratePostgres(
         VALUES (${name}, ${hash}, ${folderMillis})`);
           }
           yield* migrate(tx, { migrationsFolder: folder });
-          return true;
+          return "migrated" as const;
         }),
       );
     // Production runs on a dedicated CLI connection. Test fixtures can borrow
     // a pool, where the owner alone can close the transport on interruption.
-    const close = admission?.close ?? Effect.void;
+    const { close } = admission;
     let deadline: number | undefined;
     const firstDeadline =
-      admission?.firstDeadline ?? initialMigrationAdmissionDeadline(retrySeconds);
+      admission.firstDeadline ?? initialMigrationAdmissionDeadline(retrySeconds);
     // A retry scheduled for the last millisecond can time out during BEGIN,
     // closing the CLI connection before we can report the lock holders.
     const admissionMargin = 100;
@@ -350,19 +324,19 @@ export function migratePostgres(
       const result = yield* Effect.result(
         withAdmission(deadline ?? firstDeadline, close, migrateOnce),
       );
-      let blockedTarget: string | undefined;
+      let scopeBlocked = false;
       // The outer transaction has rolled back all DDL, journal writes and partial locks.
       if (Result.isSuccess(result)) {
-        if (result.success) return;
+        if (result.success === "migrated") return;
       } else {
         if (!isMigrationLockTimeout(result.failure)) return yield* Effect.fail(result.failure);
-        blockedTarget = targets.get(result.failure.query);
+        scopeBlocked = eligible !== undefined && result.failure.query === eligible;
       }
       const now = performance.now();
       deadline ??= now + retrySeconds * 1000;
       // This is the application's own migration statement, not a session SQL lookup.
       // Exclude the guard and both our and Drizzle's migration history queries.
-      if (blockedTarget) yield* letAutovacuumYield(db, blockedTarget, deadline, close);
+      if (scopeBlocked) yield* letAutovacuumYield(db, deadline, close);
       const remaining = deadline - performance.now();
       if (remaining <= admissionMargin) break;
       const delay = backoff * (0.5 + Math.random() * 0.5);

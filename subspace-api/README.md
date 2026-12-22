@@ -604,9 +604,10 @@ and both API ports (including loopback), and refuses to migrate if it sees
 any other client session in the target database. This is a pre-check,
 not a fence against reconnects. All API instances on every host that can
 access the database must stay stopped until the migration completes.
-Start a single migrator before scaling out. A second migrator retries the
+Start a single migrator before scaling out. Without `--require-idle`, a second migrator retries the
 advisory lock only within its retry budget and exits with status 4 if the
-first still owns the lock. Retry after the first completes. A migration
+first still owns the lock. With `--require-idle`, another client causes exit 6.
+Retry after the first completes. A migration
 that has already started its DDL can run beyond that budget.
 
 With a limited migration role, PostgreSQL can hide the backend type of
@@ -624,8 +625,9 @@ admission has at most five seconds, or less if the retry setting is lower;
 later admissions share the remaining retry window. If admission stalls, the
 CLI closes its migration connection without starting DDL.
 
-If an `ALTER TABLE` times out on a lock and the migrator can identify its
-target, it can let PostgreSQL make an interruptible autovacuum yield. It
+On a lock timeout during the service credential scope change, the migrator
+can let PostgreSQL make an interruptible autovacuum yield on the public
+`agent_credentials` table when it has no descendants. It
 probes only that table in a separate short transaction, when it sees no other
 clients and enough retry time remains. It never uses the longer wait for
 DDL. PostgreSQL does not interrupt anti-wraparound

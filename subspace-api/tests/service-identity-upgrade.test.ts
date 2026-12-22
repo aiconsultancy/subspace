@@ -58,7 +58,7 @@ function beginUpgrade(
   requireIdle = false,
 ) {
   const failures: unknown[] = [];
-  const advisoryMisses: false[] = [];
+  const advisoryMisses: "busy"[] = [];
   const done = Effect.runPromise(
     Effect.flatMap(Database, (db) => {
       const observed: Db = Object.create(db);
@@ -66,7 +66,7 @@ function beginUpgrade(
         db.transaction(work, config).pipe(
           Effect.tap((result) =>
             Effect.sync(() => {
-              if (result === false) advisoryMisses.push(false);
+              if (result === "busy") advisoryMisses.push(result);
             }),
           ),
           Effect.tapError((error) =>
@@ -75,7 +75,12 @@ function beginUpgrade(
             }),
           ),
         );
-      return migratePostgres(observed, { folder, retrySeconds, requireIdle });
+      return migratePostgres(observed, {
+        admission: { close: Effect.void },
+        folder,
+        retrySeconds,
+        requireIdle,
+      });
     }).pipe(Effect.provide(databaseLayer(database.url, 1))),
   ).then(
     () => ({ ok: true as const }),
@@ -406,26 +411,23 @@ test.skipIf(!testDatabase || process.env.TEST_MIGRATION_AUTOVACUUM !== "1")(
       await observer.connect();
       const { client } = database;
       await client.query(`
-        CREATE TABLE fixture_vacuum (body text) WITH (
+        CREATE TABLE agent_credentials (body text, scopes text[] DEFAULT ARRAY['api'],
+          CONSTRAINT agent_credentials_scopes CHECK (cardinality(scopes) = 1)) WITH (
           autovacuum_vacuum_threshold = 0, autovacuum_vacuum_scale_factor = 0,
           autovacuum_vacuum_insert_threshold = -1, autovacuum_analyze_threshold = 1000000000,
           autovacuum_vacuum_cost_delay = 20, autovacuum_vacuum_cost_limit = 1
         );
-        INSERT INTO fixture_vacuum SELECT repeat('x', 1000) FROM generate_series(1, 20000);
-        UPDATE fixture_vacuum SET body = repeat('y', 1000);
+        INSERT INTO agent_credentials (body) SELECT repeat('x', 1000) FROM generate_series(1, 20000);
+        UPDATE agent_credentials SET body = repeat('y', 1000);
       `);
       const {
         rows: [target],
       } = await client.query<{ oid: number; name: string; relation: number }>(`
-        SELECT oid, datname AS name, 'fixture_vacuum'::regclass::oid AS relation
+        SELECT oid, datname AS name, 'agent_credentials'::regclass::oid AS relation
         FROM pg_catalog.pg_database WHERE datname = current_database()
       `);
-      const fixture = join(folder, "20261221131043_vacuum_fixture");
-      await mkdir(fixture);
-      await writeFile(
-        join(fixture, "migration.sql"),
-        "ALTER TABLE fixture_vacuum ADD COLUMN marker boolean;",
-      );
+      const scope = "20261221141231_service_credential_scope";
+      await symlink(join(postgresMigrationsFolder, scope), join(folder, scope));
       await client.end();
       let worker: number | undefined;
       await until(async () => {
@@ -444,7 +446,7 @@ test.skipIf(!testDatabase || process.env.TEST_MIGRATION_AUTOVACUUM !== "1")(
 
       const upgrade = beginUpgrade(database, folder, 4);
       try {
-        await firstLockFailure(upgrade, /ALTER TABLE fixture_vacuum/u);
+        await firstLockFailure(upgrade, /ALTER TABLE "agent_credentials"/u);
         expect(await upgrade.done).toEqual({ ok: true });
         const serverLog = await open(log);
         try {
@@ -462,8 +464,8 @@ test.skipIf(!testDatabase || process.env.TEST_MIGRATION_AUTOVACUUM !== "1")(
               if (
                 cancelled &&
                 line.startsWith(`${worker} CONTEXT:`) &&
-                (line.includes('"public.fixture_vacuum"') ||
-                  line.includes(`"${target!.name}.public.fixture_vacuum"`))
+                (line.includes('"public.agent_credentials"') ||
+                  line.includes(`"${target!.name}.public.agent_credentials"`))
               )
                 return true;
             }
@@ -475,9 +477,13 @@ test.skipIf(!testDatabase || process.env.TEST_MIGRATION_AUTOVACUUM !== "1")(
         const verify = new pg.Client({ connectionString: database.url });
         await verify.connect();
         try {
-          expect((await verify.query("SELECT marker FROM fixture_vacuum LIMIT 1")).rows).toEqual([
-            { marker: null },
-          ]);
+          expect(
+            (
+              await verify.query(
+                "INSERT INTO agent_credentials(scopes) VALUES (ARRAY['api','irc']) RETURNING cardinality(scopes) AS allowed",
+              )
+            ).rows,
+          ).toEqual([{ allowed: 2 }]);
         } finally {
           await verify.end();
         }

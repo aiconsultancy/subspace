@@ -129,9 +129,9 @@ test.each([
   async (_label, failure, deadlockMs, probe, expected) => {
     const dialect = new PgDialect();
     const [first] = migrationLineage(postgresMigrationsFolder).active;
-    const ddl = first!.sql.find((stmt) =>
-      /ALTER TABLE ONLY public\.agent_credentials\s+ADD/iu.test(stmt),
-    );
+    const ddl = migrationLineage(postgresMigrationsFolder).active.find(
+      ({ name }) => name === "20261221141231_service_credential_scope",
+    )?.sql[0];
     expect(ddl).toBeDefined();
     const failed =
       failure === "unknown"
@@ -198,10 +198,12 @@ test.each([
               },
             ];
             expect(sql).toContain("AND l.relation = $1::oid");
+            expect(sql).toContain("NOT c.relhassubclass");
             return Effect.succeed(workers.filter(({ oid }) => oid === params[0]));
           }
           if (sql.includes("AS oid")) {
-            expect(params).toEqual(['"public"."agent_credentials"']);
+            expect(sql).toContain("pg_catalog.to_regclass('public.agent_credentials')");
+            expect(sql).toContain("pg_catalog.to_regclass('agent_credentials') =");
             return Effect.succeed([{ oid: 42 }]);
           }
           if (sql.includes("pg_catalog.set_config('statement_timeout'")) {
@@ -222,7 +224,11 @@ test.each([
         Effect.suspend(() => work(db)),
     };
     expect(
-      await Effect.runPromise(Effect.flip(migratePostgres(db as never, { retrySeconds: 1 }))),
+      await Effect.runPromise(
+        Effect.flip(
+          migratePostgres(db as never, { admission: { close: Effect.void }, retrySeconds: 1 }),
+        ),
+      ),
     ).toBe(stop);
     expect(configured).toEqual([...expected]);
     expect(probes).toBe(probe ? 1 : 0);
@@ -409,7 +415,11 @@ test("the migrator sets a transaction-local 1ms timeout before opening the journ
   };
 
   expect(
-    await Effect.runPromise(Effect.flip(migratePostgres(db as never, { requireIdle: true }))),
+    await Effect.runPromise(
+      Effect.flip(
+        migratePostgres(db as never, { admission: { close: Effect.void }, requireIdle: true }),
+      ),
+    ),
   ).toBe(stop);
   expect(statements[0]).toBe("SET LOCAL lock_timeout = '1ms'");
   expect(statements[2]).toBe("SET LOCAL search_path = pg_catalog, pg_temp");
