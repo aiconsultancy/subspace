@@ -593,20 +593,18 @@ class ProductionDeployTests(DeployStepTestCase):
         branches = git("for-each-ref", "--format=%(refname)", "refs/heads/engineer/", cwd=self.forge.repositories[REPO])
         self.assertFalse(branches)
 
-    def test_update_waits_without_unlinking_the_surveys_live_git_lock(self):
+    def test_update_waits_without_unlinking_another_updaters_live_git_lock(self):
         self.fx.clean_release()
         remote = self.remote()
-        sources = self.state / "survey-sources"
-        sources.mkdir(mode=0o700)
-        survey = SourceCache(sources, run, schemes=("file",))
-        with survey.locked(url(remote), Store.DEPLOYMENT) as live:
-            self.assertEqual(live, self.state / "deployment.git")
-            lock = live / "HEAD.lock"
-            lock.write_text("live survey update\n")
+        production = self.production(self.deployment_forge)
+        destination = self.state / "deployment.git"
+        with production.cache.persistent_work_store(url(remote), destination):
+            lock = destination / "HEAD.lock"
+            lock.write_text("live update\n")
             result = self.plan_with(self.production(self.deployment_forge))
             self.assertEqual(result["state"], "waiting")
             self.assertIn("persistent Git store is busy", self.deploy(result["plan"]).result["error"])
-            self.assertEqual(lock.read_text(), "live survey update\n")
+            self.assertEqual(lock.read_text(), "live update\n")
             self.assertEqual(self.github.calls, [])
             self.assertEqual(self.forge.pulls(REPO), [])
 
@@ -790,13 +788,16 @@ class ProductionDeployTests(DeployStepTestCase):
         sources.mkdir(mode=0o700)
         survey = SourceCache(sources, run, schemes=("file",))
         survey.refresh_deployment(url(remote))
-        destination = survey.store_path(url(remote), Store.DEPLOYMENT)
-        self.assertEqual(git("rev-parse", "HEAD", cwd=destination), merged)
-        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "true")
-        self.assertEqual(git("rev-list", "--parents", "-n", "1", merged, cwd=destination), merged)
+        snapshot = survey.store_path(url(remote), Store.DEPLOYMENT)
+        self.assertEqual(snapshot, self.state / "deployment-survey.git")
+        self.assertEqual(git("rev-parse", "HEAD", cwd=snapshot), merged)
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=snapshot), "true")
+        self.assertEqual(git("rev-list", "--parents", "-n", "1", merged, cwd=snapshot), merged)
+        destination = self.state / "deployment.git"
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "false")
         return destination
 
-    def test_selects_an_ordinary_settings_merge_after_the_survey_made_it_shallow(self):
+    def test_selects_an_ordinary_settings_merge_after_a_shallow_survey(self):
         remote, steps, plan, pull = self.checked_settings_update()
         merged = self.forge.merge(REPO, pull["number"], "merge")
         base = self.base["deployment"]["commit"]
@@ -808,7 +809,7 @@ class ProductionDeployTests(DeployStepTestCase):
         self.assertEqual(updates.show(self.db, plan)["selected"]["deployment"],
                          {"repository": url(remote), "commit": merged})
 
-    def test_refuses_a_tampered_merge_after_clearing_the_survey_boundary(self):
+    def test_refuses_a_tampered_merge_using_the_full_update_store(self):
         remote, steps, plan, pull = self.checked_settings_update()
         with self.forge.worktree(REPO, pull["base"]) as work:
             git("fetch", "--quiet", "origin", pull["head"], cwd=work)

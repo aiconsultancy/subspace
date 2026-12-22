@@ -119,7 +119,6 @@ def defer_survey(journal, room):
 def collect_snapshot(config, host, *, plans=None, sleep=time.sleep):
     failure = None
     if repo := config.get("deploymentRepositoryUrl"):
-        config = {**config, "deploymentRepository": str(Path(config["stateDir"]) / "deployment.git")}
         try:
             if host.cache is None:
                 raise FetchError("the deployment repository cache is unavailable")

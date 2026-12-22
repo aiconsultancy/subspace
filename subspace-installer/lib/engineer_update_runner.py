@@ -308,7 +308,7 @@ class Production:
             return Outcome(StepState.BLOCKED, {"action": error.action(noun)})
 
     def fork_store(self, fork, upstream_repository):
-        """Open the update-owned store; only this store admits abandoned-lock recovery."""
+        """Open the update-owned fork store and admit abandoned-lock recovery."""
         path = self.state / f"fork-{digest(remote_key(fork.repository))}.git"
         return self.cache.persistent_work_store(fork.repository, path, recover_locks=True,
                                                 pins=((fork.repository, fork.head), (upstream_repository, fork.upstream)))
@@ -351,7 +351,8 @@ class Production:
             check_stop(self.cache.signals)
             return result
 
-        with self.cache.persistent_work_store(repository, path, pins=[(repository, base)]) as store, ExitStack() as stack:
+        with self.cache.persistent_work_store(repository, path, pins=[(repository, base)], recover_locks=True,
+                                              recover_legacy=True) as store, ExitStack() as stack:
             sources = {name: stack.enter_context(self.cache.work_store(
                 entry["repository"], pins=[(entry["repository"], entry["commit"])])).path
                 for name, entry in selected["components"].items()}
