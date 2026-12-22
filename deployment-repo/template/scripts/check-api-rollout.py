@@ -72,6 +72,7 @@ def pin(row, opts):
     require(meta(row).get("annotations", {}).get(opts.revision_annotation) == opts.revision,
             "Deployment template or pod is missing the expected commit annotation")
     spec = row["spec"]
+    require(not spec.get("hostNetwork"), "Host-network API pods cannot establish client attribution")
     containers = items(spec, "containers")
     require(len(containers) == 1 and containers[0].get("name") == opts.container
             and not items(spec, "ephemeralContainers") and not items(spec, "initContainers"),
@@ -91,8 +92,31 @@ def address(value):
     return str(ip_address(value))
 
 
-def verify_endpoints(endpoint, slices, service, selector, pod_refs, opts):
+def resolved_ports(service, pod):
+    declared = items(pod["spec"]["containers"][0], "ports")
+    result = []
+    for port in items(service["spec"], "ports"):
+        protocol = port.get("protocol", "TCP")
+        source = port["port"]
+        target = port.get("targetPort", source)
+        if isinstance(target, str):
+            matches = [p["containerPort"] for p in declared if p.get("name") == target
+                       and p.get("protocol", "TCP") == protocol]
+            require(len(matches) == 1, "Cannot resolve API Service target port")
+            target = matches[0]
+        require(protocol == "TCP" and all(type(n) is int and 0 < n <= 65535 for n in (source, target)),
+                "Invalid API Service port")
+        result.append((port.get("name", ""), protocol, target, source))
+    require(result, "Missing API Service ports")
+    return sorted(result)
+
+
+def verify_endpoints(endpoint, slices, service, selector, pod_refs, opts, routes):
     """Use service/target identities and addresses, not labels alone, to account for backends."""
+    def check_ports(row):
+        ports = [(p.get("name") or "", p.get("protocol", "TCP"), p.get("port")) for p in items(row, "ports")]
+        require(sorted(ports) == [route[:3] for route in routes], "API backend ports differ from Service targets")
+
     seen = []
     sliced = []
     uids = {pod["uid"] for pod in pod_refs.values()}
@@ -112,6 +136,8 @@ def verify_endpoints(endpoint, slices, service, selector, pod_refs, opts):
         belongs = name == opts.service
         require(belongs or not matches(selector, labels(row)), "An extra Endpoints object carries the API selector")
         for subset in items(row, "subsets"):
+            if belongs:
+                check_ports(subset)
             for key in ("addresses", "notReadyAddresses"):
                 for entry in items(subset, key):
                     ip, ref = address(entry["ip"]), entry.get("targetRef", {})
@@ -126,6 +152,8 @@ def verify_endpoints(endpoint, slices, service, selector, pod_refs, opts):
         require(not belongs or (live(row) and owned(row, "Service", meta(service))),
                 "An API EndpointSlice does not belong to the current Service")
         require(belongs or not matches(selector, labels(row)), "An extra EndpointSlice carries the API selector")
+        if belongs:
+            check_ports(row)
         for entry in items(row, "endpoints"):
             ref, conditions = entry.get("targetRef", {}), entry.get("conditions", {})
             for raw in entry["addresses"]:
@@ -200,7 +228,10 @@ def verify(snapshot, opts):
         require(not parsed.is_loopback and not parsed.is_unspecified and not parsed.is_multicast, "Unusable API pod address")
         require(ip not in pods and [address(entry["ip"]) for entry in items(status, "podIPs")] == [ip],
                 "Expected distinct single-stack API pod addresses")
-        pods[ip] = {"name": pod_name, "uid": pod_uid, "address": ip}
+        started = running[0]["state"]["running"].get("startedAt")
+        require(isinstance(started, str) and datetime.fromisoformat(started.replace("Z", "+00:00")).tzinfo is not None,
+                "Missing API container start time")
+        pods[ip] = {"name": pod_name, "uid": pod_uid, "address": ip, "startedAt": started}
     require(len(pods) == replicas, "API pod count does not match the Deployment")
 
     services = []
@@ -214,8 +245,12 @@ def verify(snapshot, opts):
         else:
             require(not any(matches(selects, values) for values in pod_labels), "An extra Service selects API pods")
     require(len(services) == 1, "Expected exactly one API Service")
-    verify_endpoints(snapshot["endpoints"], snapshot["endpointslices"], services[0], selector, pods, opts)
+    routes = resolved_ports(services[0], spec["template"])
+    require(all(resolved_ports(services[0], pod) == routes for pod in snapshot["pods"] if matches(selector, labels(pod))),
+            "API pod ports differ from the Deployment")
+    verify_endpoints(snapshot["endpoints"], snapshot["endpointslices"], services[0], selector, pods, opts, routes)
     return {"context": opts.context, "deployment": name, "deploymentUid": uid, "namespace": opts.namespace, "service": opts.service,
+            "serviceUid": meta(services[0])["uid"], "routes": routes,
             "replicaSetUid": meta(replica)["uid"], "revision": opts.revision, "digest": opts.digest,
             "pods": sorted(pods.values(), key=lambda pod: pod["name"])}
 
@@ -256,6 +291,7 @@ def main(argv=None):
     try:
         require(all(NAME.fullmatch(value) for value in (opts.namespace, opts.deployment, opts.service, opts.container))
                 and REVISION.fullmatch(opts.revision) and DIGEST.fullmatch(opts.digest), "Invalid rollout coordinates or expected pin")
+        started = datetime.now(timezone.utc)
         first = verify(collect(opts), opts)
         require(first == verify(collect(opts), opts), "API rollout changed while it was being observed")
     except Unproved as error:
@@ -264,7 +300,7 @@ def main(argv=None):
     except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
         print("API rollout unproved: Kubernetes returned missing or malformed object fields", file=sys.stderr)
         return 1
-    print(json.dumps({**first, "observedAt": datetime.now(timezone.utc).isoformat()}))
+    print(json.dumps({**first, "observedAt": started.isoformat()}))
     return 0
 
 

@@ -17,7 +17,7 @@ const observation = {
   revision,
   digest,
   observedAt: new Date(now - 1000).toISOString(),
-  pods: [{ address: pod }],
+  pods: [{ address: pod, startedAt: "2026-01-01T09:59:00Z" }],
 };
 const client = {
   applicationName: app,
@@ -55,6 +55,10 @@ test("the pinned application name, role and verified pod source must all match",
     ],
     [{ applicationName: "unexpected string" }, "unrecognised application or different revision"],
     [{ role: "other_role" }, "unexpected database role"],
+    [
+      { backendStart: "2026-01-01T09:58:30.000000Z" },
+      "database session predates the current API container",
+    ],
     [{ backendStart: null }, "backend start not visible"],
   ] as const) {
     const result = classifyDatabaseClients([client, { ...client, ...extra }], revision, role, pods);
@@ -69,7 +73,7 @@ test("untrusted application names are not copied to the report", () => {
     [{ ...client, applicationName: "unrecognised value" }],
     revision,
     role,
-    new Set([pod]),
+    new Map([[pod, now - 60_000]]),
   );
   expect(result.clients[0]?.applicationName).toBeNull();
 });

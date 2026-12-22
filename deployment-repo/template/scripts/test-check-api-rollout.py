@@ -56,16 +56,16 @@ def fixture():
            "metadata": metadata("api-current-1", "pod-uid", annotations={ANNOTATION: REVISION},
                                 owner=("ReplicaSet", "api-current", "rs-uid")),
            "spec": deepcopy(template["spec"]), "status": {"phase": "Running", "podIP": IP, "podIPs": [{"ip": IP}],
-               "containerStatuses": [{"name": "api", "ready": True, "imageID": IMAGE, "state": {"running": {}}}]}}
+               "containerStatuses": [{"name": "api", "ready": True, "imageID": IMAGE, "state": {"running": {"startedAt": "2026-01-01T09:00:00Z"}}}]}}
     ref = {"kind": "Pod", "namespace": "example", "name": "api-current-1", "uid": "pod-uid"}
     service = {"kind": "Service", "apiVersion": "v1", "metadata": metadata("api", "service-uid"),
-               "spec": {"selector": LABELS, "type": "ClusterIP"}}
+               "spec": {"selector": LABELS, "type": "ClusterIP", "ports": [{"port": 80, "targetPort": 3000}]}}
     endpoint = {"kind": "Endpoints", "apiVersion": "v1", "metadata": metadata("api", "endpoints-uid"),
                 "subsets": [{"addresses": [{"ip": IP, "targetRef": ref}], "ports": [{"port": 3000}]}]}
     partition = {"kind": "EndpointSlice", "apiVersion": "discovery.k8s.io/v1", "addressType": "IPv4",
                  "metadata": metadata("api-1", "slice-uid", labels={check.BACKENDS: "api"},
                                       owner=("Service", "api", "service-uid")),
-                 "endpoints": [{"addresses": [IP], "conditions": {"ready": True, "serving": True,
+                 "ports": [{"port": 3000}], "endpoints": [{"addresses": [IP], "conditions": {"ready": True, "serving": True,
                                                                    "terminating": False}, "targetRef": ref}]}
     return {"deployment": dep, "replicasets": [rs, old], "pods": [pod], "services": [service],
             "endpoints": [endpoint], "endpointslices": [partition]}
@@ -99,7 +99,7 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual((row["deployment"], row["namespace"], row["revision"], row["digest"]),
                          ("api", "example", REVISION, DIGEST))
         self.assertEqual(row["context"], "example-cluster")
-        self.assertEqual(row["pods"], [{"name": "api-current-1", "uid": "pod-uid", "address": IP}])
+        self.assertEqual(row["pods"], [{"name": "api-current-1", "uid": "pod-uid", "address": IP, "startedAt": "2026-01-01T09:00:00Z"}])
         self.assertRegex(row["observedAt"], r"\+00:00$")
 
     def test_refuses_unproved_rollout(self):
@@ -118,6 +118,9 @@ class RolloutTests(unittest.TestCase):
             data["endpointslices"].append(partition)
 
         cases = [
+            ("Host-network", lambda d: d["pods"][0]["spec"].update(hostNetwork=True)),
+            ("backend ports", lambda d: d["endpointslices"][0].pop("ports")),
+            ("backend ports", lambda d: d["endpoints"][0]["subsets"][0]["ports"][0].update(port=9999)),
             ("exactly one API ReplicaSet", second_active),
             ("not Recreate", lambda d: d["deployment"]["spec"]["strategy"].update(type="RollingUpdate")),
             ("unexpected image digest", lambda d: d["pods"][0]["status"]["containerStatuses"][0].update(imageID="wrong")),

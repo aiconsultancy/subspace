@@ -34,6 +34,7 @@ an old successful report when a new check fails.
 ```sh
 set -eu
 umask 077
+: > database-clients.json
 ROLLOUT_ARTIFACT_PATH="$PWD/api-rollout.json"
 python3 scripts/check-api-rollout.py \
   --context "$KUBE_CONTEXT" --namespace "$API_NAMESPACE" \

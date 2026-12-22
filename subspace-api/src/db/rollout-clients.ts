@@ -45,12 +45,20 @@ export function rolloutObservation(value: unknown, revision: string, now: number
   const elapsed = now - Date.parse(row.observedAt);
   if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > maxObservationAge)
     throw new Error("Kubernetes rollout evidence is stale or has an invalid time.");
-  const pods = new Set<string>();
+  const pods = new Map<string, number>();
   for (const pod of row.pods) {
     const ip = address(record(pod)?.address);
     if (!ip || loopback(ip) || pods.has(ip))
       throw new Error("Invalid API pod addresses in rollout evidence.");
-    pods.add(ip);
+    const started = record(pod)?.startedAt;
+    if (
+      !nonempty(started) ||
+      !observedTime.test(started) ||
+      !Number.isFinite(Date.parse(started)) ||
+      Date.parse(started) > now
+    )
+      throw new Error("Invalid API container start time.");
+    pods.set(ip, Date.parse(started));
   }
   return {
     revision,
@@ -71,7 +79,7 @@ export function classifyDatabaseClients(
   rows: readonly unknown[],
   revision: string,
   role: string,
-  pods: ReadonlySet<string>,
+  pods: ReadonlyMap<string, number>,
 ) {
   const clients = rows.map((client) => {
     const row = record(client);
@@ -99,7 +107,9 @@ export function classifyDatabaseClients(
               ? "unrecognised application or different revision"
               : !pods.has(ip)
                 ? "client address is not a verified API pod"
-                : null;
+                : Date.parse(backendStart) < (pods.get(ip) ?? Infinity)
+                  ? "database session predates the current API container"
+                  : null;
     return { applicationName, clientAddress: ip, backendStart, expected: reason === null, reason };
   });
   return { verified: clients.length > 0 && clients.every((client) => client.expected), clients };
