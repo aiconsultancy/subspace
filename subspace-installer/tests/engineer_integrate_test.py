@@ -293,9 +293,9 @@ class IntegrationTests(unittest.TestCase):
         self.plans.refresh_base(old, {**old.base, "settingsRevision": 2})
         with self.integration(fork, self.fail) as integration:
             outcome, landed = self.advance(integration, plan, effective=effective)
-            self.assertEqual(outcome[0], PlanState.BLOCKED)  # No Decisions transport in this fixture.
+            self.assertEqual(outcome[0], PlanState.DECIDING)  # No Decisions transport in this fixture.
             self.assertEqual(landed["mergedCommit"], merged)
-            self.plans.answer(plan.id, QUESTION.key, "certificate")
+            self.plans.answer(plan.id, QUESTION.key, "certificate", by="local:0:root", wake=f"decide:{QUESTION.key}")
             outcome, landed = self.advance(integration, plan, effective=effective)
             self.assertEqual(outcome[0], PlanState.READY)
             self.assertEqual(outcome[1]["settings"], {"irc.auth": "certificate"})

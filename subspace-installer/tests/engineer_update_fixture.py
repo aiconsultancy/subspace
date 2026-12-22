@@ -2,7 +2,7 @@
 repository, an AICD-style fork, LocalForge, FakeDecisionsAPI and a scripted model. Everything is local: file://
 remotes, a loopback HTTP server and a stub opencode, with fictional organisations and example.com people."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from base64 import urlsafe_b64decode
 from email.message import Message
 import hashlib
@@ -622,7 +622,9 @@ class FakeDecisionsAPI:
     a predicate on the token, refuses anything else with 401. A decision's tags follow the API's rule (TAG). answer()
     records an admin's answer as the API would after a chat or web answer. Use it as a context manager; base_url is
     its origin. It deliberately stays a minimal subset of the Decisions API: only what the Engineer's decisions client
-    uses."""
+    uses. While drop_created is true, a create commits and then the connection closes without a response, as when a
+    response is lost. With create_gate set to an Event, a create commits only once the event is set, as a slow
+    server's would after a client's timeout."""
 
     REQUIRED = ("projectId", "title", "decidedOn", "decision")
     TOKEN = "example-agent-token"
@@ -633,6 +635,9 @@ class FakeDecisionsAPI:
     def __init__(self, token=TOKEN):
         self.decisions, self.requests, self.lock = {}, [], threading.Lock()
         self.accepts = token if callable(token) else token.__eq__
+        self.drop_created = False
+        self.create_gate = None  # an Event a create waits on before it commits, as a slow server's does
+        self.creates_arrived = 0
         api = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -641,11 +646,12 @@ class FakeDecisionsAPI:
 
             def reply(self, status, body, kind="application/json"):
                 data = json.dumps(body).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", kind)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                with suppress(BrokenPipeError, ConnectionResetError):  # A client that gave up hears nothing.
+                    self.send_response(status)
+                    self.send_header("Content-Type", kind)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
 
             def problem(self, status, detail):
                 self.reply(status, {"status": status, "detail": detail}, "application/problem+json")
@@ -685,9 +691,15 @@ class FakeDecisionsAPI:
                     body = json.loads(raw) if raw else None
                 except (ValueError, RecursionError):
                     malformed = malformed or "Invalid request JSON."
+                if method == "POST" and api.create_gate is not None:
+                    api.creates_arrived += 1
+                    api.create_gate.wait(10)  # Still committing after the client has given up.
                 with api.lock:
                     status, reply = self.respond(method, path, query, authorised, body, malformed)
                     api.requests.append({"method": method, "path": path, "query": query, "body": body, "status": status})
+                    if api.drop_created and method == "POST" and status == 201:
+                        self.close_connection = True  # Committed; the response is lost.
+                        return None
                 return self.reply(status, reply) if status < 400 else self.problem(status, reply)
 
             def do_GET(self):
@@ -772,7 +784,7 @@ class FakeDecisionsAPI:
     def answer(self, identifier, option):
         """Record the admin's answer: the decision is accepted with option selected, at the next version."""
         with self.lock:
-            decision = next(item for item in self.decisions.values() if identifier in (item["id"], item["identifier"]))
+            decision = next(item for item in self.decisions.values() if identifier in (item["id"], item.get("identifier")))
             if option not in {choice["id"] for choice in decision["choices"]["options"]}:
                 raise ValueError(f"{identifier} has no option {option}")
             decision.update(status="accepted", selectedOptionId=option, version=decision["version"] + 1)

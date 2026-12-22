@@ -19,7 +19,7 @@ import time
 from durable_file import sync_directory, write_durable
 from engineer_checks import run_check
 from engineer_config import check_inventory
-from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
+from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question, checked_base
 from engineer_deploy_repo import DeploymentStore, reclaim_as_root
 from engineer_forge import CredentialUnavailable, ForgeError, PublicationScopeError, branch_ref
 from engineer_git import GroupUncertain
@@ -437,14 +437,21 @@ def with_settings(config, settings):
 def configured_decisions(config):
     settings = config.get("decisions")
     if settings is None:
-        return None  # No substitute identity: the planner exposes the blocked decision action.
-    keys = ("baseUrl", "projectId", "assigneeId", "agentName", "agentModel")
+        return None  # No substitute identity: the planner waits for a local answer.
+    keys = ("baseUrl", "projectId", "agentName", "agentModel")
     if not isinstance(settings, dict) or any(not isinstance(settings.get(key), str) or not settings[key] for key in keys):
         raise ValueError("Incomplete update Decisions identity")
 
-    base, project, admin, name, model = (settings[key] for key in keys)
-    return Decisions(DecisionsClient(base, DecisionsSigner(base.rstrip("/"))), project, admin,
-                     (name, model), lambda: date.today().isoformat())
+    base, project, name, model = (settings[key] for key in keys)
+    admin = settings.get("assigneeId")
+    if admin is not None and (not isinstance(admin, str) or not admin):
+        raise ValueError("Invalid enrolled Decisions assignee")
+    recorder = settings.get("recorderId")
+    if not recorder:
+        return None  # Older settings can still use the local answer channel.
+    origin = checked_base(base)
+    return Decisions(DecisionsClient(origin, DecisionsSigner(origin)), project, admin,
+                     (name, model), lambda: date.today().isoformat(), recorder)
 
 
 def installed_gate():

@@ -115,7 +115,7 @@ def snapshot(db, config=None, *, clock=time.time):
         "window": {"open": True, "next": None},
         "paused": None if hold is None else {"by": "control", "until": hold.get("until")},
         "pendingDecisions": sorted(filter(None, (name(decision.identifier) for decision in plans._decisions(
-            "WHERE answered IS NULL AND identifier IS NOT NULL ORDER BY plan DESC LIMIT ?", DECISIONS)))) if plans
+            "WHERE answered IS NULL AND identifier IS NOT NULL ORDER BY d.plan DESC LIMIT ?", DECISIONS)))) if plans
         else [],
     }
     while len(json.dumps(result).encode()) > SNAPSHOT_LIMIT and result["components"]:
