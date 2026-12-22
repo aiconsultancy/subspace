@@ -303,6 +303,18 @@ class Driver(unittest.TestCase):
                 self.assertEqual(len(ports.identities.calls), int(during))
                 self.assertFalse(ports.apply.applied)
 
+    def test_capture_lost_entering_guard_during_receipt_reconciliation(self):
+        from engineer_deploy_apply_test import Crash
+
+        deploy_id, ports = self.through_apply()
+        ports.apply.crash = "after"
+        with self.assertRaises(Crash):
+            apply.tick(self.db, deploy_id, ports, clock=self.clock)
+        ports.guard.before_write = lambda: setattr(self.capture, "reply", Absent.NONE)
+        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.RECOVERING)
+        self.assertEqual(self.get(deploy_id)["failure"], "apply")
+        self.assertEqual(len(ports.apply.applied), 1)
+
     def test_withdrawal_during_identity_observation_prevents_disable(self):
         deploy_id, ports = self.through_apply()
         ports.identities.required = True

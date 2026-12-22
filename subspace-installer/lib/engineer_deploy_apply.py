@@ -318,9 +318,9 @@ class Driver:
         return self.section(lambda: self.reconcile(handoff, attempts, record, intent, kind, saved),
                             handoff.generation)
 
-    def assess(self, deploy, *, started, expected=None):
+    def assess(self, deploy, *, started, expected=None, admit=False):
         """One interpretation of a guard observation, before and inside the guarded section."""
-        raw = self.ask(self.ports.guard.handoff, deploy, expected is not None)
+        raw = self.ask(self.ports.guard.handoff, deploy, admit)
         if raw is UNKNOWN:
             return Outcome.BLOCKED
         begun = started or retirement.began(self.db, self.id, entry_of(deploy))
@@ -340,7 +340,7 @@ class Driver:
         deploy = deploys.get(self.db, id=self.id, clock=self.clock)
         if deploy is None:
             return retirement.Result.UNKNOWN
-        result = self.assess(deploy, started=False, expected=handoff)
+        result = self.assess(deploy, started=False, expected=handoff, admit=True)
         if isinstance(result, Handoff):
             return retirement.Result.READY
         if isinstance(result, Outcome):
@@ -360,6 +360,9 @@ class Driver:
         entry = handoff.entry
         if not self.consistent(entry, attempts):
             return False
+        if kind == "none" and executor.ready_digest(self.db, deploys.get(self.db, id=self.id, clock=self.clock)) is None:
+            failure = Failure.APPLY if retirement.began(self.db, self.id, entry) else Failure.OUTSIDE
+            return self.recovering(entry, attempts, failure)
         seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff.components)
         if seen is None:
             return Outcome.BLOCKED
@@ -426,11 +429,16 @@ class Driver:
 
     def settle(self, handoff, attempts, record, intent, revisions):
         """Inside a section: record done with the receipt and move to migrating while the pause is still held."""
-        fence = self.ask(self.ports.guard.fenced, handoff)
-        if fence is False:
-            return self.recovering(handoff.entry, attempts, Failure.APPLY)
-        if fence is not True:
-            return Outcome.BLOCKED
+        # Reconciliation needs durable and live capture proof under the lock, even
+        # after a crash. It never needs permission to start another effect.
+        current = deploys.get(self.db, id=self.id, clock=self.clock)
+        if current is None:
+            return False
+        proof = self.assess(current, started=True, expected=handoff)
+        if isinstance(proof, Outcome):
+            return proof
+        if isinstance(proof, Failure):
+            return self.recovering(handoff.entry, attempts, proof)
         kind, evidence, saved = self.intent(handoff.entry)
         if (not self.consistent(handoff.entry, attempts) or evidence != record
                 or kind not in ("running", "done") or kind == "done" and saved != intent.id):
