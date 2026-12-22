@@ -6,7 +6,7 @@
  * - only the inventoried files mention the switch table, each exactly as often as reviewed;
  * - every write of the switch, in Drizzle, an `sql` template or migration SQL, is one of the reviewed
  *   forms that set it off, with no upsert that could set it on;
- * - no shipped code writes a service identity or references a reactivation mark;
+ * - only the guarded stores insert service rows, no route enrols and no code writes a reactivation mark;
  * - the command refuses `enable` before it reads a database.
  */
 import { describe, expect, test } from "bun:test";
@@ -181,7 +181,7 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
     expect(Object.fromEntries(writes)).toEqual(reviewed);
   });
 
-  test("shipped code only changes the assignee on existing service rows and writes no reactivation marks", () => {
+  test("only the reviewed stores insert service rows or change assignees and no reactivation mark is written", () => {
     expect(
       shipped()
         .filter(({ text }) => reactivationMark.test(text))
@@ -197,11 +197,21 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
     ).toEqual({
       "src/stores/service-agents/postgres.ts": [
         ".update(serviceAgents) .set({ assigneeId }) .where( and(eq(serviceAgents.organisationId, organisationId), eq(serviceAgents.userId, userId)), ), ),",
+        ".insert(serviceAgents).values(row)), ),",
       ],
       "src/stores/service-agents/sqlite.ts": [
         ".update(sqlite.serviceAgents) .set({ assigneeId: canonical(assigneeId) }) .where( and( eq(sqlite.serviceAgents.organisationId, canonical(organisationId)), eq(sqlite.serviceAgents.userId, canonical(userId)), ), ), ),",
+        ".insert(sqlite.serviceAgents).values({",
       ],
     });
+  });
+
+  test("the guarded enrolment policy has no shipped caller", () => {
+    expect(
+      shipped()
+        .filter(({ text }) => /\benrolServiceAgentWith\b/u.test(text))
+        .map(({ path }) => path),
+    ).toEqual(["src/stores/service-agents/policy.ts"]);
   });
 
   test("only the two credential stores insert into agent_credentials", () => {

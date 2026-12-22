@@ -1,3 +1,5 @@
+import { guardedServiceWrite, requireServiceWrite } from "../service-switch/guard";
+import { credentialEditsPostgres } from "../credential-management/postgres";
 import { and, eq } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
@@ -46,6 +48,21 @@ export function serviceAgentEditsPostgres(tx: EffectPgDatabase, member: Member):
 
 export function serviceAgentStorePostgres(db: EffectPgDatabase): ServiceAgentStore {
   return {
+    enrol: (member, work) =>
+      guardedServiceWrite(db, member.organisationId, (tx, lease) =>
+        work({
+          ...serviceAgentEditsPostgres(tx, member),
+          credentials: {
+            ...credentialEditsPostgres(tx),
+            requireServiceWrite: (organisationId) => requireServiceWrite(tx, organisationId, lease),
+          },
+          confine: (row) =>
+            Effect.andThen(
+              requireServiceWrite(tx, row.organisationId, lease),
+              Effect.asVoid(tx.insert(serviceAgents).values(row)),
+            ),
+        }),
+      ),
     transaction: (member, work) =>
       organisationTransaction(db, member.organisationId, (tx) =>
         work(serviceAgentEditsPostgres(tx, member)),

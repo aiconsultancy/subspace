@@ -61,19 +61,25 @@ const activeConflict = () => problem(409, "This certificate is already registere
  * transaction, which holds the organisation's lock and has checked that the member belongs to it.
  * A certificate that is active anywhere, or was revoked in this organisation, is refused (409): a
  * fingerprint names one active credential, because a token names no organisation, and a revoked
- * key stays revoked. This release refuses service-identity key registration and refuses the
- * reserved `decisions` scope on any other key (409).
+ * key stays revoked. Only guarded service writes can register a decisions-only key.
  */
 export function registerCertificate(edits: CredentialEdits, values: CertificateRegistration) {
   return Effect.gen(function* () {
     const { certificate } = values;
     const scopes = [...new Set(values.scopes)].sort();
-    if (yield* edits.isServiceAgent(values.organisationId, values.userId))
-      return yield* Effect.fail(serviceIdentitiesDisabled());
-    if (scopes.includes("decisions"))
+    const service = yield* edits.isServiceAgent(values.organisationId, values.userId);
+    if (service) {
+      if (!edits.requireServiceWrite) return yield* Effect.fail(serviceIdentitiesDisabled());
+      yield* edits.requireServiceWrite(values.organisationId);
+      if (scopes.length !== 1 || scopes[0] !== "decisions")
+        return yield* Effect.fail(
+          problem(409, "A service identity's key has the scope decisions only."),
+        );
+    } else if (scopes.includes("decisions")) {
       return yield* Effect.fail(
         problem(409, "Only a service identity's key has the scope decisions."),
       );
+    }
     if (yield* edits.activeCredential(certificate.fingerprint))
       return yield* Effect.fail(activeConflict());
     if (yield* edits.revokedInOrganisation(values.organisationId, certificate.fingerprint))
@@ -94,6 +100,25 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
       pairingInviteId: values.pairingInviteId ?? null,
     });
     if (!row) return yield* Effect.fail(activeConflict());
+    return row;
+  });
+}
+
+export function addAgentCredential(
+  edits: CredentialEdits,
+  actor: Member,
+  values: CertificateRegistration,
+  summary = "Added a key credential to an agent.",
+) {
+  return Effect.gen(function* () {
+    const row = yield* registerCertificate(edits, values);
+    yield* edits.audit(actor, {
+      action: "agentCredentialAdded",
+      entityType: "AgentCredential",
+      entityId: row.id,
+      summary,
+      changes: { agentId: values.userId, fingerprint: row.fingerprint, scopes: row.scopes },
+    });
     return row;
   });
 }
@@ -134,20 +159,13 @@ export function addCredentialWith(
       Effect.gen(function* () {
         if (!(yield* tx.agentExists(organisationId, agentId)))
           return yield* Effect.fail(agentNotFound());
-        const row = yield* registerCertificate(tx, {
+        const row = yield* addAgentCredential(tx, member, {
           organisationId,
           userId: agentId,
           certificate,
           scopes: payload.scopes,
           label: payload.label,
           createdById: member.id,
-        });
-        yield* tx.audit(member, {
-          action: "agentCredentialAdded",
-          entityType: "AgentCredential",
-          entityId: row.id,
-          summary: "Added a key credential to an agent.",
-          changes: { agentId, fingerprint: row.fingerprint, scopes: row.scopes },
         });
         return credentialDto(row);
       });
