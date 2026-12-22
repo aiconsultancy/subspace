@@ -7,7 +7,7 @@ export class Database extends Context.Service<Database, PgDrizzle.EffectPgDataba
   "subspace/Database",
 ) {}
 
-export function databaseLayer(url: string, maxConnections = 10) {
+export function databaseLayer(url: string, maxConnections = 10, applicationName?: string) {
   return Layer.effectContext(
     Effect.map(PgDrizzle.makeWithDefaults(), (db) =>
       Context.make(Database, db).pipe(Context.add(SelectedDatabase, { backend: "postgres", db })),
@@ -17,6 +17,7 @@ export function databaseLayer(url: string, maxConnections = 10) {
       PgClient.layer({
         url: Redacted.make(url),
         maxConnections,
+        applicationName,
       }),
     ),
   );

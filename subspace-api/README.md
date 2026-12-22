@@ -786,6 +786,7 @@ links.
 | `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`                                          | Optional GitHub App used to reconcile mapped pull requests.                                                     |
 | `GITHUB_APP_PRIVATE_KEY_FILE`, `GITHUB_APP_PRIVATE_KEY`                                | Private RSA PEM mounted as a file or supplied in the environment. Configure one key source.                     |
 | `GITHUB_POLL_INTERVAL_SECONDS`                                                         | Poll interval, defaulting to 120 seconds.                                                                       |
+| `SUBSPACE_API_REVISION`                                                                | Full lowercase commit SHA. Overrides the PostgreSQL API session label for rollout checks. Optional.             |
 | `DATABASE_POOL_SIZE`                                                                   | PostgreSQL connections per API process. Defaults to 10, with one reserved for updates.                          |
 | `SSE_MAX_STREAMS_PER_USER`, `SSE_MAX_STREAMS`                                          | Concurrent update streams per user and per process. Default to 16 and 256.                                      |
 | `DATABASE_BACKEND`                                                                     | `postgres` by default. Use `sqlite` only for a single API process on one host.                                  |
