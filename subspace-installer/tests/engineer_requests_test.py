@@ -936,8 +936,9 @@ class LocalAnswerTest(Fixture):
         self.assertEqual(self.rows("SELECT answer FROM plan_decisions"), [("certificate",)])
 
     def test_only_the_administrator_answers_and_the_answer_names_them(self):
-        # A granted requester may ask for repairs and updates, not choose how the installation changes.
-        self.assertEqual(self.answer("certificate", uid=OPERATOR), {"reply": "not-authorised"})
+        # Even a misleading audit label cannot give a granted requester the administrator's authority.
+        with patch.object(intake, "caller", return_value="local:0:root"):
+            self.assertEqual(self.answer("certificate", uid=OPERATOR), {"reply": "not-authorised"})
         self.assertEqual(self.rows("SELECT answer FROM plan_decisions"), [(None,)])
         self.assertEqual(self.rows("SELECT count(*) FROM plan_decision_answerers"), [(0,)])
         self.assertEqual(self.answer("certificate"), {"reply": "answered", "answer": "certificate"})

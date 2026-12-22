@@ -32,6 +32,7 @@ import time
 import uuid
 
 import engineer_grant
+from engineer_grant import OWNER
 from fleet_validate import LINUX_USER
 import engineer_update_entry as updates
 import people
@@ -46,7 +47,7 @@ MAX_FRAME = 16 * 1024
 ORIGIN = "local"
 # The caller who may answer an update decision: root, the installation's administrator. Other granted requesters may
 # ask for repairs and updates, not choose how the installation changes. Any automation running as root may answer too.
-ADMINISTRATOR = 0
+Peer = namedtuple("Peer", "uid channel")
 TIMEOUT = 2
 # How long a client waits for each reply, the hello included. The server reads a body within TIMEOUT, and admission
 # waits up to BUSY_MS for each journal lock it takes, the write lock and then the commit, so that a request made
@@ -114,15 +115,15 @@ def decode_receipt(body):
     return Receipt(**{**body, "state": JobState(body["state"])})
 
 
-def decode_request(who, frame):
-    return Request(who, canonical_request_id(frame.get("requestID")), frame.get("text"))
+def decode_request(peer, frame):
+    return Request(peer.channel, canonical_request_id(frame.get("requestID")), frame.get("text"))
 
 
-def decode_status(who, frame):
+def decode_status(peer, frame):
     """(who, number): every caller, root included, sees only their own requests."""
     if not valid_request_number(frame.get("id")):
         raise ValueError("Invalid request number")
-    return who, frame["id"]
+    return peer.channel, frame["id"]
 
 
 def submit_request(journal, request):
@@ -137,7 +138,7 @@ def request_status(journal, query):
     return (Reply.NOT_FOUND, {}) if receipt is None else (Reply.RECEIPT, receipt_body(receipt))
 
 
-def decode_update(_who, frame):
+def decode_update(_peer, frame):
     if frame.keys() != {"op"}:
         raise ValueError("An update check takes no arguments")
     return None
@@ -155,7 +156,7 @@ def answered(body):
     return body["answer"]
 
 
-def decode_answer(who, frame):
+def decode_answer(peer, frame):
     """(channel, admitted, plan, key, option) of a local answer to an update decision, when the Decisions API cannot
     take it. The channel is the caller (local:UID:account) and, from the root-run client, the sudo user who ran it:
     only root's answer is admitted, so that name is as trustworthy as root."""
@@ -169,8 +170,8 @@ def decode_answer(who, frame):
         raise ValueError("Invalid option")
     if sudo is not None and (not isinstance(sudo, str) or not LINUX_USER.fullmatch(sudo)):
         raise ValueError("Invalid sudo user")
-    admitted = who.startswith(f"{ORIGIN}:{ADMINISTRATOR}:")
-    return f"{who}:sudo={sudo}" if sudo else who, admitted, plan, key, option
+    channel = f"{peer.channel}:sudo={sudo}" if sudo else peer.channel
+    return channel, peer.uid == OWNER, plan, key, option
 
 
 def answer_decision(journal, query):
@@ -197,7 +198,7 @@ def answer_decision(journal, query):
     return Reply.ANSWERED, {"answer": recorded.answer}
 
 
-# Each operation decodes (caller, frame) into a query and handles (journal, query) to produce a reply. An operation
+# Each operation decodes (peer, frame) into a query and handles (journal, query) to produce a reply. An operation
 # can also return any COMMON reply. Anything else leaves the result unconfirmed.
 HELLO = {Reply.READY: bare, Reply.NOT_AUTHORISED: bare}
 COMMON = {Reply.RETRY: bare, Reply.INVALID: bare, Reply.UNAVAILABLE: bare}
@@ -308,11 +309,11 @@ def handle(conn, journal, grant_path, credentials=None):
             reply(conn, HELLO, Reply.NOT_AUTHORISED)
             return False
         reply(conn, HELLO, Reply.READY)
-        who = caller(uid, name)
+        peer = Peer(uid, caller(uid, name))
         try:
             frame = receive(conn)
             operation = OPERATIONS[frame.get("op")]
-            query = operation.decode(who, frame)
+            query = operation.decode(peer, frame)
         except (KeyError, TypeError, ValueError, RecursionError):
             reply(conn, COMMON, Reply.INVALID)
             return False
