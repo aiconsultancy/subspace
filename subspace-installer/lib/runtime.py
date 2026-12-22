@@ -6008,7 +6008,8 @@ def engine(path, attach=False):
     if attach:
         # The TUI only talks to the engine, which runs the tools; the private TMPDIR is the engine's.
         env.pop("TMPDIR", None)
-    elif "TMPDIR" in env:
+    elif "TMPDIR" in settings["environment"]:
+        # Only the configured officer directory is ours to create or chmod.
         toolchains.private_tmp(env["TMPDIR"])
     os.umask(0o027)
     os.chdir(settings["directory"])

@@ -6,6 +6,7 @@ import os
 import json
 from pathlib import Path
 import pwd
+import select
 import subprocess
 import sys
 import unittest
@@ -321,6 +322,7 @@ class GatewayEvidenceTests(SourceInventoryTestCase):
         self.addCleanup(child.stdout.close)
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
+        self.assertTrue(select.select([child.stdout], [], [], 10)[0], "child startup timed out")
         self.assertEqual(child.stdout.readline(), b"ready\n")
         seen = observe.process_command(child.pid)
         self.assertEqual(seen[:2], (os.path.realpath(sys.executable), argv))
