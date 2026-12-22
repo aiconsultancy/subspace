@@ -201,11 +201,6 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
     entry, writes = frozen(deploy.phase_inputs)
     if admitted is None or entry is None or writes != admitted:
         return Reason.SCOPE  # A deployment or settings flag frozen for a component-only target included.
-    if sample is not None:
-        pin = deploy.target["deployment"]
-        repository = remote_key(pin["repository"])
-        if repository is None or remote_key(config.get("deploymentRepositoryUrl")) != repository:
-            return Reason.SCOPE
     pins = {name: deploy.target["components"][name]["commit"] for name in writes.components}
     if type(check) is not Check:
         return Reason.INVALID if check is Refusal.MALFORMED else Reason.REQUEST
@@ -238,10 +233,11 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
         return when is not None and request.requested < when <= limit and now - when <= max_age
 
     if sample is not None:
+        pin = deploy.target["deployment"]
         if not identity(sample.request) or sample.request != request:
             return Reason.EVIDENCE_MISSING
         if (type(sample.repository) is not str or type(sample.commit) is not str
-                or remote_key(sample.repository) != repository or sample.commit != pin["commit"]):
+                or remote_key(sample.repository) != remote_key(pin["repository"]) or sample.commit != pin["commit"]):
             return Reason.PIN_MISMATCH
         if not fresh(sample.at, used["revisions"]):
             return Reason.EVIDENCE_STALE
