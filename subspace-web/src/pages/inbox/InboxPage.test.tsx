@@ -28,7 +28,7 @@ describe("Inbox", () => {
     await screen.findByRole("main");
     const user = userEvent.setup();
 
-    await screen.findByRole("link", { name: "Inbox, 6 unread" });
+    await screen.findByRole("link", { name: /^Inbox\s*6\s*unread$/u });
     await main().findByRole("button", { name: mention });
     await user.click(main().getByRole("button", { name: "People" }));
     await user.click(main().getByRole("button", { name: "Mentions" }));
@@ -47,7 +47,7 @@ describe("Inbox", () => {
     await user.click(mark);
 
     await main().findByRole("heading", { name: "No unread notifications" });
-    await screen.findByRole("link", { name: "Inbox, 5 unread" });
+    await screen.findByRole("link", { name: /^Inbox\s*5\s*unread$/u });
     expect(
       main().getByRole("button", { name: "Mentions", pressed: true }),
     ).toBeVisible();
@@ -83,7 +83,7 @@ describe("Inbox", () => {
       await main().findByRole("button", { name: `Mark unread: ${mention}` }),
     );
     await main().findByRole("button", { name: `Mark read: ${mention}` });
-    await screen.findByRole("link", { name: "Inbox, 6 unread" });
+    await screen.findByRole("link", { name: /^Inbox\s*6\s*unread$/u });
   });
 
   it("appends the next API page", async () => {
@@ -147,7 +147,7 @@ describe("Inbox", () => {
     await waitFor(() => {
       expect(live.watched()).toContain("PLAT");
     });
-    await screen.findByRole("link", { name: "Inbox, 6 unread" });
+    await screen.findByRole("link", { name: /^Inbox\s*6\s*unread$/u });
     server.use(
       http.get(`${listEndpoint}/unread-counts`, () =>
         HttpResponse.json({}, { status: 404 }),

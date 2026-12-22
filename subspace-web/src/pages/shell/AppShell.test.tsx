@@ -43,7 +43,9 @@ describe("the shell", () => {
     const { container } = await shellAt("/project-evidence?project=PLAT");
     const work = within(screen.getByRole("list", { name: "Work" }));
 
-    const inbox = await work.findByRole("link", { name: "Inbox, 6 unread" });
+    const inbox = await work.findByRole("link", {
+      name: /^Inbox\s*6\s*unread$/u,
+    });
 
     const current = await work.findByRole("link", {
       name: "Project evidence",

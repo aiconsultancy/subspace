@@ -38,7 +38,7 @@ export function InboxRailItem({
           </span>
         ) : undefined
       }
-      accessibleLabel={total > 0 ? `Inbox, ${String(total)} unread` : undefined}
+      collapsedLabel={total > 0 ? `Inbox ${String(total)} unread` : undefined}
     />
   );
 }

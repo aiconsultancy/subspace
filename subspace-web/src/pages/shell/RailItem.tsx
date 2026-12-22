@@ -10,7 +10,7 @@ export interface RailItemProps {
   readonly to: string;
   readonly search?: Readonly<Record<string, string>>;
   readonly label: string;
-  readonly accessibleLabel?: string | undefined;
+  readonly collapsedLabel?: string | undefined;
   readonly icon: IconName;
   readonly active: boolean;
   readonly collapsed: boolean;
@@ -24,7 +24,7 @@ export function RailItem({
   to,
   search,
   label,
-  accessibleLabel,
+  collapsedLabel,
   icon,
   active,
   collapsed,
@@ -38,8 +38,8 @@ export function RailItem({
         search={search ?? {}}
         activeOptions={{ exact: true, includeSearch: true }}
         aria-current={active ? "page" : undefined}
-        aria-label={accessibleLabel}
-        title={collapsed ? (accessibleLabel ?? label) : undefined}
+        aria-label={collapsed ? collapsedLabel : undefined}
+        title={collapsed ? (collapsedLabel ?? label) : undefined}
         onClick={onNavigate}
         className={cn(
           "flex h-8 items-center gap-2.5 rounded-md px-2 text-foreground no-underline hover:bg-foreground/8 hover:no-underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring",

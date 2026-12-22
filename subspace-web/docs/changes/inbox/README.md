@@ -7,7 +7,9 @@ uses the same filters as the list and includes matching unread rows on other
 pages.
 
 The list and count refresh after writes, issue or decision updates, and
-reconnection. A failed background refresh keeps the last results visible.
+reconnection. While you are on another page, the rail count uses that page's
+live project updates and refreshes once a minute while the tab is visible.
+A failed background refresh keeps the last results visible.
 When access changes, the app discards its cached inbox results and reads
 again. Opening a notification reads the current issue or decision identifier.
 It focuses the linked comment when it is available in the discussion,

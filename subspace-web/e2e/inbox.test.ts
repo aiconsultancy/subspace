@@ -1,5 +1,18 @@
 import { expect, test } from "@playwright/test";
 
+import { expectNoViolations } from "./helpers.ts";
+
+test("the Inbox badge is part of the rail link's accessible name", async ({
+  page,
+}) => {
+  await page.goto("/inbox?as=contributor&latency=0");
+
+  await expect(
+    page.getByRole("link", { name: "Inbox 6 unread", exact: true }),
+  ).toBeVisible();
+  await expectNoViolations(page);
+});
+
 test("the inbox fits a phone and opens a notification by keyboard", async ({
   page,
 }) => {
