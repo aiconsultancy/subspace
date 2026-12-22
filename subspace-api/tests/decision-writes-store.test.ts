@@ -1046,7 +1046,11 @@ function contract(harness: Harness) {
         ).toMatchObject({ status: 404, detail: "Project not found." });
         expect(
           yield* Effect.flip(b.create(captain, proposal({ projectId: ids.old }))),
-        ).toMatchObject({ status: 409, detail: "Unarchive the project before logging decisions." });
+        ).toMatchObject({
+          status: 409,
+          type: "urn:subspace:problem:decision-project-archived",
+          detail: "Unarchive the project before logging decisions.",
+        });
         expect(
           yield* Effect.flip(b.create(owner, proposal({ issueIds: [ids.arcIssue] }))),
         ).toMatchObject({ status: 400, detail: "Decision issues must belong to its project." });

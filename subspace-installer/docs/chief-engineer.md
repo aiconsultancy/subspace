@@ -369,7 +369,10 @@ redirect, so the bearer goes nowhere else. It asks each question once:
 It takes an answer only from the decision it asked, at a version no older
 than the last one it read (the search's included), with a known status and
 one of the options it offered and the same tested proposal and choice definitions. A rejected, withdrawn or superseded decision
-blocks the step with `ask again`. Anything else it cannot read as its own
+blocks the step until root answers locally. When the API identifies an
+archived project or an unavailable assignee, the Engineer suggests
+unarchiving the project or replacing the assignee. It keeps the local
+answer available in either case. Anything else it cannot read as its own
 waits 15 minutes before the next read, with the action `verify the decision
 in Subspace Decisions`, and records no answer. The plan acts only on the
 answer it records: if a local answer arrives first, the Decisions answer is

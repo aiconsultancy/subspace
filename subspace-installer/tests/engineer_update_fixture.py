@@ -638,6 +638,7 @@ class FakeDecisionsAPI:
         self.accepts = token if callable(token) else token.__eq__
         self.drop_created = False
         self.create_gate = None  # an Event a create waits on before it commits, as a slow server's does
+        self.conflict_header = None
         self.creates_arrived = 0
         api = self
 
@@ -651,6 +652,8 @@ class FakeDecisionsAPI:
                     self.send_response(status)
                     self.send_header("Content-Type", kind)
                     self.send_header("Content-Length", str(len(data)))
+                    if status == 409 and api.conflict_header:
+                        self.send_header("Subspace-Problem-Type", api.conflict_header)
                     self.end_headers()
                     self.wfile.write(data)
 

@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { approvalTarget } from "../../decision-choices";
 import type { Member, ServiceGrant } from "../../identity";
 import { confirmStanding } from "../../people";
-import { isProblem, problem } from "../../problems";
+import { isProblem, problem, problemTypes, typedProblem } from "../../problems";
 import type { DecisionWriteStore, NewDecisionInput, ProjectRow } from "./contract";
 import { validateAssignee } from "./proposal-routing";
 
@@ -157,8 +157,9 @@ export function serviceProposalRules(
         for (const person of [service.assigneeId, service.enrolledById])
           if (yield* eligible(project, person)) return { requested: undefined, fallback: person };
         return yield* Effect.fail(
-          problem(
+          typedProblem(
             409,
+            problemTypes.decisionServiceAssigneeUnavailable,
             "Neither this service identity's assignee nor the administrator who enrolled it can answer in this project. Ask an administrator to replace its assignee.",
           ),
         );

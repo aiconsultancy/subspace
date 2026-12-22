@@ -1849,7 +1849,12 @@ are deferred to PR B.
   router matched them:
   - search decisions (`GET /api/v1/decisions`);
   - read one (`GET /api/v1/decisions/{reference}`);
-  - propose one (`POST /api/v1/decisions`);
+  - propose one (`POST /api/v1/decisions`). For these two 409 responses, the
+    `Subspace-Problem-Type` header repeats the response's `type`.
+    `urn:subspace:problem:decision-project-archived` means the project
+    needs unarchiving. `urn:subspace:problem:decision-service-assignee-unavailable`
+    means neither the service assignee nor the enrolling administrator
+    can answer in the project.
   - read and add comments on a decision
     (`GET` and `POST /api/v1/decisions/{reference}/comments`, and reading one
     comment or its replies).
