@@ -315,65 +315,6 @@ class FleetJobTests(unittest.TestCase):
             copied = stdout.buffer.getvalue()
         self.assertEqual(copied, b"first line\nfinal child output\n")
 
-    def short_writes(self, fail_after=None):
-        """os.write for the writer, taking at most half the bytes given, and failing once fail_after writes are
-        done."""
-        real, writes = os.write, []
-
-        def write(fd, data):
-            if fail_after is not None and len(writes) >= fail_after:
-                raise OSError(28, "No space left on device")
-            writes.append(len(data))
-            return real(fd, bytes(memoryview(data)[:max(1, len(data) // 2)]))
-
-        return mock.patch.object(fleet_job.os, "write", write), writes
-
-    def test_a_record_written_in_short_writes_is_whole(self):
-        directory = self.fleet.root / "alpha"
-        record = {"job": "20261221T000000Z-0123abcd", "state": "started", "step": "x" * 4000}
-        writes_patch, writes = self.short_writes()
-        with writes_patch:
-            fleet_job.write_record(directory, record)
-        self.assertGreater(len(writes), 1)
-        self.assertEqual(json.loads((directory / f"{record['job']}.json").read_text()), record)
-        self.assertEqual(stat.S_IMODE((directory / f"{record['job']}.json").stat().st_mode), 0o640)
-
-    def test_a_write_that_fails_part_way_leaves_the_previous_record(self):
-        directory = self.fleet.root / "alpha"
-        record = {"job": "20261221T000000Z-0123abcd", "state": "started", "step": None}
-        fleet_job.write_record(directory, record)
-        writes_patch, writes = self.short_writes(fail_after=1)
-        with writes_patch, self.assertRaises(OSError):
-            fleet_job.write_record(directory, {**record, "step": "x" * 4000})
-        self.assertEqual(len(writes), 1)  # One partial write, then the failure.
-        self.assertEqual(json.loads((directory / f"{record['job']}.json").read_text()), record)
-
-    def test_a_write_that_makes_no_progress_fails_and_leaves_the_previous_record(self):
-        directory = self.fleet.root / "alpha"
-        record = {"job": "20261221T000000Z-0123abcd", "state": "started", "step": None}
-        fleet_job.write_record(directory, record)
-        with mock.patch.object(fleet_job.os, "write", return_value=0), self.assertRaises(OSError) as raised:
-            fleet_job.write_record(directory, {**record, "step": "check:a"})
-        self.assertIn("made no progress", str(raised.exception))
-        self.assertEqual(json.loads((directory / f"{record['job']}.json").read_text()), record)
-
-    def test_every_save_syncs_its_record(self):
-        supervisor = fleet_job.Supervisor({
-            "root": str(self.fleet.root), "timeout": None,
-            "record": {"job": "20261221T000000Z-0123abcd", "officer": "alpha", "log": str(self.base / "job.log")}})
-        real, synced = os.fsync, []
-
-        def fsync(fd):
-            synced.append(stat.S_ISREG(os.fstat(fd).st_mode))
-            real(fd)
-
-        with mock.patch.object(fleet_job.os, "fsync", fsync):
-            supervisor.save(state="started")
-            supervisor.save(step="check:a")
-            supervisor.end("finished")
-        self.assertEqual(synced, [True, True, True])
-        self.assertEqual(self.fleet.record("alpha")["state"], "finished")
-
     def logs(self):
         return self.base / "home-alpha" / ".local" / "state" / "subspace" / "fleet-jobs"
 

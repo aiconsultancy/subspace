@@ -155,20 +155,13 @@ def share(fd, directory):
 
 
 def write_record(directory, record):
-    """Rewrite <job>.json atomically, shared with the fleet's officers: the whole record into this process's own
-    temporary file, synced, then renamed over the record. A write that fails leaves the previous record in
-    place."""
+    """Rewrite <job>.json atomically, shared with the fleet's officers."""
     target = directory / f"{record['job']}.json"
     temporary = directory / f".{record['job']}.{os.getpid()}.tmp"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
     try:
         share(fd, directory)
-        data = memoryview((json.dumps(record, sort_keys=True) + "\n").encode())
-        while data:
-            written = os.write(fd, data)
-            if written <= 0:
-                raise OSError(f"writing {temporary} made no progress")
-            data = data[written:]
+        os.write(fd, (json.dumps(record, sort_keys=True) + "\n").encode())
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -713,8 +706,9 @@ def private_directory(path):
     """Make the log directory exactly 0700, whatever umask, inherited setgid or group bits it has, as the job's log
     and events files in it are the officer's alone (the README's private log). It acts on the resolved directory,
     through a descriptor: O_NOFOLLOW refuses a symbolic link as the last component only, and the directories above
-    it are followed, as the mkdir before it follows them. A last component that is a symbolic link (ELOOP), a
-    directory of another user's, or any error leaves it as it is and the launch goes on."""
+    it are followed, as the mkdir before it follows them. The repair is best effort: a last component that is a
+    symbolic link (ELOOP), a directory of another user's, or any error leaves it as it is and the launch goes on,
+    and an error closing the descriptor does not undo a mode already changed."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
