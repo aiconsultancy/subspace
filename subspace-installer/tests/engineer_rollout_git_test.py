@@ -602,6 +602,20 @@ class DesignationTest(Exchange):
         self.assertEqual(settings, Settings("fleet-c", SCOPE, (("fleet-a",), ("fleet-b", "fleet-c")),
                                             tuple(designated["shared"]), "fleet-a", "fleet-b", "#fixture"))
 
+    def test_designation_reads_the_snapshot_and_not_the_update_store(self):
+        waves = [["fleet-a"], ["fleet-b"]]
+        self.remote.commit("main", {"fleet/rollout.json": json.dumps({"coordinator": {"*": "fleet-a"}, "waves": waves})})
+        legacy = self.root / "deployment.git"
+        git("clone", "--quiet", "--bare", str(self.remote.path), str(legacy))
+        legacy.chmod(0o700)
+        old = git("--git-dir", str(legacy), "rev-parse", "HEAD")
+        self.remote.commit("main", {"fleet/rollout.json": json.dumps({"coordinator": {"*": "fleet-b"}, "waves": waves})})
+
+        actual = designation(self.cache(), self.remote.url, "fleet-a", SCOPE)
+        self.assertEqual(actual, Settings("fleet-a", SCOPE, (("fleet-a",), ("fleet-b",)), (), "fleet-b"))
+        self.assertEqual(git("--git-dir", str(legacy), "rev-parse", "HEAD"), old)
+        self.assertTrue((self.root / "deployment-survey.git" / "shallow").is_file())
+
     def test_the_designation_is_bound_to_the_configured_repository(self):
         designated = {"coordinator": {"*": "fleet-a"}, "waves": [["fleet-a"], ["fleet-b"]]}
         self.remote.commit("main", {"fleet/rollout.json": json.dumps(designated)})

@@ -3403,11 +3403,23 @@ never clear another writer's individual Git lockfiles. Release the flock and
 retry the survey or update. If you cannot prove the writers stopped, leave the
 intent in place.
 
-The shared `deployment.git` also requires reconciliation if the survey cannot
-verify it as a private bare repository. The survey does not replace it:
-that store can hold unpublished Engineer refs. Keep the flock while inspecting
-and repairing it, and preserve the refs and objects before making repairs.
-A failed probe alone is not evidence that an intent or stamp can be cleared.
+The survey and rollout designation use the shallow `deployment-survey.git`
+snapshot. The updater uses `deployment.git`, which must have full history and
+can hold unpublished Engineer branches and input pins. A failed repository
+probe is not evidence that an intent or stamp can be cleared.
+
+On upgrade, the updater can clear old shallow boundaries in `deployment.git`
+from the verified local mirror under the repository lock. If the mirror lacks
+a boundary, the updater names the store and missing commits and refuses to use
+it. Restore the missing history at the configured repository and retry. If
+that is not possible, stop the writers and hold the store's flock as above.
+Preserve the intact repository, including its refs, objects and shallow
+metadata. Reconcile any unpublished changes and recorded plans or pull
+requests before rebuilding the store. Never delete or edit the `shallow` file
+to clear an error: that does not restore the missing history.
+
+An unrelated deployment URL no longer makes a full update store shallow. A
+separate update store for each URL is not needed to prevent that failure.
 
 ### Chief Engineer acceptance
 
