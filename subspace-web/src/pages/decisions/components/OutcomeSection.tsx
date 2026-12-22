@@ -50,23 +50,33 @@ function answeredBy(
   decision: DecisionDetail,
   revisions: readonly DecisionRevision[] | undefined,
 ) {
-  const latest = revisions?.findLast((revision) =>
-    revision.changedFields.includes("status"),
+  const latest = revisions?.findLast(
+    (revision) =>
+      revision.changedFields.includes("status") ||
+      revision.changedFields.includes("answerChange"),
   );
 
   const stamp = statusStamp(decision);
 
-  const known = [decision.madeBy, decision.recordedBy].find(
-    (person) => person?.userId === stamp.by,
-  );
+  // Older responses may lack the answer log.
+  const editor = Array.isArray(decision.answerChanges)
+    ? decision.answerChanges[0]?.changedBy
+    : null;
+
+  const known = [
+    editor,
+    decision.madeBy,
+    decision.recordedBy,
+    latest?.savedBy,
+  ].find((person) => person?.userId === stamp.by);
 
   return {
-    who: latest?.savedBy.displayName ?? known?.displayName ?? null,
+    who: known?.displayName ?? (stamp.by ? null : latest?.savedBy.displayName),
     at: stamp.at ?? latest?.savedAt ?? null,
   };
 }
 
-/** "Outcome": the status, the chosen option, who and when, and the notes. */
+/** "Outcome": the status, answer, who and when, and the notes. */
 export function OutcomeSection({
   decision,
   revisions,
@@ -78,6 +88,7 @@ export function OutcomeSection({
   const { who, at } = answeredBy(decision, revisions);
   const changes = revisionNotesOf(decision);
   const reason = textOf(decision.withdrawalReason);
+  const custom = textOf(decision.customAnswer);
   const comment = textOf(decision.answerNotes);
   const chat = decision.chatAnswerSource ?? null;
 
@@ -113,6 +124,9 @@ export function OutcomeSection({
         <p className="mt-2 text-[13px] text-muted-foreground">
           {`Answered in ${chatPlaces[chat.kind]}: ${chat.reference}`}
         </p>
+      )}
+      {custom === null ? null : (
+        <OutcomeDetail heading="Custom answer" text={custom} />
       )}
       {changes === null ? null : (
         <OutcomeDetail heading="What should change" text={changes} />

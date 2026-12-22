@@ -202,6 +202,15 @@ saved in this browser under `localStorage` `subspace.comments.order`
 (`newest` or `oldest`; newest until one is chosen). Details:
 [the change record](docs/changes/comment-order/README.md).
 
+## Decision outcomes
+
+Open a decision to see its **Outcome**, including the selected option or
+custom answer and any comment. **Answer changes** shows each change, newest
+first, with the original and new answers, who made the change, when and why.
+This section stays visible if someone reopens the decision. **History**
+lists the revisions separately. The app shows only values the API returns.
+See the [decision outcomes change record](docs/changes/decision-outcomes/README.md).
+
 ## Decision discussion
 
 Open a decision to read its comments and expand replies. The browser
