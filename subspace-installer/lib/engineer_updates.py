@@ -293,6 +293,9 @@ class Planner:
             return {"plan": None, "state": None}
         predecessor = self.review_predecessor(plan)
         if predecessor is not None:
+            # This review never publishes. A held historical question must not pin the release stream.
+            if self.store.queued(scope) and self.replaceable(plan):
+                return self.supersede(plan)
             return self.check_ready_history(plan, predecessor)
         if installed is not None and all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
             return self.supersede(plan)
@@ -343,7 +346,8 @@ class Planner:
                 **({"action": action} if action else {}), **({"reason": reason} if reason else {})}
 
     def review_successor(self, predecessor, base):
-        target = {name: {**entry, "replacesPlan": predecessor.id} for name, entry in predecessor.target.items()}
+        target = {name: {**entry, "replacesPlan": predecessor.id, "reviewVersion": predecessor.version}
+                  for name, entry in predecessor.target.items()}
         return self.store.create(predecessor.scope, target, base)
 
     def review_predecessor(self, plan):
@@ -373,32 +377,47 @@ class Planner:
         state = self.waiting(name, outcome.state if outcome is not None else step.state)
         return self.finish(self.store.get(plan.id), state, action=report.get("action"), reason=report.get("reason"))
 
+    @staticmethod
+    def changed_installation(prior, base):
+        if not base:
+            return False
+        # A partial or completed rollout naturally changes pins, settings and fork history.
+        for name, entry in base["components"].items():
+            old = prior.base["components"].get(name, {}).get("commit")
+            applied = prior.selected.get("components", {}).get(name, {}).get("commit")
+            if entry["commit"] != old and entry["commit"] in (applied, prior.target.get(name, {}).get("commit")):
+                return False
+        return any(prior.base.get(key) != base.get(key) for key in ("settingsDigest", "components", "forks"))
+
     def review_ready_scope(self, scope, base):
         """Check older READY selections even when discovery names a different release.
 
         This read-only sweep never creates a plan, repairs a branch or treats a failed read as withdrawal.
         The matching target uses the journalled successor for uncertain observations.
         """
-        from engineer_update_deploy import DeploymentContext
         for prior in self.store.ready_for_scope(scope):
-            deployment = (prior.selected or {}).get("deployment")
-            if not deployment or not self.steps.deploy_repo:
-                continue
-            if base and any(prior.base.get(key) != base.get(key) for key in ("settingsDigest", "components", "forks")):
-                self.store.withdraw_ready(prior, "the installed baseline changed")
-                continue
-            step = self.store.step(prior.id, "deploy-repo")
-            if not step or not step.external:
-                continue
-            context = DeploymentContext(mode="withdrawal", guarded=True, may_select=False, may_create=False,
-                                        clock=self.store.now, deployment_head=self.steps.deployment_head,
-                                        evidence=step.external, selected_commit=deployment["commit"])
             try:
-                result = self.steps.deploy_repo(prior, prior.selected, context)
-            except (RetryableStoreError, OSError):
+                reason = self.withdrawal_reason(prior, base)
+            except Exception:  # noqa: BLE001 - malformed old evidence must not stop other selections.
                 continue
-            if result.withdraw:
-                self.store.withdraw_ready(prior, result.withdraw)
+            if reason:
+                self.store.withdraw_ready(prior, reason)
+
+    def withdrawal_reason(self, prior, base):
+        from engineer_update_deploy import DeploymentContext
+        deployment = (prior.selected or {}).get("deployment")
+        if not deployment or not self.steps.deploy_repo:
+            return None
+        if self.changed_installation(prior, base):
+            return "the installed baseline changed"
+        step = self.store.step(prior.id, "deploy-repo")
+        if not step or not (step.external or (step.result or {}).get("unchanged")):
+            return None
+        context = DeploymentContext(mode="withdrawal", guarded=True, may_select=False, may_create=False,
+                                    clock=self.store.now, deployment_head=self.steps.deployment_head,
+                                    evidence=step.external, unchanged=(step.result or {}).get("unchanged") is True,
+                                    selected_commit=deployment["commit"])
+        return self.steps.deploy_repo(prior, prior.selected, context).withdraw
 
     def discover(self, scope, base):
         """Discover and queue only against the fresh scope baseline."""
@@ -414,7 +433,12 @@ class Planner:
         if target is not None and any(entry["commit"] != installed.get(name) for name, entry in target.items()):
             # An invalidated build remains immutable. Distinguish the replacement from its historical target.
             previous = self.store.find(scope, target)
-            if self.steps.guarded_deployment and previous and (previous.selected or {}).get("deployment"):
+            while self.steps.guarded_deployment and previous and (previous.selected or {}).get("deployment"):
+                if previous.state is PlanState.SUPERSEDED and self.changed_installation(previous, base):
+                    # An installation change needs a full new comparison, independent of the old PR's status.
+                    target = {name: {**entry, "retestOf": previous.id} for name, entry in target.items()}
+                    previous = self.store.find(scope, target)
+                    continue
                 self.review_successor(previous, base)
                 return installed
             while previous and previous.state is PlanState.SUPERSEDED and previous.selected is not None:
@@ -653,6 +677,7 @@ class Planner:
                                    attempts=context.previous.attempts, prior_action=(context.previous.result or {}).get("action"),
                                    may_select=may_select, may_create=may_create, guarded=self.steps.guarded_deployment,
                                    mode=mode, evidence=prior.external if prior else None,
+                                   unchanged=bool(prior and (prior.result or {}).get("unchanged") is True),
                                    selected_commit=(selected.get("deployment") or {}).get("commit"))
         outcome = self.steps.deploy_repo(source or plan, selected, deploy)
         if mode == "execute" and outcome.state is StepState.DONE:

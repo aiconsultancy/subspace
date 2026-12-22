@@ -226,6 +226,8 @@ class PublicationReview:
         if self.prerequisite is not None:
             return replace(forge_outcome(self.prerequisite, "deployment"), external=external)
         if self.state is PublicationState.WITHDRAWN:
+            if self.pull is None:
+                return publication_hold("PublicationWithdrawn", self.action, external, {"publicationObsolete": True})
             return publication_hold("PublicationWithdrawn", f"{self.action}; reconcile the pull request or reset the plan",
                                     external, {"pull": self.pull.number, "testedHead": self.pull.commit,
                                                "mergedCommit": self.pull.merged_commit, "publicationObsolete": True})
@@ -318,7 +320,8 @@ def reconcile_publication(forge, checkpoint, history, surveyed, *, pull=None, se
                 return unverified("The fetched deployment default ref does not match the forge-confirmed tip")
             if unchanged:
                 if tip != selected:
-                    return unverified("The deployment default ref no longer matches the selected unchanged commit")
+                    return PublicationReview(PublicationState.WITHDRAWN, checkpoint, action=
+                                             "The default tip changed since the unchanged deployment; reconcile the selection")
                 return PublicationReview(PublicationState.RECONCILED, replace(checkpoint, pending=None))
             state, action = merge_currentness(objects, pull, tip)
         return PublicationReview(state, observed if state is PublicationState.RETRY else checkpoint, pull, action)
@@ -349,6 +352,7 @@ class DeploymentContext:
     mode: str = "execute"
     evidence: dict | None = None
     selected_commit: str | None = None
+    unchanged: bool = False
 
 
 def publication_access_failure(context: DeploymentContext, access: Outcome):
@@ -357,6 +361,9 @@ def publication_access_failure(context: DeploymentContext, access: Outcome):
     action = f"The deployment pull request could not be verified ({detail})"
     stored = context.external or context.evidence
     checkpoint = Checkpoint.load(stored)
+    if access.state is StepState.BLOCKED and checkpoint.pending:
+        pending = replace(checkpoint.pending, reconcile_started=None, reconcile_passes=0)
+        return replace(access, external=replace(checkpoint, pending=pending).wire())
     if access.state is not StepState.WAITING or not (checkpoint.pending or checkpoint.head or context.selected_commit):
         return replace(access, external=stored)
     if not (checkpoint.pending or checkpoint.head):
@@ -476,7 +483,7 @@ class DeployRepoStep:
         if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
             return publication_hold("PublicationIdentityUnproved",
                                     "The selected deployment commit is not proved; reconcile the pull request or reset the plan")
-        if context.mode == "withdrawal" and not evidence.pull:
+        if context.mode == "withdrawal" and not evidence.pull and not context.unchanged:
             return publication_hold("PublicationIdentityUnproved",
                                     "The earlier READY deployment has no identified pull request; reconcile the selection or reset the plan")
         pull = (Pull(evidence.pull, evidence.head, "merged", commit)
@@ -491,7 +498,7 @@ class DeployRepoStep:
         if review.state is not PublicationState.RECONCILED:
             return review.outcome(now)
         if context.mode == "withdrawal":
-            if review.pull is None or review.pull.state != "merged" or review.pull.merged_commit != commit:
+            if not context.unchanged and (review.pull is None or review.pull.state != "merged" or review.pull.merged_commit != commit):
                 return publication_hold("PublicationIdentityUnproved",
                                         "The earlier READY merge was not confirmed; reconcile the pull request or reset the plan",
                                         review.checkpoint.wire())

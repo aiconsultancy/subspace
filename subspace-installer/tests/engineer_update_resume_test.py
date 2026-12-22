@@ -601,6 +601,33 @@ class ResumeTests(fixtures.ProductionDeployFixture):
             self.assertEqual(store.get(result["plan"]).target["subspace"]["commit"], newer)
         self.assertIs(store.get(plan).state, PlanState.READY)
 
+    def test_healthy_review_then_withdrawal_still_raises_a_hold(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "squash")
+        self.assertEqual(self.run_production()["state"], "ready")
+        store = fixtures.PlanStore(self.db)
+        prior = store.get(plan)
+        production = self.observed_production()
+        base = {**prior.base, "deployment": {**prior.base["deployment"], "commit": merged}}
+        with patch.object(production, "fresh_base", return_value=base):
+            self.run_production(production)
+        git("update-ref", "refs/heads/main", prior.base["deployment"]["commit"], cwd=self.deployment)
+        result = self.run_production()
+        self.assert_held(result["plan"], "PublicationWithdrawn", "no longer on the default branch", CONFIRM_DEPLOYMENT)
+        newer = self.fx.newer_release()
+        self.run_production()
+        next_plan = self.run_production()["plan"]
+        self.assertEqual(store.get(next_plan).target["subspace"]["commit"], newer)
+
+    def test_installed_target_does_not_count_as_withdrawal(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        self.forge.merge(REPO, old["pull"], "squash")
+        self.assertEqual(self.run_production()["state"], "ready")
+        self.run_production(self.observed_production((self.candidate, self.fx.st2)))
+        self.assertIs(fixtures.PlanStore(self.db).get(plan).state, PlanState.READY)
+
     def test_new_target_cannot_hide_a_withdrawn_ready_selection(self):
         previous, _ = self.ready_then_reset_default()
         self.fx.newer_release()
