@@ -4,7 +4,7 @@
 Run as root, as the script itself, from a trusted, root-owned clean source archive, on a VM marked disposable
 (/etc/subspace-disposable):
 
-  engineer_rehearse_update.py --yes --fixtures DIR --bun PATH --bun-cache DIR \\
+  engineer_rehearse_update.py --yes --fixtures DIR --bun PATH --bun-cache DIR --scratch TMPFS \\
       --subspace-repo file:///MIRROR --stargate-repo file:///MIRROR --installed SUBSPACE STARGATE \\
       --candidate SUBSPACE STARGATE --synthetic-release-tag TAG [--stargate-release TAG] [--deployment URL COMMIT] \\
       [--ca FILE] [--answer prepare]
@@ -22,9 +22,9 @@ A question is answered locally (--answer). The journal is a fresh state director
 Shareable evidence goes to /root/engineer-acceptance/: the plan, its selection and digest, each step and the pair
 receipts, the inputs and the tool versions. A rehearsal READY is not a production READY.
 
-Scratch is the Engineer's own update scratch, engineer_model.UPDATE_SCRATCH (/var/lib/subspace-fleet/engineer/pairs,
-its dedicated tmpfs): --scratch defaults to it and any other path is refused before anything changes, because the
-Engineer shares a check export with its check group (share_check_export) only under that scratch.
+--scratch is a dedicated, size-capped tmpfs (bounded_scratch verifies it). The faithful choice is the Engineer's own
+update scratch, engineer_model.UPDATE_SCRATCH (/var/lib/subspace-fleet/engineer/pairs), which check_installation uses,
+but this rehearsal does not require it. The handoff rehearsal does, as its checks are shared only there.
 
 The candidate is rarely a tagged release, so name a synthetic release tag for it (--synthetic-release-tag, matching
 the stable pattern subspace-desktop-vX.Y.Z and newer than every other such tag in the mirror). Create that tag only in
@@ -89,7 +89,8 @@ def base_for(args, inputs, digest):
 
 
 def require_engineer_scratch(scratch, name):
-    """Refuse any scratch but the Engineer's own UPDATE_SCRATCH, before the rehearsal changes anything."""
+    """Refuse any scratch but the Engineer's own UPDATE_SCRATCH, before the rehearsal changes anything (the handoff
+    rehearsal's checks)."""
     from engineer_model import UPDATE_SCRATCH
 
     if os.path.abspath(scratch) != str(UPDATE_SCRATCH):
@@ -278,7 +279,6 @@ def rehearse(args, *, run, clock, make_steps, wall=None, mkdtemp=None):
 
     if not args.yes:
         sys.exit("engineer-rehearse-update: the rehearsal changes the VM: pass --yes")
-    require_engineer_scratch(args.scratch, "engineer-rehearse-update")
     mkdtemp = mkdtemp or (lambda parent: Path(tempfile.mkdtemp(prefix="rehearsal-", dir=parent)))
     label = rehearsal_label(args)
     try:
@@ -351,8 +351,6 @@ def parser(*, handoff=False):
     import argparse
     from pathlib import Path
 
-    from engineer_model import UPDATE_SCRATCH
-
     def commit(value):
         if len(value) != 40 or any(char not in "0123456789abcdef" for char in value):
             raise argparse.ArgumentTypeError("a full commit SHA")
@@ -360,9 +358,12 @@ def parser(*, handoff=False):
 
     parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parse.add_argument("--yes", action="store_true")
-    for option in () if handoff else ("--fixtures", "--bun", "--bun-cache"):
+    for option in () if handoff else ("--fixtures", "--bun", "--bun-cache", "--scratch"):
         parse.add_argument(option, required=True, type=Path)
-    parse.add_argument("--scratch", type=Path, default=UPDATE_SCRATCH, help="only the Engineer's update scratch")
+    if handoff:
+        from engineer_model import UPDATE_SCRATCH
+
+        parse.add_argument("--scratch", type=Path, default=UPDATE_SCRATCH, help="only the Engineer's update scratch")
     parse.add_argument("--subspace-repo", required=True)
     parse.add_argument("--stargate-repo", required=True)
     parse.add_argument("--installed", nargs=2, required=True, type=commit, metavar=("SUBSPACE", "STARGATE"))

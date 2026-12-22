@@ -207,17 +207,12 @@ class EntryTests(unittest.TestCase):
         self.assertIn("disposable VM marker", errors)
         self.assertFalse(self.args.out.exists() or self.args.state.exists())
 
-    def test_a_foreign_scratch_is_refused_before_anything_changes(self):
-        for scratch in (self.root / "scratch", Path("/var/lib/subspace-fleet/engineer"), UPDATE_SCRATCH / "sub"):
-            with self.subTest(scratch=scratch), \
-                    patch("engineer_acceptance_update.require_disposable") as disposable, \
-                    patch("engineer_acceptance.acceptance_lock") as lock:
-                self.args.scratch = scratch
-                with self.assertRaises(SystemExit) as refused:
-                    self.rehearse()
-                self.assertIn(f"must be the Engineer's update scratch, {UPDATE_SCRATCH}", str(refused.exception))
-                self.assertEqual((disposable.call_count, lock.call_count), (0, 0))
-                self.assertFalse(self.args.out.exists() or self.args.state.exists())
+    def test_any_scratch_is_accepted(self):
+        self.args.scratch = self.root / "scratch"
+        with patch("engineer_acceptance_update.require_disposable"), \
+                patch.object(rehearsal, "read_inputs", return_value=Inputs()):
+            code, _, errors = self.rehearse()
+        self.assertEqual((code, errors), (0, ""))
 
     def test_without_yes_it_refuses(self):
         self.args.yes = False
@@ -270,15 +265,18 @@ class RealStepsTests(unittest.TestCase):
 
 
 class ParserTests(unittest.TestCase):
-    REQUIRED = ["--yes", "--fixtures", "f", "--bun", "b", "--bun-cache", "c",
+    REQUIRED = ["--yes", "--fixtures", "f", "--bun", "b", "--bun-cache", "c", "--scratch", "s",
                 "--subspace-repo", "file:///m", "--stargate-repo", "file:///n", "--installed", *INSTALLED,
                 "--candidate", *CANDIDATE]
 
     def test_a_synthetic_release_tag_is_required_and_must_be_a_stable_subspace_tag(self):
         parse = rehearsal.parser()
         args = parse.parse_args([*self.REQUIRED, "--synthetic-release-tag", "subspace-desktop-v0.20.2"])
-        self.assertEqual((args.synthetic_release_tag, args.scratch), ("subspace-desktop-v0.20.2", UPDATE_SCRATCH))
+        self.assertEqual((args.synthetic_release_tag, args.scratch), ("subspace-desktop-v0.20.2", Path("s")))
         self.assertEqual(rehearsal.parser(handoff=True).get_default("scratch"), UPDATE_SCRATCH)
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):  # the update rehearsal names its scratch
+            parse.parse_args([arg for arg in self.REQUIRED if arg not in ("--scratch", "s")]
+                             + ["--synthetic-release-tag", "subspace-desktop-v0.20.2"])
         for extra in ([], ["--synthetic-release-tag", "subspace-desktop-v0.20.2-rc1"],
                       ["--synthetic-release-tag", "v0.20.2"]):
             with self.subTest(extra=extra), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
