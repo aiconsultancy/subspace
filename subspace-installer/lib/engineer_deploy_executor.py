@@ -603,6 +603,13 @@ class Driver:
         generation = self.generation(entry)
         if generation is None:
             return Refusal.LOST
+        # A legacy proof for an existing checkout lacks its original origin.
+        # Neither the current config nor a live read can establish that retrospectively.
+        if writes.deployment:
+            recovery = deploy["recovery"]
+            if (not isinstance(recovery, dict) or "deployment" not in recovery
+                    or recovery["deployment"] is not None and not plain(recovery.get("deploymentOrigin"), DIGEST)):
+                return Refusal.LOST
         capture = observe(self.ports.capture, entry)
         pause = observe(self.ports.quiesce, entry)
         if (pause is Pause.NONE or pause is Pause.PARTIAL or owned(pause) and pause.generation != generation

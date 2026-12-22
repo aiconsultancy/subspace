@@ -45,6 +45,15 @@ class Handoff(DeployFixture):
         effect.revisions = self.get(deploy_id)["previous"]
         return deploy_id, apply.Ports(guard, effect, Identities(guard))
 
+    def test_legacy_capture_without_origin_requires_recovery_even_when_observation_is_down(self):
+        deploy_id, ports = self.through_apply(deployment=True)
+        self.db.execute("UPDATE deploys SET recovery=json_remove(recovery, '$.deploymentOrigin') WHERE id=?",
+                        (deploy_id,))
+        self.db.commit()
+        self.capture.reply = object()
+        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.RECOVERING)
+        self.assertFalse(ports.identities.calls or ports.apply.applied)
+
     def test_component_only_preserves_the_installed_deployment(self):
         deploy_id, ports = self.through_apply()
         installed = apply.DeploymentRevision(CONFIG["deploymentRepositoryUrl"], "7" * 40)

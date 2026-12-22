@@ -64,7 +64,11 @@ The rules:
 - A deployment revision selects the local materialisation of the already merged deployment commit. It never
   authorises a remote write. The adapter verifies its configured origin and installed revision (not the moving
   survey mirror) with the components at both observations and at its first write. It must include the local
-  deployment change in the same receipt. Explicit settings and deployment-only targets remain unsupported.
+  deployment change in the same receipt. Before wiring, recovery must restore the captured local deployment
+  commit or absence and prove the original origin. An existing checkout captured without origin evidence
+  requires recovery. Queued and in-progress deployment targets require a matching deploymentRepositoryUrl.
+  Both apply observations use canonical remote keys. Capture may report the original spelling.
+  Explicit settings and deployment-only targets remain unsupported.
 - Records hold component names, commits, digests and IDs only: never paths, commands, port text or secrets.
 - captured_handoff supplies the guard's pre-apply proof from the executor's live ports and durable journal.
   Runtime gates: a real lease and guarded journal transaction, a pause generation the adapter checks atomically, and
@@ -347,7 +351,8 @@ class Driver:
         if kind == "foreign":
             return self.recover(entry, attempts, Failure.APPLY)
         target = deploy["target"]
-        if target.get("settings") or ("deployment" in target and deploy["previous"] == {}):
+        _, writes = executor.frozen(deploy["phase_inputs"])
+        if target.get("settings") or ("deployment" in target and writes is not None and not writes.components):
             return Outcome.UNSUPPORTED
         # Outside the lock only establish the recovery evidence. Check permission for new
         # effects inside the guarded section, after all external reads.
