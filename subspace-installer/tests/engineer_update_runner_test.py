@@ -471,8 +471,7 @@ def validate(config, *args, **kwargs):
                 settings = {"ref": commit}
                 if reported is not None:
                     settings["repo"] = reported
-                reports = iter([Effective({"stargate": {"repo": repo, "ref": ref}}, {}, True),
-                                Effective({"stargate": settings}, {}, True)])
+                reports = iter([Effective({"stargate": {}}, {}, True), Effective({"stargate": settings}, {}, True)])
                 production.effective_runner = lambda *_a, **_kw: next(reports)
                 outcome = production.effective({"components": components}, components, {})
                 self.assertIs(outcome.state, expected, outcome)

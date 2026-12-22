@@ -16,7 +16,6 @@ import subprocess
 from tempfile import NamedTemporaryFile
 import time
 
-import fleet_sections
 from durable_file import sync_directory, write_durable
 from engineer_checks import run_check
 from engineer_config import check_inventory
@@ -284,11 +283,9 @@ class Production:
             if not isinstance(report.settings["stargate"], dict):
                 return None
             settings = dict(report.settings["stargate"])
-            expected = inputs.config["stargate"]
-            if settings.pop("ref", expected["ref"]) != expected["ref"]:
-                return None
-            if "repo" in settings and not fleet_sections.reports_stargate_repo(expected["repo"], settings.pop("repo")):
-                return None
+            for key in ("repo", "ref"):
+                if key in settings and settings.pop(key) != inputs.config["stargate"][key]:
+                    return None
             return report._replace(settings={**report.settings, "stargate": settings})
 
         # Older bases can only report the configuration as installed. Never use that
