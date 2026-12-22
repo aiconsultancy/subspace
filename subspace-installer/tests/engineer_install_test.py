@@ -1341,5 +1341,42 @@ systemctl() {
             self.assertEqual(args[-6:], ["up", "--detach", "--wait", "--wait-timeout", "240", "--build"])
 
 
+class InstallLockOwnership(unittest.TestCase):
+    """runtime.install_lock(), maintenance's hold on install.sh's lock, over a private temporary root."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.lock = Path(folder.name) / "lock" / "subspace-fleet.lock"
+        self.lock.parent.mkdir(mode=0o755)
+        patcher = patch.object(runtime, "INSTALL_LOCK", self.lock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_lock_keeps_its_identity_and_excludes_a_competing_holder(self):
+        with runtime.install_lock() as held:
+            identity = os.fstat(held.fileno()).st_ino
+            with open(self.lock, "a") as other, self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with runtime.install_lock() as again:
+            self.assertEqual(os.fstat(again.fileno()).st_ino, identity)
+
+    def test_a_lock_replaced_during_the_wait_or_an_unprotected_parent_is_refused(self):
+        flock = fcntl.flock
+
+        def replacing(lock, operation):
+            flock(lock, operation)
+            self.lock.rename(self.lock.with_name("old.lock"))
+            self.lock.touch(mode=0o600)
+        with patch.object(runtime.fcntl, "flock", replacing), self.assertRaises(runtime.Invalid):
+            with runtime.install_lock():
+                self.fail("never yielded")
+        self.lock.unlink()
+        self.lock.parent.chmod(0o775)
+        with self.assertRaises(runtime.Invalid), runtime.install_lock():
+            self.fail("never yielded")
+        self.assertFalse(self.lock.exists(), "refused before the lock was created")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4957,6 +4957,8 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
 def install_lock():
     """Hold the fleet installer's lock for the block: a protected regular file of the installer account's. Yields
     the open lock, whose descriptor an apply child inherits."""
+    require(engineer_model.protected_parents(INSTALL_LOCK, (0, os.getuid())),
+            f"The fleet installer lock's directory {INSTALL_LOCK.parent} must be protected by root.")
     try:
         lock = os.fdopen(os.open(INSTALL_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), "r+")
     except OSError as error:
@@ -4966,6 +4968,9 @@ def install_lock():
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022,
                 "The fleet installer lock must be a protected regular file owned by the installer account.")
         fcntl.flock(lock, fcntl.LOCK_EX)
+        named = os.stat(INSTALL_LOCK, follow_symlinks=False)  # After any wait: still the path's own file.
+        require((named.st_dev, named.st_ino) == (info.st_dev, info.st_ino),
+                "The fleet installer lock was replaced while it was being taken.")
         yield lock
 
 

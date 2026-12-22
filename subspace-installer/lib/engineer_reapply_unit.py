@@ -37,7 +37,7 @@ import subprocess
 import sys
 import time
 
-from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ENGINEER_PATH, ERRORS, INSTALL_LOCK,
+from engineer_model import (BOOTSTRAP_CHECKOUT, protected_parents, BUSY, ENGINEER_CONFIG, ENGINEER_PATH, ERRORS, INSTALL_LOCK,
                             LEASE_GRANTED, LEASE_REFUSED, MANIFEST, MISMATCH, OVERSIZED, PROPERTIES, REAPPLY,
                             REAPPLY_UNIT, SETUP_LOCK, SWEEP_INCOMPLETE, SYSTEMCTL, UNCONFIGURED, UNPROTECTED,
                             UNRECORDED, UNSTAGED, reapply_paths, receipt_path)
@@ -63,20 +63,6 @@ MAX_PAYLOAD_BYTES = 256 * 1024 * 1024
 COPY_CHUNK_BYTES = 64 * 1024
 
 
-def protected_parents(path):
-    """Whether every directory above path is a real directory (no symlink) owned by root, and writable by nobody else
-    or sticky, like /run/lock, where a root-owned entry cannot be renamed or removed by another account."""
-    parent = os.path.dirname(os.path.abspath(path))
-    while True:
-        info = os.lstat(parent)
-        if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, ROOT)
-                or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
-            return False
-        if parent == os.path.dirname(parent):
-            return True
-        parent = os.path.dirname(parent)
-
-
 @contextmanager
 def locked(path):
     """A descriptor holding path's lock for the block, or None if another installer holds it.
@@ -86,7 +72,7 @@ def locked(path):
     path still names that file, under parents only root controls. That is checked here before the descriptor is used
     or sent. It cannot stop root itself replacing the file out of band, or a reboot clearing /run: the lock's lifetime
     is the boot's, among cooperating writers."""
-    if not protected_parents(path):
+    if not protected_parents(path, (0, ROOT)):
         raise OSError("The installer lock's directory is not protected by root.")
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK | NOFOLLOW, 0o644)
     try:
