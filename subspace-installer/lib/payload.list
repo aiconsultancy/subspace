@@ -34,6 +34,13 @@ lib/engineer_deploy_model.py lib/engineer_deploy_model.py 0644
 lib/engineer_plans.py lib/engineer_plans.py 0644
 lib/engineer_deploys.py lib/engineer_deploys.py 0644
 lib/engineer_deploy_status.py lib/engineer_deploy_status.py 0644
+lib/engineer_installed_pins.py lib/engineer_installed_pins.py 0644
+lib/engineer_deploy_executor.py lib/engineer_deploy_executor.py 0644
+lib/engineer_retirement.py lib/engineer_retirement.py 0644
+lib/engineer_deploy_apply.py lib/engineer_deploy_apply.py 0644
+lib/engineer_deploy_check.py lib/engineer_deploy_check.py 0644
+lib/engineer_deploy_proof_reader.py lib/engineer_deploy_proof_reader.py 0644
+lib/engineer_deploy_scope_verify.py lib/engineer_deploy_scope_verify.py 0644
 lib/engineer_verify.py lib/engineer_verify.py 0644
 lib/engineer_rollout_model.py lib/engineer_rollout_model.py 0644
 lib/engineer_probes.py lib/engineer_probes.py 0644
