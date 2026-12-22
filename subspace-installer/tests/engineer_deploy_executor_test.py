@@ -267,6 +267,7 @@ class Driver(unittest.TestCase):
                     plan = self.plans.get(self.get(deploy_id)["plan"])
                     self.plans.invalidate_ready(plan.scope, {"moved": True})
                 elif change == "unverified":
+                    self.quiesce.reply = None
                     self.capture.reply = replace(self.capture.points[self.entry(deploy_id)], verified=False)
                 elif change == "malformed":
                     self.capture.reply = replace(self.capture.points[self.entry(deploy_id)], verified=False, artefacts=())
@@ -305,6 +306,19 @@ class Driver(unittest.TestCase):
                 self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.RECOVERING)
                 self.assertEqual(len(ports.identities.calls), int(during))
                 self.assertFalse(ports.apply.applied)
+
+    def test_retention_rechecks_the_contents_under_a_reused_handle(self):
+        deploy_id, ports = self.through_apply()
+        ports.identities.required = True
+        point = self.capture.points[self.entry(deploy_id)]
+
+        def pin(handoff):
+            self.capture.reply = replace(point, config_digest="9" * 64)
+            return True
+
+        ports.guard.retain = pin
+        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.RECOVERING)
+        self.assertFalse(ports.identities.calls or ports.apply.applied)
 
     def test_capture_lost_entering_guard_during_receipt_reconciliation(self):
         from engineer_deploy_apply_test import Crash

@@ -593,7 +593,7 @@ class Driver:
         if (pause is Pause.NONE or pause is Pause.PARTIAL or owned(pause) and pause.generation != generation
                 or capture is Absent.NONE):
             return Refusal.LOST
-        if not owned(pause) or type(capture) is not Recovery:
+        if type(capture) is not Recovery:
             raise Unknown("capture-unknown")
         try:
             seen = proof(capture, entry, generation, writes)
@@ -605,6 +605,8 @@ class Driver:
                 or handover(seen) != (fresh["previous"], fresh["recovery"])
                 or not self.recorded_capture(entry, generation, seen)):
             return Refusal.LOST
+        if not owned(pause):
+            raise Unknown("pause-unknown")
         if admit and admitted(self.db, fresh, self.settings()) != writes:
             return Refusal.REVOKED
         previous = {key: Prior.ABSENT if value is None else value for key, value in seen["revisions"].items()}

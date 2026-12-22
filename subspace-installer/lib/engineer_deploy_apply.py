@@ -325,21 +325,23 @@ class Driver:
 
     def assess(self, deploy, *, started, expected=None, admit=False):
         """One interpretation of a guard observation, before and inside the guarded section."""
+        begun = started or retirement.began(self.db, self.id, entry_of(deploy))
+        # Pin first. Re-read the complete capture and its journal while the
+        # exact stored contents are held, even when a handle has been reused.
+        if expected is not None:
+            retained = self.ask(self.ports.guard.retain, expected)
+            if retained is False:
+                return Failure.APPLY if begun else Failure.OUTSIDE
+            if retained is not True:
+                return Outcome.BLOCKED
         raw = self.ask(self.ports.guard.handoff, deploy, admit)
         if raw is UNKNOWN:
             return Outcome.BLOCKED
-        begun = started or retirement.began(self.db, self.id, entry_of(deploy))
         if isinstance(raw, executor.Refusal):
             return Failure.APPLY if begun else Failure.OUTSIDE
         handoff = checked(raw, deploy)
         if handoff is None or expected is not None and handoff != expected:
             return Failure.APPLY if begun else Outcome.STALE
-        if expected is not None:
-            retained = self.ask(self.ports.guard.retain, handoff)
-            if retained is False:
-                return Failure.APPLY if begun else Failure.OUTSIDE
-            if retained is not True:
-                return Outcome.BLOCKED
         fence = self.ask(self.ports.guard.fenced, handoff)
         if fence is True:
             return handoff
