@@ -5507,6 +5507,11 @@ python3() {
             self.assertFalse((app / "lib/payload.list").exists())
             subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, '.'); import runtime, fleetctl"],
                            cwd=app / "lib", check=True, capture_output=True, text=True)
+            # fleet_job.py starts its keeper from beside itself: both installed there, as listed, at 0755.
+            for name in ("fleet_job.py", "fleet_job_keeper.py"):
+                installed = app / "lib" / name
+                self.assertEqual(installed.read_bytes(), (here / "lib" / name).read_bytes(), name)
+                self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o755, name)
             for changed in ("install.sh", "lib/releases.tsv"):
                 with self.subTest(changed=changed):
                     (state / "pending").unlink(missing_ok=True)
