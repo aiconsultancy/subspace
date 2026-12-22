@@ -3,6 +3,7 @@ import {
   useDocument,
   useReviewStatus,
   useRevision,
+  useRevisionApprovalEvidence,
   useRevisions,
 } from "@/integrations/documents/queries.ts";
 import { useIssue } from "@/integrations/issues/queries.ts";
@@ -35,15 +36,27 @@ export function useDocumentReads(
       ? null
       : (asked ?? latest);
 
+  const revisions = useRevisions(reference, latest !== undefined);
+  const issue = useIssue(issueId ?? "", issueId !== null);
+  const snapshot = useRevision(reference, older);
+  const selected = unlessGone(snapshot.data, snapshot.error);
+
   return {
     document,
     record,
     older,
     shown,
-    revisions: useRevisions(reference, latest !== undefined),
-    snapshot: useRevision(reference, older),
+    revisions,
+    entries: unlessGone(revisions.data, revisions.error),
+    snapshot,
+    selected,
+    history: useRevisionApprovalEvidence(
+      reference,
+      older === null || selected?.number === shown ? shown : null,
+    ),
     review: useReviewStatus(reference, shown),
-    issue: useIssue(issueId ?? "", issueId !== null),
+    issue,
+    visibleIssue: unlessGone(issue.data, issue.error),
     approvals: useApprovals(
       reference,
       shown !== null && shown === latest ? issueId : null,

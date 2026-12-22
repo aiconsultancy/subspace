@@ -36,7 +36,7 @@ export function DocumentRevisionBody({
 
   if (requested.kind === "invalid") return unavailable(requested.text);
 
-  if (page.older !== null && page.snapshot.data === undefined) {
+  if (page.older !== null && page.selected?.number !== page.older) {
     const error = page.snapshot.error;
 
     if (error === null)

@@ -2,6 +2,7 @@ import {
   panelClass,
   panelHeadingClass,
 } from "@/components/patterns/classes.ts";
+import { unlessGone } from "@/lib/api/errors.ts";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 
 import { DocumentIssueLink } from "./DocumentIssueLink.tsx";
@@ -26,13 +27,15 @@ export function RevisionsAside({
   revisions,
   issue,
 }: RevisionsAsideProps) {
+  const entries = unlessGone(revisions.data, revisions.error);
+
   return (
     <aside
       aria-label="Revisions"
       className={`${panelClass} min-[981px]:sticky min-[981px]:top-4`}
     >
       <h3 className={panelHeadingClass}>Revisions</h3>
-      {revisions.data === undefined ? (
+      {entries === undefined ? (
         revisions.isError ? (
           <p className="mt-2 text-[13px] text-muted-foreground">
             The revision list did not load.
@@ -44,7 +47,7 @@ export function RevisionsAside({
         )
       ) : (
         <ol className="mt-2 list-none text-[13px]">
-          {revisions.data.map((revision) => (
+          {entries.map((revision) => (
             <RevisionRow
               key={revision.number}
               reference={reference}

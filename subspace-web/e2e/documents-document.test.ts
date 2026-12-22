@@ -22,7 +22,9 @@ for (const theme of ["dark", "light"] as const) {
         page.getByText("The required reviews for revision 5 are met."),
       ).toBeVisible();
       await expect(
-        page.getByRole("link", { name: "D-00041-PLAT" }),
+        page
+          .getByRole("region", { name: "Reviews and approval" })
+          .getByRole("link", { name: "D-00041-PLAT" }),
       ).toBeVisible();
 
       await expectNoViolations(page);

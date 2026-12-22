@@ -53,3 +53,11 @@ export type DocumentIssue = Pick<
   Json<"issues.issue">,
   "id" | "identifier" | "projectKey" | "title" | "state"
 >;
+
+export type ProjectRevision =
+  Json<"projectDocuments.revisions">["items"][number];
+
+export type ProjectRevisionDetail = Json<"projectDocuments.revision">;
+
+export type RevisionApprovalEvidence =
+  Json<"documents.revisionApprovalEvidence">["items"][number];

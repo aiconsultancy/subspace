@@ -282,6 +282,36 @@ const current: readonly FixtureDecision[] = [
     tags: ["design"],
   }),
   decision({
+    sequence: 44,
+    identifier: "D-00044-PLAT",
+    projectKey: "PLAT",
+    title: "Sign off the session storage design (PLAT-DOC-4 revision 3)",
+    status: "accepted",
+    decidedOn: "2026-11-27",
+    ...agentMade(lynx, "crew"),
+    recordedById: perseus,
+    decision: "Sign off the published session storage design in revision 3.",
+    choices: {
+      options: [
+        { id: "approve-design", label: "Sign off revision 3" },
+        { id: "request-changes", label: "Ask for changes" },
+      ],
+      recommendedOptionId: "approve-design",
+      designApproval: {
+        issueId: linkedIssues.plat12.id,
+        documentId: issueDocumentIds.platDoc4,
+        documentRevision: 3,
+        documentReference: "PLAT-DOC-4",
+      },
+    },
+    selectedOptionId: "approve-design",
+    answeredAt: "2026-11-27T14:00:00Z",
+    answeredById: ada,
+    answerNotes:
+      "Approved the session retention and expiry rules in this revision.",
+    links: [linkedIssues.plat12],
+  }),
+  decision({
     sequence: 40,
     identifier: "D-00040-PLAT",
     projectKey: "PLAT",

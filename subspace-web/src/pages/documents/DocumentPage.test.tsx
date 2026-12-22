@@ -348,3 +348,52 @@ describe("other documents and states", () => {
     ).resolves.toBeInTheDocument();
   });
 });
+
+describe("revision approval history", () => {
+  it("shows the older revision's approval and never applies it to new content", async () => {
+    const user = userEvent.setup();
+    await renderApp("/documents/PLAT-DOC-4?revision=3");
+
+    const old = within(
+      await screen.findByRole("region", {
+        name: "Human approval history · revision 3",
+      }),
+    );
+
+    await expect(
+      old.findByRole("link", { name: "D-00044-PLAT" }),
+    ).resolves.toBeVisible();
+    expect(old.getByText("Approval recorded")).toBeVisible();
+    expect(old.getByText(/Approved the session retention/u)).toBeVisible();
+
+    await user.click(screen.getByRole("link", { name: "Read revision 5" }));
+
+    const latest = within(
+      await screen.findByRole("region", {
+        name: "Human approval history · revision 5",
+      }),
+    );
+
+    await expect(
+      latest.findByText("No answer recorded."),
+    ).resolves.toBeVisible();
+    expect(screen.queryByRole("link", { name: "D-00044-PLAT" })).toBeNull();
+  });
+
+  it("hides cached approval evidence when the evidence read is refused", async () => {
+    const { services } = await renderApp("/documents/PLAT-DOC-4?revision=3");
+    await screen.findByText("Approval recorded");
+    server.use(
+      http.get(
+        "*/api/v1/documents/PLAT-DOC-4/revisions/3/human-approval-evidence",
+        failWith(403),
+      ),
+    );
+    await services.queryClient.invalidateQueries();
+
+    await expect(
+      screen.findByText("Approval history is unavailable for this revision."),
+    ).resolves.toBeVisible();
+    expect(screen.queryByText("Approval recorded")).toBeNull();
+  });
+});

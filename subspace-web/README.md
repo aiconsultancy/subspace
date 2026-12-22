@@ -11,9 +11,14 @@ shadcn/ui, bundled by Vite.
 
 In the main menu, choose **Documents** to search a project's project
 documents and issue documents. Open a result to read it, then use Back to
-return to the same project, tab, search and page. Issue document links open
-the revision listed in the result. Under **Project documents**, use **Files**
-to preview the project's files or add them if you can edit the project.
+return to the same project, tab, search and page. Document links open the
+revision listed in the result. Use **Revisions** to compare earlier versions
+and return to the latest. Human approval history belongs to the revision
+you are reading. See the [revision reader](docs/changes/document-revision-reader/README.md)
+for examples.
+
+Under **Project documents**, use **Files** to preview the project's files
+or add them if you can edit the project.
 See the [document catalogue change record](docs/changes/document-catalogue/README.md).
 
 ## Inbox

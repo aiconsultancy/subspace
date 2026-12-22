@@ -22,7 +22,7 @@ export function DocumentContent({
   document,
   page,
 }: DocumentContentProps) {
-  const issue = page.issue.data;
+  const issue = page.visibleIssue;
 
   return (
     <>

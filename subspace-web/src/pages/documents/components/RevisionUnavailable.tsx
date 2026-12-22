@@ -1,5 +1,6 @@
 import { panelClass, textLinkClass } from "@/components/patterns/classes.ts";
 import { Link } from "@tanstack/react-router";
+import { revisionSearch } from "@/lib/document-search.ts";
 
 import { revisionCount } from "@/pages/documents/document-view.ts";
 
@@ -27,6 +28,7 @@ export function RevisionUnavailable({
         <Link
           to="/documents/$reference"
           params={{ reference }}
+          search={(previous) => revisionSearch(previous)}
           activeOptions={{ exact: true }}
           className={textLinkClass}
         >

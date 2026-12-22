@@ -1,0 +1,8 @@
+{
+  "title": "Issue document approval history",
+  "crop": [196, 60, 1360, 790],
+  "panels": [
+    { "image": "issue-dark-before.png" },
+    { "image": "issue-dark-after.png" }
+  ]
+}

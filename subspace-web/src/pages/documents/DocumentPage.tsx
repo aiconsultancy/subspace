@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 
+import { CatalogueReturn } from "./components/CatalogueReturn.tsx";
 import { DocumentContent } from "./DocumentContent.tsx";
 import {
   documentKindLabel,
@@ -22,7 +23,8 @@ const route = getRouteApi("/_shell/documents/$reference");
  */
 export function DocumentPage() {
   const reference = route.useParams().reference.trim().toUpperCase();
-  const requested = parseRevision(route.useSearch().revision?.toString());
+  const search = route.useSearch();
+  const requested = parseRevision(search.revision?.toString());
   const page = useDocumentPage(reference, requested);
   const document = page.record;
 
@@ -30,6 +32,7 @@ export function DocumentPage() {
     return (
       <>
         <PageHeader title={reference} />
+        <CatalogueReturn search={search} issue />
         {page.document.error ? (
           <ProblemState
             error={documentProblem(page.document.error)}
@@ -48,6 +51,7 @@ export function DocumentPage() {
         title={reference}
         description={`${documentKindLabel(document.type, document.subtype)} document`}
       />
+      <CatalogueReturn search={search} issue />
       <RefreshNotice failed={page.document.isRefetchError} />
       <DocumentContent
         reference={reference}

@@ -22,10 +22,7 @@ test("searches the Documents tabs and returns from a pinned issue revision", asy
   await search.press("Enter");
   const match = page.getByRole("link", { name: /^Session storage design/u });
 
-  await expect(match).toHaveAttribute(
-    "href",
-    "/documents/PLAT-DOC-4?revision=5",
-  );
+  await expect(match).toHaveAttribute("href", /revision=5/u);
   await expectNoViolations(page);
 
   const overflow = await page
@@ -37,7 +34,13 @@ test("searches the Documents tabs and returns from a pinned issue revision", asy
   await expect(
     page.getByRole("heading", { name: "PLAT-DOC-4", level: 1 }),
   ).toBeVisible();
-  await page.goBack();
+  await page.getByRole("link", { name: "Revision 3" }).click();
+  await expect(
+    page
+      .getByRole("region", { name: "Human approval history · revision 3" })
+      .getByText("Approval recorded"),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Back to Documents" }).click();
   await expect(tab).toHaveAttribute("aria-pressed", "true");
   await expect(search).toHaveValue("session storage");
   await expect(match).toBeVisible();

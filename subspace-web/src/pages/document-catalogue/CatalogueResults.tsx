@@ -27,6 +27,12 @@ export function CatalogueResults({
   const { data, list, paged, goToPage } = page;
   const next = data?.nextCursor;
 
+  const catalogueSearch = {
+    catalogueProject: projectKey,
+    catalogueQ: page.query,
+    catalogueCursor: page.cursor,
+  };
+
   return (
     <>
       <RefreshNotice failed={data !== undefined && list.isRefetchError} />
@@ -56,7 +62,7 @@ export function CatalogueResults({
                   <Link
                     to="/documents/$reference"
                     params={{ reference: item.reference }}
-                    search={{ revision: item.revision }}
+                    search={{ ...catalogueSearch, revision: item.revision }}
                     className={rowClass}
                   >
                     <CatalogueRowContents
@@ -72,6 +78,10 @@ export function CatalogueResults({
                   <Link
                     to="/projects/$projectKey/documents/$documentId"
                     params={{ projectKey, documentId: item.id }}
+                    search={{
+                      ...catalogueSearch,
+                      revision: item.revisionNumber,
+                    }}
                     className={rowClass}
                   >
                     <CatalogueRowContents

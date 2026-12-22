@@ -79,3 +79,17 @@ export function useLiveConnection() {
 
   useEffect(() => live.start(), [live]);
 }
+
+/** Refresh data derived from decisions on the shared stream. */
+export function useOnDecisionChange(listener: () => void) {
+  const { live } = useServices();
+  const onChange = useEffectEvent(listener);
+
+  useEffect(
+    () =>
+      live.subscribe((event) => {
+        if (event.type === "decisionChanged") onChange();
+      }),
+    [live],
+  );
+}

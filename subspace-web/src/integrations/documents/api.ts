@@ -122,3 +122,63 @@ export async function fetchApprovals(api: ApiClient, issue: string) {
     }),
   );
 }
+
+export async function fetchProjectRevisions(
+  api: ApiClient,
+  project: string,
+  documentId: string,
+  signal: AbortSignal,
+) {
+  const { items } = await collectPages(async (query) =>
+    api.unwrap(
+      api.client.GET(
+        "/api/v1/projects/{project}/documents/{documentId}/revisions",
+        {
+          params: { path: { project, documentId }, query },
+          signal,
+        },
+      ),
+    ),
+  );
+
+  return items;
+}
+
+export async function fetchProjectRevision(
+  api: ApiClient,
+  project: string,
+  documentId: string,
+  number: number,
+  signal: AbortSignal,
+) {
+  return api.unwrap(
+    api.client.GET(
+      "/api/v1/projects/{project}/documents/{documentId}/revisions/{number}",
+      {
+        params: { path: { project, documentId, number: String(number) } },
+        signal,
+      },
+    ),
+  );
+}
+
+export async function fetchRevisionApprovalEvidence(
+  api: ApiClient,
+  reference: string,
+  number: number,
+  signal: AbortSignal,
+) {
+  const { items } = await collectPages(async (query) =>
+    api.unwrap(
+      api.client.GET(
+        "/api/v1/documents/{reference}/revisions/{number}/human-approval-evidence",
+        {
+          params: { path: { reference, number: String(number) }, query },
+          signal,
+        },
+      ),
+    ),
+  );
+
+  return items;
+}

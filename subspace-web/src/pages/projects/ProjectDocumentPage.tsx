@@ -5,6 +5,8 @@ import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 
+import { CatalogueReturn } from "@/pages/documents/components/CatalogueReturn.tsx";
+
 import { ProjectDocumentContent } from "./ProjectDocumentContent.tsx";
 import { projectDocumentDescription } from "./project-documents.ts";
 import { useProjectDocumentPage } from "./use-project-document-page.ts";
@@ -14,22 +16,27 @@ const routeId = "/_shell/projects/$projectKey/documents/$documentId";
 const route = getRouteApi(routeId);
 
 /**
- * `/projects/<key>/documents/<id>`: one project document at its current
- * revision. Read only: project documents are written in Subspace Desktop.
+ * `/projects/<key>/documents/<id>`: a published project document and its revision history.
  */
 export function ProjectDocumentPage() {
   const params = route.useParams();
   const key = params.projectKey.trim().toUpperCase();
   const { title } = route.useLoaderData();
-  const page = useProjectDocumentPage(key, params.documentId);
+  const search = route.useSearch();
+  const page = useProjectDocumentPage(key, params.documentId, search.revision);
   const document = page.record;
 
-  useTabTitle(routeId, title, document?.title ?? "Document");
+  useTabTitle(
+    routeId,
+    title,
+    page.snapshot?.title ?? document?.title ?? "Document",
+  );
 
   if (document === undefined)
     return (
       <>
         <PageHeader title="Document" width="narrow" />
+        <CatalogueReturn search={search} />
         {page.document.error ? (
           <ProblemState
             error={toApiError(page.document.error)}
@@ -45,18 +52,18 @@ export function ProjectDocumentPage() {
   return (
     <>
       <PageHeader
-        title={document.title}
+        title={page.snapshot?.title ?? document.title}
         description={projectDocumentDescription(
           page.project?.name ?? key,
           document,
         )}
-        width="narrow"
+        width="wide"
       />
+      <CatalogueReturn search={search} />
       <ProjectDocumentContent
         projectKey={key}
-        project={page.project}
+        page={page}
         document={document}
-        readOnly={page.readOnly}
       />
     </>
   );
