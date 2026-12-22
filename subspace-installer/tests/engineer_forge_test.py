@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlsplit
+from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
@@ -93,6 +94,26 @@ class FakeForge:
 
 
 class ForgeTests(unittest.TestCase):
+    def test_short_paginated_pull_lookup_cannot_authorise_create(self):
+        for paginated_lookup in (1, 2):
+            with self.subTest(paginated_lookup=paginated_lookup):
+                fake = FakeForge()
+                headers = Message()
+                headers["Link"] = f'<https://api.github.com/repos/{REPO}/pulls?page=2>; rel="next"'
+
+                def opener(request, *, timeout):
+                    reply = fake.open(request, timeout=timeout)
+                    if fake.calls[-1] == ("GET", "/pulls") and fake.calls.count(("GET", "/pulls")) == paginated_lookup:
+                        return addinfourl(reply, headers, request.full_url, 200)
+                    return reply
+
+                publication = Forge(REPO, TOKEN, opener=opener).publication(BRANCH, "main")
+                with self.assertRaisesRegex(ForgeError, "paginated pull request lookup"):
+                    publication.find_or_create(SHA, "Title", "Body")
+                self.assertEqual(fake.calls.count(("GET", "/pulls")), paginated_lookup)
+                self.assertNotIn(("POST", "/pulls"), fake.calls)
+                self.assertIsNone(fake.row)
+
     def test_real_forge_reports_header_and_body_throttles_without_exposing_the_body(self):
         for headers, body, delay in (
                 ({"Retry-After": "75"}, b"{}", 75),

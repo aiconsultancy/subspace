@@ -24,7 +24,7 @@ request on the next run: never repaired or counted again, and delivered again if
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager, ExitStack, contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 import time
 
@@ -35,7 +35,7 @@ from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag,
                             PublicationPrerequisite, PushRejected, ReconciliationUnavailable, RetryableForgeError,
                             Unconfirmed, VisibilityLag, require_commit)
 from engineer_plan_model import StepState
-from engineer_plans import digest
+from engineer_plans import digest, encoded
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation
 from engineer_updates import (Outcome, bound_reconciliation, done, error_text, forge_outcome, reconciliation_left,
                               start_reconciliation)
@@ -87,14 +87,15 @@ class Checkpoint:
     superseded: tuple = ()
     repairing: str | None = None  # Local parent of a repair reserved but not yet reconciled.
     pending: Pending | None = None
+    repository: str | None = None
+    earlier: dict = field(default_factory=dict)  # Durable evidence by (repository, Engineer branch), not display history.
 
     @property
     def can_repair(self):
         return self.repairs < REPAIR_ROUNDS
 
     @classmethod
-    def resume(cls, external, inputs):
-        """The stored checkpoint for these inputs, or a new one that remembers the stored pull request it replaces."""
+    def load(cls, external):
         stored = dict(external) if isinstance(external, dict) else {}
         try:
             intended, delivered = stored.pop("intended", None), stored.pop("delivered", False)
@@ -107,11 +108,49 @@ class Checkpoint:
                                             attempted=True)
             previous = cls(**{**stored, "superseded": tuple(stored.get("superseded") or ())})
         except TypeError:
+            if stored.get("branch") is not None or stored.get("earlier") or stored.get("pending") is not None:
+                raise ValueError("The stored deployment publication evidence is unreadable") from None
             previous = cls("")
+        if not isinstance(previous.earlier, dict) or (previous.pending is not None and not isinstance(previous.pending, Pending)):
+            raise ValueError("The stored deployment publication evidence is unreadable")
+        return previous
+
+    @classmethod
+    def resume(cls, external, inputs, repository=None):
+        """Retain the old branch's evidence even when the planner selects different inputs."""
+        repository = repository.lower() if repository is not None else None
+        previous = cls.load(external)
         if previous.inputs == inputs:
+            if repository is not None and previous.repository not in (None, repository):
+                raise ValueError("The stored deployment publication belongs to a different repository")
+            if previous.repository is None and repository is not None:
+                return replace(previous, repository=repository)
             return previous
+        earlier = dict(previous.earlier)
+        if previous.branch is not None:
+            key = digest([previous.repository, previous.branch])
+            evidence = replace(previous, earlier={}, superseded=()).wire()
+            earlier[key] = evidence
+            # Never evict a reservation to admit publication of a new branch.
+            encoded(earlier)
         replaced = ({"branch": previous.branch, "pull": previous.pull},) if previous.pull is not None else ()
-        return cls(inputs, superseded=(*previous.superseded, *replaced)[-SUPERSEDED:])
+        return cls(inputs, superseded=(*previous.superseded, *replaced)[-SUPERSEDED:], repository=repository,
+                   earlier=earlier)
+
+    def revisit(self, branch):
+        key = digest([self.repository, branch])
+        if key not in self.earlier:
+            # An older checkpoint has no repository field. Its full input digest
+            # still includes the repository; only that exact input can reclaim it.
+            key = digest([None, branch])
+        if key not in self.earlier:
+            return self
+        previous = self.load(self.earlier[key])
+        if previous.branch != branch or previous.inputs != self.inputs or previous.repository not in (None, self.repository):
+            raise StoreNeedsReconciliation("The earlier publication of this Engineer branch needs reconciliation")
+        return replace(previous, repository=self.repository,
+                       earlier={key_: value for key_, value in self.earlier.items() if key_ != key},
+                       superseded=tuple(row for row in self.superseded if row["branch"] != branch))
 
     def wire(self):
         return {**asdict(self), "superseded": list(self.superseded)}
@@ -210,7 +249,13 @@ class DeployRepoStep:
         stored = context.previous.external if context.previous is not None else None
         plans = getattr(context, "store", None)
         clock = plans.now if plans is not None else time.time
-        run = Run(self, repository, base, move, settings, Checkpoint.resume(stored, inputs), context.save, clock)
+        try:
+            checkpoint = Checkpoint.resume(stored, inputs, repository)
+            encoded(checkpoint.wire())
+        except (ValueError, TypeError):
+            return Outcome.blocked({"action": "Reconcile the deployment publication history before changing its inputs"},
+                                   stored, operator=True)
+        run = Run(self, repository, base, move, settings, checkpoint, context.save, clock)
         try:
             if context.previous is not None and context.previous.attempts == 0:
                 run.reset_refusal()
@@ -298,6 +343,12 @@ class Run:
         """The Outcome after doing what is due: prepare and publish until a pull request exists, then follow it,
         repairing forward when its checks fail."""
         checkpoint = self.checkpoint
+        if checkpoint.branch is None and checkpoint.earlier:
+            with self.deployment() as store:
+                restored = checkpoint.revisit(store.branch_for(self.base, self.move, self.settings))
+            if restored is not checkpoint:
+                self.record(restored)
+                checkpoint = restored
         if checkpoint.pending is not None:
             pull = self.reconcile_delivery()
         elif checkpoint.pull is None:

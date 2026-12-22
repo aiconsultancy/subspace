@@ -161,6 +161,38 @@ class ForkPublicationTests(ProductionFixture):
         self.assertEqual((len(fx.pushes), len(fx.local.pulls()), fx.transport.requests.count(("POST", "/pulls"))),
                          (1, 1, 1))
 
+    def test_returning_to_earlier_fork_pins_keeps_the_create_reservation(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        fx.local.lose_next_create = True
+        self.assertEqual(fx.run(101)["state"], "waiting")
+        first = fx.read(plan)["external"]["integration"]
+        [pull] = fx.local.pulls()
+        fx.local.update(fx.remote, pull["number"], state="closed")
+        git("update-ref", "-d", f"refs/heads/{pull['head']}", cwd=self.fixture.fork)
+        git("update-ref", "refs/heads/release/alternate", self.fixture.private, cwd=self.fixture.fork)
+        self.inputs = replace(self.inputs, fork_branches={"subspace": "release/alternate"})
+        self.assertEqual(fx.run(102), {"plan": plan, "state": "waiting"})
+        self.assertNotEqual(fx.read(plan)["external"]["integration"]["branch"], first["branch"])
+
+        reply = fx.transport.reply
+
+        def stale_list(method, path, **kwargs):
+            return [] if (method, path) == ("GET", "/pulls") else reply(method, path, **kwargs)
+
+        self.inputs = replace(self.inputs, fork_branches={"subspace": "main"})
+        before = len(fx.transport.requests)
+        with patch.object(fx.transport, "reply", side_effect=stale_list):
+            self.assertEqual(fx.run(103), {"plan": plan, "state": "waiting"})
+        saved = fx.read(plan)["external"]["integration"]
+        self.assertEqual((saved["pins"], saved["branch"]), (first["pins"], first["branch"]))
+        self.assertTrue(saved["create_attempted"])
+        self.assertEqual(fx.transport.requests[before:], [("GET", "/pulls")])
+        self.assertIsNone(fx.local.ref(fx.remote, pull["head"]))
+        self.assertEqual((len(fx.pushes), len(fx.local.pulls()), fx.transport.requests.count(("POST", "/pulls"))),
+                         (1, 1, 1))
+
     def test_non_default_fork_base_blocks_before_push(self):
         self.fixture.clean_release()
         git("update-ref", "refs/heads/release/stable", self.fixture.private, cwd=self.fixture.fork)

@@ -115,6 +115,46 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         self.assertEqual(self.deploy(plan).external["pull"], pull["number"])
         self.assertEqual((self.push_count, self.github.posts, len(self.forge.pulls(fixture.REPO))), (1, 1, 1))
 
+    def test_returning_to_earlier_deployment_inputs_keeps_the_create_reservation(self):
+        self.forge.lose_next_create = True
+        plan = self.plan()["plan"]
+        first = self.deploy(plan).external
+        [pull] = self.forge.pulls(fixture.REPO)
+        self.forge.update(fixture.REPO, pull["number"], state="closed")
+        remote = self.forge.repositories[fixture.REPO]
+        git("update-ref", "-d", f"refs/heads/{pull['head']}", cwd=remote)
+        self.github.omit_list = True
+
+        # A true input change prepares a distinct deterministic branch. The
+        # fixture withholds B's initial lookup so B cannot write anything.
+        base_a = self.base["deployment"]["commit"]
+        self.fx.commit_files(remote, {"fleet-note": "Refresh fixture B\n"}, "docs: refresh deployment inputs")
+        self.base["deployment"]["commit"] = git("rev-parse", "main", cwd=remote)
+        open_request = self.github.open
+
+        def delay_b(request, *, timeout):
+            if request.method == "GET" and request.full_url.split("?", 1)[0].endswith("/pulls"):
+                raise URLError("fixture B's lookup was unavailable")
+            return open_request(request, timeout=timeout)
+
+        with patch.object(self.github, "open", side_effect=delay_b):
+            self.assertEqual(self.plan(), {"plan": plan, "state": "waiting"})
+        newer = self.deploy(plan).external
+        self.assertNotEqual(newer["inputs"], first["inputs"])
+        self.assertNotEqual(newer["branch"], first["branch"])
+        self.assertEqual((self.push_count, self.github.posts), (1, 1))
+
+        self.base["deployment"]["commit"] = base_a
+        before = len(self.github.requests)
+        self.assertEqual(self.plan(), {"plan": plan, "state": "waiting"})
+        saved = self.deploy(plan).external
+        self.assertEqual((saved["inputs"], saved["branch"]), (first["inputs"], first["branch"]))
+        self.assertTrue(saved["pending"]["delivered"])
+        self.assertTrue(saved["pending"]["create_attempted"])
+        self.assertEqual(self.github.requests[before:], [("GET", "/pulls")])
+        self.assertIsNone(self.forge.ref(fixture.REPO, pull["head"]))
+        self.assertEqual((self.push_count, self.github.posts, len(self.forge.pulls(fixture.REPO))), (1, 1, 1))
+
     def test_422_no_commits_refuses_without_a_second_lookup(self):
         self.github.post_error = (422, Message(), b'{"errors":[{"message":"No commits between base and head: fixture"}]}')
         plan = self.plan()["plan"]

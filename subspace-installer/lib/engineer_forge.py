@@ -183,7 +183,8 @@ def create_validation(response):
     return None
 
 
-def github_json(repository, method, path, *, opener: GitHubOpener, token=None, query=None, data=None):
+def github_json(repository, method, path, *, opener: GitHubOpener, token=None, query=None, data=None,
+                require_unpaginated=False):
     """The bounded GitHub REST transport for a proved owner/repository, public or authenticated."""
     if not is_pins_repository(repository):
         raise ForgeError("expected a GitHub owner/repository name")
@@ -197,6 +198,10 @@ def github_json(repository, method, path, *, opener: GitHubOpener, token=None, q
     request = Request(url, method=method, data=json.dumps(data).encode() if data is not None else None, headers=headers)
     try:
         with opener(request, timeout=30) as reply:
+            # A Link header on the first page makes this lookup insufficient
+            # to prove absence. Do not follow a server-supplied URL.
+            if require_unpaginated and any(name.lower() == "link" for name in (getattr(reply, "headers", None) or ())):
+                raise ForgeError("GitHub returned a paginated pull request lookup")
             raw = reply.read(MAX_REPLY + 1)
             if len(raw) > MAX_REPLY:
                 raise ValueError
@@ -342,9 +347,9 @@ class Forge:
             self._token = self._checked_token(self._token())
         return self._token
 
-    def _request(self, method, path, *, query=None, data=None):
+    def _request(self, method, path, *, query=None, data=None, require_unpaginated=False):
         return github_json(self.repository, method, path, token=self._authenticated_token(), opener=self._open,
-                           query=query, data=data)
+                           query=query, data=data, require_unpaginated=require_unpaginated)
 
     def default_branch(self):
         """GitHub's reported default branch, apart from the publication naming policy: _main is fine. Only compared,
@@ -477,7 +482,8 @@ class Publication:
         a retargeted pull request is a refusal, not an absent one."""
         owner = self.forge.repository.split("/")[0]
         rows = self.forge._request("GET", "/pulls",
-                                   query={"state": "all", "head": f"{owner}:{self.branch}", "per_page": PAGE_SIZE})
+                                   query={"state": "all", "head": f"{owner}:{self.branch}", "per_page": PAGE_SIZE},
+                                   require_unpaginated=True)
         if not isinstance(rows, list) or len(rows) >= PAGE_SIZE or any(not isinstance(row, dict) for row in rows):
             raise ForgeError("GitHub did not return a complete pull request lookup")
         return [(self._identity(row), commit_sha(field(row, "head", "sha"))) for row in rows]

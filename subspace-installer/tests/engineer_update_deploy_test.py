@@ -315,6 +315,9 @@ class PrivateDeploymentPinTests(DeployStepTestCase):
         fresh = Checkpoint.resume(stored, "c" * 64)
         self.assertEqual((fresh.inputs, fresh.pull, fresh.superseded),
                          ("c" * 64, None, ({"branch": "engineer/pins-old", "pull": 7},)))
+        restored = Checkpoint.resume(fresh.wire(), "a" * 64, REPO).revisit("engineer/pins-old")
+        self.assertEqual((restored.repository, restored.pull, restored.head, restored.superseded),
+                         (REPO, 7, "b" * 40, ()))
         self.assertEqual(Checkpoint.resume({"unexpected": 1}, "c" * 64), Checkpoint("c" * 64))
 
 
