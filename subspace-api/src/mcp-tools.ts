@@ -74,6 +74,8 @@ import { initiativeProfile } from "./initiative-policy";
 import { memberInitiatives } from "./initiatives";
 import {
   CommentInput,
+  CommentFilters,
+  StatusComment,
   EditComment,
   EditIssue,
   GroupQuery,
@@ -95,6 +97,7 @@ import {
   listRelations,
   memberQueue,
   setIssueArchived,
+  setStatusComment,
 } from "./issues";
 import {
   AnswerInput,
@@ -196,7 +199,7 @@ export const mcpInstructions = `This is the Subspace tracker. The subspace-track
 4. Give each issue and tracker a one-line summary (required on create, at most 300 characters) of its purpose or what it groups. Update it with subspace_update_issue when the scope changes.
 5. Group related issues under a tracker (type "tracker", children by parentId). Reuse a suitable tracker. ${generalUpdatesGuidance} Keep trees shallow: state follows direct children.
 6. With kind "human", record a choice about how the system should work as a proposed decision (subspace_log_decision with choices and assigneeId), show it with subspace_show, and wait for the answer. Ask small questions as usual.
-7. Comment only when a person needs to read or act (a question, blocker, decision request or result), never to acknowledge, report waiting or restate unchanged state. Keep progress in one edited status comment (subspace_edit_comment).
+7. Comment only when a person needs to read or act (a question, blocker, decision request or result), never to acknowledge, report waiting or restate unchanged state. Keep progress in one status comment with subspace_set_status_comment.
 8. When you finish an issue, add evidence that it works (subspace_add_issue_evidence), with screenshots for UI changes.`;
 
 const document = { document: Ref };
@@ -381,7 +384,7 @@ export const mcpTools = {
     (member, { commentId }) => locateComment(member, commentId),
   ),
   subspace_edit_comment: tool(
-    "Edit a comment that you authored. Update your status comment this way rather than adding another.",
+    "Edit a comment that you authored. Use subspace_set_status_comment for progress.",
     false,
     Schema.Struct({ ...comment, ...EditComment.fields }),
     (member, { issue, commentId, ...input }) =>
@@ -853,9 +856,13 @@ export const mcpTools = {
     (member, args) => setIssueArchived(member, args.issue, false, args.version),
   ),
   subspace_list_comments: tool(
-    "List an issue's root comments. Set archived to true for archived threads only.",
+    "List an issue's root comments. Filter roots by from (people or agents) and a kind array (comment, update, status). Reply counts include all replies. Set archived to true for archived threads only.",
     true,
-    Schema.Struct({ ...IssuePage.fields, archived: Schema.optional(Schema.Boolean) }),
+    Schema.Struct({
+      ...IssuePage.fields,
+      ...CommentFilters,
+      archived: Schema.optional(Schema.Boolean),
+    }),
     (member, { issue, ...query }) => issueComments(member, issue, query),
   ),
   subspace_list_comment_replies: tool(
@@ -864,8 +871,14 @@ export const mcpTools = {
     Schema.Struct({ ...issue, ...PageQuery, rootId: Uuid }),
     (member, { issue, rootId, ...query }) => issueComments(member, issue, query, rootId),
   ),
+  subspace_set_status_comment: tool(
+    "Set your current status on an issue without sending notifications. Reuse the same root and replies. Supply version to update only the status you read.",
+    false,
+    Schema.Struct({ ...issue, ...StatusComment.fields }),
+    (member, { issue, ...payload }) => setStatusComment(member, issue, payload),
+  ),
   subspace_create_comment: tool(
-    `Add a root comment or reply when a person needs to read or act on it: a question, a blocker, a decision request or a finished result. Not for acknowledging a request, saying you started or are still waiting, or restating unchanged state; keep an issue's progress in one status comment you edit with subspace_edit_comment. Record a small finding, review note or follow-up as a to-do (subspace_add_todos), or here when a person should read it, on the issue it belongs to rather than in a new issue. Put long records (plans, status tables) in an issue document or to-dos and link them. ${asPerson} it with ${onBehalfMarker}.`,
+    `Add a root comment or reply when a person needs to read or act on a question, blocker, decision request or finished result. Set needsAttention to true for requests that need attention. Keep progress in one status comment with subspace_set_status_comment. Skip acknowledgements and unchanged state. Record a small finding, review note or follow-up as a to-do (subspace_add_todos), or here when a person should read it, on the issue it belongs to rather than in a new issue. Put long records (plans, status tables) in an issue document or to-dos and link them. ${asPerson} it with ${onBehalfMarker}.`,
     false,
     Schema.Struct({ ...issue, ...CommentInput.fields }),
     (member, { issue, ...input }) => createComment(member, issue, input),

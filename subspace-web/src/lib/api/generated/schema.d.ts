@@ -1167,6 +1167,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/issues/{reference}/comments/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["issues.setStatusComment"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/issues/{reference}/comments/{root}/replies": {
         parameters: {
             query?: never;
@@ -4262,6 +4278,9 @@ export interface components {
             currentVersion?: number | null;
         };
         Comment: {
+            /** @enum {string} */
+            kind: "comment" | "update" | "status";
+            needsAttention: boolean;
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -15723,6 +15742,8 @@ export interface operations {
                 limit?: string;
                 cursor?: string;
                 archived?: "true" | "false";
+                from?: "people" | "agents";
+                kind?: string | string[];
             };
             header?: never;
             path: {
@@ -15830,6 +15851,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    needsAttention?: boolean;
                     relayedCrew?: {
                         name: string;
                         model: string;
@@ -15842,6 +15864,111 @@ export interface operations {
         responses: {
             /** @description Comment */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Comment"];
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "issues.setStatusComment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reference: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
+                    body: string;
+                    version?: number | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Comment */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16699,6 +16826,7 @@ export interface operations {
                     } | null;
                     body: string;
                     version?: number | null;
+                    needsAttention?: boolean;
                 };
             };
         };

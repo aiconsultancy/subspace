@@ -4,7 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Client, type Notification } from "pg";
 import { changeComment, getComment, locateComment } from "../src/comment-mutations";
-import { createComment, issueComments, issueTimeline } from "../src/issues";
+import { createComment, issueComments, issueTimeline, setStatusComment } from "../src/issues";
 import { Database, databaseLayer } from "../src/db";
 import type { SelectedDatabase } from "../src/db/selected";
 import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
@@ -12,7 +12,8 @@ import { decisionTextValues } from "../src/db/sqlite-decision-text";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
-import type { CommentInput } from "../src/issue-contract";
+import { cursorAfter } from "../src/paging";
+import type { CommentInput, StatusComment } from "../src/issue-contract";
 import * as postgres from "../src/schema";
 import {
   type IssueActivityPublisher,
@@ -25,6 +26,7 @@ import {
   issueCommentsSqlite,
   issueTimelineSqlite,
   locateCommentSqlite,
+  setStatusCommentSqlite,
 } from "../src/stores/issue-comments/sqlite";
 import type { CommentChange, CommentQuery } from "../src/stores/issue-comments/policy";
 import { acrossOrganisationLock, isolatedDatabase, testDatabase } from "./entra-stack";
@@ -42,6 +44,8 @@ type IssueName = "subject" | "archived" | "elsewhere" | "retired" | "foreign";
 type Fixture = ReturnType<typeof plan>;
 
 type Dto = {
+  readonly kind: string;
+  readonly needsAttention: boolean;
   readonly id: string;
   readonly issueId: string;
   readonly parentCommentId: string | null;
@@ -118,6 +122,12 @@ type Outcome<A> =
 
 type Harness = {
   readonly fx: Fixture;
+  readonly status: (
+    who: Who,
+    issue: IssueName,
+    payload: typeof StatusComment.Type,
+    otherConnection?: boolean,
+  ) => Effect.Effect<Dto, unknown>;
   readonly create: (
     who: Who,
     issue: IssueName,
@@ -432,6 +442,15 @@ function sqliteHarness(
   };
   return {
     fx,
+    status: (who, issue, payload, otherConnection) =>
+      Effect.flatMap(memberOf(who), (member) =>
+        setStatusCommentSqlite(
+          otherConnection ? otherActivity : activity,
+          { ...member, source: "mcp" },
+          reference(issue),
+          payload,
+        ),
+      ),
     create: (who, issue, payload) =>
       Effect.flatMap(memberOf(who), (member) =>
         createCommentSqlite(activity, member, reference(issue), payload),
@@ -600,6 +619,10 @@ function postgresHarness(fx: Fixture, url: string, readEvents: Harness["events"]
     });
   return {
     fx,
+    status: (who, issue, payload) =>
+      withMember(who, (member) =>
+        setStatusComment({ ...member, source: "mcp" }, reference(issue), payload),
+      ),
     create: (who, issue, payload) =>
       withMember(who, (member) => createComment(member, reference(issue), payload)),
     change: (who, issue, commentId, change) =>
@@ -829,6 +852,305 @@ for (const engine of engines)
   describe.skipIf(engine.skip)(`issue comments on ${engine.name}`, () => {
     const scenario = (title: string, body: Body) => test(title, () => engine.run(body), 60000);
 
+    scenario("serialises concurrent status writes and rejects stale versions", (h) =>
+      Effect.gen(function* () {
+        const [left, right] = yield* Effect.all(
+          [
+            h.status("captain", "subject", { body: "First" }),
+            h.status("captain", "subject", { body: "Second" }, true),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(left.id).toBe(right.id);
+        expect([left.version, right.version].sort()).toEqual([1, 2]);
+        const outcomes = yield* Effect.all(
+          [
+            settle(h.status("captain", "subject", { body: "A", version: 2 })),
+            settle(h.status("captain", "subject", { body: "B", version: 2 }, true)),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(outcomes.find((result) => result.kind === "refused")).toMatchObject({
+          error: { status: 409, currentVersion: 3 },
+        });
+        expect(outcomes.find((result) => result.kind === "saved")).toMatchObject({
+          value: { id: left.id, version: 3 },
+        });
+        const other = yield* h.status("crew", "subject", { body: "Other author" });
+        const elsewhere = yield* h.status("captain", "elsewhere", { body: "Other issue" });
+        expect(new Set([left.id, other.id, elsewhere.id]).size).toBe(3);
+        expect((yield* h.list("guest", "subject", { kind: ["status"] })).items).toHaveLength(2);
+      }),
+    );
+
+    scenario(
+      "keeps replies, resolution and relay attribution without notifying on status writes",
+      (h) =>
+        Effect.gen(function* () {
+          yield* h.create("guest", "subject", comment("Follow this issue"));
+          const relayedCrew = { name: "Test crew", model: "local" };
+          const body = `Started @[Cleo](member:${h.fx.people.mentioned})`;
+          const first = yield* h.status("captain", "subject", { body, relayedCrew });
+          expect(first).toMatchObject({
+            kind: "status",
+            version: 1,
+            needsAttention: false,
+            relayedCrew,
+            actualAuthor: { userId: h.fx.people.captain },
+            mentions: [{ userId: h.fx.people.mentioned }],
+          });
+          expect(yield* h.notices()).toEqual([]);
+          const before = yield* untouched(h);
+          expect(yield* h.status("captain", "subject", { body, version: 1, relayedCrew })).toEqual(
+            first,
+          );
+          expect(yield* untouched(h)).toEqual(before);
+          const reply = yield* h.create(
+            "guest",
+            "subject",
+            comment("Please keep this", { parentCommentId: first.id }),
+          );
+          const resolved = yield* h.change("admin", "subject", first.id, {
+            action: "resolve",
+            resolved: true,
+            version: 1,
+          });
+          const notices = yield* h.notices();
+          const latest = { name: "New crew", model: "local" };
+          const updated = yield* h.status("captain", "subject", {
+            body: `Completed @[Alex](member:${h.fx.people.admin})`,
+            version: resolved.version,
+            relayedCrew: latest,
+          });
+          expect(updated).toMatchObject({
+            id: first.id,
+            version: 3,
+            kind: "status",
+            replyCount: 1,
+            relayedCrew: latest,
+            resolved: true,
+            resolvedBy: { userId: h.fx.people.admin },
+          });
+          expect((yield* h.list("guest", "subject", {}, first.id)).items).toEqual([reply]);
+          expect(yield* h.audits()).toContainEqual(
+            expect.objectContaining({
+              action: "issueCommentEdited",
+              changes: expect.objectContaining({
+                commentId: first.id,
+                commentKind: "status",
+                relayedCrew: latest,
+              }),
+            }),
+          );
+          const edited = yield* h.change("captain", "subject", first.id, edit(3, body));
+          expect(edited).toMatchObject({ kind: "status", relayedCrew: latest });
+          expect(yield* h.notices()).toEqual(notices);
+          refusal(
+            yield* Effect.flip(
+              h.change("captain", "subject", first.id, {
+                action: "edit",
+                body,
+                version: 4,
+                needsAttention: true,
+              }),
+            ),
+            400,
+            "A status cannot request attention.",
+          );
+        }),
+    );
+
+    scenario("publishes progress without inbox notices and hides its activity on archive", (h) =>
+      Effect.gen(function* () {
+        yield* h.create("guest", "subject", comment("Follow"));
+        const update = yield* h.create("captain", "subject", comment("Started"));
+        const status = yield* h.status("captain", "subject", { body: "First" });
+        yield* h.change(
+          "captain",
+          "subject",
+          update.id.toUpperCase(),
+          edit(1, `Running @[Crew](member:${h.fx.people.crew})`),
+        );
+        yield* h.status("captain", "subject", { body: "Second" });
+        expect(yield* h.notices()).toEqual([]);
+        expect(yield* h.events()).toEqual([
+          "MAIN-1 commentCreated",
+          "MAIN-1 commentCreated",
+          "MAIN-1 commentCreated",
+          "MAIN-1 commentEdited",
+          "MAIN-1 commentEdited",
+        ]);
+        const progress = () =>
+          h
+            .timeline("guest", "subject", {})
+            .pipe(
+              Effect.map(({ items }) =>
+                items.filter(
+                  ({ data }) => data.commentKind === "update" || data.commentKind === "status",
+                ),
+              ),
+            );
+        expect(yield* progress()).toHaveLength(4);
+        for (const root of [update, status])
+          yield* h.change("admin", "subject", root.id, {
+            action: "archive",
+            version: 2,
+            archived: true,
+          });
+        expect(yield* progress()).toEqual([]);
+        yield* h.create("captain", "subject", comment("Review?", { needsAttention: true }));
+        expect(yield* h.notices()).toEqual([`${h.fx.people.guest}:issueCommentAdded`]);
+      }),
+    );
+
+    scenario("preserves archived status threads and refuses conflicting restores", (h) =>
+      Effect.gen(function* () {
+        const initial = yield* h.status("captain", "subject", { body: "Initial" });
+        const reply = yield* h.create(
+          "guest",
+          "subject",
+          comment("Question", { parentCommentId: initial.id }),
+        );
+        const archive = { action: "archive", archived: true, version: 1 } as const;
+        yield* h.change("admin", "subject", initial.id, archive);
+        refusal(
+          yield* Effect.flip(h.status("captain", "subject", { body: "Stale", version: 1 })),
+          409,
+          "There is no active status comment to update.",
+        );
+        const current = yield* h.status("captain", "subject", { body: "New" });
+        expect(current.id).not.toBe(initial.id);
+        const restore = { ...archive, archived: false, version: 2 };
+        refusal(
+          yield* Effect.flip(h.change("admin", "subject", initial.id, restore)),
+          409,
+          "Archive the current status before restoring this thread.",
+        );
+        expect(
+          (yield* h.list("guest", "subject", { archived: true, kind: ["status"], from: "agents" }))
+            .items,
+        ).toMatchObject([{ id: initial.id, body: "Initial", replyCount: 1 }]);
+        expect(
+          (yield* h.timeline("guest", "subject", {})).items.some(
+            ({ comment }) => comment?.id === initial.id,
+          ),
+        ).toBe(false);
+        yield* h.change("admin", "subject", current.id, archive);
+        yield* h.change("admin", "subject", initial.id, restore);
+        expect((yield* h.list("guest", "subject", {}, initial.id)).items).toEqual([reply]);
+        yield* h.change("admin", "subject", initial.id, { action: "remove", version: 3 });
+        expect((yield* h.status("captain", "subject", { body: "Fresh" })).id).not.toBe(initial.id);
+      }),
+    );
+
+    scenario(
+      "checks access, media, mentions and relay permissions before committing status writes",
+      (h) =>
+        Effect.gen(function* () {
+          const first = yield* h.status("captain", "subject", { body: "First" });
+          const before = yield* untouched(h);
+          for (const [issue, status] of [
+            ["archived", 409],
+            ["retired", 409],
+            ["foreign", 404],
+          ] as const)
+            expect(
+              yield* Effect.flip(h.status("captain", issue, { body: "Hidden" })),
+            ).toMatchObject({ status });
+          for (const body of [
+            `@[Invalid](member:${h.fx.people.foreign})`,
+            `[Other](/api/v1/issues/attachments/${h.fx.uploads.elsewhere})`,
+          ])
+            expect(yield* Effect.flip(h.status("captain", "subject", { body }))).toMatchObject({
+              status: 400,
+            });
+          refusal(
+            yield* Effect.flip(
+              h.status("guest", "subject", {
+                body: "Relay",
+                relayedCrew: { name: "Relay", model: "local" },
+              }),
+            ),
+            400,
+            "Only a captain or rear admiral may relay crew work.",
+          );
+          expect(yield* h.get("captain", "subject", first.id)).toEqual(first);
+          expect(yield* untouched(h)).toEqual(before);
+        }),
+    );
+
+    scenario("classifies agent requests and pages matching roots with complete replies", (h) =>
+      Effect.gen(function* () {
+        const person = yield* h.create("guest", "subject", comment("Discussion"));
+        const update = yield* h.create("captain", "subject", comment("Progress"));
+        const status = yield* h.status("captain", "subject", { body: "Current" });
+        expect(update).toMatchObject({ kind: "update", needsAttention: false });
+        expect(person).toMatchObject({ kind: "comment", needsAttention: false });
+        const reply = yield* h.create(
+          "guest",
+          "subject",
+          comment("Reply", { parentCommentId: update.id }),
+        );
+        expect(
+          yield* h.create(
+            "captain",
+            "subject",
+            comment("To a person", { parentCommentId: person.id }),
+          ),
+        ).toMatchObject({ kind: "comment" });
+        const mention = yield* h.create(
+          "captain",
+          "subject",
+          comment(`@[Cleo](member:${h.fx.people.mentioned})`),
+        );
+        expect(mention.kind).toBe("comment");
+        const request = yield* h.create(
+          "captain",
+          "subject",
+          comment("Review?", { needsAttention: true }),
+        );
+        expect(request).toMatchObject({ kind: "comment", needsAttention: true });
+        expect((yield* h.list("guest", "subject", { from: "people" })).items).toMatchObject([
+          { id: person.id },
+        ]);
+        const agent = { from: "agents", kind: ["status", "update"], limit: 1 } as const;
+        const first = yield* h.list("guest", "subject", agent);
+        const cursor = first.nextCursor!;
+        expect(cursor).not.toBeNull();
+        const second = yield* h.list("guest", "subject", {
+          ...agent,
+          kind: ["update", "status", "update"],
+          cursor,
+        });
+        expect(second.nextCursor).toBeNull();
+        const roots = [...first.items, ...second.items];
+        expect(new Set(roots.map((item) => item.id))).toEqual(new Set([update.id, status.id]));
+        expect(roots.find((item) => item.id === update.id)?.replyCount).toBe(1);
+        expect((yield* h.list("guest", "subject", {}, update.id)).items).toEqual([reply]);
+        for (const filters of [
+          { from: "people" },
+          { kind: ["update"] },
+          { archived: true },
+        ] as const)
+          refusal(
+            yield* Effect.flip(h.list("guest", "subject", { ...agent, ...filters, cursor })),
+            400,
+            "The cursor is invalid for these filters.",
+          );
+        expect(
+          yield* h.change("captain", "subject", request.id, {
+            action: "edit",
+            version: 1,
+            body: request.body,
+            needsAttention: false,
+          }),
+        ).toMatchObject({ version: 2, kind: "update", needsAttention: false });
+        expect(
+          yield* h.change("captain", "subject", mention.id, edit(1, "No mention")),
+        ).toMatchObject({ kind: "update" });
+      }),
+    );
+
     scenario("creates a root comment, its mention, audit, notice and event", (h) =>
       Effect.gen(function* () {
         const before = yield* h.counts();
@@ -1026,6 +1348,13 @@ for (const engine of engines)
         const third = yield* h.list("guest", "subject", { limit: 2, cursor: second.nextCursor! });
         expect(third.items).toHaveLength(1);
         expect(third.nextCursor).toBeNull();
+        const scope = { org: h.fx.org, issue: h.fx.issues.subject.id };
+        for (const key of ["", "not-a-date", `0000-01-01T00:00:00.000Z:${id()}`])
+          refusal(
+            yield* Effect.flip(h.list("guest", "subject", { cursor: cursorAfter(scope, key) })),
+            400,
+            "The cursor is invalid for these filters.",
+          );
         const seen = [...first.items, ...second.items, ...third.items].map(({ id }) => id);
         expect(new Set(seen)).toEqual(new Set(roots.map(({ id }) => id)));
         expect(new Set(seen).size).toBe(5);

@@ -7,9 +7,18 @@ import type {
   EditComment,
   RemoveComment,
   ResolveComment,
+  StatusComment,
 } from "../../issue-contract";
-import { validatedMentionsWith } from "../../mentions";
-import { byKey, cursorAfter, encodeInboxCursor, page, readInboxCursor } from "../../paging";
+import { markdownMentions, validatedMentionsWith } from "../../mentions";
+import {
+  ascendingTimeKey,
+  byKey,
+  cursorAfter,
+  cursorAnchor,
+  encodeInboxCursor,
+  page,
+  readInboxCursor,
+} from "../../paging";
 import { problem } from "../../problems";
 import { person } from "../../projects";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
@@ -23,6 +32,7 @@ import type {
   CommentUpdate,
   IssueCommentReadStore,
   IssueCommentStore,
+  RootFilters,
 } from "./contract";
 
 export type CommentChange =
@@ -31,14 +41,28 @@ export type CommentChange =
   | ({ action: "resolve" } & typeof ResolveComment.Type)
   | ({ action: "archive" } & typeof ArchiveComment.Type);
 
-export type CommentQuery = {
+export type CommentQuery = RootFilters & {
   readonly limit?: number;
   readonly cursor?: string;
-  readonly archived?: boolean;
 };
 
 export const commentKey = ({ comment }: Pick<CommentRecord, "comment">) =>
-  `${dateTime(comment.createdAt)}:${comment.id}`;
+  ascendingTimeKey(comment.createdAt, comment.id);
+
+/** Existing thread cursors use ISO milliseconds and a UUID, in ascending order. */
+function rootAnchor(key?: string) {
+  if (key === undefined) return Effect.succeed(undefined);
+  const createdAt = new Date(key.slice(0, 24));
+  const id = key.slice(25);
+  if (
+    !key.startsWith("0000") &&
+    isUuid(id) &&
+    Number.isFinite(createdAt.valueOf()) &&
+    ascendingTimeKey(createdAt, id) === key
+  )
+    return Effect.succeed({ createdAt, id });
+  return Effect.fail(problem(400, "The cursor is invalid for these filters."));
+}
 
 function requireIssue(store: Pick<IssueCommentReadStore, "issueByReference">, reference: string) {
   return Effect.gen(function* () {
@@ -67,6 +91,8 @@ export function commentDtoWith(
       issueId: row.issueId,
       parentCommentId: row.parentCommentId,
       ...contents[0]!,
+      kind: row.kind,
+      needsAttention: row.needsAttention,
       version: row.version,
       actualAuthor: person(author)!,
       createdAt: dateTime(row.createdAt),
@@ -108,16 +134,35 @@ export function listCommentsWith(
 ) {
   return Effect.gen(function* () {
     const issue = yield* requireIssue(store, reference);
-    const rows = root
-      ? yield* store.threadRows(issue.id, root)
-      : yield* store.discussionRows(issue.id, query.archived === true);
-    const parent = root
-      ? rows.find(({ comment }) => comment.id === root && comment.parentCommentId === null)?.comment
-      : undefined;
-    if (root && !parent) return yield* Effect.fail(problem(404, "Comment thread not found."));
-    const descendants = Map.groupBy(rows, ({ comment }) => comment.parentCommentId);
-    const items = [...(descendants.get(root ?? null) ?? [])].sort(byKey(commentKey));
-    const before = root && query.cursor?.startsWith("before:") ? query.cursor.slice(7) : null;
+    if (!root) {
+      const limit = query.limit ?? 50;
+      const scope = {
+        org: member.organisationId,
+        issue: issue.id,
+        archived: query.archived || undefined,
+        from: query.from,
+        kind: query.kind && [...new Set(query.kind)].sort(),
+      };
+      const after = yield* rootAnchor(yield* cursorAnchor(scope, query.cursor));
+      const rows = yield* store.discussionRows(issue.id, query, after, limit + 1);
+      const items = rows.slice(0, limit);
+      const last = items.at(-1);
+      return {
+        items: yield* Effect.forEach(items, ({ comment, author, replyCount }) =>
+          commentDtoWith(store, comment, author, replyCount),
+        ),
+        nextCursor: last && rows.length > limit ? cursorAfter(scope, commentKey(last)) : null,
+      };
+    }
+    const rows = yield* store.threadRows(issue.id, root);
+    const parent = rows.find(
+      ({ comment }) => comment.id === root && comment.parentCommentId === null,
+    )?.comment;
+    if (!parent) return yield* Effect.fail(problem(404, "Comment thread not found."));
+    const items = rows
+      .filter(({ comment }) => comment.parentCommentId === root)
+      .sort(byKey(commentKey));
+    const before = query.cursor?.startsWith("before:") ? query.cursor.slice(7) : null;
     const limit = query.limit ?? 50;
     const result =
       before === null
@@ -137,13 +182,7 @@ export function listCommentsWith(
     return {
       ...result,
       items: yield* Effect.forEach(result.items, ({ comment, author }) =>
-        commentDtoWith(
-          store,
-          comment,
-          author,
-          descendants.get(comment.id)?.length ?? 0,
-          parent?.archivedAt ?? comment.archivedAt,
-        ),
+        commentDtoWith(store, comment, author, 0, parent.archivedAt),
       ),
     };
   });
@@ -276,6 +315,8 @@ export function issueTimelineWith(
               issueId: row.issueId,
               parentCommentId: row.parentCommentId,
               ...contents[idx]!,
+              kind: row.kind,
+              needsAttention: row.needsAttention,
               version: row.version,
               actualAuthor: person(author)!,
               createdAt: dateTime(row.createdAt),
@@ -314,21 +355,87 @@ export function createCommentWith(
   reference: string,
   payload: typeof CommentInput.Type,
 ) {
+  return writeComment(store, member, reference, payload, "comment");
+}
+
+/** A status belongs to the authenticated author, including when relaying crew work. */
+export function setStatusCommentWith(
+  store: IssueCommentStore,
+  member: Member,
+  reference: string,
+  payload: typeof StatusComment.Type,
+) {
+  return writeComment(store, member, reference, payload, "status");
+}
+
+function classifyComment(
+  store: IssueCommentStore,
+  author: Member,
+  body: string,
+  needsAttention: boolean,
+  parentAuthor?: string,
+) {
   return Effect.gen(function* () {
+    if (!author.agentRank || needsAttention) return "comment" as const;
+    const ids = markdownMentions(body).map(({ userId }) => userId);
+    if (parentAuthor) ids.push(parentAuthor);
+    if (!ids.length) return "update" as const;
+    const people = yield* store.mentionPeople(ids);
+    return people.some((person) => !person.agentRank) ? ("comment" as const) : ("update" as const);
+  });
+}
+
+function writeComment(
+  store: IssueCommentStore,
+  member: Member,
+  reference: string,
+  payload: typeof CommentInput.Type & { readonly version?: number },
+  mode: "status" | "comment",
+) {
+  return Effect.gen(function* () {
+    const status = mode === "status";
     const actor = yield* withCrew(member, payload.relayedCrew);
     yield* store.lockForWrite();
     const issue = yield* requireIssue(store, reference);
     const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
     if (issue.archivedAt || project.archivedAt)
       return yield* Effect.fail(problem(409, "Unarchive the issue and project before commenting."));
-    if (payload.parentCommentId) {
+    // Resolve the status slot only after acquiring the write lock and confirming access.
+    if (status) {
+      const current = yield* store.activeStatus(issue.id, member.id);
+      if (current)
+        return yield* applyCommentChange(
+          store,
+          actor,
+          issue.id,
+          current.id,
+          { comment: current, author: member },
+          {
+            action: "edit",
+            body: payload.body,
+            version: payload.version,
+            relayedCrew: payload.relayedCrew,
+          },
+        );
+      if (payload.version !== undefined)
+        return yield* Effect.fail(problem(409, "There is no active status comment to update."));
+    }
+    let parentAuthor: string | undefined;
+    if (!status && payload.parentCommentId) {
       const parent = yield* store.rootComment(issue.id, payload.parentCommentId);
       if (!parent) return yield* Effect.fail(problem(404, "Comment thread not found."));
       if (parent.archivedAt)
         return yield* Effect.fail(problem(409, "Restore this thread before replying."));
+      parentAuthor = parent.authorId;
     }
+    const needsAttention = !status && payload.needsAttention === true;
     const row = yield* store.insertComment({
-      ...payload,
+      relayedCrew: actor.relayedCrew,
+      parentCommentId: status ? null : (payload.parentCommentId ?? null),
+      kind: status
+        ? "status"
+        : yield* classifyComment(store, member, payload.body, needsAttention, parentAuthor),
+      needsAttention,
       body: payload.body.trim(),
       organisationId: member.organisationId,
       issueId: issue.id,
@@ -339,6 +446,8 @@ export function createCommentWith(
     yield* store.recordActivity(
       issueActivityInput(actor, issue.id, "comment.created", {
         commentId: row.id,
+        commentKind: row.kind,
+        needsAttention: row.needsAttention,
         mentionUserIds: yield* validatedMentionsWith((ids) => store.mentionPeople(ids), row.body),
       }),
     );
@@ -372,7 +481,6 @@ export function changeCommentWith(
     const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
     const [row] = yield* store.commentRows(issue.id, id);
     if (!row) return yield* Effect.fail(problem(404, "Comment not found."));
-    const { comment, author } = row;
     if (issue.archivedAt || project.archivedAt)
       return yield* Effect.fail(
         problem(409, "Unarchive the issue and project before changing comments."),
@@ -380,50 +488,86 @@ export function changeCommentWith(
     if (change.action === "archive")
       return yield* setArchiveWith(store, member, issue.id, row, change);
 
+    return yield* applyCommentChange(store, actor, issue.id, id, row, change);
+  });
+}
+
+/** Both status writes and normal edits reach this point under the same lock and access checks. */
+function applyCommentChange(
+  store: IssueCommentStore,
+  actor: Member,
+  issueId: string,
+  requestedId: string,
+  { comment, author }: CommentRecord,
+  change: Exclude<CommentChange, { action: "archive" }>,
+) {
+  return Effect.gen(function* () {
     const [parent] = comment.parentCommentId
-      ? yield* store.commentRows(issue.id, comment.parentCommentId)
+      ? yield* store.commentRows(issueId, comment.parentCommentId)
       : [];
     if (comment.archivedAt || parent?.comment.archivedAt)
       return yield* Effect.fail(problem(409, "Restore this thread before changing it."));
     if (change.action === "resolve" && comment.parentCommentId)
       return yield* Effect.fail(problem(400, "Resolution applies to root threads."));
+    if (change.action === "edit" && comment.kind === "status" && change.needsAttention)
+      return yield* Effect.fail(problem(400, "A status cannot request attention."));
     const plan = yield* prepareCommentChangeWith(
       store.mentionPeople,
       comment,
-      member.id,
+      actor.id,
       change,
-      !member.agentRank,
+      !actor.agentRank,
     );
-    const count = comment.parentCommentId ? 0 : yield* store.replyCount(issue.id, comment.id);
+    const count = comment.parentCommentId ? 0 : yield* store.replyCount(issueId, comment.id);
     if (!plan) return yield* commentDtoWith(store, comment, author, count);
 
     const now = new Date();
     let fields: CommentUpdate;
     if (plan.action === "edit") {
-      yield* store.media(issue.id, plan.body, true);
-      fields = { body: plan.body, editedAt: now };
+      yield* store.media(issueId, plan.body, true);
+      const needsAttention = plan.needsAttention ?? comment.needsAttention;
+      fields = {
+        body: plan.body,
+        editedAt: now,
+        needsAttention,
+        kind:
+          comment.kind === "status"
+            ? "status"
+            : yield* classifyComment(
+                store,
+                actor,
+                plan.body,
+                needsAttention,
+                parent?.comment.authorId,
+              ),
+        ...(comment.kind === "status" && change.relayedCrew !== undefined
+          ? { relayedCrew: actor.relayedCrew }
+          : {}),
+      };
     } else if (plan.action === "resolve") {
       fields = {
         resolvedAt: plan.resolved ? now : null,
-        resolvedById: plan.resolved ? member.id : null,
+        resolvedById: plan.resolved ? actor.id : null,
       };
     } else {
       fields = { body: "", deletedAt: now };
     }
-    const saved = yield* store.updateComment(issue.id, comment.id, {
+    const saved = yield* store.updateComment(issueId, comment.id, {
       ...fields,
       version: comment.version + 1,
     });
     if (!saved) return yield* Effect.fail(problem(500, "The comment could not be changed."));
-    yield* store.touchIssue(issue.id);
+    yield* store.touchIssue(issueId);
     const kind = {
       edit: "comment.edited",
       remove: "comment.deleted",
       resolve: "comment.resolved",
     }[plan.action];
     yield* store.recordActivity(
-      issueActivityInput(actor, issue.id, kind, {
-        commentId: id,
+      issueActivityInput(actor, issueId, kind, {
+        commentId: requestedId,
+        commentKind: saved.kind,
+        needsAttention: saved.needsAttention,
         mentionUserIds: plan.mentionUserIds,
       }),
     );
@@ -449,6 +593,16 @@ function setArchiveWith(
     const count = yield* store.replyCount(issueId, comment.id);
     if (Boolean(comment.archivedAt) === change.archived)
       return yield* commentDtoWith(store, comment, author, count);
+
+    if (
+      !change.archived &&
+      comment.kind === "status" &&
+      !comment.deletedAt &&
+      (yield* store.activeStatus(issueId, comment.authorId))
+    )
+      return yield* Effect.fail(
+        problem(409, "Archive the current status before restoring this thread."),
+      );
 
     const saved = yield* store.updateComment(issueId, comment.id, {
       archivedAt: change.archived ? new Date() : null,
