@@ -86,11 +86,12 @@ class FakeApply:
         self.applied, self.observed, self.crash, self.only, self.reply = [], 0, None, None, NOREPLY
         self.before = self.after = None
 
-    def observe(self, components):
+    def observe(self, components, include_deployment):
         self.observed += 1
         if self.reply is not NOREPLY:
             return self.reply
-        return Installed({name: self.revisions[name] for name in components}, self.receipt, self.deployment)
+        return Installed({name: self.revisions[name] for name in components}, self.receipt,
+                         self.deployment if include_deployment else None)
 
     def apply(self, intent):
         if self.before:
@@ -514,7 +515,7 @@ class Tick(unittest.TestCase):
         self.setUp()
         deploy_id = self.applying()
         observe = self.port.observe
-        self.port.observe = lambda components: None if self.port.applied else observe(components)
+        self.port.observe = lambda *args: None if self.port.applied else observe(*args)
         self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
         self.assertIs(self.tick(deploy_id), Outcome.BLOCKED, "blocked ticks repeat nothing")
         self.assertEqual(len(self.port.applied), 1)

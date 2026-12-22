@@ -54,6 +54,24 @@ class Handoff(DeployFixture):
         self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.RECOVERING)
         self.assertFalse(ports.identities.calls or ports.apply.applied)
 
+    def test_private_receipt_survives_withdrawal_but_not_retargeting(self):
+        for changed in (False, True):
+            with self.subTest(changed):
+                self.setUp()
+                deploy_id, ports = self.through_apply(deployment=True)
+                repo = CONFIG["deploymentRepositoryUrl"]
+                ports.apply.deployment = apply.DeploymentRevision(repo, "7" * 40)
+                ports.apply.crash = "after"
+                with self.assertRaises(Crash):
+                    apply.tick(self.db, deploy_id, ports, clock=self.clock)
+                plan = self.plans.get(self.get(deploy_id)["plan"])
+                self.plans.invalidate_ready(plan.scope, {"moved": True})
+                if changed:
+                    self.config = {**CONFIG, "deploymentRepositoryUrl": repo + "-other"}
+                expected = apply.Outcome.RECOVERING if changed else apply.Outcome.MIGRATING
+                self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), expected)
+                self.assertEqual(len(ports.apply.applied), 1)
+
     def test_component_only_preserves_the_installed_deployment(self):
         deploy_id, ports = self.through_apply()
         installed = apply.DeploymentRevision(CONFIG["deploymentRepositoryUrl"], "7" * 40)

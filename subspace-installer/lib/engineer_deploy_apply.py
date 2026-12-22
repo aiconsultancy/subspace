@@ -29,7 +29,7 @@ The ports (Ports) are injected; their production adapters are not defined yet:
   confirms loss and any other answer is unknown. A point-in-time existence check is insufficient. Refuse
   deletion, expiry and replacement while pinned. Leaving the section does not authorise deletion.
 - guard.fenced(handoff) says True (the entry still owns the pause under that generation) or False (confirmed lost).
-- apply.observe(components) gives Installed: the current revision of each component (a commit, or ABSENT) and the
+- apply.observe(components, include_deployment) gives Installed: the current revision of each component (a commit, or ABSENT) and the
   intent ID of the last apply it completed, if any.
 - apply.apply(intent) must, atomically with its first effect, check together that intent.lease is still the current
   lease, that intent.generation still owns the pause, that the admission and identity locks remain held and that every
@@ -161,7 +161,7 @@ class Guard(Protocol):
 
 
 class Apply(Protocol):
-    def observe(self, components: tuple) -> Installed: ...
+    def observe(self, components: tuple, include_deployment: bool) -> Installed: ...
     def apply(self, intent: Intent) -> None: ...
 
 
@@ -269,7 +269,11 @@ def installed(seen, handoff):
         return None
     if handoff.deployment is not None and not deployment_revision(seen.deployment):
         return None
-    return revisions, receipt, seen.deployment if handoff.deployment is not None else None
+    return Installed(revisions, receipt, seen.deployment if handoff.deployment is not None else None)
+
+
+def completed(seen, intent):
+    return seen == Installed(intent.pins, intent.id, intent.deployment)
 
 
 def recorded(value):
@@ -420,6 +424,10 @@ class Driver:
         failure = Failure.OUTSIDE if status is retirement.Result.OUTSIDE else Failure.APPLY
         return self.recovering(entry, attempts, failure)
 
+    def observe(self, handoff):
+        raw = self.ask(self.ports.apply.observe, handoff.components, handoff.deployment is not None)
+        return installed(raw, handoff)
+
     def reconcile(self, handoff, attempts, record, intent, kind, saved):
         """Observe and use the evidence under the same lease and pause generation."""
         entry = handoff.entry
@@ -432,22 +440,22 @@ class Driver:
             status = self.recheck(handoff)
             if status is not retirement.Result.READY:
                 return self.refused(status, entry, attempts)
-        seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff)
+        seen = self.observe(handoff)
         if seen is None:
             return Outcome.BLOCKED
-        revisions, receipt, deployment = seen
+        revisions, receipt, deployment = seen.revisions, seen.receipt, seen.deployment
         if kind == "none" and (receipt == intent.id or revisions != dict(handoff.previous)
                                or deployment != handoff.deployment):
             failure = Failure.APPLY if retirement.began(self.db, self.id, entry) else Failure.OUTSIDE
             return self.recovering(entry, attempts, failure)
-        if kind != "none" and (seen != (dict(intent.pins), intent.id, intent.deployment) or kind == "done" and saved != intent.id):
+        if kind != "none" and (not completed(seen, intent) or kind == "done" and saved != intent.id):
             return self.recovering(entry, attempts, Failure.APPLY)
 
         def admitted():
             status = self.recheck(handoff)
             if status is not retirement.Result.READY:
                 return status
-            current = installed(self.ask(self.ports.apply.observe, handoff.components), handoff)
+            current = self.observe(handoff)
             if current is None:
                 return retirement.Result.UNKNOWN
             if current != seen:
@@ -490,12 +498,12 @@ class Driver:
                              clock=self.clock) is not True or self.intent(entry) != ("running", record, None):
             return False  # Not proved committed: no effect.
         self.ask(self.ports.apply.apply, intent)
-        seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff)
+        seen = self.observe(handoff)
         if seen is None:
             return Outcome.BLOCKED
-        if seen != (dict(intent.pins), intent.id, intent.deployment):
+        if not completed(seen, intent):
             return self.recovering(entry, attempts, Failure.APPLY)  # Refused, partial or not ours.
-        return self.settle(handoff, attempts, record, intent, seen[0])
+        return self.settle(handoff, attempts, record, intent, seen.revisions)
 
     def settle(self, handoff, attempts, record, intent, revisions):
         """Inside a section: record done with the receipt and move to migrating while the pause is still held."""

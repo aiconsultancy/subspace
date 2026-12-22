@@ -202,6 +202,11 @@ def admitted(db, deploy, config):
     return write_set(deploy, config, target_digest) if target_digest is not None else None
 
 
+def same_deployment(target, config):
+    origin = remote_key(config.get("deploymentRepositoryUrl"))
+    return origin is not None and origin == remote_key(target["deployment"]["repository"])
+
+
 def write_set(deploy, config, target_digest):
     """The WriteSet the admission rules give the deploy's target, scope and key under the Engineer settings config,
     or None; the plan row is the caller's to check. Pure: admitted() and the scoped re-proof share it.
@@ -211,8 +216,7 @@ def write_set(deploy, config, target_digest):
     try:
         if scope != "fleet" or not deploys.valid_target(target):
             return None
-        if "deployment" in target and remote_key(config.get("deploymentRepositoryUrl")) != remote_key(
-                target["deployment"]["repository"]):
+        if "deployment" in target and not same_deployment(target, config):
             return None
         fleet, shared = deploys.settings(config)
         components = target["components"]
@@ -629,8 +633,14 @@ class Driver:
             return Refusal.LOST
         if not owned(pause):
             raise Unknown("pause-unknown")
-        if admit and admitted(self.db, fresh, self.settings()) != writes:
-            return Refusal.REVOKED
+        # A receipt survives plan withdrawal, never a change of installation origin.
+        if admit or writes.deployment:
+            config = self.settings()
+            if admit:
+                if admitted(self.db, fresh, config) != writes:
+                    return Refusal.REVOKED
+            elif not same_deployment(fresh["target"], config):
+                return Refusal.LOST
         previous = {key: Prior.ABSENT if value is None else value for key, value in seen["revisions"].items()}
         deployment = (seen["deployment"] or Prior.ABSENT) if writes.deployment else None
         return Captured(entry, generation, writes, MappingProxyType(previous), seen["handle"], deployment)
