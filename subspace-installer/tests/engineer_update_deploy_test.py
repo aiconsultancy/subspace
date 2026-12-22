@@ -684,6 +684,67 @@ class ProductionDeployTests(DeployStepTestCase):
         self.assertEqual(len(self.forge.pulls(REPO)), 1)
         self.assertEqual(list(self.scratch.iterdir()), [], "no scratch area outlives its run")
 
+    def checked_settings_update(self):
+        candidate, remote = self.fx.clean_release(), self.remote()
+        pins = json.loads(self.shown("main", "pins.json"))
+        pins["subspace"].update(commit=candidate, release=tag("1.1.0"))
+        pins["stargate"].update(commit=self.fx.st2, release="v0.2.0")
+        self.base["deployment"]["commit"] = self.fx.commit_files(
+            remote, {"pins.json": json.dumps(pins, indent=2) + "\n"}, "Fixture: pins already prepared")
+        production = self.production(self.deployment_forge)
+        steps = self.steps(effective=lambda *_: updates.done(selected={"settings": {"stargate.exampleTimeout": 30}}),
+                           deploy_repo=production.steps().deploy_repo)
+        first = self.check(steps)
+        self.assertEqual(first["state"], "waiting")
+        [pull] = self.forge.pulls(REPO)
+        self.assertEqual(self.forge.run_ci(REPO, pull["number"])["conclusion"], "success")
+        return remote, steps, first["plan"], pull
+
+    def survey_merged_deployment(self, remote, merged):
+        sources = self.state / "survey-sources"
+        sources.mkdir(mode=0o700)
+        survey = SourceCache(sources, run, schemes=("file",))
+        survey.refresh_deployment(url(remote))
+        destination = survey.store_path(url(remote), Store.DEPLOYMENT)
+        self.assertEqual(git("rev-parse", "HEAD", cwd=destination), merged)
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "true")
+        self.assertEqual(git("rev-list", "--parents", "-n", "1", merged, cwd=destination), merged)
+        return destination
+
+    def test_selects_an_ordinary_settings_merge_after_the_survey_made_it_shallow(self):
+        remote, steps, plan, pull = self.checked_settings_update()
+        merged = self.forge.merge(REPO, pull["number"], "merge")
+        base = self.base["deployment"]["commit"]
+        self.assertEqual(git("diff", "--name-only", base, merged, cwd=remote), "fleet/fleet.json")
+        destination = self.survey_merged_deployment(remote, merged)
+
+        self.assertEqual(self.check(steps), {"plan": plan, "state": "ready"}, self.deploy(plan).result)
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "false")
+        self.assertEqual(updates.show(self.db, plan)["selected"]["deployment"],
+                         {"repository": url(remote), "commit": merged})
+
+    def test_refuses_a_tampered_merge_after_clearing_the_survey_boundary(self):
+        remote, steps, plan, pull = self.checked_settings_update()
+        with self.forge.worktree(REPO, pull["base"]) as work:
+            git("fetch", "--quiet", "origin", pull["head"], cwd=work)
+            git("merge", "--quiet", "--no-ff", "--no-commit", "FETCH_HEAD", cwd=work)
+            (Path(work) / "NOT-TESTED.txt").write_text("Fixture: not in the tested update\n")
+            git("add", "NOT-TESTED.txt", cwd=work)
+            git("commit", "--quiet", "-m", "Fixture: changed merge tree", cwd=work)
+            git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+            merged = git("rev-parse", "HEAD", cwd=work)
+        self.forge.update(REPO, pull["number"], state="merged", merge_commit_sha=merged)
+        tested = self.deploy(plan).external["head"]
+        self.assertEqual(git("diff", "--name-only", tested, merged, cwd=remote), "NOT-TESTED.txt")
+        destination = self.survey_merged_deployment(remote, merged)
+
+        self.assertEqual(self.check(steps), {"plan": plan, "state": "blocked"})
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "false",
+                         "the refusal must come from the merge proof, not a shallow boundary")
+        self.assertEqual(git("rev-list", "--parents", "-n", "1", merged, cwd=destination).split()[-1], tested)
+        self.assertIn("not the tested update landed on its base", self.deploy(plan).result["action"])
+        self.assertIsNone(updates.show(self.db, plan)["selected"])
+
     def test_a_restart_after_publication_continues_the_same_branch_and_pull_request(self):
         self.fx.clean_release()
         self.deployment_remote(fixed=False)  # The kit check fails until the model's repair, new each time.

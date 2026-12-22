@@ -393,14 +393,27 @@ class SourceCache:
             raise StoreUnavailable("The destination is not a readable bare repository")
 
     def refresh_destination(self, into, source):
+        """Copy from work_store's verified full mirror while both repositories are leased."""
+        probe = self.git(into, "rev-parse", "--is-shallow-repository")
+        shallow = probe.stdout.strip()
+        if not probe.ok or shallow not in ("true", "false"):
+            raise StoreUnavailable("Could not determine whether the destination history is shallow")
+        # A survey fetches deployment HEAD at depth one. An ordinary copy leaves that boundary in place,
+        # hiding even the merge's immediate parents. Unshallow from the already verified local mirror.
+        mirror_flags = ("--prune", "--unshallow") if shallow == "true" else ("--prune",)
         # Prune the mirror only. Input pins, preparation owners and Engineer branches outlive source caches.
         # Git must delete a stale parent ref before creating its replacement child; --atomic cannot do both.
-        for namespace, flag in ((MIRROR_REFS, "--prune"), (INPUT_REFS, "--atomic")):
-            copied = self.fetch(into, "--quiet", flag, "--no-tags", "--refmap=", "--", str(source),
+        for namespace, flags in ((MIRROR_REFS, mirror_flags), (INPUT_REFS, ("--atomic",))):
+            copied = self.fetch(into, "--quiet", *flags, "--no-tags", "--refmap=", "--", str(source),
                                 f"+{namespace}*:{namespace}*", config=(("protocol.file.allow", "always"),),
                                 timeout=MIRROR_TIMEOUT)
             if not copied.ok:
                 raise StoreUnavailable(f"Could not copy into the destination Git store: Git exit {copied.returncode}")
+        if shallow == "true":
+            try:
+                self.require_full_history(into)
+            except FetchError as error:
+                raise StoreUnavailable("Could not establish full destination history") from error
 
     @contextmanager
     def fetching(self, repo, store=Store.ANCESTRY):
