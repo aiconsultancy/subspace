@@ -445,6 +445,13 @@ class MigrationTests(unittest.TestCase):
     def test_the_replaced_servers_files_go_and_earlier_previews_become_readable(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
+            # RestrictSUIDSGID denies the directory mode this migration must set.
+            probe = root / "setgid-probe"
+            probe.mkdir()
+            try:
+                probe.chmod(0o2750)
+            except PermissionError:
+                self.skipTest("preview migration needs setgid directories")
             etc, previews, systemd, demo = root / "etc", root / "previews", root / "systemd", root / "demo"
             for path in (etc / "officer-code", previews / "bundles" / "one", systemd, demo):
                 path.mkdir(parents=True)

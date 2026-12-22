@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -5700,8 +5701,16 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
                 fleet_setup.setup(fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra]))
         return str(stopped.exception), order
 
-    @unittest.skipUnless(os.access(runtime.engineer_install.VISUDO, os.X_OK), "needs visudo")
+    def require_visudo(self):
+        if not os.access(runtime.engineer_install.VISUDO, os.X_OK):
+            self.skipTest("needs visudo")
+        try:
+            pwd.getpwuid(os.getuid())
+        except KeyError:
+            self.skipTest("visudo needs a passwd entry for its caller")
+
     def test_a_real_run_proves_sudo_includes_the_drop_ins_before_any_fleet_change(self):
+        self.require_visudo()
         self.hosted_rerun()
         live = fleet_setup.INPUTS / "fleet.json"
         config = json.loads(live.read_text())
@@ -5738,8 +5747,8 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
                 error, _ = self.hosted_rerun("--dry-run", installer=planned, prove=fleet_setup.prove_sudo_inclusion)
             self.assertEqual(error, "planned")
 
-    @unittest.skipUnless(os.access(runtime.engineer_install.VISUDO, os.X_OK), "needs visudo")
     def test_guided_run_restores_missing_tools_but_a_retained_policy_stops_publication(self):
+        self.require_visudo()
         self.hosted_rerun()
         live = fleet_setup.INPUTS / "fleet.json"
         config = json.loads(live.read_text())

@@ -834,7 +834,7 @@ class EngineTests(unittest.TestCase):
             # Settings rendered by an earlier installer still start with the shared store as before.
             old = self.settings(directory, {"OPENCODE_PASSWORD": "x"})
             with patch.object(runtime.os, "execve") as execve, patch.object(runtime.os, "umask"), \
-                    patch.object(runtime.os, "chdir"):
+                    patch.object(runtime.os, "chdir"), patch.dict(os.environ, {"TMPDIR": str(tmp)}):
                 runtime.engine(old)
             self.assertEqual(execve.call_args.args[2]["MISE_DATA_DIR"], "/opt/subspace-fleet/toolchains")
 
