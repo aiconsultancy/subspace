@@ -22,10 +22,13 @@ class PublicationState(Enum):
 
 
 def merge_currentness(objects, pull, tip):
+    return selection_currentness(objects, pull.merged_commit, tip, merged_pull=True)
+
+
+def selection_currentness(objects, merged, tip, *, merged_pull=False):
     shallow = objects("rev-parse", "--is-shallow-repository")
     if not shallow.ok or shallow.stdout.strip() != "false":
         return PublicationState.RETRY, "Fetch the complete deployment default history"
-    merged = pull.merged_commit
     # Walk the tip, not the merge object: a removed merge need not have been fetched at all.
     ancestry = objects("rev-list", tip, "--")
     commits = ancestry.stdout.splitlines()
@@ -33,12 +36,14 @@ def merge_currentness(objects, pull, tip):
         return PublicationState.RETRY, "Verify the complete deployment default history"
     if merged not in commits:
         return PublicationState.WITHDRAWN, "the deployment merge is no longer on the default branch"
-    parent = objects("rev-parse", "--verify", f"{merged}^1")
-    if not parent.ok or not COMMIT_SHA.fullmatch(parent.stdout.strip()):
-        return PublicationState.RETRY, "Verify the deployment merge's first parent"
-    paths = merge_paths(objects, parent.stdout.strip(), merged)
-    if paths is None:
-        return PublicationState.RETRY, "verify the paths changed by the deployment merge"
+    paths = (PINS, FLEET_INPUTS)
+    if merged_pull:
+        parent = objects("rev-parse", "--verify", f"{merged}^1")
+        if not parent.ok or not COMMIT_SHA.fullmatch(parent.stdout.strip()):
+            return PublicationState.RETRY, "Verify the deployment merge's first parent"
+        paths = merge_paths(objects, parent.stdout.strip(), merged)
+        if paths is None:
+            return PublicationState.RETRY, "verify the paths changed by the deployment merge"
     # Compare what actually landed with today's tip. A merge that never matched the tested update is not a revert.
     same = compare_paths(objects, merged, tip, paths)
     if same.returncode == 1:

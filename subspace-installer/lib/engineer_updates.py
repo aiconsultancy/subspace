@@ -294,12 +294,17 @@ class Planner:
         predecessor = self.review_predecessor(plan)
         if predecessor is not None:
             # This review never publishes. A held historical question must not pin the release stream.
-            if self.store.queued(scope) and self.replaceable(plan):
+            if self.different_release_queued(plan) and self.replaceable(plan):
                 return self.supersede(plan)
             return self.check_ready_history(plan, predecessor)
         if installed is not None and all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
             return self.supersede(plan)
         deployment = self.store.step(plan.id, "deploy-repo") if self.steps.guarded_deployment else None
+        if deployment and (deployment.result or {}).get("unchanged") and self.different_release_queued(plan):
+            confirmation = self.store.step(plan.id, CONFIRM_DEPLOYMENT)
+            if (confirmation and confirmation.due == HELD
+                    and (confirmation.result or {}).get("reason") == "PublicationWithdrawn"):
+                return self.supersede(plan)
         if deployment is not None and deployment.due == HELD:
             result = deployment.result or {}
             action = result.get("action") or "The deployment publication could not be verified; reconcile the pull request or reset the plan"
@@ -345,7 +350,15 @@ class Planner:
         return {"plan": plan.id, "state": plan.state.value,
                 **({"action": action} if action else {}), **({"reason": reason} if reason else {})}
 
+    def different_release_queued(self, plan):
+        def commits(item):
+            return {name: entry["commit"] for name, entry in item.target.items()}
+        return any(commits(other) != commits(plan) for other in self.store.queued(plan.scope))
+
     def review_successor(self, predecessor, base):
+        active = self.store.active(predecessor.scope)
+        if active and self.review_predecessor(active) == predecessor:
+            return active
         target = {name: {**entry, "replacesPlan": predecessor.id, "reviewVersion": predecessor.version}
                   for name, entry in predecessor.target.items()}
         return self.store.create(predecessor.scope, target, base)
@@ -381,13 +394,22 @@ class Planner:
     def changed_installation(prior, base):
         if not base:
             return False
-        # A partial or completed rollout naturally changes pins, settings and fork history.
+        if any(prior.base.get(key) != base.get(key) for key in ("settingsDigest", "forks")):
+            return True
+        old = prior.base["components"]
+        if old.keys() != base["components"].keys():
+            return True
         for name, entry in base["components"].items():
-            old = prior.base["components"].get(name, {}).get("commit")
-            applied = prior.selected.get("components", {}).get(name, {}).get("commit")
-            if entry["commit"] != old and entry["commit"] in (applied, prior.target.get(name, {}).get("commit")):
-                return False
-        return any(prior.base.get(key) != base.get(key) for key in ("settingsDigest", "components", "forks"))
+            if entry == old[name]:
+                continue
+            applied = prior.selected["components"][name]
+            if (entry["commit"] == old[name]["commit"] or entry["commit"] != applied["commit"]
+                    or entry["repository"] != applied["repository"]
+                    or entry.get("branch") != old[name].get("branch")):
+                return True
+            if name in base.get("forks", {}) and entry.get("incorporatedUpstream") != prior.target[name]["commit"]:
+                return True
+        return False
 
     def review_ready_scope(self, scope, base):
         """Check older READY selections even when discovery names a different release.
@@ -396,10 +418,7 @@ class Planner:
         The matching target uses the journalled successor for uncertain observations.
         """
         for prior in self.store.ready_for_scope(scope):
-            try:
-                reason = self.withdrawal_reason(prior, base)
-            except Exception:  # noqa: BLE001 - malformed old evidence must not stop other selections.
-                continue
+            reason = self.withdrawal_reason(prior, base)
             if reason:
                 self.store.withdraw_ready(prior, reason)
 

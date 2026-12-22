@@ -24,7 +24,7 @@ from engineer_update_deploy import Checkpoint, Pending
 from engineer_forge import RECONCILIATION_SECONDS
 from engineer_update_fixture import TAG_PATTERN, git, tag
 from engineer_update_runner import NAMES, UpdateInputs, collect_snapshot, host_for
-from engineer_updates import CONFIRM_DEPLOYMENT, HELD, Outcome, PlanState, done, show
+from engineer_updates import CONFIRM_DEPLOYMENT, HELD, Outcome, Planner, PlanState, done, show
 
 REPO = fixtures.REPO
 
@@ -620,6 +620,31 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         next_plan = self.run_production()["plan"]
         self.assertEqual(store.get(next_plan).target["subspace"]["commit"], newer)
 
+    def test_unchanged_selection_tracks_only_deployment_inputs(self):
+        def objects(*args):
+            result = subprocess.run(["git", *args], cwd=self.deployment, capture_output=True, text=True)
+            return SimpleNamespace(ok=result.returncode == 0, returncode=result.returncode, stdout=result.stdout)
+
+        selected = git("rev-parse", "refs/heads/main", cwd=self.deployment)
+        for path, state in (("README.md", deploy.PublicationState.RECONCILED),
+                            (deploy.PINS, deploy.PublicationState.WITHDRAWN)):
+            self.fx.commit_files(self.deployment, {path: "changed\n"}, "fixture: change a path")
+            tip = git("rev-parse", "refs/heads/main", cwd=self.deployment)
+            self.assertEqual(deploy.selection_currentness(objects, selected, tip)[0], state)
+
+    def test_partial_rollout_does_not_mask_drift(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        self.forge.merge(REPO, old["pull"], "squash")
+        self.assertEqual(self.run_production()["state"], "ready")
+        prior = fixtures.PlanStore(self.db).get(plan)
+        partial = {**prior.base["components"], "subspace": prior.selected["components"]["subspace"]}
+        base = {**prior.base, "components": partial}
+        self.assertFalse(Planner.changed_installation(prior, base))
+        for change in ({"settingsDigest": "new"}, {"forks": {"subspace": "another"}},
+                       {"components": {**partial, "stargate": {**partial["stargate"], "commit": "f" * 40}}}):
+            self.assertTrue(Planner.changed_installation(prior, {**base, **change}))
+
     def test_installed_target_does_not_count_as_withdrawal(self):
         plan, old = self.published()
         self.forge.run_ci(REPO, old["pull"])
@@ -656,7 +681,10 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertEqual(store.get(previous.id).selected["deployment"]["commit"], merged)
         self.assertTrue(any("withdrawn" in message and "no longer on the default branch" in message
                             for message, in self.db.execute("SELECT message FROM reports")))
-        self.assertEqual(self.run_production()["plan"], result["plan"])
+        for _ in range(3):
+            self.assertEqual(self.run_production()["plan"], result["plan"])
+            self.assertFalse(store.queued("fleet"))
+            self.assertIs(store.get(result["plan"]).state, PlanState.BLOCKED)
 
     def test_an_unreadable_ready_tip_holds_the_successor_but_does_not_withdraw_ready(self):
         previous, _ = self.ready_then_reset_default()

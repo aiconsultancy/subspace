@@ -31,7 +31,7 @@ import re
 import time
 
 from engineer_deployment_evidence import (PublicationState, brief, compare_paths, failures_for, forge_checks,
-                                          merge_currentness, read_default)
+                                          merge_currentness, read_default, selection_currentness)
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
 from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag, CreateRejected, Forge, ForgeError,
@@ -319,11 +319,11 @@ def reconcile_publication(forge, checkpoint, history, surveyed, *, pull=None, se
             if fetched != tip:
                 return unverified("The fetched deployment default ref does not match the forge-confirmed tip")
             if unchanged:
-                if tip != selected:
-                    return PublicationReview(PublicationState.WITHDRAWN, checkpoint, action=
-                                             "The default tip changed since the unchanged deployment; reconcile the selection")
-                return PublicationReview(PublicationState.RECONCILED, replace(checkpoint, pending=None))
-            state, action = merge_currentness(objects, pull, tip)
+                state, action = selection_currentness(objects, selected, tip)
+                if state is PublicationState.RECONCILED:
+                    return PublicationReview(state, replace(checkpoint, pending=None))
+            else:
+                state, action = merge_currentness(objects, pull, tip)
         return PublicationReview(state, observed if state is PublicationState.RETRY else checkpoint, pull, action)
     except PublicationPrerequisite as error:
         # Preserve write evidence but let the operator repair access outside the observation budget.
