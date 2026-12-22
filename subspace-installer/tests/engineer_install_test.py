@@ -26,6 +26,7 @@ from fleet_proxy import PROXY_KEY_ENV
 import engineer_install  # noqa: E402
 from fleet_validate import ERGO_SERVICE_NAMES  # noqa: E402
 from fixture import firewall_names, firewall_users
+import host_capabilities  # noqa: E402
 import people
 from policy_test import example_config, extra_snapshot, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
@@ -634,6 +635,7 @@ class SettingsTests(unittest.TestCase):
         unit = engineer_model.ENGINEER_PAIR_MOUNT
         self.assertEqual(runtime.fleet_sections.decode_unit_list(f"{unit}\nother.mount\n"), ((unit,), 1))
 
+    @unittest.skipUnless(host_capabilities.setgid_directories(), host_capabilities.refused("setgid directories"))
     def test_status_needs_an_enabled_build_and_a_capable_shared_operator_gateway(self):
         cfg = {"engineer": {"account": "example"}, "stargate": {"api": {"port": 8000}}}
         gateway = SimpleNamespace(gid=42)

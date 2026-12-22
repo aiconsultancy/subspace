@@ -25,6 +25,7 @@ import engineer_update_runner as runner  # noqa: E402
 from systemd_fake import Units, client, unit_command  # noqa: E402
 from engineer_source_test import copy_payload  # noqa: E402
 from fixture import example_config, officer_secrets  # noqa: E402
+import host_capabilities  # noqa: E402
 from payload import manifest_text, read_payload  # noqa: E402
 import runtime  # noqa: E402
 import stargate_source  # noqa: E402
@@ -806,6 +807,8 @@ class PairTests(unittest.TestCase):
         self.assertEqual(list((etc / "sudoers.d").iterdir()), [])
 
     @unittest.skipUnless(BWRAP.is_file(), "needs bubblewrap and user namespaces on a disposable VM")
+    @unittest.skipUnless(host_capabilities.namespace_loopback(),
+                         host_capabilities.refused("loopback in a new network namespace"))
     def test_real_engineer_enabled_plan_in_namespace(self):
         bootstrap = copy_payload(self.root / "bootstrap")
         app = self.root / "app"
