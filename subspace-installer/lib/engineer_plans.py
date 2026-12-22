@@ -26,7 +26,8 @@ It records; the planner decides what to record.
                                                   an interrupted attempt is pending again, with no failure
     plans.step(plan_id, step) / plans.steps(plan_id) / plans.selection(plan_id)
     plans.ask(plan_id, key, standing=False)       the plan's decision row for a question, created once
-    plans.attach(plan_id, key, decision_id, identifier) / plans.answer(plan_id, key, answer) / plans.decision(...)
+    plans.attach(plan_id, key, decision_id, identifier) / plans.answer(plan_id, key, answer, by=channel, wake=step)
+    plans.decision(...)                           with answered_by: who gave the answer that stands
     plans.plan_decisions(plan_id) / plans.standing_answer(key)
 
 A step's attempts count every start; failures count failed attempts and budgeted blocks. Polling a waiting step,
@@ -75,7 +76,8 @@ ALLOWED = {**{state: frozenset(PlanState) - {PlanState.QUEUED, state} for state 
 
 STARTABLE = (StepState.PENDING, StepState.WAITING, StepState.FAILED, StepState.BLOCKED)
 ANSWER_ORDER = ("table", "plan_answer_order")
-READ_OBJECTS = tuple(item for item in PLAN_OBJECTS if item not in (ANSWER_ORDER, ("table", "publication_creates")))
+ANSWERERS = ("table", "plan_decision_answerers")
+READ_OBJECTS = tuple(item for item in PLAN_OBJECTS if item not in (ANSWER_ORDER, ANSWERERS, ("table", "publication_creates")))
 UNFINISHED_PLANS = f"SELECT id FROM update_plans WHERE {UNFINISHED_SQL}"
 RUNNING_CLAIM = ("plan=:plan AND step=:step AND input_digest=:digest AND state='running' AND EXISTS "
                  "(SELECT 1 FROM plan_step_claims WHERE plan=:plan AND step=:step AND token=:claim) "
@@ -159,6 +161,7 @@ class Decision:
     identifier: str | None
     answer: str | None
     answered: int | None
+    answered_by: str | None  # None only for an answer recorded before answerers were
 
 
 def canonical(value):
@@ -236,6 +239,8 @@ class PlanStore:
             self.journal = Journal(db, clock)
         else:
             prepare(db, create=False)
+        self.has_answerers = create or db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type=? AND name=?", ANSWERERS).fetchone() is not None
         self.has_answer_order = create or db.execute(
             "SELECT 1 FROM sqlite_master WHERE type=? AND name=?", ANSWER_ORDER).fetchone() is not None
 
@@ -475,6 +480,10 @@ class PlanStore:
                                  {**claim_params(plan_id, step, input_digest, claim), "state": state.value,
                                   "result": encoded(result), "external": encoded(external), "due": due}).rowcount > 0
             if changed:
+                if state == StepState.WAITING and step.startswith("decide:"):
+                    db.execute("UPDATE plan_steps SET due=0 WHERE plan=? AND step=? AND EXISTS "
+                               "(SELECT 1 FROM plan_decisions WHERE plan=? AND key=? AND answered IS NOT NULL)",
+                               (plan_id, step, plan_id, step.removeprefix("decide:")))
                 db.execute("INSERT INTO plan_step_outcomes (plan, step, failures, selected) VALUES (?, ?, ?, ?) "
                            "ON CONFLICT(plan, step) DO UPDATE SET failures=failures+excluded.failures, "
                            "selected=excluded.selected", (plan_id, step, int(charged), selected))
@@ -552,6 +561,25 @@ class PlanStore:
                        (plan_id, checked_name(key), int(standing)))
         return self.decision(plan_id, key)
 
+    def proposal_exists(self, step):
+        """A previous plan can have the same question and a POST still in flight."""
+        rows = self.db.execute("SELECT external FROM plan_steps WHERE step=? AND external IS NOT NULL", (step,))
+        return any("creating" in record or "decision" in record for (text,) in rows if (record := loaded(text)))
+
+    def attach_version(self, plan_id, key, context, found):
+        """Bind ID and first observed version atomically under the same running claim."""
+        external = {"decision": found.id, "identifier": found.identifier, "version": found.version}
+        with self.write() as db:
+            if not db.execute(f"UPDATE plan_steps SET external=:external WHERE {RUNNING_CLAIM}",
+                              {**claim_params(plan_id, context.name, context.digest, context.token),
+                               "external": encoded(external)}).rowcount:
+                return False
+            if not db.execute("UPDATE plan_decisions SET decision_id=?, identifier=? "
+                              "WHERE plan=? AND key=? AND (decision_id IS NULL OR decision_id=?)",
+                              (found.id, found.identifier, plan_id, key, found.id)).rowcount:
+                raise ValueError("A different decision is already attached")
+        return True
+
     def attach(self, plan_id, key, decision_id, identifier):
         """Record the tracker's decision for the question once; an attached decision is never replaced."""
         # These are opaque identifiers. Refuse rather than truncate them into different identifiers.
@@ -563,8 +591,11 @@ class PlanStore:
             return db.execute("UPDATE plan_decisions SET decision_id=?, identifier=? "
                               "WHERE plan=? AND key=? AND decision_id IS NULL", values).rowcount > 0
 
-    def answer(self, plan_id, key, answer):
-        """Record the answer to an open decision; an answered decision keeps its first answer."""
+    def answer(self, plan_id, key, answer, *, by, wake=None):
+        """Record the answer to an open decision, and the channel that gave it (by: a local caller, the Decisions
+        API's decision, or a standing answer's plan); an answered decision keeps its first answer and its answerer.
+        wake names the step that waits for the answer: unless it is running, it becomes due now, in the same
+        transaction, so a step waiting on a slow schedule takes the answer on the next run."""
         answer, key = checked_text(answer, "Invalid decision field"), checked_name(key)
         with self.write() as db:
             changed = db.execute("UPDATE plan_decisions SET answer=?, answered=? "
@@ -574,21 +605,31 @@ class PlanStore:
                                  ).rowcount > 0
             if changed:
                 db.execute("INSERT INTO plan_answer_order (plan, key) VALUES (?, ?)", (plan_id, key))
-            return changed
+            if not changed:
+                return False
+            db.execute("INSERT INTO plan_decision_answerers (plan, key, answered_by) VALUES (?, ?, ?)",
+                       (plan_id, key, checked_name(by)))
+            if wake is not None:
+                db.execute("UPDATE plan_steps SET due=0 WHERE plan=? AND step=? AND state<>'running'",
+                           (plan_id, checked_name(wake)))
+            return True
 
     def _decisions(self, clause, *args):
+        channel = ("a.answered_by FROM plan_decisions d LEFT JOIN plan_decision_answerers a "
+                   "ON a.plan = d.plan AND a.key = d.key " if self.has_answerers else "NULL FROM plan_decisions d ")
         return [Decision(row[0], row[1], bool(row[2]), *row[3:]) for row in self.db.execute(
-            "SELECT plan, key, standing, decision_id, identifier, answer, answered FROM plan_decisions " + clause, args)]
+            "SELECT d.plan, d.key, d.standing, d.decision_id, d.identifier, d.answer, d.answered, "
+            + channel + clause, args)]
 
     def decision(self, plan_id, key):
-        return next(iter(self._decisions("WHERE plan=? AND key=?", plan_id, key)), None)
+        return next(iter(self._decisions("WHERE d.plan=? AND d.key=?", plan_id, key)), None)
 
     def plan_decisions(self, plan_id):
-        return self._decisions("WHERE plan=? ORDER BY key", plan_id)
+        return self._decisions("WHERE d.plan=? ORDER BY d.key", plan_id)
 
     def standing_answer(self, key):
         """The latest standing answer to a question, from any plan: a new release alone never asks it again."""
-        sequence = ("(SELECT sequence FROM plan_answer_order a WHERE a.plan=plan_decisions.plan "
-                    "AND a.key=plan_decisions.key) DESC, " if self.has_answer_order else "")
-        return next(iter(self._decisions("WHERE key=? AND standing=1 AND answered IS NOT NULL "
-                                         f"ORDER BY {sequence}answered DESC, plan DESC LIMIT 1", key)), None)
+        sequence = ("(SELECT sequence FROM plan_answer_order a WHERE a.plan=d.plan "
+                    "AND a.key=d.key) DESC, " if self.has_answer_order else "")
+        return next(iter(self._decisions("WHERE d.key=? AND d.standing=1 AND d.answered IS NOT NULL "
+                                         f"ORDER BY {sequence}d.answered DESC, d.plan DESC LIMIT 1", key)), None)

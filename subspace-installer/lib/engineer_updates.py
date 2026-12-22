@@ -33,8 +33,8 @@ import time
 from typing import Literal
 
 from engineer_compare import bounded_record, compare
-from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
-                                question_record)
+from engineer_decisions import (Answer, Closed, DecisionsUnavailable, InvalidDecision, Option, Pending,
+                                Question, attached, decide_step, decision_body, ensure, poll, question_record)
 from engineer_forge import (RECONCILIATION_SECONDS, CreateRejected, CredentialUnavailable, HTTPFailure,
                             PublicationPrerequisite, PublicationScopeError, PushRejected, ReconciliationUnavailable,
                             RetryableForgeError)
@@ -75,6 +75,10 @@ class Outcome:
     def blocked(cls, result, external=None, *, operator: bool):
         return cls(StepState.BLOCKED, result, external, retry_after=3600 if operator else 0,
                    block="operator" if operator else "refusal")
+
+
+# How long a decision the Engineer cannot read as its own waits before it is read again.
+INVALID_DECISION_RETRY = 15 * 60
 
 
 def error_text(error):
@@ -177,7 +181,7 @@ class Decisions:
     """Where the planner asks: the Decisions client, the installation's project and admin, and who asks."""
     client: object
     project_id: str
-    assignee_id: str
+    assignee_id: str | None
     agent: tuple
     today: Callable[[], str]
 
@@ -463,7 +467,7 @@ class Planner:
                 return replace(outcome, selected={"components": {qualifier: component}})
             return outcome
         if stage == "decide":
-            return self.decide(plan, question_from(steps["effective"].result["question"]))
+            return self.decide(plan, question_from(steps["effective"].result["question"]), context)
         if stage == "deploy-repo":
             if self.steps.deploy_repo is None:
                 return Outcome.blocked({"action": "configure deployment repository updates"}, operator=True)
@@ -476,10 +480,14 @@ class Planner:
             return outcome
         return replace(self.steps.pair_test(self.selected(plan, steps)), selected=None)
 
-    def decide(self, plan, question):
-        """Ask once, find the answer: a standing answer, a local one, or the Decisions API's."""
+    def decide(self, plan, question, context):
+        """Ask once, find the answer: a standing answer, a local one, or the Decisions API's. The plan acts only on
+        the answer its journal records, whichever came first. Every outcome carries the question's record, so a
+        local answer can check its option even when the first remote call fails. The decision's version, from the
+        lookup or create and then each poll, is kept in the step's external record as the floor for the next poll."""
         key = question.key
         record = {**question_record(question), "key": key}
+        previous = context.previous.external or {}
 
         def answered(option, external=None):
             result = {**record, "answer": option}
@@ -489,30 +497,58 @@ class Planner:
                 return Outcome.blocked({**result, "action": "the administrator kept the current installation"},
                                        external, operator=False)
             return done(result, external)
+
+        def recorded(option, by, external=None):
+            """Record option unless an answer is already there, and act on the one the journal holds."""
+            self.store.answer(plan.id, key, option, by=by)
+            return answered(self.store.decision(plan.id, key).answer, external)
+
         decision = self.store.ask(plan.id, key)
         standing = self.store.standing_answer(key)
         if decision.answer is None and standing is not None and standing.answer in record["options"]:
-            self.store.answer(plan.id, key, standing.answer)
-            decision = self.store.decision(plan.id, key)
+            return recorded(standing.answer, f"standing:{standing.plan}")
         if decision.answer is not None:
             return answered(decision.answer)
         if self.decisions is None:
-            return Outcome.blocked({**record, "action": "give the Engineer a Subspace Decisions identity"}, operator=True)
-        if decision.decision_id is None:
-            body = decision_body(question, project_id=self.decisions.project_id,
-                                 assignee_id=self.decisions.assignee_id, agent=self.decisions.agent,
-                                 decided_on=self.decisions.today())
-            found = ensure(self.decisions.client, question, body)
-            self.store.attach(plan.id, key, found["id"], found.get("identifier"))
-            decision = self.store.decision(plan.id, key)
-        external = {"decision": decision.decision_id, "identifier": decision.identifier}
-        answer = poll(self.decisions.client, decision.decision_id, record["options"])
-        if answer is None:
+            return Outcome(StepState.WAITING, {**record, "action": "answer locally or configure a Decisions identity"})
+        try:
+            body = decision_body(question, project_id=self.decisions.project_id, assignee_id=self.decisions.assignee_id,
+                                 agent=self.decisions.agent, decided_on=self.decisions.today())
+            floor = previous.get("version")
+            if decision.decision_id is None or previous.get("decision") != decision.decision_id or not floor:
+                found = self.propose(question, context, body, decision.decision_id)
+                if not self.store.attach_version(plan.id, key, context, found):
+                    raise DecisionsUnavailable("The decide step lost its claim before attachment")
+                decision = self.store.decision(plan.id, key)
+                floor = found.version
+            result = poll(self.decisions.client, decision.decision_id, record["options"], floor, expected=body)
+        except DecisionsUnavailable as error:
+            return Outcome(StepState.WAITING, {**record, "error": error_text(error)})
+        except InvalidDecision as error:
+            # Never an answer and never an outage: polled again on a slower schedule, and woken by a local answer.
+            return Outcome(StepState.WAITING, {**record, "error": error_text(error),
+                                               "action": "verify the decision in Subspace Decisions"},
+                           retry_after=INVALID_DECISION_RETRY)
+        external = {"decision": decision.decision_id, "identifier": decision.identifier, "version": result.version}
+        if isinstance(result, Pending):
             return Outcome(StepState.WAITING, record, external)
-        if answer.option is None:
-            return Outcome.blocked({**record, "action": "the decision was rejected; ask again"}, external, operator=False)
-        self.store.answer(plan.id, key, answer.option)
-        return answered(answer.option, external)
+        if isinstance(result, Closed):
+            return Outcome.blocked({**record, "action": f"the decision was {result.status}; ask again"},
+                                   external, operator=False)
+        assert isinstance(result, Answer)
+        return recorded(result.option, f"decisions:{decision.identifier or decision.decision_id}", external)
+
+    def propose(self, question, context, body, existing):
+        """Do not spend the single create on a failed lookup or signing attempt."""
+        def reserve():
+            if not context.save({"creating": int(self.clock())}):
+                raise DecisionsUnavailable("The decide step lost its claim before proposing")
+
+        found = attached(ensure(self.decisions.client, question, body, before_send=reserve,
+                                may_create=existing is None and not self.store.proposal_exists(context.name)))
+        if existing is not None and found.id != existing:
+            raise InvalidDecision("The earlier decision could not be verified")
+        return found
 
 
 def check(db, steps, *, scope, base, state_dir, decisions=None, clock=time.time):

@@ -351,10 +351,13 @@ def update_options(raw):
 
 def decisions_options(raw):
     label = "engineer.decisions"
-    names = "baseUrl projectId assigneeId agentName agentModel"
-    raw = fields(raw, label, names, names.split())
-    return {"baseUrl": url(raw["baseUrl"], f"{label}.baseUrl", False, ("", "/")).rstrip("/"),
-            **{name: checked_name(raw[name], UUID, f"{label}.{name}").lower() for name in ("projectId", "assigneeId")},
+    required = "baseUrl projectId agentName agentModel"
+    raw = fields(raw, label, f"{required} assigneeId", required.split())
+    origin = url(raw["baseUrl"], f"{label}.baseUrl", True, ("", "/")).rstrip("/")
+    require(not origin.lower().startswith("http://localhost"), "Use a numeric loopback address for local Decisions.")
+    return {"baseUrl": origin,
+            **{name: checked_name(raw[name], UUID, f"{label}.{name}").lower() for name in ("projectId", "assigneeId")
+               if name in raw},
             **{name: string(raw[name], f"{label}.{name}", 120) for name in ("agentName", "agentModel")}}
 
 

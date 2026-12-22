@@ -565,7 +565,7 @@ class InputTests(unittest.TestCase):
         self.assertIsNone(runner.configured_decisions({}))
         with FakeDecisionsAPI() as api, TemporaryDirectory() as directory:
             with patch.dict(os.environ, {**AMBIENT_PROXY, "CREDENTIALS_DIRECTORY": directory}):
-                decisions = runner.configured_decisions({"decisions": {"baseUrl": api.base_url, "projectId": "fixture-project",
+                decisions = runner.configured_decisions({"decisions": {"baseUrl": api.base_url + "/", "projectId": "fixture-project",
                     "assigneeId": "fixture-admin", "agentName": "Fixture Engineer", "agentModel": "fixture-model"}})
                 with self.assertRaises(runner.DecisionsUnavailable):
                     decisions.client.find(decisions.project_id, "engineer-fixture")

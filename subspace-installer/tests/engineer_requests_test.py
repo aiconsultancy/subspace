@@ -148,8 +148,8 @@ class Fixture(unittest.TestCase):
         with closing(sqlite3.connect(self.database)) as db:
             return db.execute(sql).fetchall()
 
-    def start_server(self):
-        server = Server(self.database, self.granted("engineer-requests.json", SELF), self.socket)
+    def start_server(self, grant_path=None):
+        server = Server(self.database, grant_path or self.granted("engineer-requests.json", SELF), self.socket)
         self.addCleanup(server.stop)
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and server.thread.is_alive():
@@ -922,9 +922,9 @@ class LocalAnswerTest(Fixture):
         registered.start()
         self.addCleanup(registered.stop)
 
-    def answer(self, option, plan=None, key=None):
+    def answer(self, option, plan=None, key=None, uid=0):
         return self.handle({"op": "answer", "plan": plan or self.plan, "key": key or self.question.key,
-                            "option": option})[1][1]
+                            "option": option}, uid=uid)[1][1]
 
     def test_records_an_offered_option_once_and_shows_the_first_answer(self):
         self.assertEqual(self.answer("unoffered"), {"reply": "invalid"})
@@ -935,11 +935,41 @@ class LocalAnswerTest(Fixture):
         self.assertEqual(self.answer("keep-release"), {"reply": "answered", "answer": "certificate"})
         self.assertEqual(self.rows("SELECT answer FROM plan_decisions"), [("certificate",)])
 
+    def test_only_the_administrator_answers_and_the_answer_names_them(self):
+        # A granted requester may ask for repairs and updates, not choose how the installation changes.
+        self.assertEqual(self.answer("certificate", uid=OPERATOR), {"reply": "not-authorised"})
+        self.assertEqual(self.rows("SELECT answer FROM plan_decisions"), [(None,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM plan_decision_answerers"), [(0,)])
+        self.assertEqual(self.answer("certificate"), {"reply": "answered", "answer": "certificate"})
+        self.assertEqual(self.rows("SELECT answered_by FROM plan_decision_answerers"), [("local:0:root",)])
+        with closing(sqlite3.connect(self.database)) as db:
+            from engineer_plans import PlanStore
+            self.assertEqual(PlanStore(db).decision(self.plan, self.question.key).answered_by, "local:0:root")
+        # A later answer neither replaces the first nor its answerer.
+        self.assertEqual(self.answer("keep-release"), {"reply": "answered", "answer": "certificate"})
+        self.assertEqual(self.rows("SELECT answered_by FROM plan_decision_answerers"), [("local:0:root",)])
+
     def test_an_ungranted_caller_cannot_answer(self):
         _, sent = self.handle({"op": "answer", "plan": self.plan, "key": self.question.key, "option": "certificate"},
                               uid=OUTSIDER)
         self.assertEqual(sent, [{"reply": "not-authorised"}])
         self.assertEqual(self.rows("SELECT answer FROM plan_decisions"), [(None,)])
+
+    def test_a_local_answer_records_the_sudo_user_who_ran_it(self):
+        sent = {"op": "answer", "plan": self.plan, "key": self.question.key, "option": "certificate"}
+        self.assertEqual(self.handle({**sent, "sudoUser": "Bad User"}, uid=0)[1][1], {"reply": "invalid"})
+        self.assertEqual(self.handle({**sent, "sudoUser": "example-admin"}, uid=0)[1][1],
+                         {"reply": "answered", "answer": "certificate"})
+        self.assertEqual(self.rows("SELECT answered_by FROM plan_decision_answerers"),
+                         [("local:0:root:sudo=example-admin",)])
+
+    def test_a_local_answer_wakes_the_decide_step(self):
+        import engineer_decisions
+        step = engineer_decisions.decide_step(self.question.key)
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE plan_steps SET due=? WHERE plan=? AND step=?", (2 ** 40, self.plan, step))
+        self.assertEqual(self.answer("certificate"), {"reply": "answered", "answer": "certificate"})
+        self.assertEqual(self.rows(f"SELECT due FROM plan_steps WHERE step='{step}'"), [(0,)])
 
     def test_an_unanswered_final_plan_is_no_longer_answerable(self):
         from engineer_plans import PlanState, PlanStore
@@ -951,16 +981,24 @@ class LocalAnswerTest(Fixture):
         self.assertEqual(self.rows("SELECT answer FROM plan_decisions"), [(None,)])
 
     def test_the_client_says_which_answer_stands(self):
-        self.start_server()
+        # The listener reads the peer's UID from the socket: an operator, then root, as the kernel would report them.
+        self.start_server(self.grant_file)
         exchange = intake.exchange
         self.enterContext(patch.object(intake, "exchange", lambda body: exchange(body, path=self.socket)))
-        with redirect_stdout(StringIO()) as output:
-            intake.send_answer(SimpleNamespace(plan=self.plan, key=self.question.key, option="keep-release"))
-        self.assertEqual(output.getvalue(), "keep-release\n")
-        for option, message in (("certificate", "Already answered: keep-release"), ("unoffered", "no such option")):
-            with self.subTest(option=option), self.assertRaisesRegex(SystemExit, message):
-                intake.send_answer(SimpleNamespace(plan=self.plan, key=self.question.key, option=option))
-
+        answer = SimpleNamespace(plan=self.plan, key=self.question.key, option="keep-release")
+        with patch.object(intake, "peer_uid", lambda _conn: OPERATOR):
+            with self.assertRaisesRegex(SystemExit, "Not authorised"):
+                intake.send_answer(answer)
+        with patch.object(intake, "peer_uid", lambda _conn: 0), \
+                patch.dict(os.environ, {"SUDO_USER": "example-admin"}):
+            with redirect_stdout(StringIO()) as output:
+                intake.send_answer(answer)
+            self.assertEqual(output.getvalue(), "keep-release\n")
+            for option, message in (("certificate", "Already answered: keep-release"), ("unoffered", "no such option")):
+                with self.subTest(option=option), self.assertRaisesRegex(SystemExit, message):
+                    intake.send_answer(SimpleNamespace(plan=self.plan, key=self.question.key, option=option))
+        self.assertEqual(self.rows("SELECT answered_by FROM plan_decision_answerers"),
+                         [("local:0:root:sudo=example-admin",)])
 
 if __name__ == "__main__":
     unittest.main()

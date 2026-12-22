@@ -344,15 +344,52 @@ on the named repositories and never grant it branch-rule bypass.
 `loadForgeToken` is an explicit single-owner alternative, using a fine-grained
 `engineer/engineer-forge-token` file; it is not an automatic fallback.
 
-`engineer.decisions` supplies `baseUrl`, `projectId`, `assigneeId`,
-`agentName` and `agentModel`. Stage the enrolled Ed25519 key at
+`engineer.decisions` supplies `baseUrl`, `projectId`, `agentName` and
+`agentModel` for the enrolled crew-rank service agent. If `assigneeId` is
+present it must match enrolment; otherwise the API assigns the enrolled
+assignee. Requests are scoped to that project and omit the captain-only chat
+answer window. Stage the enrolled Ed25519 key at
 `engineer/api-key` and its certificate at `engineer/api-cert.pem`.
 The update supervisor uses the enrolment fingerprint and the API origin to
-sign a fresh, short-lived agent bearer for each request and retry. Enrolment
-rank and scoped project access require operator approval; the installer does
-not enrol or grant access. Keep all credential files root-owned, mode `0400`
+sign a fresh, short-lived agent bearer for each request and retry. `baseUrl`
+must match the API's `AGENT_TOKEN_AUDIENCE`. The installer does not enrol the
+agent or grant project access. Keep all credential files root-owned, mode `0400`
 or `0600`; only the enabled update unit loads them. Never put credential values
 in fleet settings. Repair, survey and the disposable fixture do not load them.
+
+The Decisions client connects straight to `baseUrl`. It ignores the proxy
+variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) and never follows a
+redirect, so the bearer goes nowhere else. It asks each question once:
+
+- It searches for the question's `engineer-<key>` tag before it proposes.
+- It saves the proposal intent after signing and immediately before sending.
+- After an uncertain response it only searches for the existing decision.
+  If a proposal never arrived, root can answer locally.
+
+It takes an answer only from the decision it asked, at a version no older
+than the last one it read (the search's included), with a known status and
+one of the options it offered and the same tested proposal and choice definitions. A rejected, withdrawn or superseded decision
+blocks the step with `ask again`. Anything else it cannot read as its own
+waits 15 minutes before the next read, with the action `verify the decision
+in Subspace Decisions`, and records no answer. The plan acts only on the
+answer it records: if a local answer arrives first, the Decisions answer is
+not used.
+
+When the Decisions API cannot take an answer, root can answer on the VM
+once update preparation is enabled:
+
+```sh
+sudo /opt/subspace-fleet/lib/engineer_requests.py answer PLAN KEY OPTION
+```
+
+Other granted requesters are refused; any automation that runs as root can
+answer too. A local answer wakes a decide step waiting on its slower
+schedule. The plan records the channel that answered: the local caller
+(`local:0:root`, with `sudo=` and the `SUDO_USER` who ran the command when
+there is one), the Decisions decision (`decisions:` and its identifier), or
+the plan whose standing answer applied (`standing:` and its number). It
+names the channel, not a verified person: `SUDO_USER` is what root's
+environment reports.
 
 The update supervisor has a private loopback network by default. An enabled
 build can join an operator-provisioned `networkNamespace` under `/run/netns`
