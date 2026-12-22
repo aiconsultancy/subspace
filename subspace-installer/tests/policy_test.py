@@ -2385,7 +2385,12 @@ class CaptainPolicyTests(unittest.TestCase):
         # Under either policy no document says the lock alone admits a run today, or keeps the fleet-wide stop.
         retired = ("There are no chat grants", "acquiring the shared lock authorises",
                    "authorises the run without a chat grant", "Fleet-wide stop", "suspends lock-only admission",
-                   "This is a stop, not a grant", "abnormal-ending rule")
+                   "This is a stop, not a grant", "abnormal-ending rule",
+                   # No alternate publication route, and no publication wrapped in fleet-job run.
+                   "approved publication route", "alternate route", "wrap an approved shell command", "--label push:",
+                   "ask the named captain or operator before reassigning",
+                   # A fresh shell per call loses an export; under flock, leaving out --no-wait waits.
+                   "exported to cap build workers", "do not add `--wait`")
         # The command examples and each role's own actions, outside the block.
         steps = (
             "Light checks take no fleet lock and do not go through `fleet-job`. Light means known to be cheap end "
@@ -2395,25 +2400,22 @@ class CaptainPolicyTests(unittest.TestCase):
             "checks for that exact update and no other expensive hook runs.",
             "A branch that merged `main` is heavy. If unsure, treat it as heavy and use `fleet-job`.",
             "Never wrap anything in a raw flock on `/opt/subspace-fleet`, and keep every hook and check either way.",
-            "`fleet-job run --no-wait --label check:desktop-1a2b3c4 -- make check`, with `CARGO_BUILD_JOBS=2` "
-            "exported to cap build workers.",
+            "`fleet-job run --no-wait --label check:desktop-1a2b3c4 -- env CARGO_BUILD_JOBS=2 make check`.",
             "Crew add `--crew ID`. `--ship-lock NAME` takes a lock local to your ship.",
             "`git remote get-url --push --all REMOTE` and require exactly one URL, which must be the approved push "
             "URL.",
             "`refs/heads/BRANCH` must be the approved destination.",
-            "If either check fails, use the repository's approved publication route instead.",
-            "Otherwise, from a clean checkout of the pinned branch at that head, run "
+            "Then, from a clean checkout of the pinned branch at that head, run "
             "`fleet-job push --no-wait --remote REMOTE --repo KEY --branch BRANCH --head SHA`.",
             "Leave that checkout alone until the push ends: a changed checkout is recorded as failed.",
             "`skipped (already-landed)` proves only the remote SHA, not that the checks passed.",
             "After `checkout-changed-during-push`, verify the remote SHA for the pushed ref.",
             "Rerun the required checks for the pinned head in a clean checkout, using `fleet-job run` if they are "
             "heavy.",
-            "An approved alternate route, such as a configured signed-publication route, stays as it is, and its "
-            "heavy checks enter the ledger the same way: run them for the pinned head with "
-            "`fleet-job run --no-wait --label check:NAME` before publishing, or wrap an approved shell command in "
-            "`fleet-job run --no-wait --label push:NAME --`, as long as it does not itself call `fleet-job`, which "
-            "is refused inside a job. `--signed` is refused for now.",
+            "Heavy publication goes only through `fleet-job push` at the pinned SHA. If it cannot be used, because "
+            "the URL or ref check fails or the repository needs another publication route, do not push: crew tell "
+            "their captain, who asks in fleet command. `--signed` is refused for now, as it publishes the checkout's "
+            "HEAD, not a checked SHA.",
             "Keep normal hooks and all checks, and never use `--no-verify`.",
             "`--timeout SECONDS` limits only the wait for the locks, not the run.",
             "A waiter that times out or is stopped exits 75 as `left-queue`, and a busy ship or checkout lock acts "
@@ -2424,7 +2426,7 @@ class CaptainPolicyTests(unittest.TestCase):
         captain_steps = (
             "The captain requests a slot in fleet command and waits for the grant, by the admission rules above.",
             "Launch only under the active grant, with a label naming the job and head",
-            "A busy lock under a grant means the slot is not free: do not add `--wait`.",
+            "A busy lock under a grant means the slot is not free: keep `--no-wait`; never wait for the lock.",
             "Crew report the holder to their captain, who posts it from `fleet-job status` in the grant thread "
             "and waits for the rear admiral. Without a grant, keep to light work.",
             "Pass the one gate above before the next job or the release. Crew report the result to their captain, "
@@ -2432,8 +2434,9 @@ class CaptainPolicyTests(unittest.TestCase):
         )
         rear_steps = (
             "Never grant a ship waiting for a review, quota or worker.",
-            "If a holder misses the check-in, check `fleet-job status` and ask the named captain or operator "
-            "before reassigning.",
+            "If a holder misses the check-in, reassign only after the one gate above: the granted job's ended "
+            "record, or the named captain's or operator's confirmation in the grant thread that the workload has "
+            "stopped, even if status shows `interrupted`.",
         )
         rear_shared = (
             "`--json` gives the full report within the `--since HOURS` window.",
@@ -2525,9 +2528,12 @@ class CaptainPolicyTests(unittest.TestCase):
                     self.assertEqual(raw_lock_commands(body), [])
                     # Every runnable launch example says --no-wait, valid under both policies.
                     launches = re.findall(r"`(fleet-job (?:run|push) -[^`]*)`", outside)
-                    self.assertGreaterEqual(len(launches), 4)
+                    self.assertEqual(len(launches), 2, launches)
                     for launch in launches:
                         self.assertIn("--no-wait", launch)
+                        if launch.startswith("fleet-job run"):
+                            # A label naming the job and head, and a real command after --.
+                            self.assertRegex(launch, r"--label [a-z]+:[a-z0-9._-]+-[0-9a-f]{7,} -- \w")
                     guide = flat(outside)
                     for phrase in block_only:
                         self.assertNotIn(phrase, guide)

@@ -423,10 +423,10 @@ operator provides independent capacity.
                        "   worker, quota, review or dependency.",
     "build_lock": "Launch only under the active grant, with a label naming the job and\n"
                   "   head, such as `check:desktop-1a2b3c4`.",
-    "build_busy": "A busy lock under a grant means the slot is not free: do not add\n"
-                  "   `--wait`. Crew report the holder to their captain, who posts it from\n"
-                  "   `fleet-job status` in the grant thread and waits for the rear admiral.\n"
-                  "   Without a grant, keep to light work.",
+    "build_busy": "A busy lock under a grant means the slot is not free: keep `--no-wait`;\n"
+                  "   never wait for the lock. Crew report the holder to their captain, who\n"
+                  "   posts it from `fleet-job status` in the grant thread and waits for the\n"
+                  "   rear admiral. Without a grant, keep to light work.",
     "build_handoff": "Pass the one gate above before the next job or the release. Crew report\n"
                      "   the result to their captain, who posts it in the grant thread.",
     "build_rear": """Sequence heavy builds, full suites, database runs and expensive hooked
@@ -435,9 +435,11 @@ Never grant a ship waiting for a review, quota or worker. Read
 `fleet-job status`; `--json` gives the full report within the
 `--since HOURS` window. If status says the fleet lock is held by a job
 outside the ledger, ask each ship which job holds it. If a holder misses
-the check-in, check `fleet-job status` and ask the named captain or
-operator before reassigning. Arrange an approved runner for recurring
-pressure and report the failed step.""",
+the check-in, reassign only after the one gate above: the granted job's
+ended record, or the named captain's or operator's confirmation in the
+grant thread that the workload has stopped, even if status shows
+`interrupted`. Arrange an approved runner for recurring pressure and
+report the failed step.""",
 }
 # Until SUB-181 to-do 82dcef20 lands, a flock fleet admits heavy jobs exactly as a coordinated one: only this note,
 # rendered right before the shared block, differs.
