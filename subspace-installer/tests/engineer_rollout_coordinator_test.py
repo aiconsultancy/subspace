@@ -847,6 +847,31 @@ class FinalTest(Rollout):
         self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
         self.assertEqual(self.submits("fleet-a"), [("submit", False)])
 
+    def test_terminal_holder_can_replace_a_lapsed_standby_with_a_new_plan(self):
+        fleet = self.fleets(waves=(("fleet-b",), ("fleet-a",)), shared=())
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        write = self.exchange.write_rollout
+
+        def lose_done(scope, document, version):
+            if document["state"] == S.DONE.value:
+                self.exchange.write_rollout = write
+                self.time += LEASE
+                b.rollouts.coordinate()
+                return False
+            return write(scope, document, version)
+
+        self.exchange.write_rollout = lose_done
+        self.run_until(lambda: self.document() and self.document()["lease"]["holder"] == "fleet-b")
+        first = a.local()
+        self.assertEqual(first.state, S.DONE)
+        self.time += LEASE
+        selected = {**SELECTED, "settings": {"changed": True}}
+        plan = a.rollouts.plans.create(SCOPE, selected, {})
+        a.rollouts.plans.transition(plan, PlanState.READY, selected=selected)
+        a.rollouts.coordinate()
+        self.assertEqual(a.local().plan, plan.id)
+        self.assertEqual(a.store.get(first.id), first)
+
     def test_local_completion_cannot_overwrite_a_standby_halt_on_drift(self):
         fleet = self.fleets(waves=(("fleet-b",), ("fleet-a",)), shared=())
         write = self.exchange.write_rollout

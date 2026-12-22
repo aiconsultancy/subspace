@@ -384,8 +384,10 @@ class Rollouts:
                 verified = run["verification"].get("at")
                 if self.recent(observed) and isinstance(verified, int) and observed > verified:
                     run = {**run, "verification": {"at": observed, "healthy": False, "driftAt": observed}}
-                else:
+                elif name not in canary:
                     run = None
+                # Keep the canary receipt even without a current observation. Its gate
+                # checks both independently and must still detect receipt expiry.
             if not finished and self.record_run(rollout, target, run):
                 target = self.store.target(rollout.id, name)
             # The fleet's run relays its fleet-local revisions; a hosted shared target only its own, if selected.
@@ -494,6 +496,13 @@ class Rollouts:
                     return
             else:
                 # A losing contender must neither supersede the shared plan locally nor open a pins PR.
+                prior = self.store.find(document["key"])
+                if prior and prior.state in FINAL:
+                    # A standby may have taken over after this holder lost its final
+                    # publication. Never rewrite its result or adopt over a terminal row.
+                    if self.settings.fleet == self.settings.coordinator:
+                        self.rollout_for(document, version=read.version)
+                    return
                 trusted = self.trusted(document)
                 if not trusted:
                     # Only a locally identified withdrawn plan permits replacement without adoption.
@@ -760,7 +769,9 @@ class Rollouts:
                 verified = verification.get("at") if isinstance(verification, dict) else None
                 if not target.deploy_key and not (isinstance(entry, dict) and entry.get("key")):
                     return Verdict.FAILED
-                if type(verified) is int and verified < self.now() - self.settings.stale_seconds:
+                if (type(verified) is int and verified < self.now() - self.settings.stale_seconds
+                        and entry.get("key") == run.get("key") == target.deploy_key
+                        and run.get("attempts") == (target.verification or {}).get("attempt")):
                     return Verdict.FAILED
                 return pending
             if not running_target(self.local(rollout), status):

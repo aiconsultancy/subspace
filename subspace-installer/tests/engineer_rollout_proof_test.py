@@ -378,6 +378,16 @@ class PublicationTest(Rollout):
         self.assertEqual(a.local().plan, current.id)
         self.assertEqual(self.state(), S.CANARY.value)
 
+    def test_a_missing_post_deploy_sample_cannot_hide_canary_expiry(self):
+        a = self.fleets(standby=None)["fleet-a"]
+        snapshot = a.deploy.snapshot
+        a.deploy.snapshot = lambda db: {**snapshot(db), "health": {"at": None, "ok": False}}
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        self.time += STALE + 1
+        self.round()
+        self.assertEqual(self.state(), S.HALTED.value)
+        self.assertFalse(self.submits("fleet-b"))
+
     def test_expired_canary_halts_even_when_the_observer_is_offline(self):
         a = self.fleets()["fleet-a"]
         self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
