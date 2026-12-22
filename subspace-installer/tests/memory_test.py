@@ -367,7 +367,9 @@ class ReportTests(setup_stubs.OfflineStargateTest):
         release.write_text("ID=ubuntu\nVERSION_ID=24.04\n")
         script = (installer / "install.sh").read_text()
         for old, new in (("/etc/os-release", str(release)), ("$(dpkg --print-architecture)", "amd64"),
-                         ("app=/opt/subspace-fleet", f'app="{root}/app"')):
+                         ("app=/opt/subspace-fleet", f'app="{root}/app"'),
+                         ("etc=/etc/subspace-fleet", f'etc="{root}/etc"'),
+                         ("state=/var/lib/subspace-fleet", f'state="{root}/state"')):
             self.assertEqual(script.count(old), 1, old)
             script = script.replace(old, new)
         (installer / "install.sh").write_text(script)

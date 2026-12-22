@@ -445,13 +445,6 @@ class MigrationTests(unittest.TestCase):
     def test_the_replaced_servers_files_go_and_earlier_previews_become_readable(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            # RestrictSUIDSGID denies the directory mode this migration must set.
-            probe = root / "setgid-probe"
-            probe.mkdir()
-            try:
-                probe.chmod(0o2750)
-            except PermissionError:
-                self.skipTest("preview migration needs setgid directories")
             etc, previews, systemd, demo = root / "etc", root / "previews", root / "systemd", root / "demo"
             for path in (etc / "officer-code", previews / "bundles" / "one", systemd, demo):
                 path.mkdir(parents=True)
@@ -472,6 +465,16 @@ class MigrationTests(unittest.TestCase):
             self.assertFalse(any((etc / name).exists() for name in web.REPLACED_FILES))
             # The render leaves the store alone: the activation shares it.
             self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), ([], 0o600))
+            # RestrictSUIDSGID denies the directory mode this migration must set.
+            probe = root / "setgid-probe"
+            probe.mkdir()
+            try:
+                probe.chmod(0o2750)
+            except PermissionError:
+                self.skipTest("preview migration needs setgid directories")
+            if not probe.stat().st_mode & stat.S_ISGID:
+                self.skipTest("filesystem stripped the setgid bit")
+            probe.rmdir()
             # Then the old publisher stops before the walk, once.
             web.share_previews(etc, previews, lambda: stopped.append("publisher") or True, None)
             self.assertEqual(stopped, ["publisher"])
