@@ -362,7 +362,7 @@ class ReportTests(setup_stubs.OfflineStargateTest):
         installer = root / "subspace-installer"
         # A dry run still validates the complete required payload before reaching the runtime stub.
         fresh_host_installer(installer)
-        # install.sh as it is, on a VM it accepts (Ubuntu 24.04, amd64), with a runtime.py that prints its arguments.
+        # The isolated install.sh on a VM it accepts (Ubuntu 24.04, amd64), with a runtime.py that prints its arguments.
         release = root / "os-release"
         release.write_text("ID=ubuntu\nVERSION_ID=24.04\n")
         script = (installer / "install.sh").read_text()

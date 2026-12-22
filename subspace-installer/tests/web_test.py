@@ -437,59 +437,70 @@ class RenderTests(unittest.TestCase):
                 web.adapt(CADDY, text + "\nbroken {\n")
 
 
+def supports_setgid_directories():
+    # RestrictSUIDSGID denies the directory mode this migration must set.
+    with tempfile.TemporaryDirectory() as work:
+        probe = Path(work)
+        try:
+            if probe.stat().st_gid != os.getgid():
+                os.chown(probe, -1, os.getgid())
+            probe.chmod(0o2750)
+        except PermissionError:
+            return False
+        return bool(probe.stat().st_mode & stat.S_ISGID)
+
+
 class MigrationTests(unittest.TestCase):
     def start(self, patcher):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_the_replaced_servers_files_go_and_earlier_previews_become_readable(self):
-        with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
-            etc, previews, systemd, demo = root / "etc", root / "previews", root / "systemd", root / "demo"
-            for path in (etc / "officer-code", previews / "bundles" / "one", systemd, demo):
-                path.mkdir(parents=True)
-            for name in web.REPLACED_FILES:
-                (etc / name).write_text("old")
-            for name in (*web.REPLACED_DEMO_FILES, "headscale.yaml"):
-                (demo / name).write_text("demo")
-            published = previews / "bundles" / "one" / "index.html"
-            published.write_text("preview")
-            published.chmod(0o600)
-            (previews / "public").symlink_to("bundles")
-            (systemd / "subspace-local-gateway.service").write_text("[Unit]\\n")
-            group = SimpleNamespace(gr_gid=os.getgid())
-            self.start(patch.object(web, "LOCAL_DEMO_NETWORK", demo))
-            self.start(patch.object(web.grp, "getgrnam", return_value=group))
-            stopped = []
-            self.assertEqual(web.migrate(etc, systemd), ["subspace-local-gateway.service"])
-            self.assertFalse(any((etc / name).exists() for name in web.REPLACED_FILES))
-            # The render leaves the store alone: the activation shares it.
-            self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), ([], 0o600))
-            # RestrictSUIDSGID denies the directory mode this migration must set.
-            probe = root / "setgid-probe"
-            probe.mkdir()
-            if probe.stat().st_gid != group.gr_gid:
-                os.chown(probe, -1, group.gr_gid)
-            try:
-                probe.chmod(0o2750)
-            except PermissionError:
-                self.skipTest("preview migration needs setgid directories")
-            if not probe.stat().st_mode & stat.S_ISGID:
-                self.skipTest("filesystem stripped the setgid bit")
-            probe.rmdir()
-            # Then the old publisher stops before the walk, once.
-            web.share_previews(etc, previews, lambda: stopped.append("publisher") or True, None)
-            self.assertEqual(stopped, ["publisher"])
-            self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
-            self.assertEqual(stat.S_IMODE((previews / "bundles").stat().st_mode), 0o2750)
-            self.assertTrue((etc / web.PREVIEWS_SHARED).exists())
-            (systemd / "subspace-local-gateway.service").unlink()
-            published.chmod(0o600)
-            self.assertEqual(web.migrate(etc, systemd), [])
-            web.share_previews(etc, previews, lambda: stopped.append("publisher") or True, None)
-            self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), (["publisher"], 0o600))
-            # The demo's Headscale files stay.
-            self.assertEqual(sorted(path.name for path in demo.iterdir()), ["headscale.yaml"])
+    def migration_files(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        root = Path(work.name)
+        etc, previews, systemd, demo = root / "etc", root / "previews", root / "systemd", root / "demo"
+        for path in (etc / "officer-code", previews / "bundles" / "one", systemd, demo):
+            path.mkdir(parents=True)
+        for name in web.REPLACED_FILES:
+            (etc / name).write_text("old")
+        for name in (*web.REPLACED_DEMO_FILES, "headscale.yaml"):
+            (demo / name).write_text("demo")
+        published = previews / "bundles" / "one" / "index.html"
+        published.write_text("preview")
+        published.chmod(0o600)
+        (previews / "public").symlink_to("bundles")
+        (systemd / "subspace-local-gateway.service").write_text("[Unit]\\n")
+        self.start(patch.object(web, "LOCAL_DEMO_NETWORK", demo))
+        return etc, previews, systemd, demo, published
+
+    def test_migration_removes_the_replaced_servers_files_and_preserves_previews(self):
+        etc, _, systemd, demo, published = self.migration_files()
+        self.assertEqual(web.migrate(etc, systemd), ["subspace-local-gateway.service"])
+        self.assertFalse(any((etc / name).exists() for name in web.REPLACED_FILES))
+        self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o600)
+        (systemd / "subspace-local-gateway.service").unlink()
+        self.assertEqual(web.migrate(etc, systemd), [])
+        self.assertEqual(sorted(path.name for path in demo.iterdir()), ["headscale.yaml"])
+
+    @unittest.skipUnless(supports_setgid_directories(), "preview migration needs setgid directories")
+    def test_activation_shares_earlier_previews_once(self):
+        etc, previews, systemd, _, published = self.migration_files()
+        group = SimpleNamespace(gr_gid=os.getgid())
+        self.start(patch.object(web.grp, "getgrnam", return_value=group))
+        stopped = []
+        self.assertEqual(web.migrate(etc, systemd), ["subspace-local-gateway.service"])
+        # Then the old publisher stops before the walk, once.
+        web.share_previews(etc, previews, lambda: stopped.append("publisher") or True, None)
+        self.assertEqual(stopped, ["publisher"])
+        self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE((previews / "bundles").stat().st_mode), 0o2750)
+        self.assertTrue((etc / web.PREVIEWS_SHARED).exists())
+        (systemd / "subspace-local-gateway.service").unlink()
+        published.chmod(0o600)
+        self.assertEqual(web.migrate(etc, systemd), [])
+        web.share_previews(etc, previews, lambda: stopped.append("publisher") or True, None)
+        self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), (["publisher"], 0o600))
 
     def test_a_publisher_that_did_not_stop_leaves_the_migration_to_the_next_run(self):
         with tempfile.TemporaryDirectory() as work:

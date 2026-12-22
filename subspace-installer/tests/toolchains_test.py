@@ -832,6 +832,7 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(execve.call_args.args[2]["TMPDIR"], str(tmp))
                 self.assertTrue(tmp.is_dir())
             # Settings rendered by an earlier installer still start with the shared store as before.
+            tmp.rmdir()
             old = self.settings(directory, {"OPENCODE_PASSWORD": "x"})
             with patch.object(runtime.os, "execve") as execve, patch.object(runtime.os, "umask"), \
                     patch.object(runtime.os, "chdir"), patch.dict(os.environ, {"TMPDIR": str(tmp)}):
