@@ -23,13 +23,20 @@ part of the procedure.
 - Set the API pool's PostgreSQL `application_name` to `subspace-api/<full
   deployed commit>` in its workflow-managed database URL. The separate
   observer connection needs read-only access to the target database and
-  visibility via `pg_read_all_stats`. Supply its URL from the secret store,
-  never as a command argument or artifact. Pass the API's actual database
+  visibility via `pg_read_all_stats`. Set `DATABASE_URL` from the secret store
+  for the observer command only. Never pass the URL
+  as a command argument or artifact. Pass the API's actual database
   role separately. An application name by itself does not identify a process.
 
 Run the two commands sequentially in the workflow, using the deployed source
 checkout for the second command. Use private artifact storage. Do not retain
-an old successful report when a new check fails.
+an old successful report when a new check fails. Run
+`python3 -B scripts/test-check-api-rollout.py` explicitly in CI. Use a fresh
+private working directory per run. Keep both checks on the same runner and
+pass only the file produced in that run. Compare the digest and target
+coordinates with the trusted deployment outputs before consuming either
+report. The database command checks the revision and freshness, and relies
+on the workflow for this binding. A different target can run the same revision.
 
 ```sh
 set -eu
@@ -62,7 +69,10 @@ sessions of the same database while the rollout record is fresh. It records
 the declared revision label (or that it was unrecognised), source address,
 backend start and attribution result. A loopback, Unix socket, unknown
 address, wrong role or revision, or invisible backend start fails the check.
-An empty result does not prove a running API; SQLite is unsupported.
+A session older than its container or a pod using the host network also fails.
+An empty result cannot establish that the API is running. SQLite is unsupported.
+The one-minute freshness budget includes both scans. Use the platform image
+digest reported by the runtime. An index digest alone may not match.
 
 These are observations, not an activation command or a fence. They detect
 unexpected live backends and clients in scope; they cannot prove that a
