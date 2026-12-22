@@ -871,7 +871,9 @@ function resourceLayer(options: Config, store: (typeof Storage)["Service"]): Res
     database.backend === "sqlite"
       ? sqliteRuntimeLayer(database.path)
       : postgresChangeSourceLayer().pipe(
-          Layer.provideMerge(databaseLayer(database.url, database.poolSize)),
+          Layer.provideMerge(
+            databaseLayer(database.url, database.poolSize, database.applicationName),
+          ),
         );
   return Layer.mergeAll(
     Layer.succeed(Storage, store),
