@@ -355,6 +355,7 @@ class DeploymentContext:
     clock: Callable[[], float] = time.time
     attempts: int | None = None
     history: Callable[[], AbstractContextManager] | None = None
+    prior_action: str | None = None
 
 
 def brief(receipt):
@@ -461,7 +462,7 @@ class DeployRepoStep:
             return Outcome.blocked({"action": "Reconcile the deployment publication history before changing its inputs"},
                                    stored, operator=True)
         run = Run(self, repository, base, move, settings, checkpoint, context.save, context.clock,
-                  context.deployment_head, context.history)
+                  context.deployment_head, context.history, context.prior_action)
         try:
             if context.attempts == 0:
                 run.reset_refusal()
@@ -506,6 +507,7 @@ class Run:
     clock: Callable[[], float] = time.time
     deployment_head: str | None = None
     read_history: Callable[[], AbstractContextManager] | None = None
+    prior_action: str | None = None
 
     def record(self, checkpoint):
         """Keep checkpoint, saved to the journal under the step's claim before anything is pushed for it."""
@@ -576,7 +578,7 @@ class Run:
             try:
                 self.record(begin_observation(checkpoint, int(self.clock())))
             except ReconciliationUnavailable:
-                return PublicationReview(PublicationState.UNVERIFIED, checkpoint).outcome(int(self.clock()))
+                return PublicationReview(PublicationState.UNVERIFIED, checkpoint, action=self.prior_action).outcome(int(self.clock()))
             review = reconcile_publication(self.step.forge, self.checkpoint, self.history, self.deployment_head)
             self.record(review.checkpoint)
             if review.state is not PublicationState.USABLE:

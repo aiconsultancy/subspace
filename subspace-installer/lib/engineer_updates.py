@@ -632,7 +632,8 @@ class Planner:
             return Outcome.blocked({"action": "configure deployment repository updates"}, operator=True)
         selected = self.deployment_inputs(plan, steps)
         deploy = DeploymentContext(publication_generation(plan, selected), context.previous.external, context.save,
-                                   self.steps.deployment_head, publication, context.store.now, context.previous.attempts)
+                                   self.steps.deployment_head, publication, context.store.now, context.previous.attempts,
+                                   prior_action=(context.previous.result or {}).get("action"))
         outcome = self.steps.deploy_repo(plan, selected, deploy)
         if outcome.state is StepState.DONE:
             deployment = (outcome.selected or {}).get("deployment", {})
