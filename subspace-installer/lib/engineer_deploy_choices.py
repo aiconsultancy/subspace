@@ -103,7 +103,7 @@ def answer_local(db, choice, option, by, *, clock=time.time):
                            "WHERE deploy=? AND attempt=? AND target_digest=? AND key=?", choice.identity()).fetchone()
         # A lost reply can be confirmed even after a retry. The full identity and option
         # must match an accepted answer. Never forward a historical choice to the new attempt.
-        if found and found[1] == "answered" and found[2] == option:
+        if found and found[1] in ("answered", "stale") and found[2] == option:
             record(journal, choice, option, by, "copy")
             return option
         if not found or not choice.matches(row) or found[1] == "stale":

@@ -124,6 +124,8 @@ class Decisions(Fixture):
         fresh = choices.Choice(number, 2, self.choice.target, self.choice.key)
         choices.settle(self.db, fresh, self.options, expected="queued", state="failed")
         before = deploys.get(self.db, id=number)
+        self.assertEqual(self.rows("SELECT disposition, answer FROM deploy_decisions WHERE attempt=1"),
+                         [("stale", "restore")])
         self.assertEqual(self.send()["answer"], "restore")
         self.assertEqual(self.send(option="leave-off")["reply"], "not-found")
         self.assertEqual(self.send(targetDigest="e"*64)["reply"], "not-found")
