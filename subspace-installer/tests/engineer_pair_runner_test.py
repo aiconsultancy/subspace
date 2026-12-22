@@ -305,9 +305,22 @@ class PairTests(unittest.TestCase):
         self.assertEqual(len(self.vm.launches), 3)
         self.assertEqual(self.vm.checked, [])
 
+    def test_site_profile_applies_to_every_pair_phase_when_installed(self):
+        profile = self.root / "subspace-engineer-pair"
+        profile.touch()
+        with patch.object(pair, "PAIR_PROFILE", profile):
+            self.run_pair()
+        self.assertEqual(len(self.vm.launches), 3)
+        for argv, _ in self.vm.launches:
+            self.assertIn("--property=AppArmorProfile=subspace-engineer-pair", argv)
+            self.assertIn("--disable-userns", argv)
+
     def test_pins_plan_isolation_check_order_and_disposal(self):
-        with patch.object(pair.shutil, "which", return_value="/usr/bin/shellcheck"):
+        with (patch.object(pair.shutil, "which", return_value="/usr/bin/shellcheck"),
+              patch.object(pair, "PAIR_PROFILE", self.root / "missing")):
             results = self.run_pair()
+        for argv, _ in self.vm.launches:
+            self.assertFalse(any(arg.startswith("--property=AppArmorProfile=") for arg in argv))
         self.assertEqual([r.name for r in results[:3]], ["stage-pins", "installer-plan", "stargate-dependencies"])
         [stage, plan, deps] = [launch[0] for launch in self.vm.launches]
         self.assertEqual(stage[-4:], (SUBSPACE, REPO, STARGATE, "v1.2.3"))

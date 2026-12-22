@@ -403,6 +403,17 @@ verify the TLS hostnames. Publication uses the existing
 repository rules. An installation can name both product forks and its
 deployment repository.
 
+Pair phases require Bubblewrap (`/usr/bin/bwrap`) and user namespaces.
+On hosts that restrict unprivileged user namespaces, such as Ubuntu 24.04,
+an administrator can install and load a local AppArmor profile named
+`subspace-engineer-pair` in `/etc/apparmor.d/subspace-engineer-pair`.
+It must allow the launcher to create the sandbox's user namespace. Keep
+the host restriction enabled. The Engineer requests this profile from
+systemd only for its transient Bubblewrap phases when the file exists.
+It does not retry failed phases without the profile. The sandbox disables
+nested user namespaces and drops its capabilities before running staged
+code. Hosts without that file retain the default system policy.
+
 Pair scratch uses the mounted tmpfs itself, with both a byte limit and an
 inode limit. Scratch and shared export directories are Engineer-owned,
 mode `0750`, in the dedicated static `ss-fleet-engineer-check` group. It
