@@ -44,6 +44,30 @@ A version mismatch receives 409 and leaves the queued outcome pending.
 An acknowledgement without `version` retains its existing behaviour.
 Reopening removes a pending outcome. The in-app inbox reports the reopen.
 
+## Human approval evidence for a document revision
+
+Use `GET /api/v1/documents/{reference}/revisions/{number}/human-approval-evidence`
+to read human approval decisions for one published issue document revision.
+A document UUID or full reference is accepted. An unavailable document or
+revision returns 404. The caller must be able to read the document and
+the project of each decision returned. Moving an issue can change which
+decision projects a caller can see.
+
+The response pages decisions by ID. Use `limit` and continue with the
+`nextCursor` for the same document revision. Each decision reports its
+`currentStatus` and the recorded `outcomes`, newest first. An outcome says
+who answered, when, and whether they approved or requested changes.
+`approvalProgress` contains the rule and votes saved with that outcome
+when available. The read applies the decision's answer-note visibility
+rules. An unresolved decision or a record without a provable human
+answer has an empty `outcomes` list.
+
+Reopening or superseding a decision preserves the evidence already
+recorded for that revision. The evidence does not establish whether the
+current issue meets its approval requirements. Use
+`GET /api/v1/issues/{reference}/human-approval-status` for that check.
+Model reviews have their own records.
+
 ## Discuss a decision
 
 | Method and path                                           | Behaviour                                                                       |

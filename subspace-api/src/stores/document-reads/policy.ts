@@ -71,19 +71,27 @@ const documentKey = ({ doc }: DocumentMetadataRow) =>
 const revisionKey = ({ rev }: RevisionMetadataRow) =>
   String(2147483647 - rev.number).padStart(10, "0");
 
-export function requireDocument(store: DocumentReadStore, reference: string) {
+export function requireDocument(store: Pick<DocumentReadStore, "document">, reference: string) {
   return Effect.flatMap(store.document(reference), (row) =>
     row ? Effect.succeed(row) : Effect.fail(problem(404, "Document not found.")),
   );
 }
 
-export function requireRevision(store: DocumentReadStore, reference: string, number: number) {
+export function requireRevisionRow(
+  store: Pick<DocumentReadStore, "document" | "revisions">,
+  reference: string,
+  number: number,
+) {
   return Effect.gen(function* () {
     const { doc } = yield* requireDocument(store, reference);
     const [row] = yield* store.revisions(doc.id, number);
     if (!row) return yield* Effect.fail(problem(404, "Document revision not found."));
-    return revisionDto(row);
+    return { doc, row };
   });
+}
+
+export function requireRevision(store: DocumentReadStore, reference: string, number: number) {
+  return Effect.map(requireRevisionRow(store, reference, number), ({ row }) => revisionDto(row));
 }
 
 export function listDocumentsWith(
