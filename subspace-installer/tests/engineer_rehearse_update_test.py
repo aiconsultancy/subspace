@@ -34,7 +34,7 @@ RECEIPTS = [{"name": "installer-plan", "status": "exited", "exitCode": 0}]
 def arguments(**overrides):
     values = {"yes": True, "subspace_repo": "https://10.50.60.11:8443/oss/subspace.git",
               "stargate_repo": "https://10.50.60.11:8443/oss/stargate.git", "installed": INSTALLED,
-              "candidate": CANDIDATE, "stargate_release": "v0.2.0",
+              "candidate": CANDIDATE, "stargate_release": "v0.2.0", "synthetic_release_tag": "subspace-desktop-v1.1.0",
               "deployment": None, "answer": "prepare"}
     return SimpleNamespace(**{**values, **overrides})
 
@@ -88,15 +88,18 @@ class RehearsalTests(unittest.TestCase):
     def drive(self, args, steps):
         base = rehearsal.base_for(args, Inputs(), digest)
         results = rehearsal.drive(self.db, steps, base=base, state=self.state, option=args.answer, clock=lambda: 1_000_000)
-        return results, rehearsal.plan_evidence(self.db, results[-1].get("plan"), rehearsal.rehearsal_label(args.deployment))
+        return results, rehearsal.plan_evidence(self.db, results[-1].get("plan"), rehearsal.rehearsal_label(args))
 
     def test_the_real_planner_reaches_ready_with_a_local_answer_and_records_the_rehearsal(self):
         args = arguments()
         steps, calls = fake_steps(args)
         results, evidence = self.drive(args, steps)
         self.assertEqual([result["state"] for result in results], ["deciding", "ready"])
-        self.assertEqual(evidence["rehearsal"], {"standIns": ["release-catalogue", "baseline"],
-                                                 "skipped": ["integrate"]})
+        self.assertEqual(evidence["rehearsal"], {
+            "standIns": ["release-catalogue", "baseline"], "skipped": ["integrate"],
+            "syntheticReleaseTag": {"name": "subspace-desktop-v1.1.0", "commit": CANDIDATE[0],
+                                    "note": rehearsal.SYNTHETIC}})
+        self.assertIn("never push", rehearsal.SYNTHETIC)
         self.assertEqual(evidence["selected"]["components"]["subspace"]["commit"], CANDIDATE[0])
         self.assertEqual(evidence["selectedDigest"], digest(evidence["selected"]))
         self.assertEqual(evidence["pairReceipts"], RECEIPTS)
@@ -168,9 +171,12 @@ class ResolutionTests(unittest.TestCase):
         self.assertTrue(found[0]["matches"])
 
     def test_resolution_that_picks_another_commit_is_refused(self):
-        for candidate in ((self.fx.base, self.fx.st2), (self.candidate, self.fx.st1)):
-            with self.subTest(candidate=candidate):
-                found, args = [], arguments(**{**vars(self.args), "candidate": candidate})
+        for candidate, tag in (((self.fx.base, self.fx.st2), "subspace-desktop-v1.1.0"),
+                               ((self.candidate, self.fx.st1), "subspace-desktop-v1.1.0"),
+                               ((self.candidate, self.fx.st2), "subspace-desktop-v1.0.9")):
+            with self.subTest(candidate=candidate, tag=tag):
+                found, args = [], arguments(**{**vars(self.args), "candidate": candidate,
+                                                 "synthetic_release_tag": tag})
                 with self.assertRaises(rehearsal.ResolvedElsewhere):
                     rehearsal.mirror_resolve(self.cache, args, self.catalogue, found)({})
                 self.assertFalse(found[0]["matches"])
@@ -215,9 +221,14 @@ class EntryTests(unittest.TestCase):
         [run] = [path for path in self.args.out.iterdir() if path.is_dir()]
         plan = json.loads((run / "plan.json").read_text())
         self.assertEqual(plan["selectedDigest"], line["selectedDigest"])
-        self.assertEqual(json.loads((run / "inputs.json").read_text())["candidate"]["subspace"], CANDIDATE[0])
+        self.assertEqual(line["rehearsal"]["syntheticReleaseTag"]["name"], "subspace-desktop-v1.1.0")
+        inputs = json.loads((run / "inputs.json").read_text())
+        self.assertEqual(inputs["candidate"]["subspace"], CANDIDATE[0])
+        self.assertEqual(inputs["syntheticReleaseTag"], {"name": "subspace-desktop-v1.1.0", "commit": CANDIDATE[0],
+                                                         "note": rehearsal.SYNTHETIC})
         self.assertEqual(json.loads((run / "versions.json").read_text())["git"], "git 1.0")
         self.assertEqual((run / "outcome.txt").read_text(), "passed\n")
+
 
 
 class RealStepsTests(unittest.TestCase):
@@ -243,6 +254,21 @@ class RealStepsTests(unittest.TestCase):
                 self.assertTrue(seen["cache"].temporary)
                 self.assertIs(seen["scratch"], scratch)
         self.assertFalse(seen["cache"].root.exists())  # gone with the run's scratch directory
+
+
+class ParserTests(unittest.TestCase):
+    REQUIRED = ["--yes", "--fixtures", "f", "--bun", "b", "--bun-cache", "c", "--scratch", "s",
+                "--subspace-repo", "file:///m", "--stargate-repo", "file:///n", "--installed", *INSTALLED,
+                "--candidate", *CANDIDATE]
+
+    def test_a_synthetic_release_tag_is_required_and_must_be_a_stable_subspace_tag(self):
+        parse = rehearsal.parser()
+        args = parse.parse_args([*self.REQUIRED, "--synthetic-release-tag", "subspace-desktop-v0.20.2"])
+        self.assertEqual(args.synthetic_release_tag, "subspace-desktop-v0.20.2")
+        for extra in ([], ["--synthetic-release-tag", "subspace-desktop-v0.20.2-rc1"],
+                      ["--synthetic-release-tag", "v0.20.2"]):
+            with self.subTest(extra=extra), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                parse.parse_args([*self.REQUIRED, *extra])
 
 
 if __name__ == "__main__":

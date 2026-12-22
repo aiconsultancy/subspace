@@ -33,6 +33,7 @@ class HandoffTests(unittest.TestCase):
         self.args = SimpleNamespace(
             yes=True, subspace_repo=url(self.fx.subspace_oss), stargate_repo=url(self.fx.stargate_oss),
             installed=(self.fx.base, self.fx.st1), candidate=(self.candidate, self.fx.st2), stargate_release="v0.1.0",
+            synthetic_release_tag="subspace-desktop-v1.1.0",
             marker=self.root / "marker", lock=self.root / "lock", out=self.root / "evidence", state=self.root / "state")
         self.enterContext(patch("engineer_integrate.installer_checks", return_value=()))
 

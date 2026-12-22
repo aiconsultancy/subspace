@@ -5,7 +5,7 @@ Run as root, as the script itself, from a trusted, root-owned clean source archi
 (/etc/subspace-disposable):
 
   engineer_rehearse_handoff.py --yes --scratch TMPFS --subspace-repo file:///MIRROR --stargate-repo file:///MIRROR \\
-      --installed SUBSPACE STARGATE --candidate SUBSPACE STARGATE
+      --installed SUBSPACE STARGATE --candidate SUBSPACE STARGATE --synthetic-release-tag TAG
 
 It makes a disposable private fork: a bare Git repository in a fresh state directory, holding the installed
 Subspace commit plus one private commit with its own engineer checks. It then drives the real planner with the real
@@ -15,6 +15,14 @@ fork's checks, and pushed to the fork. The pull request lifecycle is a stand-in:
 through the real Forge client, LocalTransport) behind Production's forge_resolver seam, with a synthetic token, which
 the rehearsal reviews by running the fork's checks and merging. The rehearsal ends once integrate has selected the
 merged fork commit; effective and the pair test are the main rehearsal's (engineer_rehearse_update.py).
+
+The candidate is rarely a tagged release, so name a synthetic release tag for it (--synthetic-release-tag, matching
+the stable pattern subspace-desktop-vX.Y.Z and newer than every other such tag in the mirror). Create that tag only in
+a throwaway copy of the Subspace mirror (cp -a MIRROR COPY; git -C COPY tag -a TAG -m "rehearsal only, not a
+release" CANDIDATE) and point --subspace-repo at the copy. The tag will usually collide with the next real release:
+a mirror that keeps it refuses the real tag on fetch and resolves the candidate as that release ever after. If a copy
+was not possible, delete the tag straight after the run (git -C MIRROR tag -d TAG). Never push it anywhere. The
+rehearsal fails unless resolution picks exactly that tag for the candidate.
 """
 
 import os
@@ -91,6 +99,12 @@ def review(local, repository):
     return reviewed
 
 
+def label(args):
+    from engineer_rehearse_update import synthetic_tag
+
+    return {**LABEL, "syntheticReleaseTag": synthetic_tag(args)}
+
+
 def handoff(args, state, *, cache_for, check_runner, check_group, verify_scratch, clock):
     """Make the fork and run the planner until integrate:subspace settles: the evidence."""
     from contextlib import ExitStack, closing
@@ -132,7 +146,7 @@ def handoff(args, state, *, cache_for, check_runner, check_group, verify_scratch
                            clock=lambda: now)
             results.append(result)
             reviews.extend(review(local, fork))
-            summary = plan_evidence(db, result.get("plan"), LABEL)
+            summary = plan_evidence(db, result.get("plan"), label(args))
             if integrate_step(summary).get("state") in ("done", "failed", "blocked"):
                 break
             now += 3600  # past any wait the integrate step set
@@ -154,7 +168,7 @@ def rehearse(args, *, run, clock, prepare):
     from engineer_acceptance import acceptance_lock
     from engineer_acceptance_update import require_disposable
     from engineer_evidence import Evidence, Failure, interrupt_on_termination
-    from engineer_rehearse_update import refuse_used_state, versions
+    from engineer_rehearse_update import refuse_used_state, synthetic_tag, versions
 
     if not args.yes:
         sys.exit("engineer-rehearse-handoff: the rehearsal changes the VM: pass --yes")
@@ -162,6 +176,11 @@ def rehearse(args, *, run, clock, prepare):
         require_disposable(args.marker)
         with interrupt_on_termination(), acceptance_lock(args.lock), \
                 Evidence(args.out, "rehearse-handoff", run, clock) as evidence:
+            evidence.write("inputs.json", {"rehearsal": label(args), "subspaceRepository": args.subspace_repo,
+                                           "stargateRepository": args.stargate_repo,
+                                           "installed": dict(zip(("subspace", "stargate"), args.installed)),
+                                           "candidate": dict(zip(("subspace", "stargate"), args.candidate)),
+                                           "syntheticReleaseTag": synthetic_tag(args)})
             evidence.write("versions.json", versions(evidence.run))
             args.state.mkdir(mode=0o700, parents=True, exist_ok=True)
             state = Path(tempfile.mkdtemp(prefix="handoff-", dir=args.state))
@@ -171,7 +190,7 @@ def rehearse(args, *, run, clock, prepare):
             integrate = integrate_step(summary)
             if integrate.get("state") != "done":
                 raise Failure(f"integrate ended {integrate.get('state') or 'without a step'}, not done")
-            print(json.dumps({"rehearsal": LABEL, "plan": summary["plan"], "integrate": integrate["state"],
+            print(json.dumps({"rehearsal": label(args), "plan": summary["plan"], "integrate": integrate["state"],
                               "pulls": len(summary["pulls"])}, sort_keys=True))
         return int(bool(evidence.failures))
     except Failure as error:

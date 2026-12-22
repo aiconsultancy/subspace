@@ -6,7 +6,8 @@ Run as root, as the script itself, from a trusted, root-owned clean source archi
 
   engineer_rehearse_update.py --yes --fixtures DIR --bun PATH --bun-cache DIR --scratch TMPFS \\
       --subspace-repo file:///MIRROR --stargate-repo file:///MIRROR --installed SUBSPACE STARGATE \\
-      --candidate SUBSPACE STARGATE [--stargate-release TAG] [--deployment URL COMMIT] [--ca FILE] [--answer prepare]
+      --candidate SUBSPACE STARGATE --synthetic-release-tag TAG [--stargate-release TAG] [--deployment URL COMMIT] \\
+      [--ca FILE] [--answer prepare]
 
 It drives the real planner (engineer_updates.check) with the real update steps (engineer_update_runner.Production):
 release resolution, compare, effective settings, decide and the pair test in bubblewrap, as an upgrade from the
@@ -20,6 +21,14 @@ candidate, rather than opening and following a forge pull request. integrate is 
 A question is answered locally (--answer). The journal is a fresh state directory of its own, never a fleet's.
 Shareable evidence goes to /root/engineer-acceptance/: the plan, its selection and digest, each step and the pair
 receipts, the inputs and the tool versions. A rehearsal READY is not a production READY.
+
+The candidate is rarely a tagged release, so name a synthetic release tag for it (--synthetic-release-tag, matching
+the stable pattern subspace-desktop-vX.Y.Z and newer than every other such tag in the mirror). Create that tag only in
+a throwaway copy of the Subspace mirror (cp -a MIRROR COPY; git -C COPY tag -a TAG -m "rehearsal only, not a
+release" CANDIDATE) and point --subspace-repo at the copy. The tag will usually collide with the next real release:
+a mirror that keeps it refuses the real tag on fetch and resolves the candidate as that release ever after. If a copy
+was not possible, delete the tag straight after the run (git -C MIRROR tag -d TAG). Never push it anywhere. The
+rehearsal fails unless resolution picks exactly that tag for the candidate.
 """
 
 from contextlib import contextmanager
@@ -51,8 +60,17 @@ RUNS = 12  # check() runs before the rehearsal gives up on a plan that neither f
 SCOPE = "subspace+stargate"
 
 
-def rehearsal_label(deployment):
-    return {"standIns": [*STAND_INS, *(["deploy-repo"] if deployment else [])], "skipped": list(SKIPPED)}
+SYNTHETIC = "synthetic: made in a throwaway mirror copy for this rehearsal only; never push it"
+
+
+def synthetic_tag(args):
+    """The rehearsal's synthetic release tag for the candidate, as the evidence records it."""
+    return {"name": args.synthetic_release_tag, "commit": args.candidate[0], "note": SYNTHETIC}
+
+
+def rehearsal_label(args):
+    return {"standIns": [*STAND_INS, *(["deploy-repo"] if args.deployment else [])], "skipped": list(SKIPPED),
+            "syntheticReleaseTag": synthetic_tag(args)}
 
 
 def base_for(args, inputs, digest):
@@ -67,13 +85,13 @@ def base_for(args, inputs, digest):
 
 
 class ResolvedElsewhere(Exception):
-    """Release resolution over the mirrors chose another commit than the named candidate."""
+    """Release resolution over the mirrors chose another commit or tag than the named candidate."""
 
 
 def mirror_resolve(cache, args, catalogue, found):
     """resolve: the real release resolution (release_candidates, release_target) over the mirrors, with the
     candidate's Subspace stream as the installed stable pattern and Stargate as its recommendation. Every resolution
-    is appended to found; one that is not the named candidate raises ResolvedElsewhere."""
+    is appended to found; one that is not the named candidate at its synthetic tag raises ResolvedElsewhere."""
     from engineer_inventory import COMPONENTS
     from engineer_releases import RecommendedStargate, Stream, release_candidates
     from engineer_updates import release_target
@@ -84,7 +102,9 @@ def mirror_resolve(cache, args, catalogue, found):
         newest = next(release_candidates(cache, stream, catalogue=catalogue), None)
         target = newest and release_target(cache, newest, RecommendedStargate(args.stargate_repo), catalogue=catalogue)
         picked = {name: (target or {}).get(name, {}).get("commit") for name in ("subspace", "stargate")}
-        found.append({"target": target, "matches": picked == dict(zip(("subspace", "stargate"), args.candidate))})
+        tag = (target or {}).get("subspace", {}).get("tag")
+        found.append({"target": target, "matches": picked == dict(zip(("subspace", "stargate"), args.candidate))
+                      and tag == args.synthetic_release_tag})
         if not found[-1]["matches"]:
             raise ResolvedElsewhere("release resolution picked another candidate")
         return target
@@ -212,7 +232,7 @@ def inputs_record(args, inputs):
     return {"subspaceRepository": args.subspace_repo, "stargateRepository": args.stargate_repo,
             "installed": dict(zip(("subspace", "stargate"), args.installed)),
             "candidate": dict(zip(("subspace", "stargate"), args.candidate)),
-            "stargateRelease": args.stargate_release,
+            "stargateRelease": args.stargate_release, "syntheticReleaseTag": synthetic_tag(args),
             "deployment": dict(zip(("repository", "commit"), args.deployment)) if args.deployment else None,
             "answer": args.answer, "bunDigest": inputs.bun_digest, "settingsDigest": digest(inputs.wire()),
             "installedIsFixture": inputs.installed is None}
@@ -246,7 +266,7 @@ def rehearse(args, *, run, clock, make_steps, wall=None, mkdtemp=None):
     if not args.yes:
         sys.exit("engineer-rehearse-update: the rehearsal changes the VM: pass --yes")
     mkdtemp = mkdtemp or (lambda parent: Path(tempfile.mkdtemp(prefix="rehearsal-", dir=parent)))
-    label = rehearsal_label(args.deployment)
+    label = rehearsal_label(args)
     try:
         require_disposable(args.marker)
         from engineer_acceptance import acceptance_lock
@@ -269,7 +289,8 @@ def rehearse(args, *, run, clock, make_steps, wall=None, mkdtemp=None):
                 summary = plan_evidence(db, last.get("plan"), label)
             evidence.write("plan.json", {**summary, "resolutions": found, "runs": results})
             if found and not found[-1]["matches"]:
-                raise Failure("release resolution over the mirrors picked another candidate than the one named")
+                raise Failure("release resolution over the mirrors did not pick the named candidate at "
+                              f"{args.synthetic_release_tag}")
             if summary.get("state") != "ready":
                 raise Failure(f"the plan ended {summary.get('state') or 'without a plan'}, not ready")
             line = {key: summary[key] for key in ("rehearsal", "plan", "state", "selectedDigest")}
@@ -329,6 +350,16 @@ def parser(*, handoff=False):
     parse.add_argument("--stargate-repo", required=True)
     parse.add_argument("--installed", nargs=2, required=True, type=commit, metavar=("SUBSPACE", "STARGATE"))
     parse.add_argument("--candidate", nargs=2, required=True, type=commit, metavar=("SUBSPACE", "STARGATE"))
+    def synthetic(value):
+        from engineer_inventory import COMPONENTS
+        from stargate_pin import release_pattern
+
+        if not release_pattern(COMPONENTS["subspace"].stable_tag).fullmatch(value):
+            raise argparse.ArgumentTypeError("a stable Subspace release tag, subspace-desktop-vX.Y.Z")
+        return value
+
+    parse.add_argument("--synthetic-release-tag", required=True, type=synthetic, metavar="TAG",
+                       help="the candidate's tag in a throwaway mirror copy; never pushed")
     parse.add_argument("--stargate-release", default="", help="the installed Stargate's release tag")
     if not handoff:
         parse.add_argument("--deployment", nargs=2, metavar=("URL", "COMMIT"))
