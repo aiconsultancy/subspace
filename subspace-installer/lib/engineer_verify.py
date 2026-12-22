@@ -122,7 +122,7 @@ def verify(target=None, *, scan, inventory, migrations=None, sites=None, signin=
     checks.append(check("migrations", ok, text, int(clock())))
     for name, probe in (("api", API_CHECK), ("stargate", GATEWAY_CHECK)):
         result = None if scan is None else scan.endpoints.get(probe)
-        checks.append(check(name, result, probe, int(clock())))
+        checks.append(check(name, result, probe, at))
     for name, callback in (("irc-signin", signin), ("officer-round-trip", round_trip)):
         verdict = run_probe(callback)
         checks.append(check(name, verdict, "probe unavailable" if verdict is None else "probe completed", int(clock())))

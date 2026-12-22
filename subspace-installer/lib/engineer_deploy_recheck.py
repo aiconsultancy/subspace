@@ -9,7 +9,7 @@ from engineer_model import ScanResult
 
 from engineer_deploy_check import Outcome, Settlement, checked, transact
 from engineer_deploy_proof_reader import Refusal, read
-from engineer_deploy_scope_verify import Gathered, InstalledDeployment, Proof, Reason, admission, evaluate, validate
+from engineer_deploy_scope_verify import Gathered, InstalledDeployment, Proof, Reason, admission, evaluate, running_pins, validate
 import engineer_installed_pins as installed
 from engineer_survey import collect_snapshot
 from engineer_verify import run_probe, verify
@@ -112,11 +112,10 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
             return Unsettled(Reason.PIN_MISMATCH)
         sample = InstalledDeployment(request=request, repository=local.repository, commit=local.commit,
                                      at=sampled_at, components=dict(local.components))
+    pins = running_pins(initial, sample)
+    if isinstance(pins, Reason):
+        return Unsettled(pins)
     try:
-        # A deployment-only local write still has a non-empty, independently verified installed pair.
-        pins = dict(initial.pins)
-        if not pins and sample is not None:
-            pins = {name: commit for name, (_, commit) in sample.components.items()}
         batch = collect(config, pins, clock)
     except (CacheBusy, StoreBusy):
         return Unsettled(Outcome.BUSY)

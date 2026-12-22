@@ -145,7 +145,7 @@ class Prove(unittest.TestCase):
 
     def recheck(self, receipt, collect=None, now=AT, observed=None, clock=None):
         def batch(_config, _pins, _clock):
-            return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
+            return Collected(self.verification(_pins), dict.fromkeys(EXPECTED, AT), dict.fromkeys(_pins, AT))
 
         capture = mock.Mock(return_value=receipt)
         if receipt is False:
@@ -186,7 +186,7 @@ class Prove(unittest.TestCase):
         for commit, verdict in ((A, Proof), (None, Reason.UNKNOWN)):
             with self.subTest(commit=commit):
                 receipt = self.pending_batch()
-                report = inventory({"subspace": A, "api": B})
+                report = inventory({"subspace": A, "stargate": A, "api": B})
                 report["components"]["api"]["status"] = "drift"
                 report["components"]["subspace"]["runningRevision"] = None
                 sample = InventorySnapshot(report, {"subspace": SimpleNamespace(payload_commit=commit)})
@@ -205,6 +205,14 @@ class Prove(unittest.TestCase):
                 else:
                     self.assertIs(result.verdict, verdict)
                 self.assertIsNotNone(self.snapshot().check.verification)
+
+    def test_sibling_mismatch_does_not_spend_a_deployment_check(self):
+        receipt = self.pending_batch()
+        sample = InventorySnapshot(inventory({"subspace": A, "stargate": B}), {})
+        with mock.patch.object(rechecks, "collect_snapshot", return_value=(sample, None)):
+            result = self.recheck(receipt, self.collector(lambda: SCAN))
+        self.assertIs(result.outcome, Reason.PIN_MISMATCH)
+        self.assertIsNone(self.snapshot().check.verification)
 
     def test_recheck_uses_only_the_committing_collection_and_local_receipt(self):
         receipt = self.pending_batch()
@@ -241,7 +249,7 @@ class Prove(unittest.TestCase):
 
         def move(_config, _pins, _clock):
             self.store("UPDATE deploys SET state='recovering' WHERE id=3")
-            return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
+            return Collected(self.verification(_pins), dict.fromkeys(EXPECTED, AT), dict.fromkeys(_pins, AT))
 
         self.assertEqual(self.recheck(receipt, move), rechecks.Unsettled(Outcome.STALE))
         self.assertIsNone(self.snapshot().check.verification)
@@ -251,7 +259,7 @@ class Prove(unittest.TestCase):
 
         def failed(_config, _pins, _clock):
             return Collected(self.verification(signin=lambda: False), dict.fromkeys(EXPECTED, REQUESTED),
-                             {"subspace": AT})
+                             dict.fromkeys(_pins, AT))
 
         self.assertIs(self.recheck(receipt, failed).outcome, Reason.EVIDENCE_STALE)
         self.assertIsNone(self.snapshot().check.verification)
@@ -276,7 +284,7 @@ class Prove(unittest.TestCase):
 
         def move(_config, _pins, _clock):
             self.store("UPDATE deploys SET target=json_set(target, '$.upgrade', 1) WHERE id=3")
-            return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
+            return Collected(self.verification(_pins), dict.fromkeys(EXPECTED, AT), dict.fromkeys(_pins, AT))
 
         self.assertEqual(self.recheck(receipt, move), rechecks.Unsettled(Outcome.STALE))
         self.assertIsNone(self.snapshot().check.verification)
@@ -285,7 +293,7 @@ class Prove(unittest.TestCase):
         receipt = self.pending_batch()
 
         def failed(_config, _pins, _clock):
-            return Collected(self.verification(signin=lambda: False), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
+            return Collected(self.verification(signin=lambda: False), dict.fromkeys(EXPECTED, AT), dict.fromkeys(_pins, AT))
 
         self.assertIs(self.recheck(receipt._replace(commit=B), failed).outcome, Reason.PIN_MISMATCH)
         self.assertIsNone(self.snapshot().check.verification)
@@ -302,7 +310,7 @@ class Prove(unittest.TestCase):
 
         def collect(_config, _pins, _clock):
             at = int(clock())
-            return Collected(self.verification(at=at), dict.fromkeys(EXPECTED, at), {"subspace": at})
+            return Collected(self.verification(at=at), dict.fromkeys(EXPECTED, at), dict.fromkeys(_pins, at))
 
         result = rechecks.settle_and_prove(
             self.db, deploy=3, held=self.held, config=self.config, request=ADMITTED, expected=EXPECTED,
@@ -344,7 +352,7 @@ class Prove(unittest.TestCase):
 
         def race(_config, _pins, _clock):
             self.assertIs(settle(self.db, 1, self.verification, expected=EXPECTED, clock=lambda: AT), Outcome.SETTLED)
-            return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
+            return Collected(self.verification(_pins), dict.fromkeys(EXPECTED, AT), dict.fromkeys(_pins, AT))
 
         self.assertEqual(self.recheck(receipt, race), rechecks.Unsettled(Outcome.ALREADY))
 
@@ -354,7 +362,8 @@ class Prove(unittest.TestCase):
         repo = target["deployment"]["repository"]
         sample = scope_verify.InstalledDeployment(request=ADMITTED, repository=repo, commit=A, at=GATHERED,
                                                   components={n: (pin(n)["repository"], A) for n in installed.COMPONENTS})
-        gathered = self.gathered()._replace(deployment=sample)
+        self.settle(self.verification(dict.fromkeys(installed.COMPONENTS, A)))
+        gathered = self.gathered()._replace(deployment=sample, pins=dict.fromkeys(installed.COMPONENTS, GATHERED))
         self.assertIs(self.prove(gathered=gathered), Reason.SCOPE)
         self.config["deploymentRepositoryUrl"] = repo + ".git"
         alias = sample._replace(repository="git@github.com:example-oss/deployment.git")

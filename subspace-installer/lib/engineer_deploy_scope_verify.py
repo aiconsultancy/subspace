@@ -92,6 +92,7 @@ import engineer_deploys as deploys
 from engineer_installed_pins import COMPONENTS
 from engineer_plan_model import PlanState
 from engineer_plans import digest
+from fleet_validate import COMMIT_SHA
 from git_source import remote_key
 
 
@@ -252,16 +253,35 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
                     max_age=max_age, now=now)
 
 
+def running_pins(scope, sample):
+    """The same running set for collection and judgement. A deployment always installs the pair."""
+    if not scope.deployment:
+        return dict(scope.pins)
+    if type(sample) is not InstalledDeployment:
+        return Reason.UNCOVERED
+    if type(sample.components) is not dict or set(sample.components) != set(COMPONENTS):
+        return Reason.EVIDENCE_MISSING
+    pins = {}
+    for name, pair in sample.components.items():
+        if (type(pair) is not tuple or len(pair) != 2 or type(pair[0]) is not str or not remote_key(pair[0])
+                or type(pair[1]) is not str or not COMMIT_SHA.fullmatch(pair[1])):
+            return Reason.EVIDENCE_MISSING
+        pins[name] = pair[1]
+    if any(pins.get(name) != commit for name, commit in scope.pins.items()):
+        return Reason.PIN_MISMATCH
+    return pins
+
+
 def evaluate(*, deploy, held, scope, request, record, gathered, max_age, now):
     """Judge one checked record against its admitted local scope, including evidence behind negative results."""
     if gathered is None or not identity(gathered.request) or gathered.request != request:
         return Reason.EVIDENCE_MISSING
     used = {entry["name"]: entry["at"] for entry in record["checks"]}
     revision_at = used.get("revisions", record["at"])
-    pins = scope.pins
     sample = gathered.deployment if scope.deployment else None
-    if scope.deployment and type(sample) is not InstalledDeployment:
-        return Reason.UNCOVERED
+    pins = running_pins(scope, sample)
+    if isinstance(pins, Reason):
+        return pins
 
     def fresh(value, limit):
         return stamp(value) is not None and request.requested < value <= limit and 0 <= now - value <= max_age
@@ -283,12 +303,8 @@ def evaluate(*, deploy, held, scope, request, record, gathered, max_age, now):
         if (type(sample.repository) is not str or type(sample.commit) is not str
                 or remote_key(sample.repository) != remote_key(pin["repository"]) or sample.commit != pin["commit"]):
             return Reason.PIN_MISMATCH
-        if type(sample.components) is not dict or not set(COMPONENTS) <= sample.components.keys():
-            return Reason.EVIDENCE_MISSING
-        for name, commit in pins.items():
+        for name, commit in scope.pins.items():
             repo = deploy.target["components"][name]["repository"]
-            if name not in sample.components:
-                return Reason.EVIDENCE_MISSING
             if sample.components.get(name) != (remote_key(repo), commit):
                 return Reason.PIN_MISMATCH
     if any(name in record["revisions"] and record["revisions"][name] != commit for name, commit in pins.items()):
