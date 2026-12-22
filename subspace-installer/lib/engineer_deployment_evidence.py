@@ -28,7 +28,7 @@ def merge_currentness(objects, pull, tip):
 # Runtime inputs from the deployment template and the destinations of agent-kit sync.
 DEPLOYMENT_INPUTS = (PINS, FLEET_INPUTS, "scripts", "agent-kit", ".agents/skills", ".claude/skills",
                      "fleet", "desktop", "hosting", ".github", ".codex", ".gitignore", ".mcp.json",
-                     "AGENTS.md", "CLAUDE.md", "opencode.json", "runbooks")
+                     "AGENTS.md", "CLAUDE.md", "opencode.json")
 
 
 def selection_currentness(objects, merged, tip, *, merged_pull=False):
@@ -66,7 +66,7 @@ def merge_paths(objects, onto, merged):
                       "-z", onto, merged, "--", binary=True)
     if not changed.ok or (changed.stdout and not changed.stdout.endswith(b"\0")):
         return None
-    return tuple(dict.fromkeys((PINS, FLEET_INPUTS, *map(os.fsdecode, changed.stdout.split(b"\0")[:-1]))))
+    return tuple(dict.fromkeys((*DEPLOYMENT_INPUTS, *map(os.fsdecode, changed.stdout.split(b"\0")[:-1]))))
 
 
 def compare_paths(objects, left, right, paths):

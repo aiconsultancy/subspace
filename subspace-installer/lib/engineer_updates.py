@@ -46,6 +46,7 @@ from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, St
 from engineer_repository_lease import RetryableStoreError
 from engineer_update_policy import Reason, preserve_defaults
 from fleet_validate import COMMIT_SHA
+from git_source import remote_key
 
 if TYPE_CHECKING:
     from engineer_update_deploy import DeploymentContext
@@ -248,6 +249,14 @@ def selected_revision(entry, repository):
             and COMMIT_SHA.fullmatch(entry["commit"]))
 
 
+def recorded_revision(entry, repository):
+    """Existing receipts can spell the installed repository with a different supported transport."""
+    if not isinstance(entry, dict) or not selected_revision(entry, entry.get("repository")):
+        return False
+    expected = remote_key(repository)
+    return entry["repository"] == repository or (expected is not None and remote_key(entry["repository"]) == expected)
+
+
 class UnprovedRevision(ValueError):
     """The planner cannot use this step's revision as a checked candidate."""
 
@@ -383,9 +392,17 @@ class Planner:
         self.store.recover_running(plan.id)
         self.store.evaluate(plan.id, {name: inputs})
         step = self.store.step(plan.id, name)
-        prior = self.store.step(predecessor.id, "deploy-repo")
-        operation = partial(self.perform_deployment, mode="withdrawal", prior=prior,
-                            selected=predecessor.selected, may_select=False, may_create=False, source=predecessor)
+        def operation(current, context, steps):
+            from engineer_update_deploy import publication_hold
+            try:
+                prior = self.store.step(predecessor.id, "deploy-repo")
+            except json.JSONDecodeError:
+                return publication_hold("PublicationIdentityUnproved",
+                                        "Unreadable deployment receipt; verify it or reset the plan")
+            return self.perform_deployment(current, context, steps, mode="withdrawal", prior=prior,
+                                           selected=predecessor.selected, may_select=False, may_create=False,
+                                           source=predecessor)
+
         outcome = self.run(plan, name, inputs, {name: step}, operation,
                            predecessor=predecessor if predecessor.state is PlanState.READY else None)
         report = (outcome.result if outcome is not None else step.result) or {}
@@ -411,7 +428,7 @@ class Planner:
             applied = (prior.selected.get("components") or {}).get(name)
             if not isinstance(old[name], dict) or not isinstance(applied, dict):
                 return False
-            if not selected_revision(applied, entry["repository"]):
+            if not recorded_revision(applied, entry["repository"]):
                 return True
             if (entry["commit"] == old[name]["commit"] or entry["commit"] != applied["commit"]
                     or entry.get("branch") != old[name].get("branch")):
@@ -429,7 +446,7 @@ class Planner:
         for prior in self.store.ready_for_scope(scope):
             try:
                 reason, context = self.withdrawal_inputs(prior, base)
-            except (KeyError, TypeError, AttributeError, ValueError):
+            except json.JSONDecodeError:
                 # Never leave unverifiable evidence eligible. Storage and execution failures propagate.
                 reason = "unreadable deployment evidence; verify the installation and reset the plan"
             else:
@@ -445,17 +462,24 @@ class Planner:
             return None, None
         invalid = "the recorded deployment selection is incomplete; verify the installation and reset the plan"
         components = prior.selected.get("components")
-        if (not selected_revision(deployment, prior.base.get("deployment", {}).get("repository"))
+        if (not isinstance(prior.base.get("deployment"), dict)
+                or not recorded_revision(deployment, prior.base["deployment"].get("repository"))
+                or not isinstance(prior.base.get("components"), dict)
                 or not isinstance(components, dict)
-                or any(not selected_revision(components.get(name), entry["repository"])
+                or any(not isinstance(entry, dict) or not recorded_revision(components.get(name), entry.get("repository"))
                        for name, entry in prior.base["components"].items())):
             return invalid, None
         if self.changed_installation(prior, base):
             return "the installed baseline changed", None
         step = self.store.step(prior.id, "deploy-repo")
-        if not step or not (step.external or (step.result or {}).get("unchanged")):
-            return None, None
-        Checkpoint.load(step.external)
+        if (not step or (step.result is not None and not isinstance(step.result, dict))
+                or (step.external is not None and not isinstance(step.external, dict))
+                or not (step.external or (step.result or {}).get("unchanged"))):
+            return invalid, None
+        try:
+            Checkpoint.load(step.external)
+        except ValueError:
+            return invalid, None
         context = DeploymentContext(mode="withdrawal", guarded=True, may_select=False, may_create=False,
                                     clock=self.store.now, deployment_head=self.steps.deployment_head,
                                     evidence=step.external, unchanged=(step.result or {}).get("unchanged") is True,

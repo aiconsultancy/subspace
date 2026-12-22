@@ -24,7 +24,7 @@ from engineer_update_deploy import Checkpoint, Pending
 from engineer_forge import RECONCILIATION_SECONDS
 from engineer_update_fixture import TAG_PATTERN, git, tag
 from engineer_update_runner import NAMES, UpdateInputs, collect_snapshot, host_for
-from engineer_updates import CONFIRM_DEPLOYMENT, HELD, Outcome, Planner, PlanState, done, show
+from engineer_updates import CONFIRM_DEPLOYMENT, HELD, Outcome, Planner, PlanState, done, recorded_revision, show
 
 REPO = fixtures.REPO
 
@@ -627,6 +627,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
 
         selected = git("rev-parse", "refs/heads/main", cwd=self.deployment)
         for path, state in (("README.md", deploy.PublicationState.RECONCILED),
+                            ("runbooks/ops.md", deploy.PublicationState.RECONCILED),
                             ("agent-kit/bin/subspace_token.mjs", deploy.PublicationState.WITHDRAWN),
                             ("scripts/update-pins.py", deploy.PublicationState.WITHDRAWN),
                             (deploy.PINS, deploy.PublicationState.WITHDRAWN)):
@@ -656,6 +657,23 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertNotEqual(result["plan"], previous.id)
         self.assertIs(fixtures.PlanStore(self.db).get(previous.id).state, PlanState.SUPERSEDED)
         self.assertTrue(any("incomplete" in message for message, in self.db.execute("SELECT message FROM reports")))
+
+    def test_unreadable_publication_cannot_strand_the_next_target(self):
+        previous, _ = self.ready_then_reset_default()
+        with self.db:
+            self.db.execute("UPDATE plan_steps SET external=? WHERE plan=? AND step='deploy-repo'", ("{", previous.id))
+        held = self.run_production()["plan"]
+        self.assert_held(held, "PublicationIdentityUnproved", "Unreadable", CONFIRM_DEPLOYMENT)
+        newer = self.fx.newer_release()
+        self.assertEqual(self.run_production()["state"], "superseded")
+        next_plan = self.run_production()["plan"]
+        self.assertEqual(fixtures.PlanStore(self.db).get(next_plan).target["subspace"]["commit"], newer)
+
+    def test_receipt_identity_uses_the_canonical_repository(self):
+        entry = {"repository": "git@github.com:Example/Repo.git", "commit": "a" * 40}
+        self.assertTrue(recorded_revision(entry, "https://github.com/example/repo"))
+        self.assertFalse(recorded_revision(entry, "https://github.com/other/repo"))
+        self.assertFalse(recorded_revision({**entry, "repository": "bad"}, "other"))
 
     def test_partial_rollout_does_not_mask_drift(self):
         plan, old = self.published()
