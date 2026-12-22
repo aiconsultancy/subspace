@@ -286,23 +286,15 @@ class Driver:
             return Outcome.DENIED
         self.lease, entry, attempts = lease, entry_of(deploy), deploy["attempts"]
         kind, evidence, saved = self.intent(entry) if entry else ("none", None, None)
-        raw = self.ask(self.ports.guard.handoff, deploy, kind == "none")
-        if isinstance(raw, executor.Refusal):
-            begun = kind != "none" or retirement.began(self.db, self.id, entry)
-            return self.recover(entry, attempts, Failure.APPLY if begun else Failure.OUTSIDE)
-        if raw is UNKNOWN and kind != "foreign":
-            return Outcome.BLOCKED
-        handoff = checked(raw, deploy)
-        fence = self.ask(self.ports.guard.fenced, handoff) if handoff else UNKNOWN
-        if kind == "none" and not retirement.began(self.db, self.id, entry):
-            if handoff is None or fence is not True:
-                return Outcome.STALE
-        elif kind == "foreign":
-            return self.recover(entry, attempts, Failure.APPLY)  # Another intent's record, or an unreadable one.
-        elif handoff is not None and fence is not True and fence is not False:
-            return Outcome.BLOCKED
-        elif handoff is None or fence is False:
-            return self.recover(entry, attempts, Failure.APPLY)  # Began, and its pause or handoff is gone.
+        if kind == "foreign":
+            return self.recover(entry, attempts, Failure.APPLY)
+        # Outside the lock only establish the recovery evidence. Check permission for new
+        # effects inside the guarded section, after all external reads.
+        handoff = self.assess(deploy, started=kind != "none")
+        if isinstance(handoff, Outcome):
+            return handoff
+        if isinstance(handoff, Failure):
+            return self.recover(entry, attempts, handoff)
         target = deploy["target"]
         if "deployment" in target or target.get("settings"):
             return Outcome.UNSUPPORTED
@@ -317,18 +309,38 @@ class Driver:
         return self.section(lambda: self.reconcile(handoff, attempts, record, intent, kind, saved),
                             handoff.generation)
 
-    def recheck(self, handoff, *, admit):
-        """Under the admission lock, classify loss before either retirement or replacement."""
+    def assess(self, deploy, *, started, expected=None):
+        """One interpretation of a guard observation, before and inside the guarded section."""
+        raw = self.ask(self.ports.guard.handoff, deploy, expected is not None)
+        if raw is UNKNOWN:
+            return Outcome.BLOCKED
+        begun = started or retirement.began(self.db, self.id, entry_of(deploy))
+        if isinstance(raw, executor.Refusal):
+            return Failure.APPLY if begun else Failure.OUTSIDE
+        handoff = checked(raw, deploy)
+        if handoff is None or expected is not None and handoff != expected:
+            return Failure.APPLY if begun else Outcome.STALE
+        fence = self.ask(self.ports.guard.fenced, handoff)
+        if fence is True:
+            return handoff
+        if fence is False:
+            return Failure.APPLY if begun else Outcome.STALE
+        return Outcome.BLOCKED
+
+    def recheck(self, handoff):
         deploy = deploys.get(self.db, id=self.id, clock=self.clock)
-        current = self.ask(self.ports.guard.handoff, deploy, admit)
-        if current is UNKNOWN:
+        if deploy is None:
             return retirement.Result.UNKNOWN
-        if checked(current, deploy) != handoff:
-            begun = not admit or retirement.began(self.db, self.id, handoff.entry)
-            return retirement.Result.CONTRADICTION if begun else retirement.Result.OUTSIDE
-        return retirement.Result.READY
+        result = self.assess(deploy, started=False, expected=handoff)
+        if isinstance(result, Handoff):
+            return retirement.Result.READY
+        if isinstance(result, Outcome):
+            return retirement.Result.STALE if result is Outcome.STALE else retirement.Result.UNKNOWN
+        return retirement.Result.OUTSIDE if result is Failure.OUTSIDE else retirement.Result.CONTRADICTION
 
     def refused(self, status, entry, attempts):
+        if status is retirement.Result.STALE:
+            return Outcome.STALE
         if status is retirement.Result.UNKNOWN:
             return Outcome.BLOCKED
         failure = Failure.OUTSIDE if status is retirement.Result.OUTSIDE else Failure.APPLY
@@ -348,8 +360,9 @@ class Driver:
             return self.recovering(entry, attempts, failure)
         if kind != "none" and (seen != (dict(intent.pins), intent.id) or kind == "done" and saved != intent.id):
             return self.recovering(entry, attempts, Failure.APPLY)
+
         def admitted():
-            return self.recheck(handoff, admit=kind == "none")
+            return self.recheck(handoff)
 
         status = retirement.retire_once(self.db, self.id, self.ports.identities, handoff, intent.id, intent.pins,
                                         self.lease, self.clock, started=kind != "none", check=admitted)
@@ -366,7 +379,7 @@ class Driver:
         if not self.consistent(entry, attempts) or self.intent(entry)[0] != "none":
             return False
         # Retirement may have changed admission. Do all fallible reads before RUNNING.
-        status = self.recheck(handoff, admit=True)
+        status = self.recheck(handoff)
         if status is not retirement.Result.READY:
             return self.refused(status, entry, attempts)
         deploys.step(self.db, self.id, f"apply:{entry}", clock=self.clock)

@@ -52,6 +52,7 @@ class Identities(Protocol):
 
 
 class Result(Enum):
+    STALE = "stale"
     READY = "ready"
     UNKNOWN = "unknown"
     CONTRADICTION = "contradiction"
@@ -72,9 +73,19 @@ def began(db, deploy, entry):
     """Retirement can precede the apply intent. After interruption it needs the same lease-only recovery."""
     row = db.execute("SELECT state, evidence, receipt FROM deploy_steps WHERE deploy=? AND step=?",
                      (deploy, f"service-identities-off:{entry}")).fetchone()
-    # Only an absent or untouched step proves nothing began. Recovery is conservative
-    # when the fence has gone and the original evidence can no longer be checked.
-    return row is not None and tuple(row) != ("pending", None, None)
+    if row is None or tuple(row) == ("pending", None, None):
+        return False
+    if row[0] in ("skipped", "done") and row[2] is None:
+        try:
+            proof = json.loads(row[1])
+            if (isinstance(proof, dict) and set(proof) == {"kind", "intent", "revisions", "binding", "needed", "retire"}
+                    and proof["kind"] == "apply" and proof["retire"] is None and proof["needed"] is (row[0] == "done")
+                    and all(type(proof[k]) is str and re.fullmatch(pattern, proof[k]) for k, pattern in
+                            (("intent", "[0-9a-f]{32}"), ("binding", "[0-9a-f]{64}"), ("revisions", "[0-9a-f]{64}")))):
+                return False  # A passive check never sent a disable.
+        except (ValueError, TypeError, RecursionError):
+            pass
+    return True  # A disable intent or ambiguous evidence needs recovery.
 
 
 def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, check, restore=False, started=False):
@@ -137,11 +148,12 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, c
     retire = Retire(digest(operation)[:32], lease, None if restore else handoff.generation, seen.binding, previous)
     active = {**operation, "retire": retire.id}
     terminal = StepState.DONE if needed else StepState.SKIPPED
-    # The caller holds admission stable from this check through the first write. An observation
-    # may have raced a withdrawal, so check only after all external reads.
-    admission = check()
-    if admission is not Result.READY:
-        return admission
+    # Reconciliation needs no new admission. Check after external observations, only for a new disable.
+    if needed and (pending and not seen.off or not pending and not started and seen.receipt != retire.id
+                   and matches(StepState.RUNNING, active, None)):
+        admission = check()
+        if admission is not Result.READY:
+            return admission
     if pending:
         deploys.step(db, deploy, key, clock=clock)
         if not needed or seen.off:

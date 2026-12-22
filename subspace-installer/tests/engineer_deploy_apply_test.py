@@ -314,6 +314,17 @@ class Tick(unittest.TestCase):
         self.assertEqual(self.identities.calls, [])
         self.assertIsNone(deploys.step(self.db, deploy_id, f"service-identities-off:{ENTRY}")["receipt"])
 
+    def test_an_unproved_guarded_handoff_does_not_start_recovery_before_an_effect(self):
+        for value in (None, object()):
+            with self.subTest(reply=value):
+                self.setUp()
+                deploy_id = self.applying()
+                self.guard.before_write = lambda: setattr(self.guard, "lost", lambda: value)
+                self.assertIs(self.tick(deploy_id), Outcome.STALE)
+                self.assertFalse(self.identities.calls or self.port.applied)
+                self.assertEqual(self.get(deploy_id)["state"], "applying")
+                self.assertFalse(retirement.began(self.db, deploy_id, ENTRY))
+
     def test_a_fenced_handoff_applies_once_and_moves_to_migrating(self):
         deploy_id = self.applying()
         self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
