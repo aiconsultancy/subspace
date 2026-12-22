@@ -4,6 +4,7 @@
 descriptors sent by the real broker (engineer_reapply_unit.send_lease) over fixture lock files; contenders are real
 processes taking the same locks. The apply, identity, pause and recovery-store ports are fakes."""
 
+from array import array
 from contextlib import contextmanager
 from dataclasses import replace
 import json
@@ -13,11 +14,14 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_deploy_apply import Handoff, Installed, Outcome, Ports, Prior, tick  # noqa: E402
+from engineer_deploy_model import DeployState  # noqa: E402
 import engineer_deploy_guard as guards  # noqa: E402
 import engineer_deploys as deploys  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
@@ -56,8 +60,9 @@ class Store:
 
 
 class Installation:
-    """The installed revisions and the last apply's receipt, kept in a file: a durable receipt apart from the
-    journal's intent, as a real adapter keeps its own."""
+    """The installed revisions and the last apply's receipt, kept in a file apart from the journal's intent, as a
+    real adapter keeps its own receipt. A simulated persistence only: a plain write, no fsync, so it stands for a
+    receipt that survived a process stop (the Crash fixture), not for crash durability of a real store."""
 
     def __init__(self, path, guard_of):
         self.path, self.guard_of, self.applied, self.crash, self.during = path, guard_of, [], None, None
@@ -175,10 +180,18 @@ class Guarded(unittest.TestCase):
                                (self.deploy, f"apply:{ENTRY}")).fetchone()
 
     def test_one_owner_holds_both_locks_from_intent_through_the_settled_receipt(self):
-        seen = []
+        seen, settled, transition = [], [], deploys.transition
         self.installation.during = lambda: seen.append((self.contend(0), self.contend(1), self.step()))
-        self.assertIs(self.tick(), Outcome.MIGRATING)
+
+        def settling(db, deploy_id, state, **fields):
+            if state is DeployState.MIGRATING:
+                settled.append((self.contend(0), self.contend(1), self.step()))
+            return transition(db, deploy_id, state, **fields)
+        with patch.object(deploys, "transition", settling):
+            self.assertIs(self.tick(), Outcome.MIGRATING)
         self.assertEqual(seen, [(False, False, ("running", None))], "contenders refused while the intent runs")
+        self.assertEqual(settled, [(False, False, ("done", self.installation.applied[0]))],
+                         "and while the receipt settles into the journal")
         self.assertEqual(self.step(), ("done", self.installation.applied[0]))
         self.assertEqual(self.installation.load()[1], self.installation.applied[0], "the durable receipt")
         self.assertEqual(self.store.pinned and set(self.store.pinned), {RECOVERY_ID}, "retained throughout")
@@ -189,6 +202,7 @@ class Guarded(unittest.TestCase):
                                    "lock = open(sys.argv[1], 'a')\nfcntl.flock(lock, fcntl.LOCK_EX)\n"
                                    "print('held', flush=True)\ntime.sleep(60)\n", str(self.locks[1])],
                                   stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.stdout.close)
         self.addCleanup(holder.wait)
         self.addCleanup(holder.kill)
         self.assertEqual(holder.stdout.readline().strip(), "held")
@@ -245,17 +259,97 @@ class Guarded(unittest.TestCase):
             self.db.execute("INSERT INTO status (key, value) VALUES ('x', '1')")
             self.assertFalse(guard.guarded(token, None, lambda: True), "never across a caller's transaction")
             self.db.rollback()
-            moved = self.locks[1].with_name("moved.lock")
-            self.locks[1].rename(moved)
-            self.locks[1].touch()  # The path now names a lock nobody holds.
-            self.assertIsNone(guard.lease())
-            self.assertFalse(guard.guarded(token, None, lambda: True))
-            moved.replace(self.locks[1])
-            self.assertEqual(guard.lease(), token)
+            self.assertEqual(guard.lease(), token, "none of those refusals ends it")
         self.assertIsNone(guard.lease(), "ended with its lifetime")
-        self.assertFalse(guard.guarded(token, None, lambda: True))
+        self.refused(guard, token)
         with self.held() as again:
             self.assertNotIn(again.lease(), (None, token), "a new owner, a new token")
+
+    def refused(self, guard, token):
+        """Permanently refused: no callback runs, and a tick writes, applies and retains nothing."""
+        ran, before = [], self.journal()
+        self.assertFalse(guard.guarded(token, None, lambda: ran.append(1)))
+        self.assertFalse(guard.guarded(token, GENERATION, lambda: ran.append(1)))
+        self.assertIsNone(guard.retain(self.handoff(deploys.get(self.db, id=self.deploy), True)))
+        self.assertIs(tick(self.db, self.deploy, Ports(guard, self.installation, Identities()), clock=self.clock),
+                      Outcome.DENIED)
+        self.assertEqual((ran, self.journal(), self.installation.applied, self.store.pinned), ([], before, [], []))
+
+    def test_a_replaced_lock_file_ends_the_token_for_good_even_once_restored(self):
+        for which in (0, 1):
+            with self.subTest(which=which), self.held() as guard:
+                token = guard.lease()
+                moved = self.locks[which].with_name("moved.lock")
+                self.locks[which].rename(moved)
+                self.locks[which].touch()  # The path now names a lock nobody holds.
+                self.assertIsNone(guard.lease())
+                moved.replace(self.locks[which])  # The original file, and its lock, are back.
+                self.assertFalse(guard.holding())
+                self.refused(guard, token)
+
+    def test_the_leases_own_exit_or_a_closed_descriptor_ends_it(self):
+        with reapplier.Lease(self.spawn) as lease, guards.held(lease, self.locks, pause=self.pause, store=self.store,
+                                                                handoff=self.handoff, db=self.db) as guard:
+            self.guard, token = guard, guard.lease()
+            lease.__exit__()  # The owner closes its descriptions early; the guard is still in scope.
+            self.assertIsNone(guard.lease())
+            self.assertTrue(self.contend(1), "the locks really are free")
+            self.refused(guard, token)
+        with reapplier.Lease(self.spawn) as lease, guards.held(lease, self.locks, pause=self.pause, store=self.store,
+                                                                handoff=self.handoff, db=self.db) as guard:
+            token = guard.lease()
+            os.close(lease.descriptors[1])  # Closed behind the lease's back: its array still names it.
+            self.assertIsNone(guard.lease())
+            del lease.descriptors[1]
+            self.refused(guard, token)
+
+    def test_only_two_distinct_descriptors_of_the_lock_files_in_order_make_a_lease(self):
+        with reapplier.Lease(self.spawn) as lease:
+            setup, install = lease.descriptors
+            other = os.open(self.root / "other.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+            self.addCleanup(os.close, other)
+            same = os.dup(setup)
+            self.addCleanup(os.close, same)
+            for descriptors in ((), (setup,), (setup, setup), (setup, same), (install, setup), (setup, other),
+                                (setup, install, other)):
+                with self.subTest(descriptors=descriptors):
+                    lease.descriptors[:] = array("i", descriptors)
+                    with guards.held(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                                     db=self.db) as guard:
+                        self.guard = guard
+                        self.refused(guard, None)
+            lease.descriptors[:] = array("i", (setup, same))
+            with guards.held(lease, (self.locks[0], self.locks[0]), pause=self.pause, store=self.store,
+                             handoff=self.handoff, db=self.db) as guard:  # One lock twice is not the two locks.
+                self.guard = guard
+                self.refused(guard, None)
+            lease.descriptors[:] = array("i", (setup, install))
+            with guards.held(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                             db=self.db) as guard:
+                self.guard, token = guard, guard.lease()
+                copy = os.dup(install)
+                self.addCleanup(os.close, copy)
+                lease.descriptors[:] = array("i", (setup, copy))  # The same files, but not the descriptions it took.
+                self.assertIsNone(guard.lease())
+                lease.descriptors[:] = array("i", (setup, install))
+                self.refused(guard, token)
+            refused = reapplier.Lease(self.spawn)  # Not entered: refused by the broker's own state, FREE never set.
+            for given in (refused, SimpleNamespace(lock=reapplier.LockState.FREE, descriptors=[setup, install])):
+                with self.subTest(given=type(given).__name__), guards.held(
+                        given, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                        db=self.db) as guard:
+                    self.guard = guard
+                    self.refused(guard, None)
+
+    def test_the_guard_serves_only_the_thread_that_owns_it(self):
+        with self.held() as guard:
+            token, seen = guard.lease(), []
+            other = threading.Thread(target=lambda: seen.extend(
+                (guard.lease(), guard.guarded(token, None, lambda: seen.append("ran")))))
+            other.start()
+            other.join()
+            self.assertEqual(seen, [None, False])
+            self.assertEqual(guard.lease(), token, "still this owner's")
 
     def test_a_durable_receipt_settles_under_the_next_owner_without_a_second_effect(self):
         self.installation.crash = "after"  # Applied, receipt saved, then the process stops before settling.

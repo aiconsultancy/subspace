@@ -7,13 +7,20 @@ tests, and no timer, socket or entry point reaches it.
         engineer_deploy_apply.tick(db, deploy_id, Ports(guard, apply, identities))
 
 The rules:
-- One lifetime. The caller enters the lease (Fleet.lease()) and the guard for one tick; the guard holds no lock of
-  its own and never takes a lock again, so the existing order (setup lock, then installer lock, by the broker) and
-  every interlock that takes those locks are unchanged. Leaving held() ends the guard before the lease releases.
-- Ownership is the held locks, not a PID or a time. lease() gives a token, random for this guard, only while: the
-  lease reports both locks free and transferred, its two descriptions are still open, each still holds its
-  exclusive lock, and each is still the file its path names (a replaced lock file is a lock nobody else takes).
-  Any doubt gives None, and the apply driver then does nothing.
+- The authority is the broker's lease, trusted as its contract states: an entered engineer_reapplier.Lease whose
+  lock is FREE holds both locked file descriptions, setup lock then installer lock, in its descriptors, until its
+  __exit__ closes them and empties that array. The guard never takes, retakes or tests a lock (no flock call of
+  any kind), creates none and asks for no privilege, so the existing order and every interlock are unchanged.
+- One lifetime. At creation the guard records the lease's two descriptors and the identity (device, inode) of the
+  file each one is. Its token, random for this guard, is valid only while, at every read-only check: the lease is
+  the same object, still FREE, still holding exactly those two distinct descriptors in that order, each still the
+  same regular file, and each lock path still naming it. The first check that fails ends the token for good:
+  nothing, not even the path or descriptor coming back, restores it. Leaving held(), or the lease's own exit,
+  ends it too. These checks only detect the lease ending or the files being replaced; the lease's contract, not
+  them, is what says the locks are held. They cannot see a descriptor closed outside the lease and its number reused
+  for the same file: nothing in this process may close the lease's descriptors but its own exit.
+- One owner. The guard serves only the thread that created it (calls from any other are refused, without ending
+  it), and one guarded section at a time.
 - guarded(lease, generation, work) runs work() only for this guard's current token, only while no other work runs in
   it (one execution owner: a nested or concurrent section is refused), and only when the connection is outside a
   transaction, since no SQLite transaction may span an external effect: each journal write in work is its own. With
@@ -38,14 +45,13 @@ What this guard does not do (later slices):
 """
 
 from contextlib import contextmanager
-import fcntl
 import os
 import secrets
 import stat
 import threading
 
 from engineer_model import INSTALL_LOCK, SETUP_LOCK
-from engineer_reapplier import LockState
+from engineer_reapplier import Lease, LockState
 
 LOCK_PATHS = (SETUP_LOCK, INSTALL_LOCK)  # in the broker's order (engineer_reapply_unit.installer_locks)
 
@@ -59,35 +65,55 @@ def answer(method, *args):
     return found if type(found) is bool else None
 
 
+def identity(descriptor):
+    """(device, inode) of the regular file descriptor is open on; ValueError otherwise."""
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("not a regular file")
+    return info.st_dev, info.st_ino
+
+
 class InstallationGuard:
-    """engineer_deploy_apply.Guard over one held installation lease (the module docstring)."""
+    """engineer_deploy_apply.Guard over one entered installation lease (the module docstring)."""
 
     def __init__(self, lease, paths, *, pause, store, handoff, db):
         self._lease, self._paths = lease, tuple(os.fspath(path) for path in paths)
         self._pause, self._store, self._handoff, self._db = pause, store, handoff, db
-        self._section = threading.Lock()
-        self._token = secrets.token_hex(16) if self.holding() else None
+        self._owner, self._section = threading.get_ident(), threading.Lock()
+        self._token = self._held = None
+        try:
+            descriptors = tuple(lease.descriptors) if type(lease) is Lease else ()
+            files = tuple(identity(descriptor) for descriptor in descriptors)
+        except (OSError, ValueError, TypeError):
+            return
+        if (len(descriptors) == len(self._paths) == 2 and len(set(descriptors)) == 2 and len(set(files)) == 2
+                and all(type(descriptor) is int for descriptor in descriptors)):
+            self._held = descriptors, files
+            self._token = secrets.token_hex(16) if self.holding() else None
 
     def close(self):
         self._token = None
 
     def holding(self):
-        """Whether the lease still holds both locks on the files their paths name."""
-        descriptors = tuple(getattr(self._lease, "descriptors", ()))
-        if getattr(self._lease, "lock", None) is not LockState.FREE or len(descriptors) != len(self._paths):
+        """The read-only check (the module docstring): False, and the token ended for good, on its first failure."""
+        if self._held is None:
             return False
+        descriptors, files = self._held
         try:
-            for descriptor, path in zip(descriptors, self._paths):
-                held, named = os.fstat(descriptor), os.stat(path, follow_symlinks=False)
-                if not stat.S_ISREG(held.st_mode) or (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino):
-                    return False
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)  # Ours already: never blocks or waits.
-        except OSError:
-            return False
-        return True
+            held = (self._lease.lock is LockState.FREE and tuple(self._lease.descriptors) == descriptors
+                    and tuple(identity(descriptor) for descriptor in descriptors) == files
+                    and tuple((named.st_dev, named.st_ino) for named in
+                              (os.stat(path, follow_symlinks=False) for path in self._paths)) == files)
+        except (OSError, ValueError, TypeError):
+            held = False
+        if not held:
+            self._held = self._token = None
+        return held
 
     def lease(self):
-        return self._token if self._token is not None and self.holding() else None
+        if threading.get_ident() != self._owner or self._token is None or not self.holding():
+            return None
+        return self._token
 
     def guarded(self, lease, generation, work):
         if lease is None or lease != self.lease():
@@ -115,7 +141,8 @@ class InstallationGuard:
 
 @contextmanager
 def held(lease, paths=LOCK_PATHS, *, pause, store, handoff, db):
-    """The guard for one entered lease, ended before the caller releases the lease."""
+    """The guard for one entered lease (an engineer_reapplier.Lease, entered by the caller, who also exits it), ended
+    before the caller releases the lease."""
     guard = InstallationGuard(lease, paths, pause=pause, store=store, handoff=handoff, db=db)
     try:
         yield guard
