@@ -192,7 +192,10 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
                                (None, "unknown")):
             with self.subTest(record=record):
                 payload = self.payload(record, inv.BOOTSTRAP_CHECKOUT)
-                subspace = inventory(config, Runner(), fetch_upstream=False)["components"]["subspace"]
+                runner = Runner()
+                snapshot = inv.inventory_snapshot(config, inv.host_for(config, runner, fetch=False, process=runner.process))
+                subspace = snapshot.report["components"]["subspace"]
+                self.assertEqual(snapshot.components["subspace"].payload_commit, fx.u2 if status == "match" else None)
                 self.assertEqual(subspace["status"], status)
                 deployed = subspace["deployedSource"]
                 self.assertEqual(deployed["path"], str(payload / "source.json"))

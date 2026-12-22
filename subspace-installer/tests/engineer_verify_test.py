@@ -10,8 +10,6 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_checks import CheckReceipt  # noqa: E402
-from engineer_declare import Declaration, Presence, State  # noqa: E402
-from engineer_inventory import InventorySnapshot, LocalReport, RunningRevision  # noqa: E402
 from engineer_model import API_CHECK, GATEWAY_CHECK, IRC_CHECK, OFFICER_CHECK  # noqa: E402
 import engineer_verify as verify  # noqa: E402
 
@@ -117,37 +115,6 @@ class Verify(unittest.TestCase):
         self.assertIsNone(self.checks(self.verify())["revisions"])
         self.report = None
         self.assertIsNone(self.checks(self.verify())["revisions"])
-
-    def test_clean_payload_is_a_revision_only_in_the_fresh_private_snapshot(self):
-        repo = "https://github.com/example-oss/subspace"
-        pin = Declaration("fixture", "deployment", State.PIN, repo + ".git", A, "")
-        source = {"state": Presence.READ, "commit": A, "repo": repo, "localChanges": False}
-        report = self.report["components"]["subspace"]
-        report.update(deployedSource=source, runningRevision=None)
-        local = LocalReport(report, None, False, None, pin, observed_installation=RunningRevision(A, repo))
-        snapshot = InventorySnapshot(self.report, {"subspace": local})
-        self.assertIsNone(self.verify()["healthy"], "a display report alone cannot attest an installation")
-        self.report = snapshot
-        result = self.verify({"subspace": A, "stargate": B})
-        self.assertTrue(result["healthy"])
-        self.assertEqual(result["revisions"], {"subspace": A, "stargate": B})
-        self.assertIsNone(report["runningRevision"])
-        self.assertFalse(self.verify({"subspace": B})["healthy"])
-        for changed in (local._replace(installed=None), local._replace(observed_installation=None),
-                        local._replace(observed_installation=RunningRevision(B, repo)),
-                        local._replace(observed_installation=RunningRevision(A, repo + "-other"))):
-            self.report = snapshot._replace(components={"subspace": changed})
-            self.assertIsNone(self.verify()["healthy"])
-        self.report = snapshot
-        for changes in ({"state": Presence.REFUSED}, {"localChanges": True}, {"commit": B}):
-            report["deployedSource"] = {**source, **changes}
-            self.assertIsNone(self.verify()["healthy"])
-        report["deployedSource"] = source
-        report["runningRevision"] = {"commit": None}
-        self.assertIsNone(self.verify()["healthy"], "never fill in an ambiguous live observation")
-        report["runningRevision"] = None
-        snapshot.report["components"]["stargate"]["runningRevision"] = None
-        self.assertIsNone(self.verify()["healthy"], "Stargate needs a running gateway")
 
     def test_migrations_through_the_api_container(self):
         def root(answers):

@@ -16,10 +16,11 @@ import git_source  # noqa: E402
 import engineer_git as git_reader  # noqa: E402
 from engineer_repository_lease import FetchError  # noqa: E402
 import engineer_inventory as inv  # noqa: E402
+import engineer_verify  # noqa: E402
 import engineer_observe as observe  # noqa: E402
 from engineer_config import check_inventory as validate, inventory_component  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
-from engineer_inventory_fixture import (InventoryTestCase, MAIN, Runner, bun, fetch, gateway_unit, git,  # noqa: E402
+from engineer_inventory_fixture import (InventoryTestCase, MAIN, Runner, SCHEMES, bun, fetch, gateway_unit, git,  # noqa: E402
                                         image_id, inventory, url)
 
 
@@ -61,7 +62,16 @@ class InventoryTests(InventoryTestCase):
         runner = Runner(self.fx.started({"subspace-fleet-gateway.service": fx.gateway(fx.st2)}))
         config = fx.config({"subspace": {"checkout": str(sub), "repo": url(fx.subspace_oss), "ref": fx.u2}},
                            units=["subspace-fleet-gateway.service"], fleet=fx.fleet({"stargate": {"ref": fx.st2}}))
-        report = inventory(config, runner)["components"]
+        host = inv.host_for(config, runner, schemes=SCHEMES, process=runner.process)
+        snapshot = inv.inventory_snapshot(config, host)
+        report = snapshot.report["components"]
+        target = {"subspace": fx.u2, "stargate": fx.st2}
+        check, observed = engineer_verify.revisions(snapshot, target, 1000)
+        self.assertTrue(check["ok"])
+        self.assertEqual(observed, target)
+        self.assertIsNone(engineer_verify.revisions(snapshot.report, target, 1000)[0]["ok"])
+        self.assertFalse(engineer_verify.revisions(snapshot, {**target, "subspace": fx.u1}, 1000)[0]["ok"])
+        self.assertIsNone(snapshot.components["stargate"].payload_commit)
         for name, commit in (("subspace", fx.u2), ("stargate", fx.st2)):
             with self.subTest(name):
                 self.assertEqual(report[name]["sourceModel"], "oss")
