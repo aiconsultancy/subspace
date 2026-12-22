@@ -3,50 +3,83 @@
 Check requests have both a journal run id and a check id. The coordinator persists the run id.
 Authorisation is checked inside the admission transaction. Refusals leave the target pending.
 
-A fresh proof for a done deploy (SUB-DOC-10 §3, proof timing) reaches the rollout only through accept_proof, which
-stream A calls in process, inside the same invocation that holds the installation lock and called
-engineer_deploy_recheck.settle_and_prove, with that call's result and what the call was made for:
+A fresh proof for a drifted canary's done deploy (SUB-DOC-10 §3, proof timing) reaches the rollout only through
+accept_proof:
 
-    record.accept_proof(db, result, ProofContext(receipt, key, attempt, drift, Held(plan, digest), Request(...)))
+    record.accept_proof(db, result, ProofContext(rollout, rollout_key, receipt, key, attempt, drift, held, request))
 
-Only a result that is Settled with a Proof is taken, and only when it names exactly that context, was requested after
-the drift it answers, verified strictly after it was requested, and every source still agrees: the done fleet deploy
-row (its id, key, scope, attempt, plan and target digest), the READY plan with that digest, the committed check row
-(a healthy object showing the proof's pins; it corroborates the proof and is never its source), and this fleet's own
-target in the one active rollout of that plan and digest, recorded with that key and exactly that attempt and failed
-with exactly that drift. Once taken, a later read also holds while that target is healed by this proof (healthy at
-the proof's time, with no drift); a fresh proof is never taken for a healed target. A proof lives at most max_age
-from its request (the request time alone is never evidence; it only bounds a proof already checked), never from the
-future. A proof is kept in memory only: after a restart, a later drift on the same key and attempt, expiry, or any
-other change of those sources, it is gone and a new check is needed. get() then shows that proof's time and
-revisions on the unchanged done receipt for its key and attempt, rechecking every source on each read; nothing is
-written to A's rows and no request, sample or lock detail is published. A status, report, check result, verifier time
-or periodic snapshot never stands in for it.
+Caller preconditions (agreed with stream A, not checked here): the lock-owning A supervisor calls settle_and_prove
+itself and synchronously hands over only that call's own result, with the context it made the call for. Value types
+and stored results are not provenance. The supervisor calls discard_proofs() when it loses that ownership; a proof
+also ends with the process. Outcome.ALREADY or any other loss needs a fresh check, never a redeploy or a write.
+
+B takes a Settled(Proof) naming exactly that context, requested after the drift and verified after the request, and
+rechecks it on every use in one read of the main schema, never inside a transaction the caller has open: the done
+fleet deploy row and its attempt, the READY plan, the committed healthy check showing the proof's pins, and this
+fleet's own canary target in that exact rollout (id and key, plan and digest), with that key, attempt and drift,
+failed or healed by a proof. A proof lives at most max_age from its request. get() shows its time and pins on the
+unchanged done receipt. While no proof holds, a canary target that records a drift its receipt predates publishes no
+run: an old receipt never stands in for a recheck. Nothing is written to A's rows and nothing private is published.
 """
 
+from enum import Enum
 import json
+import sqlite3
 import time
 from typing import NamedTuple
 
 import engineer_deploy_status as status
 import engineer_deploys
+from engineer_deploy_model import DeployState
+from engineer_deploy_proof_reader import MAX_ID, Check, Deploy, PlanRow, Refusal, read
 from engineer_deploy_recheck import Settled
 from engineer_deploy_scope_verify import Held, Proof, Request
+from engineer_journal import contention
 from engineer_plan_model import PlanState
-from engineer_plans import PlanStore, digest
+from engineer_plans import digest
 from engineer_rollout_coordinator import RUN_FIELDS
-from engineer_rollout_model import FINAL_ROLLOUT
+from engineer_rollout_model import FINAL, FINAL_ROLLOUT
+
+FINAL_STATES = frozenset(state.value for state in FINAL)
 
 
 class ProofContext(NamedTuple):
-    """What one lock-held recheck was made for: A's done deploy row and its key and attempt, the drift time it
-    answers, the READY plan held and the exact check request."""
+    """What one lock-held recheck was made for: the local rollout (id and key) whose canary target it answers, A's
+    done deploy row with its key and attempt, the drift time it answers, the READY plan held and the check request."""
+    rollout: int
+    rollout_key: str
     receipt: int
     key: str
     attempt: int
     drift: int
     held: Held
     request: Request
+
+
+class Handoff(Enum):
+    """accept_proof's answer: only TAKEN is true. UNREADABLE (contention, or a transaction the caller has open) may
+    be handed over again; REFUSED never holds."""
+    TAKEN = "taken"
+    REFUSED = "refused"
+    UNREADABLE = "unreadable"
+
+    def __bool__(self):
+        return self is Handoff.TAKEN
+
+
+class View(NamedTuple):
+    """One coherent read of everything a proof rests on."""
+    found: object  # engineer_deploy_proof_reader.Snapshot
+    attempts: object
+    rollout: tuple  # (key, plan, target_digest, state, waves), or None
+    target: tuple  # (state, deploy_key, verification), or None
+
+
+ROLLOUT = ("SELECT r.key, r.plan, r.target_digest, r.state, r.waves, t.state, t.deploy_key, t.verification, "
+           "(SELECT attempts FROM main.deploys WHERE id = :deploy) FROM main.rollouts r "
+           "LEFT JOIN main.rollout_targets t ON t.rollout = r.id AND t.target = :fleet WHERE r.id = :rollout")
+DRIFTED = ("SELECT t.state, t.verification, r.waves FROM main.rollouts r JOIN main.rollout_targets t "
+           f"ON t.rollout = r.id WHERE r.state NOT IN ({FINAL_ROLLOUT}) AND t.target = ? AND t.deploy_key = ?")
 
 
 def decoded(text):
@@ -57,15 +90,81 @@ def decoded(text):
         return None
 
 
-def count(value, least=0):
-    return type(value) is int and value >= least
+def identifier(value):
+    return type(value) is int and 1 <= value <= MAX_ID
 
 
 def well_formed(context):
-    return (type(context) is ProofContext and count(context.receipt, 1) and isinstance(context.key, str)
-            and bool(context.key) and count(context.attempt, 1) and count(context.drift)
-            and type(context.held) is Held and count(context.held.plan, 1) and isinstance(context.held.digest, str)
-            and type(context.request) is Request and all(count(part) for part in context.request))
+    return (type(context) is ProofContext and identifier(context.rollout) and type(context.rollout_key) is str
+            and 0 < len(context.rollout_key) <= 256 and identifier(context.receipt) and type(context.key) is str
+            and bool(context.key) and identifier(context.attempt) and type(context.drift) is int
+            and 0 <= context.drift <= MAX_ID and type(context.held) is Held and identifier(context.held.plan)
+            and type(context.held.digest) is str and type(context.request) is Request
+            and all(type(part) is int and 0 <= part <= MAX_ID for part in context.request))
+
+
+def canary(waves, fleet):
+    """Whether fleet is in the first wave of a stored waves column."""
+    waves = decoded(waves)
+    return type(waves) is list and bool(waves) and type(waves[0]) is list and fleet in waves[0]
+
+
+def view(db, context, fleet):
+    """The View for context, or Handoff.UNREADABLE: never inside the caller's open transaction, which may yet roll
+    back, and never across commits. It begins and rolls back its own read transaction only."""
+    if db.in_transaction:
+        return Handoff.UNREADABLE
+    try:
+        db.execute("BEGIN")
+        try:
+            found = read(db, deploy=context.receipt, plan=context.held.plan, check=context.request.check)
+            if found is Refusal.LOCKED:
+                return Handoff.UNREADABLE
+            if type(found) is Refusal:
+                return View(found, None, None, None)
+            row = db.execute(ROLLOUT, {"deploy": context.receipt, "fleet": fleet,
+                                       "rollout": context.rollout}).fetchone()
+        finally:
+            db.rollback()
+    except sqlite3.OperationalError as error:
+        if contention(error):
+            return Handoff.UNREADABLE
+        return View(Refusal.UNAVAILABLE, None, None, None)
+    if row is None:
+        return View(found, None, None, None)
+    return View(found, row[8], row[:5], None if row[5] is None else row[5:8])
+
+
+def holds(context, proof, fleet, seen, now, max_age):
+    """Whether seen (a View) still says what proof does for context, now."""
+    deploy, plan, check = (seen.found if not isinstance(seen.found, Refusal) else (None, None, None))
+    if proof.at > now or now - context.request.requested > max_age or seen.rollout is None or seen.target is None:
+        return False
+    if (type(deploy) is not Deploy or (deploy.id, deploy.key, deploy.scope, deploy.state, deploy.plan)
+            != (context.receipt, context.key, "fleet", DeployState.DONE, context.held.plan)
+            or digest(deploy.target) != context.held.digest or seen.attempts != context.attempt):
+        return False
+    if (type(plan) is not PlanRow or plan.state is not PlanState.READY or plan.selected is None
+            or digest(plan.selected) != context.held.digest):
+        return False
+    result = check.verification if type(check) is Check else None
+    revisions = result.get("revisions") if type(result) is dict else None
+    if (type(revisions) is not dict or (check.run, check.requested, check.at) != (*context.request[1:], proof.at)
+            or result.get("healthy") is not True or result.get("at") != proof.at or result.get("truncated")
+            or any(revisions.get(name) != commit for name, commit in proof.pins)):
+        return False
+    key, plan_id, target_digest, state, waves = seen.rollout
+    if ((key, plan_id, target_digest) != (context.rollout_key, *context.held) or state in FINAL_STATES
+            or not canary(waves, fleet)):
+        return False
+    target, deploy_key, verification = seen.target
+    verification = decoded(verification)
+    if (deploy_key != context.key or type(verification) is not dict or verification.get("attempt") != context.attempt
+            or type(verification.get("attempt")) is not int or verification.get("driftAt") != context.drift
+            or type(verification.get("driftAt")) is not int):
+        return False
+    floor = verification.get("at")
+    return target == "failed" or target == "healthy" and (type(floor) is not int or floor <= proof.at)
 
 
 class WinningProofs:
@@ -75,81 +174,69 @@ class WinningProofs:
         self.fleet, self.clock, self.max_age = fleet, clock, max_age
         self._proofs = {}
 
+    def discard(self):
+        self._proofs.clear()
+
     def accept(self, db, result, context):
-        """Whether result is the committing proof for context (the module docstring). A refusal changes nothing."""
-        if not well_formed(context) or type(result) is not Settled or type(result.verdict) is not Proof:
-            return False
+        """The Handoff for result as the committing proof for context (the module docstring)."""
+        if (self.fleet is None or not well_formed(context) or type(result) is not Settled
+                or type(result.verdict) is not Proof):
+            return Handoff.REFUSED
         proof = result.verdict
-        request = context.request
         if ((proof.deploy, proof.key, proof.plan, proof.digest) != (context.receipt, context.key, *context.held)
-                or (proof.check, proof.run, proof.requested) != tuple(request)
-                or not count(proof.at) or not context.drift < request.requested < proof.at
-                or not proof.pins or not self.bound(db, context, proof, fresh=True)):
-            return False
+                or (proof.check, proof.run, proof.requested) != tuple(context.request)
+                or type(proof.at) is not int or not context.drift < context.request.requested < proof.at
+                or not proof.pins):
+            return Handoff.REFUSED
+        seen = view(db, context, self.fleet)
+        if seen is Handoff.UNREADABLE:
+            return seen
+        if not holds(context, proof, self.fleet, seen, int(self.clock()), self.max_age):
+            return Handoff.REFUSED
         self._proofs[context.key] = (context, proof)
-        return True
-
-    def bound(self, db, context, proof, fresh=False):
-        """Whether the proof is current and the done fleet deploy row, the READY plan, the committed check and this
-        fleet's rollout target for its key still say what it does. A fresh proof needs that target still failed."""
-        now = int(self.clock())
-        if (proof.at > now or now - context.request.requested > self.max_age
-                or not self.answers(db, context, proof, fresh)):
-            return False
-        record = engineer_deploys.get(db, id=context.receipt, clock=self.clock)
-        if (not isinstance(record, dict) or record.get("key") != context.key or record.get("scope") != "fleet"
-                or record.get("state") != "done"
-                or record.get("attempts") != context.attempt or record.get("plan") != context.held.plan
-                or not isinstance(record.get("target"), dict) or digest(record["target"]) != context.held.digest):
-            return False
-        plans = PlanStore.reader(db, self.clock)
-        plan = plans.get(context.held.plan) if plans else None
-        if plan is None or plan.state is not PlanState.READY or digest(plan.selected) != context.held.digest:
-            return False
-        row = db.execute("SELECT run, requested, at, verification FROM deploy_checks WHERE id=?",
-                         (context.request.check,)).fetchone()
-        if row is None or (row[0], row[1], row[2]) != (context.request.run, context.request.requested, proof.at):
-            return False
-        check = decoded(row[3])
-        if type(check) is not dict:
-            return False
-        revisions = check.get("revisions")
-        return (check.get("healthy") is True and check.get("at") == proof.at and type(revisions) is dict
-                and all(revisions.get(name) == commit for name, commit in proof.pins))
-
-    def answers(self, db, context, proof, fresh):
-        """Whether this fleet's own target in the one active rollout of the held plan and digest records the proof's
-        key and exactly its attempt, and fails with exactly the drift the proof answers or, for a proof already taken
-        in that failed context (not fresh), was healed by it. Without rollout tables there is no rollout to release."""
-        tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if not {"rollouts", "rollout_targets"} <= tables:
-            return False
-        rows = db.execute(f"SELECT t.state, t.verification FROM rollouts r JOIN rollout_targets t ON t.rollout = r.id "
-                          f"WHERE r.plan=? AND r.target_digest=? AND r.state NOT IN ({FINAL_ROLLOUT}) "
-                          f"AND t.target=? AND t.deploy_key=?",
-                          (context.held.plan, context.held.digest, self.fleet, context.key)).fetchall()
-        if len(rows) != 1:
-            return False
-        state, verification = rows[0][0], decoded(rows[0][1])
-        if not isinstance(verification, dict) or type(verification.get("attempt")) is not int \
-                or verification["attempt"] != context.attempt:
-            return False
-        if state == "failed":
-            return type(verification.get("driftAt")) is int and verification["driftAt"] == context.drift
-        return (not fresh and state == "healthy" and "driftAt" not in verification
-                and verification.get("at") == proof.at)
+        return Handoff.TAKEN
 
     def project(self, db, run):
-        """run with its proof's time and revisions, when a proof for its key and attempt still holds; else run."""
-        held = self._proofs.get(run.get("key")) if isinstance(run, dict) else None
-        if held is None:
+        """run with its held proof's time and pins while it holds; else run, or None for a drift-marked canary
+        target whose receipt predates its drift or its last proof."""
+        if not isinstance(run, dict):
             return run
-        context, proof = held
-        if run.get("attempts") != context.attempt or run.get("state") != "done" or not self.bound(db, context, proof):
+        held = self._proofs.get(run.get("key"))
+        if held is not None:
+            context, proof = held
+            seen = view(db, context, self.fleet) if run.get("attempts") == context.attempt else None
+            if seen is Handoff.UNREADABLE:
+                return None  # Retryable: keep the proof, show nothing this read.
+            if seen is not None and run.get("state") == "done" and holds(
+                    context, proof, self.fleet, seen, int(self.clock()), self.max_age):
+                verification = run.get("verification") if isinstance(run.get("verification"), dict) else {}
+                return {**run, "verification": {**verification, "at": proof.at, "revisions": dict(proof.pins)}}
             del self._proofs[context.key]
-            return run
-        verification = run.get("verification") if isinstance(run.get("verification"), dict) else {}
-        return {**run, "verification": {**verification, "at": proof.at, "revisions": dict(proof.pins)}}
+        return None if self.needs_recheck(db, run) else run
+
+    def needs_recheck(self, db, run):
+        """Whether this fleet's canary target for run's key and attempt, in an active rollout, records a drift (or a
+        proof time) that run's verification does not postdate. Unreadable reads as needing one."""
+        if self.fleet is None or db.in_transaction:
+            return self.fleet is not None
+        try:
+            rows = db.execute(DRIFTED, (self.fleet, run.get("key"))).fetchall()
+        except sqlite3.OperationalError as error:
+            return contention(error) or not str(error).startswith("no such table")
+        verified = (run.get("verification") or {}).get("at") if isinstance(run.get("verification"), dict) else None
+        for state, text, waves in rows:
+            verification = decoded(text)
+            if not canary(waves, self.fleet) or type(verification) is not dict:
+                continue
+            if verification.get("attempt") != run.get("attempts"):
+                continue
+            drift, floor = verification.get("driftAt"), verification.get("at")
+            if type(drift) is int and not (type(verified) is int and verified > drift):
+                return True
+            if type(drift) is int and state == "healthy" and type(floor) is int and not (
+                    type(verified) is int and verified >= floor):
+                return True
+        return False
 
 
 def by_run(db, run_id):
@@ -178,8 +265,12 @@ class DeployRecord:
         self.proofs = WinningProofs(fleet, clock, proof_max_age)
 
     def accept_proof(self, db, result, context):
-        """Stream A's in-process handoff of one lock-held recheck (the module docstring)."""
+        """Stream A's in-process handoff of one lock-held recheck (the module docstring): a Handoff."""
         return self.proofs.accept(db, result, context)
+
+    def discard_proofs(self):
+        """Forget every proof taken: the supervisor that handed them over no longer owns the installation."""
+        self.proofs.discard()
 
     def matches_scope(self, fleet, selected, local, hosts):
         """The executor must exclude exactly the same selected components as the receipt."""

@@ -808,7 +808,8 @@ class Rollouts:
         one recorded, or the one published when a takeover imported the target without it) and its latest attempt,
         verified within stale_seconds (never in the future), whose revisions are exactly the fleet-local commits the
         ready plan selects, with the fleet's observation made no earlier than that verification. An old receipt waits
-        for A to verify again: a newer observation never stands in for it."""
+        for A to verify again: a newer observation never stands in for it. It must also postdate the drift the target
+        records and be no older than the target's own verification, such as a healed canary's proof."""
         run = entry.get("run") if isinstance(entry, dict) else None
         if (gate(run) is not TargetState.HEALTHY or not isinstance(entry.get("key"), str)
                 or run.get("key") != entry["key"]):
@@ -817,10 +818,12 @@ class Rollouts:
             return False
         attempt, seen = run.get("attempts"), (target.verification or {}).get("attempt")
         verified, observed = run["verification"].get("at"), status["health"].get("at")
+        drift, floor = (target.verification or {}).get("driftAt"), (target.verification or {}).get("at")
         pins = {name: pin.get("commit") if isinstance(pin, dict) else None
                 for name, pin in self.local(rollout)["components"].items()}
         return (type(attempt) is int and attempt >= 1 and attempt == seen
                 and self.recent(verified) and type(observed) is int and observed >= verified
+                and (type(drift) is not int or verified > drift) and (type(floor) is not int or verified >= floor)
                 and bool(pins) and all(isinstance(commit, str) and commit for commit in pins.values())
                 and run["verification"].get("revisions") == pins)
 
@@ -840,25 +843,31 @@ class Rollouts:
             self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=entry["key"])
             target = self.store.target(rollout.id, name)
         run = entry.get("run")
-        drift = (target.verification or {}).get("driftAt")
-        observed = status["health"].get("at")
-        verified = (run.get("verification") or {}).get("at") if gate(run) is TargetState.HEALTHY else None
-        canary = name in rollout.waves[0]
-        if (name == fleet and target.state is TargetState.FAILED and type(drift) is int
-                and self.recent(observed) and observed > drift and gate(run) is TargetState.HEALTHY
-                and run.get("key") == target.deploy_key and run.get("attempts") == target.verification["attempt"]
-                and running_target(self.local(rollout), status)
-                and (not canary or type(verified) is int and drift < verified <= observed)):
-            # An observation failed after a successful deploy. Only a newer healthy observation repairs drift, and
-            # for the canary only together with its done receipt proved again after the drift (a fresh check that
-            # won its settlement): an old receipt and a healthy survey never heal it.
-            self.store.set_target(rollout.id, name, TargetState.HEALTHY, target.state,
-                                  verification={"healthy": True, "at": verified if canary else observed,
-                                                "attempt": run["attempts"]})
+        healed = self.healed(rollout, target, entry, status) if name == fleet else None
+        if healed is not None:
+            self.store.set_target(rollout.id, name, TargetState.HEALTHY, target.state, verification=healed)
         elif (not self.record_run(rollout, target, run) and target.state is TargetState.PENDING
                 and name == fleet and name not in rollout.waves[0] and self.recent(status["health"].get("at"))):
             self.store.resume_from_observed(rollout.id, name, status, shared=self.bound(rollout.shared))
         return self.store.target(rollout.id, name).state
+
+    def healed(self, rollout, target, entry, status):
+        """The verification a FAILED target that drifted after a successful deploy heals with, or None. Only a newer
+        healthy observation of the plan's pins repairs drift; the canary also needs its full done receipt (receipted)
+        proved again after the drift, by a fresh check that won its settlement, and keeps its drift and attempt so
+        that a later read can require that proof again. An old receipt and a healthy survey never heal it."""
+        run, verification = entry.get("run"), target.verification or {}
+        drift, observed = verification.get("driftAt"), status["health"].get("at")
+        if (target.state is not TargetState.FAILED or type(drift) is not int or not self.recent(observed)
+                or observed <= drift or gate(run) is not TargetState.HEALTHY or run.get("key") != target.deploy_key
+                or run.get("attempts") != verification.get("attempt")
+                or not running_target(self.local(rollout), status)):
+            return None
+        if target.name not in rollout.waves[0]:
+            return {"healthy": True, "at": observed, "attempt": run["attempts"]}
+        if not self.receipted(rollout, target, entry, status):
+            return None
+        return {"healthy": True, "at": run["verification"]["at"], "attempt": run["attempts"], "driftAt": drift}
 
     def record_run(self, rollout, target, run):
         verdict = accepted(target, run)
@@ -869,6 +878,13 @@ class Rollouts:
             if not chosen or not isinstance(revisions, dict) or revisions.get(component) != chosen:
                 verdict = TargetState.FAILED
         if verdict is None:
+            seen, previous = (target.verification or {}).get("attempt"), (target.verification or {}).get("driftAt")
+            drift = (run["verification"] or {}).get("driftAt") if gate(run) is TargetState.FAILED else None
+            if (target.state is TargetState.FAILED and type(drift) is int and target.deploy_key
+                    and run.get("key") == target.deploy_key and run.get("attempts") == seen
+                    and (type(previous) is not int or drift > previous)):
+                # A later drift on the same attempt: keep its time, so any proof of the earlier one lapses.
+                return self.store.record_failure_retry(target, rollout.id, {**run["verification"], "attempt": seen})
             # Observing attempt N in progress proves all prior attempts have ended.
             if (target.state is TargetState.FAILED and isinstance(run, dict) and target.deploy_key
                     and run.get("key") == target.deploy_key and type(run.get("attempts")) is int

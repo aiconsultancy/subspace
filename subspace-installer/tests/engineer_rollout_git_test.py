@@ -28,7 +28,7 @@ from engineer_rollout_exchange import INVALID, Read, Unavailable  # noqa: E402
 from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakePins  # noqa: E402
 from engineer_plans import canonical  # noqa: E402
 from engineer_rollout_git import BRANCH, TIP_SECONDS, GitExchange, designation, shareable  # noqa: E402
-from engineer_rollout_model import RolloutState  # noqa: E402
+from engineer_rollout_model import RolloutState, TargetState  # noqa: E402
 from engineer_rollout_publish import CONTROLS, ROLLOUT, STATUS  # noqa: E402
 from engineer_source_cache import DEPLOYMENT_SOURCE, SourceCache, Store  # noqa: E402
 
@@ -988,19 +988,7 @@ class GitAcceptanceTest(GitRollout):
         self.assertEqual((self.state(), self.document()["failedAttempts"]), (S.HALTED.value, {"fleet-a": failed}))
         self.offline.discard("fleet-a")
         a.deploy.running = dict(TARGET)
-        original = a.deploy.get(a.db, key=target.deploy_key)
-        self.assertEqual(original["attempts"], target.verification["attempt"])
-        self.assertEqual(original["state"], "done")
-        done = original["verification"]["at"]
-        selected = fixture.encoded(a.plan.selected)
-        a.db.execute("INSERT INTO deploys (id, key, plan, trigger, scope, target, state, attempts, phase, "
-                     "phase_inputs, created, updated) VALUES (?, ?, ?, 'plan', 'fleet', ?, 'done', ?, ?, ?, ?, ?)",
-                     (original["id"], target.deploy_key, a.plan.id, selected, original["attempts"],
-                      fixture.encoded({"done": done}), fixture.encoded(fixture.inputs(sorted(TARGET))), done, done))
-        a.db.commit()
-        # The exact SQLite done row: the fake receipt's equality alone would miss an in-place change to it.
-        row = self.deploy_row(a.db, original["id"])
-        self.assertIsNotNone(row)
+        original, done, row = self.done_row(a, target)
         self.round()
         self.assertFalse(self.submits("fleet-b"))
         identity = self.rollout_identity()
@@ -1041,7 +1029,8 @@ class GitAcceptanceTest(GitRollout):
         # The real B reader seam: only the committing Settled(Proof) for this exact context is taken, then shown on
         # the unchanged done receipt this fleet's deploy port reads. The done row is immutable.
         proofs = WinningProofs(a.name, self.clock, a.rollouts.settings.stale_seconds)
-        context = ProofContext(original["id"], target.deploy_key, target.verification["attempt"],
+        local = a.local()
+        context = ProofContext(local.id, local.key, original["id"], target.deploy_key, target.verification["attempt"],
                                target.verification["driftAt"], Held(a.plan.id, DIGEST), request)
         forged = Settled(replace(proof, at=proof.at + 1))
         for name, refused in [*losers, ("already", again), ("forged", forged)]:
@@ -1057,6 +1046,86 @@ class GitAcceptanceTest(GitRollout):
         self.assertEqual(self.submits("fleet-a"), submissions["fleet-a"], "the canary is never deployed again")
         self.assertEqual(get(a.db, key=proof.key), original)
         self.assertEqual(self.deploy_row(a.db, original["id"]), row, "the takeover leaves the done row as inserted")
+        self.assertEqual(a.db.execute("SELECT count(*) FROM deploys").fetchone()[0], deploys)
+
+    def done_row(self, a, target):
+        """A's real done row for the fake receipt of target's key, inserted as A's executor leaves it: (the receipt,
+        its verification time, every column of the row)."""
+        original = a.deploy.get(a.db, key=target.deploy_key)
+        self.assertEqual(original["attempts"], target.verification["attempt"])
+        self.assertEqual(original["state"], "done")
+        done = original["verification"]["at"]
+        selected = fixture.encoded(a.plan.selected)
+        a.db.execute("INSERT INTO deploys (id, key, plan, trigger, scope, target, state, attempts, phase, "
+                     "phase_inputs, created, updated) VALUES (?, ?, ?, 'plan', 'fleet', ?, 'done', ?, ?, ?, ?, ?)",
+                     (original["id"], target.deploy_key, a.plan.id, selected, original["attempts"],
+                      fixture.encoded({"done": done}), fixture.encoded(fixture.inputs(sorted(TARGET))), done, done))
+        a.db.commit()
+        # The exact SQLite done row: the fake receipt's equality alone would miss an in-place change to it.
+        row = self.deploy_row(a.db, original["id"])
+        self.assertIsNotNone(row)
+        return original, done, row
+
+    def test_a_later_drift_or_a_lost_proof_after_healing_needs_a_new_winning_check(self):
+        a = self.fleets(shared=())["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST)
+        a.deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        a.deploy.running = dict(TARGET)
+        local = a.local()
+        original, done, row = self.done_row(a, a.store.target(local.id, "fleet-a"))
+        identity, submissions = self.rollout_identity(), {name: list(self.submits(name)) for name in self.fleet}
+        deploys = a.db.execute("SELECT count(*) FROM deploys").fetchone()[0]
+        proofs = WinningProofs(a.name, self.clock, a.rollouts.settings.stale_seconds)
+        get = a.deploy.get
+        a.deploy.get = lambda db, key=None, id=None: proofs.project(db, get(db, key=key, id=id))
+
+        def winning():
+            """A real winning recheck for the canary's current drift, and the context it was made for."""
+            target = a.store.target(local.id, "fleet-a")
+            recheck, _, request = self.recheck(a, original, target, done)
+            won = recheck()
+            self.assertIsInstance(self.committed_proof(won), Proof)
+            return won, ProofContext(local.id, local.key, original["id"], target.deploy_key,
+                                     target.verification["attempt"], target.verification["driftAt"],
+                                     Held(a.plan.id, DIGEST), request)
+
+        def held_back():
+            """Within the old receipt's freshness, rounds with a healthy survey release nobody and redeploy nothing."""
+            self.assertLess(self.time - done, a.rollouts.settings.stale_seconds)
+            for _ in range(3):
+                self.round()
+            self.assertIn(self.state(), (S.HALTED.value, S.CANARY_VERIFY.value), "the canary gate still holds")
+            self.assertEqual(self.rollout_identity(), identity)
+            self.assertEqual({name: list(self.submits(name)) for name in self.fleet}, submissions)
+            self.assertEqual(self.deploy_row(a.db, original["id"]), row)
+
+        first, context = winning()
+        self.assertTrue(proofs.accept(a.db, first, context))
+        a.deploy.running = dict(PREVIOUS)  # a later drift, seen only through the ticks
+        self.time += 1
+        self.round()
+        later = a.store.target(local.id, "fleet-a").verification["driftAt"]
+        self.assertGreater(later, first.verdict.at)
+        a.deploy.running = dict(TARGET)
+        held_back()
+        self.assertFalse(proofs.accept(a.db, first, context), "the earlier proof does not answer the later drift")
+        second, context = winning()
+        self.assertGreater(second.verdict.requested, later)
+        self.assertTrue(proofs.accept(a.db, second, context))
+        # Heal as the coordinator does, then lose the proof (a restart or lost ownership) before any peer moves.
+        a.rollouts.take_part()
+        self.assertIs(a.rollouts.settle(a.local(), "fleet-a", "fleet-a"), TargetState.HEALTHY)
+        healed = a.store.target(local.id, "fleet-a").verification
+        self.assertEqual((healed["at"], healed["driftAt"]), (second.verdict.at, later))
+        proofs.discard()
+        held_back()
+        third, context = winning()
+        self.assertTrue(proofs.accept(a.db, third, context))
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.rollout_identity(), identity)
+        self.assertEqual(self.submits("fleet-a"), submissions["fleet-a"], "the canary is never deployed again")
+        self.assertEqual(self.deploy_row(a.db, original["id"]), row, "the done row is never rewritten")
         self.assertEqual(a.db.execute("SELECT count(*) FROM deploys").fetchone()[0], deploys)
 
     @staticmethod

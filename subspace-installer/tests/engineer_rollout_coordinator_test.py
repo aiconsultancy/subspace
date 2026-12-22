@@ -348,6 +348,47 @@ class LeaseTest(Rollout):
         receipt["verification"] = {**receipt["verification"], "at": self.time}
         self.run_until(lambda: self.pins.opened)
 
+    def drifted_canary(self):
+        """fleet-a's done canary drifted and is running its plan's pins again: (fleet, its done receipt)."""
+        a = self.fleets()["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST)
+        a.deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        a.deploy.running = dict(TARGET)
+        return a, a.deploy.rows[a.store.target(a.local().id, "fleet-a").deploy_key]
+
+    def assert_still_drifted(self, a):
+        for _ in range(5):
+            self.round()
+        self.assertEqual((self.state(), self.pins.opened, self.submits("fleet-b")), (S.HALTED.value, 0, []))
+        self.assertIs(a.store.target(a.local().id, "fleet-a").state, TargetState.FAILED, "the drift is kept")
+
+    def test_a_drifted_canary_does_not_heal_on_a_proved_receipt_with_other_pins(self):
+        a, receipt = self.drifted_canary()
+        revisions = receipt["verification"]["revisions"]
+        wrong = {**revisions, next(iter(revisions)): "c" * 40}
+        receipt["verification"] = {**receipt["verification"], "at": self.time, "revisions": wrong}
+        self.assert_still_drifted(a)
+        receipt["verification"] = {**receipt["verification"], "at": self.time, "revisions": revisions}
+        self.run_until(lambda: self.pins.opened)
+
+    def test_a_drifted_canary_does_not_heal_when_its_published_key_is_another(self):
+        a, receipt = self.drifted_canary()
+        write = self.exchange.write_status
+
+        def other_key(fleet, status, version):
+            if fleet == "fleet-a" and "fleet-a" in (status.get("targets") or {}):
+                status = copy.deepcopy(status)
+                status["targets"]["fleet-a"]["key"] = "f" * 64
+            return write(fleet, status, version)
+
+        self.exchange.write_status = other_key
+        receipt["verification"] = {**receipt["verification"], "at": self.time}
+        self.assert_still_drifted(a)
+        self.exchange.write_status = write
+        receipt["verification"] = {**receipt["verification"], "at": self.time}
+        self.run_until(lambda: self.pins.opened)
+
     def test_withdrawal_during_pins_lookup_preserves_rollout_and_canary_receipt(self):
         a = self.fleets()["fleet-a"]
         self.run_until(lambda: self.state() == S.SHARED.value)
