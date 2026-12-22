@@ -35,7 +35,9 @@ The rules:
   lost pause never blocks recovery. With a generation, the apply path, work runs inside the pause port's
   hold(generation): a held context, not an answer at one moment (the Pause protocol). Immediately before work, after
   the hold is entered, the lease, the owner and the transaction state are checked again, since entering the hold
-  may itself have ended them. Its answer is work's; a refusal is False, having run nothing.
+  may itself have ended them. Last, the lease admits the section (engineer_reapplier.Lease.admitted), in one
+  decision with its exit: an exit before that runs nothing, and one after it lets the admitted section finish under
+  the held locks. Its answer is work's; a refusal is False, having run nothing.
 - The locks are held for all of work, from the intent's commit through the effect, its observation, the durable
   receipt and the committed settlement, because the descriptions stay open for the guard's lifetime: a contender
   that takes the same locks waits or is refused until held() ends.
@@ -158,14 +160,17 @@ class InstallationGuard:
             with self._lease.pinned(held[0]) as pinned, ExitStack() as stack:
                 if not pinned or not self.ready(lease):
                     return False
-                if generation is None:
-                    return work()  # Recovery: the lease alone, no pause consulted.
-                try:
-                    hold = stack.enter_context(self._pause.hold(generation))
-                except Exception:  # noqa: BLE001 - an injected port: a hold that cannot be entered is no hold
+                if generation is not None:  # Apply needs the pause held too; recovery the lease alone.
+                    try:
+                        hold = stack.enter_context(self._pause.hold(generation))
+                    except Exception:  # noqa: BLE001 - an injected port: a hold that cannot be entered is no hold
+                        return False
+                    if hold is not True or not self.ready(lease):
+                        return False  # Entering the hold may itself have ended the lease, the owner or the state.
+                # The checks above can themselves end the lease (a port, a path or descriptor read): the lease's own
+                # final admission, ordered with its exit, is the last step before work, and nothing runs between.
+                if not self._lease.admitted(held[0]):
                     return False
-                if hold is not True or not self.ready(lease):
-                    return False  # Entering the hold may itself have ended the lease, the owner or the state.
                 return work()
         finally:
             self._section.release()

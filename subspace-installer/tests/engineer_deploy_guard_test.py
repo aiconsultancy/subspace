@@ -442,17 +442,20 @@ class Guarded(unittest.TestCase):
             refused = guard.guarded(guard.lease(), None, lambda: True)
         return outcome, asked, settled, released, refused
 
+    def exit_elsewhere(self, lease, exits):
+        """Start lease's exit in another thread and return it once the exit is asked for (it then waits on pins)."""
+        exiting = threading.Thread(target=lambda: exits.append(lease.__exit__()))
+        self.addCleanup(exiting.join, 10)
+        with lease._lifecycle:
+            exiting.start()
+            self.assertTrue(lease._lifecycle.wait_for(lambda: lease._exited, timeout=10))  # A bound, not a timing.
+        return exiting
+
     def test_a_lease_exit_from_another_thread_waits_for_the_section_to_settle(self):
         exits = []
 
         def other_thread(lease):
-            exiting = threading.Thread(target=lambda: exits.append(lease.__exit__()))
-            self.addCleanup(exiting.join, 10)
-            exiting.start()
-            deadline = time.monotonic() + 10
-            while lease.current(lease.acquisition) and time.monotonic() < deadline:
-                time.sleep(0.01)  # Until the exit is asked for: it then waits on the section's pin.
-            exits.append(exiting)
+            exits.append(self.exit_elsewhere(lease, exits))
         with reapplier.Lease(self.spawn) as lease:
             outcome, asked, settled, released, refused = self.exiting(lease, other_thread)
             exits[0].join(10)
@@ -461,6 +464,53 @@ class Guarded(unittest.TestCase):
             self.assertEqual(settled, [(DeployState.RECOVERING, False, False)], "held through the journal write")
             self.assertEqual(released, (True, True, [], None), "released as soon as the section ended")
             self.assertEqual((exits[1:], exits[0].is_alive(), refused), ([None], False, False))
+
+    def test_an_exit_during_the_final_checks_admits_nothing(self):
+        """The lease's exit asked for from inside the last check before work (a descriptor read): for recovery while
+        its section is pinned, for apply while the pause is held. Nothing is admitted; the locks are freed on unwind."""
+        def recovery_due():
+            self.db.execute("INSERT INTO deploy_steps (deploy, step, state, evidence) VALUES (?, ?, 'failed', '{}')",
+                            (self.deploy, f"apply:{ENTRY}"))
+            self.db.commit()
+        paths = {"recovery": (None, lambda lease: bool(lease._pins), recovery_due),
+                 "apply": (GENERATION, lambda lease: self.pause.holding, lambda: None)}
+        for (path, (generation, when, prepare)), how, by in ((path, how, by) for path in paths.items()
+                                                             for how in ("guarded", "tick")
+                                                             for by in ("this thread", "another thread")):
+            with self.subTest(path=path, how=how, by=by):
+                self.setUp()
+                prepare()
+                before, ran, revoked, exits, read = self.journal(), [], [], [], guards.identity
+
+                def reading(descriptor):
+                    lease = self.guard_lease
+                    if not revoked and when(lease):
+                        if by == "this thread":
+                            lease.__exit__()  # Returns at once: the pin keeps the locks until the section unwinds.
+                        else:
+                            exits.append(self.exit_elsewhere(lease, exits))
+                        revoked.append((self.contend(0), self.contend(1), lease.current(lease.acquisition)))
+                    return read(descriptor)
+                with reapplier.Lease(self.spawn) as lease, guards.held(
+                        lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                        db=self.db) as guard, patch.object(guards, "identity", reading):
+                    self.guard, self.guard_lease = guard, lease
+                    token = guard.lease()
+                    self.assertIsNotNone(token)
+                    if how == "guarded":
+                        result = guard.guarded(token, generation, lambda: ran.append(1) or True)
+                    else:
+                        result = tick(self.db, self.deploy, Ports(guard, self.installation, Identities()),
+                                      clock=self.clock)
+                    released = self.contend(0), self.contend(1), list(lease.descriptors), lease.acquisition
+                if exits:
+                    exits[0].join(10)
+                    self.assertEqual((exits[1:], exits[0].is_alive()), ([None], False), "the exit then completed")
+                self.assertEqual(revoked, [(False, False, False)], "asked inside the check, the locks still held")
+                self.assertIn(result, (False, Outcome.DENIED))
+                self.assertEqual((ran, self.journal(), self.installation.applied, self.step() if path == "apply"
+                                  else None), ([], before, [], None), "no callback, journal write, effect or receipt")
+                self.assertEqual(released, (True, True, [], None), "the locks freed once the section unwound")
 
     def test_a_lease_exit_from_inside_work_completes_as_the_section_unwinds(self):
         regrant = []

@@ -161,10 +161,13 @@ class Lease:
       acquire leaves it UNKNOWN.
     - claim(acquisition) gives the grant to one holder, once, while it is current with no exit asked for.
     - pinned(acquisition) keeps the descriptors open for a block. An exit asked for meanwhile ends the grant at once
-      (no new claim or pin) but closes the descriptors only when the last pin ends: from another thread the exit
-      waits for that, and from the pinning thread itself it returns at once and leaves the release to the pin's end,
-      so a section that asks for the exit never deadlocks. A section must never wait on a thread that is in the
-      exit.
+      (no new claim, pin or admission) but closes the descriptors only when the last pin ends: from another thread
+      the exit waits for that, and from the pinning thread itself it returns at once and leaves the release to the
+      pin's end, so a section that asks for the exit never deadlocks. A section must never wait on a thread that is
+      in the exit.
+    - A pin keeps the locks; only admitted(acquisition), asked by the pinning thread as the last step before its
+      effects, lets it act. It and the exit are one ordered decision under the condition: an exit before it means no
+      admission, and an exit after it lets the admitted section finish under the still-held locks.
     Without pins (every user but the deploy guard) exit closes the descriptors at once, as it always has."""
 
     def __init__(self, spawn):
@@ -209,6 +212,11 @@ class Lease:
                     if self._exited and not self._pins:
                         self._release()
 
+    def admitted(self, acquisition):
+        """The final admission of the calling thread's pinned section: True only while the grant is current."""
+        with self._lifecycle:
+            return self.current(acquisition) and threading.get_ident() in self._pins
+
     def __enter__(self):
         try:
             self.acquire()
@@ -221,7 +229,8 @@ class Lease:
 
     def __exit__(self, *_):
         with self._lifecycle:
-            self._used = self._exited = True  # Nothing is acquired, claimed or pinned after an exit.
+            self._used = self._exited = True  # Nothing is acquired, claimed, pinned or admitted after an exit.
+            self._lifecycle.notify_all()
             if threading.get_ident() not in self._pins:
                 self._lifecycle.wait_for(lambda: not self._pins)
             if not self._pins:
