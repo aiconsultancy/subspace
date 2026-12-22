@@ -556,6 +556,19 @@ def validate(config, *args, **kwargs):
 
 
 class InputTests(unittest.TestCase):
+    def test_transfers_share_one_deadline_and_preserve_shorter_timeouts(self):
+        times = iter((0, 900, 1080, 1081))
+        calls = []
+        launch = runner.budgeted_runner(runner.TRANSFER_SECONDS, clock=lambda: next(times),
+                                        execute=lambda *a, **kw: calls.append((a, kw)))
+        launch(["git"], timeout=120)
+        launch(["git"], {"HOME": "/"}, timeout=600, grouped=True, binary=True)
+        self.assertEqual(launch(["git"]).returncode, 124)
+        self.assertEqual(launch(["git"]).returncode, 124)
+        self.assertEqual(calls, [((["git"], None), {"timeout": 120}),
+                                 ((["git"], {"HOME": "/"}), {"timeout": 180, "grouped": True, "binary": True})])
+
+
     def test_update_entry_reports_persistent_quarantine_and_reuses_busy_shape(self):
         with TemporaryDirectory() as work:
             state = Path(work)

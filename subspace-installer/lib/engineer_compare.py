@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 import hashlib
 import json
@@ -10,7 +10,7 @@ import os
 from pathlib import PurePosixPath
 import re
 
-from engineer_git import Result, commit_file, git_output, require_commit, tree_entries
+from engineer_git import Result, commit_entry, git_output, read_entry, require_commit, tree_entries
 from fleet_validate import COMMIT_SHA
 from stargate_source import CONTRACT, ReleaseRow, feature_pattern
 from toolchains import jsonc, mise_versions, toml_load
@@ -27,6 +27,7 @@ AUTH_PARTS = frozenset(AUTH_NAMES)
 AUTH_FILE = re.compile(r"(?:" + "|".join(map(re.escape, AUTH_NAMES)) + r")(?:[-_.].*)?\Z")
 MAX_RECORD = 1024 * 1024
 MAX_INPUT_BLOB = 8 * MAX_RECORD
+MAX_INPUT_TOTAL = 64 * MAX_RECORD  # Dependency and migration blobs per component, both sides combined.
 MAX_EVIDENCE = 8 * MAX_RECORD  # Hard cap while assembling, separate from the inline journal threshold.
 MAX_ENTRIES = 6000
 MAX_SUBJECT = 200
@@ -206,17 +207,28 @@ def local_patches(objects, base, candidate, fork):
     return patches
 
 
-def read_file(objects, commit, path):
+@dataclass
+class InputBudget:
+    remaining: int = MAX_INPUT_TOTAL
+
+    def read(self, objects, commit, path):
+        """Charge the listed size before cat-file, including unreadable or malformed inputs."""
+        entry, why = commit_entry(objects, commit, path)
+        if entry is None:
+            return None, why
+        if entry.size is not None and entry.size <= MAX_INPUT_BLOB:
+            if entry.size > self.remaining:
+                raise ComparisonError("the comparison exceeds the aggregate input budget")
+            self.remaining -= entry.size
+        return read_entry(objects, entry, commit, MAX_INPUT_BLOB)
+
+
+def read_file(span, commit, path):
     """The text of a regular file in commit, None when absent."""
-    text, why = commit_file(objects, commit, path, MAX_INPUT_BLOB)
+    text, why = span.inputs.read(span.objects, commit, path)
     if why is not None:
         raise ComparisonError(why)
     return text
-
-
-def blob_pair(objects, base, candidate, change):
-    return (read_file(objects, base, change.before) if change.before else None,
-            read_file(objects, candidate, change.after) if change.after else None)
 
 
 def entry_delta(before, after):
@@ -311,7 +323,8 @@ def dependency_rows(span, change):
     path = next(path for path in (change.after, change.before) if path and dependency_parser(path))
     old = change.before and dependency_parser(change.before)
     new = change.after and dependency_parser(change.after)
-    before, after = blob_pair(span.objects, span.base, span.candidate, change)
+    before = read_file(span, span.base, change.before) if change.before else None
+    after = read_file(span, span.candidate, change.after) if change.after else None
     try:
         delta = entry_delta(old(before) if old and before else {}, new(after) if new and after else {})
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
@@ -391,16 +404,16 @@ def migration_rows(span, change):
     """The risk of a migration the candidate can run: SQL at a migration path in the candidate."""
     if not (change.after and change.after.startswith(MIGRATIONS) and change.after.endswith(".sql")):
         return []
-    risk, reasons = migration_risk(span.objects, span.candidate, change)
+    risk, reasons = migration_risk(span, change)
     return [{"path": change.after, "status": change.status, "risk": risk, "reasons": reasons}]
 
 
-def migration_risk(objects, candidate, change):
+def migration_risk(span, change):
     """(risk, reasons) for a migration the candidate can run: a new path (added, renamed or copied), or an applied
     migration edited in place, which needs review whatever it holds. Unreadable SQL needs review, never passes."""
     if change.status[:1] == "M":
         return REVIEW, ["an existing migration was edited"]
-    text, _ = commit_file(objects, candidate, change.after, MAX_INPUT_BLOB)
+    text, _ = span.inputs.read(span.objects, span.candidate, change.after)
     if text is None:
         return REVIEW, ["the SQL could not be read"]
     if (code := sql_code(text, sqlite=change.after.startswith("subspace-api/drizzle-sqlite/"))) is None:
@@ -433,6 +446,7 @@ class Span:
     objects: Callable[..., Result]
     base: str
     candidate: str
+    inputs: InputBudget = field(default_factory=InputBudget)
 
 
 @dataclass(frozen=True)

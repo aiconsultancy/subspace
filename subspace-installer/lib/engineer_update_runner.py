@@ -22,7 +22,7 @@ from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question, checked_base
 from engineer_deploy_repo import DeploymentStore, reclaim_as_root
 from engineer_forge import CredentialUnavailable, ForgeError, PublicationScopeError, branch_ref
-from engineer_git import GroupUncertain
+from engineer_git import GIT_TIMEOUT, GroupUncertain, Result, run as run_command
 from engineer_integrate import Fork, Integrator, RepairNotConfirmed
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER_IDENTITY, STATE, SUDO,
@@ -589,7 +589,22 @@ def installed_gate():
     return ready(APP, enabled=UPDATE_ENABLED)
 
 
+TRANSFER_SECONDS = 1080  # Leave two minutes of the 1200-second unit for shutdown and journal work.
+
+
+def budgeted_runner(deadline, *, clock=time.monotonic, execute=run_command):
+    """Share one cutoff across inventory, mirrors, proofs, copies and publication in this invocation."""
+    def launch(args, env=None, timeout=GIT_TIMEOUT, **options):
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return Result(124, "", "Update transfer budget exhausted")
+        return execute(args, env, timeout=min(timeout, remaining), **options)
+
+    return launch
+
+
 def check_installation(config_path):
+    deadline = time.monotonic() + TRANSFER_SECONDS
     if config_path != ENGINEER_CONFIG or not installed_gate():
         raise ValueError("Update preparation is disabled for this payload")
     from engineer_model import UPDATE_SCRATCH  # Shipped only with the gate's installation support.
@@ -599,7 +614,7 @@ def check_installation(config_path):
     inputs = UpdateInputs.from_json(read_object(projection_path(config_path), ROOT))
     scratch = bounded_scratch(UPDATE_SCRATCH, state)
     credentials = credential_config()
-    host = host_for(config, credentials=credentials)
+    host = host_for(config, runner=budgeted_runner(deadline), credentials=credentials)
     with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
         try:
             snapshot, deployment_failure = collect_snapshot(config, host, plans=PlanStore.reader(db))
