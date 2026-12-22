@@ -41,16 +41,30 @@ on the workflow for this binding. A different target can run the same revision.
 ```sh
 set -eu
 umask 077
-: > database-clients.json
+# Start in the deployment checkout. The workflow supplies an absolute pinned
+# checkout path and injects OBSERVER_DATABASE_URL from the secret store.
+DEPLOYMENT_CHECKOUT="$PWD"
+REPORT_DIR=$(mktemp -d)
+cd "$REPORT_DIR"
 ROLLOUT_ARTIFACT_PATH="$PWD/api-rollout.json"
-python3 scripts/check-api-rollout.py \
+python3 "$DEPLOYMENT_CHECKOUT/scripts/check-api-rollout.py" \
   --context "$KUBE_CONTEXT" --namespace "$API_NAMESPACE" \
   --deployment "$API_DEPLOYMENT" --service "$API_SERVICE" --container "$API_CONTAINER" \
   --revision-annotation "$API_REVISION_ANNOTATION" --revision "$DEPLOYED_COMMIT" --digest "$DEPLOYED_DIGEST" \
   > "$ROLLOUT_ARTIFACT_PATH"
 (cd "$PINNED_SUBSPACE_CHECKOUT/subspace-api" && \
-  bun scripts/database-clients.ts --evidence "$ROLLOUT_ARTIFACT_PATH" \
+  DATABASE_URL="$OBSERVER_DATABASE_URL" bun scripts/database-clients.ts --evidence "$ROLLOUT_ARTIFACT_PATH" \
     --revision "$DEPLOYED_COMMIT" --api-role "$API_DATABASE_ROLE") > database-clients.json
+jq -e --arg rev "$DEPLOYED_COMMIT" --arg digest "$DEPLOYED_DIGEST" \
+  --arg ctx "$KUBE_CONTEXT" --arg ns "$API_NAMESPACE" --arg dep "$API_DEPLOYMENT" \
+  --arg svc "$API_SERVICE" --slurpfile db database-clients.json '
+  .revision == $rev and .digest == $digest and .context == $ctx
+  and .namespace == $ns and .deployment == $dep and .service == $svc
+  and ($db | length) == 1 and $db[0].verified == true
+  and $db[0].revision == $rev and $db[0].digest == $digest
+  and $db[0].rolloutObservedAt == .observedAt
+  and $db[0].target == {context,namespace,deployment,deploymentUid,replicaSetUid}
+' "$ROLLOUT_ARTIFACT_PATH" >/dev/null
 ```
 
 While activation is off, gate the post-deploy check behind a default-off
