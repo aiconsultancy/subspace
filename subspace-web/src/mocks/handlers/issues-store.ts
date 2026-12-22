@@ -11,13 +11,13 @@ import {
   issueIdFor,
   issueLabels,
   issueSeeds,
-  workflows,
 } from "@/mocks/fixtures/issues.ts";
 import { milestoneNamed } from "@/mocks/fixtures/milestones.ts";
 import { everyone, people, personOf } from "@/mocks/fixtures/people.ts";
-import { projects } from "@/mocks/fixtures/projects.ts";
 import { initiativeAccess, readableProjects } from "@/mocks/scope.ts";
 import { onMockReset } from "@/mocks/state.ts";
+
+import { projects, workflows } from "./project-store.ts";
 
 import type { RelationSeed } from "@/mocks/fixtures/issues-relations.ts";
 import type { StateType } from "@/lib/format/statuses.ts";

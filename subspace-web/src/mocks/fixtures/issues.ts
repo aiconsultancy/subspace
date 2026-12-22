@@ -41,11 +41,6 @@ const mobileStates: readonly StateSeed[] = platformStates.filter(
   (state) => state.key !== "review",
 );
 
-const legacyStates: readonly StateSeed[] = [
-  { key: "backlog", name: "Backlog", type: "backlog" },
-  { key: "done", name: "Done", type: "completed" },
-];
-
 export interface FixtureProjectRef {
   readonly key: string;
   readonly id: string;
@@ -84,7 +79,8 @@ function workflow(
     projectId: project.id,
     name: seed.name,
     type: seed.type,
-    position,
+    position: seeds.slice(0, position).filter((item) => item.type === seed.type)
+      .length,
     isDefault: seed.key === "backlog",
   }));
 }
@@ -109,7 +105,7 @@ export function issueIdOf(key: string) {
 export const workflows: Readonly<Record<string, readonly FixtureState[]>> = {
   PLAT: platform ? workflow(platform, 1, platformStates) : [],
   MOB: mobile ? workflow(mobile, 2, mobileStates) : [],
-  LEG: legacy ? workflow(legacy, 3, legacyStates) : [],
+  LEG: legacy ? workflow(legacy, 3, mobileStates) : [],
 };
 
 /** The label catalogue: the shared labels and a few more. */

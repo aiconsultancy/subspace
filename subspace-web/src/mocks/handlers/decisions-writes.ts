@@ -6,7 +6,6 @@
  */
 import { decisionId } from "@/mocks/fixtures/decisions.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
-import { projects } from "@/mocks/fixtures/projects.ts";
 import {
   allRecords,
   answerRefusal,
@@ -27,6 +26,8 @@ import {
   readableProjects,
   signedInPerson,
 } from "@/mocks/scope.ts";
+
+import { projects } from "./project-store.ts";
 
 import type {
   ChangeAnswerBody,

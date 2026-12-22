@@ -4,7 +4,6 @@
  * lifecycle fields). `resetMockState` puts them back.
  */
 import { everyone } from "@/mocks/fixtures/people.ts";
-import { projects } from "@/mocks/fixtures/projects.ts";
 import { decisions as seed } from "@/mocks/fixtures/decisions.ts";
 import {
   canEditProject,
@@ -12,6 +11,8 @@ import {
   signedInPerson,
 } from "@/mocks/scope.ts";
 import { onMockReset } from "@/mocks/state.ts";
+
+import { projects } from "./project-store.ts";
 
 import type {
   Decision,

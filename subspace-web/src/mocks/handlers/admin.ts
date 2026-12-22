@@ -12,10 +12,11 @@ import { compareNames } from "@/integrations/identity/identity.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { initiativeTree } from "@/mocks/fixtures/initiatives-tree.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
-import { projects } from "@/mocks/fixtures/projects.ts";
 import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
 import { initiativeAccess, signedInPerson } from "@/mocks/scope.ts";
 import { emitLive, mockState, onMockReset } from "@/mocks/state.ts";
+
+import { projects } from "./project-store.ts";
 
 import type { Initiative, PersonRow } from "@/integrations/admin/types.ts";
 import type { FixturePerson } from "@/mocks/fixtures/people.ts";
