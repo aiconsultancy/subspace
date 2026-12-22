@@ -1,0 +1,215 @@
+#!/usr/bin/python3 -IS
+"""Rehearse the private upstream handoff (integrate) on a disposable VM (SUB-174 option B). No GitHub writes.
+
+Run as root, as the script itself, from a trusted, root-owned clean source archive, on a VM marked disposable
+(/etc/subspace-disposable):
+
+  engineer_rehearse_handoff.py --yes --scratch TMPFS --subspace-repo file:///MIRROR --stargate-repo file:///MIRROR \\
+      --installed SUBSPACE STARGATE --candidate SUBSPACE STARGATE
+
+It makes a disposable private fork: a bare Git repository in a fresh state directory, holding the installed
+Subspace commit plus one private commit with its own engineer checks. It then drives the real planner with the real
+integrate step (engineer_integrate.Integrator through Production.integrate): the candidate release resolves over the
+mirrors, is merged into the fork on the engineer/upstream-subspace-... branch, checked with the installer's and the
+fork's checks, and pushed to the fork. The pull request lifecycle is a stand-in: a local forge (LocalForge, served
+through the real Forge client, LocalTransport) behind Production's forge_resolver seam, with a synthetic token, which
+the rehearsal reviews by running the fork's checks and merging. The rehearsal ends once integrate has selected the
+merged fork commit; effective and the pair test are the main rehearsal's (engineer_rehearse_update.py).
+"""
+
+import os
+import stat
+import sys
+
+SIBLING = "engineer_rehearse_update.py"
+SCOPE = "subspace+stargate"
+LABEL = {"standIns": ["release-catalogue", "baseline", "forge (pull request lifecycle)"],
+         "skipped": ["effective", "decide", "pair-test", "deploy-repo"]}
+RUNS = 16
+CHECKS = ('{"checks": [{"name": "bash-syntax", "run": ["bash", "-n", "subspace-installer/install.sh"], '
+          '"timeoutSeconds": 60, "network": false}]}\n')
+
+
+def guard(invoked):
+    """The proved archive, by the main rehearsal's guard, once its own file is proved root's."""
+    here = os.path.dirname(os.path.abspath(invoked))
+    info = os.lstat(os.path.join(here, SIBLING))
+    if stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        sys.exit("engineer-rehearse-handoff: run only from a trusted, root-owned clean source archive.")
+    sys.path.insert(0, here)
+    import engineer_rehearse_update
+
+    del sys.path[0]
+    return engineer_rehearse_update.guard(invoked)
+
+
+def git(*argv, cwd=None):
+    import subprocess
+
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(cwd or "/"), "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_AUTHOR_NAME": "Rehearsal", "GIT_AUTHOR_EMAIL": "rehearsal@example.com",
+           "GIT_COMMITTER_NAME": "Rehearsal", "GIT_COMMITTER_EMAIL": "rehearsal@example.com"}
+    return subprocess.run(["git", "-c", "protocol.file.allow=always", *argv], cwd=cwd, env=env, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def make_fork(root, upstream, commit):
+    """A disposable private fork at root/private-fork.git: upstream's commit, plus one private commit adding the
+    fork's engineer checks. Its URL and head."""
+    fork, work = root / "private-fork.git", root / "private-fork-work"
+    git("init", "--quiet", "--bare", "--initial-branch=main", str(fork))
+    git("init", "--quiet", "--initial-branch=main", str(work))
+    git("fetch", "--quiet", upstream, commit, cwd=work)
+    git("checkout", "--quiet", "-B", "main", commit, cwd=work)
+    (work / ".subspace").mkdir(exist_ok=True)
+    (work / ".subspace" / "engineer-checks.json").write_text(CHECKS)
+    (work / "PRIVATE-FORK.md").write_text("A disposable private fork for the handoff rehearsal.\n")
+    git("add", ".subspace/engineer-checks.json", "PRIVATE-FORK.md", cwd=work)
+    git("commit", "--quiet", "-m", "chore: private fork change for the handoff rehearsal", cwd=work)
+    git("push", "--quiet", str(fork), "main:main", cwd=work)
+    return fork.as_uri(), git("rev-parse", "HEAD", cwd=work)
+
+
+def fork_base(args, fork, head, settings):
+    """The fork's installed base: the private head, incorporating the installed upstream commit."""
+    return {"components": {
+        "subspace": {"repository": fork, "commit": head, "release": "", "incorporatedUpstream": args.installed[0],
+                     "branch": "main"},
+        "stargate": {"repository": args.stargate_repo, "commit": args.installed[1], "release": args.stargate_release},
+    }, "forks": {"subspace": fork}, "settingsDigest": settings}
+
+
+def review(local, repository):
+    """The pull request lifecycle's stand-in: run the fork's checks on each open pull request, as CI, then merge it
+    if they passed. Each pull request's number, CI conclusion and merged commit."""
+    reviewed = []
+    for pull in local.pulls(repository):
+        if pull["state"] == "open":
+            run = local.run_ci(repository, pull["number"])
+            merged = local.merge(repository, pull["number"]) if run["conclusion"] == "success" else None
+            reviewed.append({"number": pull["number"], "ci": run["conclusion"], "merged": merged})
+    return reviewed
+
+
+def handoff(args, state, *, cache_for, check_runner, check_group, verify_scratch, clock):
+    """Make the fork and run the planner until integrate:subspace settles: the evidence."""
+    from contextlib import ExitStack, closing
+    from dataclasses import replace
+    import sqlite3
+    from unittest.mock import patch
+
+    from engineer_integrate import Integrator
+    from engineer_inventory_fixture import GitTagCatalogue
+    from engineer_plans import digest
+    from engineer_rehearse_update import mirror_resolve, plan_evidence
+    from engineer_update_fixture import LocalForge, LocalTransport
+    import engineer_update_runner as runner
+    from engineer_updates import Baseline, Outcome, check
+    from git_source import remote_key
+
+    fork, head = make_fork(state, args.subspace_repo, args.installed[0])
+    local = LocalForge(state / "forge", {fork: state / "private-fork.git"})
+    transport = LocalTransport(local, fork)  # a synthetic token; it never reaches a network
+    (state / "sources").mkdir(mode=0o700)
+    cache = cache_for(state / "sources", transport.runner)
+    found, reviews, results, summary = [], [], [], {}
+    with ExitStack() as stack, closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
+        # The forge names the fork as GitHub would (example-org/subspace); the integrator proves it is the plan's.
+        stack.enter_context(patch("engineer_integrate.remote_key",
+                                  side_effect=lambda url: remote_key(fork if url == transport.push_url else url)))
+        production = runner.Production(cache, None, None, verify_scratch.scratch, state, SCOPE, catalogue=None,
+                                       forge_resolver=lambda _repository: transport, check_group=check_group,
+                                       check_runner=check_runner,
+                                       integrate_step=lambda *a, **k: Integrator(*a, **k, verify_scratch=verify_scratch))
+        stop = Outcome.blocked({"action": "the handoff rehearsal ends after integrate"}, operator=False)
+        steps = replace(production.steps(), resolve=mirror_resolve(cache, args, GitTagCatalogue(cache), found),
+                        effective=lambda *_: stop, deploy_repo=None)
+        base = fork_base(args, fork, head, digest({"handoff": True}))
+        now = clock()
+        for _ in range(RUNS):
+            result = check(db, steps, scope=SCOPE, baseline=Baseline.fixed(base), state_dir=state,
+                           clock=lambda: now)
+            results.append(result)
+            reviews.extend(review(local, fork))
+            summary = plan_evidence(db, result.get("plan"), LABEL)
+            if integrate_step(summary).get("state") in ("done", "failed", "blocked"):
+                break
+            now += 3600  # past any wait the integrate step set
+    refs = git("for-each-ref", "--format=%(refname) %(objectname)", cwd=state / "private-fork.git").splitlines()
+    return {**summary, "fork": {"repository": fork, "head": head, "refs": refs}, "pulls": local.pulls(fork),
+            "reviews": reviews, "resolutions": found, "runs": results}
+
+
+def integrate_step(summary):
+    return next((step for step in summary.get("steps", []) if step["name"] == "integrate:subspace"), {})
+
+
+def rehearse(args, *, run, clock, prepare):
+    """Prove the VM disposable, then rehearse the handoff under the acceptance lock into an Evidence."""
+    import json
+    from pathlib import Path
+    import tempfile
+
+    from engineer_acceptance import acceptance_lock
+    from engineer_acceptance_update import require_disposable
+    from engineer_evidence import Evidence, Failure, interrupt_on_termination
+    from engineer_rehearse_update import refuse_used_state, versions
+
+    if not args.yes:
+        sys.exit("engineer-rehearse-handoff: the rehearsal changes the VM: pass --yes")
+    try:
+        require_disposable(args.marker)
+        with interrupt_on_termination(), acceptance_lock(args.lock), \
+                Evidence(args.out, "rehearse-handoff", run, clock) as evidence:
+            evidence.write("versions.json", versions(evidence.run))
+            args.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+            state = Path(tempfile.mkdtemp(prefix="handoff-", dir=args.state))
+            refuse_used_state(state)
+            summary = handoff(args, state, **prepare(args, state))
+            evidence.write("handoff.json", summary)
+            integrate = integrate_step(summary)
+            if integrate.get("state") != "done":
+                raise Failure(f"integrate ended {integrate.get('state') or 'without a step'}, not done")
+            print(json.dumps({"rehearsal": LABEL, "plan": summary["plan"], "integrate": integrate["state"],
+                              "pulls": len(summary["pulls"])}, sort_keys=True))
+        return int(bool(evidence.failures))
+    except Failure as error:
+        print(f"engineer-rehearse-handoff: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("engineer-rehearse-handoff: interrupted", file=sys.stderr)
+        return 1
+
+
+def guest(args, state):
+    """What a guest supplies: its tmpfs scratch, the Engineer's check runner and group, and a mirror-only cache."""
+    import time
+
+    from engineer_model import check_group_id
+    from engineer_scratch import bounded_scratch
+    from engineer_source_cache import SourceCache
+
+    scratch = bounded_scratch(args.scratch, state)
+
+    def verify(_path, _state):
+        return scratch
+
+    verify.scratch = scratch
+    return {"cache_for": lambda root, launch: SourceCache(root, launch, schemes=("file",), temporary=True),
+            "check_runner": None,  # Production's own: run_check under the Engineer's supervisor
+            "check_group": check_group_id(), "verify_scratch": verify, "clock": time.time}
+
+
+def main(argv=None):
+    repo = guard(sys.argv[0] if __name__ == "__main__" else __file__)
+    import time
+
+    sys.path[:0] = [os.path.join(repo, "subspace-installer/lib"), os.path.join(repo, "subspace-installer/tests")]
+    from engineer_acceptance import command
+    from engineer_rehearse_update import parser
+
+    return rehearse(parser(handoff=True).parse_args(argv), run=command, clock=time.monotonic, prepare=guest)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

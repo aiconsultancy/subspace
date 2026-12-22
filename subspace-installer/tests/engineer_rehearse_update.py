@@ -304,7 +304,9 @@ def parser_commit(value):
     return value
 
 
-def parser():
+def parser(*, handoff=False):
+    """The options; the handoff rehearsal (engineer_rehearse_handoff.py) takes no fixtures, Bun, deployment or
+    answer."""
     import argparse
     from pathlib import Path
 
@@ -315,16 +317,17 @@ def parser():
 
     parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parse.add_argument("--yes", action="store_true")
-    for option in ("--fixtures", "--bun", "--bun-cache", "--scratch"):
+    for option in ("--scratch",) if handoff else ("--fixtures", "--bun", "--bun-cache", "--scratch"):
         parse.add_argument(option, required=True, type=Path)
     parse.add_argument("--subspace-repo", required=True)
     parse.add_argument("--stargate-repo", required=True)
     parse.add_argument("--installed", nargs=2, required=True, type=commit, metavar=("SUBSPACE", "STARGATE"))
     parse.add_argument("--candidate", nargs=2, required=True, type=commit, metavar=("SUBSPACE", "STARGATE"))
     parse.add_argument("--stargate-release", default="", help="the installed Stargate's release tag")
-    parse.add_argument("--deployment", nargs=2, metavar=("URL", "COMMIT"))
-    parse.add_argument("--ca", type=Path, help="CA bundle for a private HTTPS Git host")
-    parse.add_argument("--answer", choices=("prepare", "keep"), default="prepare")
+    if not handoff:
+        parse.add_argument("--deployment", nargs=2, metavar=("URL", "COMMIT"))
+        parse.add_argument("--ca", type=Path, help="CA bundle for a private HTTPS Git host")
+        parse.add_argument("--answer", choices=("prepare", "keep"), default="prepare")
     parse.add_argument("--state", type=Path, default=Path("/var/lib/subspace-rehearsal"))
     parse.add_argument("--out", type=Path, default=Path("/root/engineer-acceptance"))
     parse.add_argument("--marker", type=Path, default=Path("/etc/subspace-disposable"))

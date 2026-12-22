@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""The private upstream handoff rehearsal over file:// fixture mirrors, with the checks run locally: the real run
+needs a disposable guest with the Engineer's check group and supervisor."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import engineer_rehearse_handoff as handoff  # noqa: E402
+from engineer_inventory_fixture import url  # noqa: E402
+from engineer_scratch import Scratch  # noqa: E402
+from engineer_source_cache import SourceCache  # noqa: E402
+from engineer_update_fixture import UpdateFixture, run_check_locally  # noqa: E402
+
+
+class HandoffTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fx = UpdateFixture(self.root / "repos")
+        self.candidate = self.fx.release("1.1.0", stargate=("v0.2.0", self.fx.st2))
+        area = self.root / "scratch"
+        area.mkdir(mode=0o700)
+        self.scratch = Scratch(area, area.stat().st_dev, Path.stat)
+        self.args = SimpleNamespace(
+            yes=True, subspace_repo=url(self.fx.subspace_oss), stargate_repo=url(self.fx.stargate_oss),
+            installed=(self.fx.base, self.fx.st1), candidate=(self.candidate, self.fx.st2), stargate_release="v0.1.0",
+            marker=self.root / "marker", lock=self.root / "lock", out=self.root / "evidence", state=self.root / "state")
+        self.enterContext(patch("engineer_integrate.installer_checks", return_value=()))
+
+    def prepare(self, _args, _state):
+        def verify(_path, _state_dir):
+            return self.scratch
+
+        verify.scratch = self.scratch
+        return {"cache_for": lambda root, launch: SourceCache(root, launch, schemes=("file",), temporary=True),
+                "check_runner": lambda spec, worktree, *, private_copy: run_check_locally(spec, worktree),
+                "check_group": os.getgid(), "verify_scratch": verify, "clock": lambda: 1_000_000}
+
+    def test_the_candidate_is_handed_to_the_private_fork_and_merged_there(self):
+        state = self.root / "state"
+        state.mkdir()
+        evidence = handoff.handoff(self.args, state, **self.prepare(self.args, state))
+        integrate = handoff.integrate_step(evidence)
+        self.assertEqual(integrate["state"], "done", json.dumps(evidence, indent=1)[-3000:])
+        [pull] = evidence["pulls"]
+        self.assertTrue(pull["head"].startswith("engineer/upstream-subspace-"))
+        self.assertEqual((pull["state"], evidence["reviews"][0]["ci"]), ("merged", "success"))
+        merged = handoff.git("rev-parse", "main", cwd=state / "private-fork.git")
+        self.assertEqual(merged, pull["merge_commit_sha"])
+        self.assertNotEqual(merged, evidence["fork"]["head"])
+        # The fork's main now contains both the private change and the candidate release.
+        for ancestor in (evidence["fork"]["head"], self.candidate):
+            handoff.git("merge-base", "--is-ancestor", ancestor, merged, cwd=state / "private-fork.git")
+        self.assertTrue(evidence["resolutions"][-1]["matches"])
+        self.assertIn("forge (pull request lifecycle)", evidence["rehearsal"]["standIns"])
+
+    def test_without_the_disposable_marker_nothing_is_made(self):
+        errors = StringIO()
+        with redirect_stderr(errors):
+            code = handoff.rehearse(self.args, run=None, clock=lambda: 0, prepare=self.prepare)
+        self.assertEqual(code, 1)
+        self.assertIn("disposable VM marker", errors.getvalue())
+        self.assertFalse(self.args.state.exists())
+
+    def test_a_handoff_rehearsal_writes_its_evidence(self):
+        def run(*argv, timeout, capture):
+            return SimpleNamespace(returncode=0, stdout="tool 1.0\n")
+
+        output = StringIO()
+        with patch("engineer_acceptance_update.require_disposable"), redirect_stdout(output):
+            code = handoff.rehearse(self.args, run=run, clock=lambda: 0, prepare=self.prepare)
+        self.assertEqual(code, 0, output.getvalue())
+        line = json.loads(output.getvalue().splitlines()[0])
+        self.assertEqual((line["integrate"], line["pulls"]), ("done", 1))
+        [out] = [path for path in self.args.out.iterdir() if path.is_dir()]
+        self.assertEqual(json.loads((out / "handoff.json").read_text())["pulls"][0]["state"], "merged")
+
+
+if __name__ == "__main__":
+    unittest.main()
