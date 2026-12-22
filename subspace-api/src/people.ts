@@ -35,6 +35,25 @@ export const findPerson = (db: Db, caller: Caller, memberId: string) =>
   peopleLookupPostgres(db)(caller.organisationId, memberId);
 
 /**
+ * The caller's membership row as it stands now, read under their organisation's lock, if they are
+ * still active and the key credential that signed the request, if any, is still unrevoked.
+ */
+export const confirmStanding = (
+  store: CallerRecheck,
+  caller: Pick<Caller, "organisationId" | "id" | "keyCredential">,
+) =>
+  Effect.gen(function* () {
+    const row = yield* store.membership(caller.organisationId, caller.id);
+    if (!row?.active)
+      return yield* Effect.fail(problem(403, "An active organisation membership is required."));
+    if (caller.keyCredential && !(yield* store.credentialActive(caller.keyCredential.id)))
+      return yield* Effect.fail(
+        problem(403, "The key credential that signed this request was revoked."),
+      );
+    return row;
+  });
+
+/**
  * The caller as they stand now, read in a transaction that holds their organisation's lock: still
  * active, with their current role from the source they signed in with (`requestRole`: for their
  * own Entra token, never above what that token granted, see `RoleSource`), and,
@@ -44,15 +63,7 @@ export const findPerson = (db: Db, caller: Caller, memberId: string) =>
  */
 export const confirmCallerWith = (store: CallerRecheck, caller: Caller) =>
   Effect.gen(function* () {
-    const row = yield* store.membership(caller.organisationId, caller.id);
-    if (!row?.active)
-      return yield* Effect.fail(problem(403, "An active organisation membership is required."));
-    if (caller.keyCredential) {
-      if (!(yield* store.credentialActive(caller.keyCredential.id)))
-        return yield* Effect.fail(
-          problem(403, "The key credential that signed this request was revoked."),
-        );
-    }
+    const row = yield* confirmStanding(store, caller);
     // The role as it stands now, from the source the request signed in with and capped by its own
     // token's grant, never guessed, and the provisioned role apart, which an invite's issuer
     // authority records.

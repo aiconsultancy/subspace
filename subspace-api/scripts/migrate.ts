@@ -1,7 +1,15 @@
 import { Effect } from "effect";
 import { reservedUsernames } from "../src/config";
 import { Database, databaseLayer } from "../src/db";
-import { migratePostgres, postgresMigrationStatus } from "../src/db/postgres-migrations";
+import type { MigrationStatus } from "../src/db/migration-lineage";
+import {
+  MigrationClientsPresent,
+  MigrationConfigurationError,
+  MigrationLocksBusy,
+  migrationLockRetrySeconds,
+  migratePostgres,
+  postgresMigrationStatus,
+} from "../src/db/postgres-migrations";
 import { databaseSelection, type DatabaseSelection } from "../src/db/settings";
 import {
   migrateSqlite,
@@ -14,20 +22,30 @@ const reserved = reservedUsernames(process.env);
 // `--check` changes nothing. It exits with this code when the database lacks migrations, so that an operator
 // decides whether to migrate a database the API does not own (the fleet installer's --migrate).
 const pendingExitCode = 3;
+const busyExitCode = 4; // Also recognised by the fleet installer's external --migrate step.
+const configurationExitCode = 5;
+const clientsPresentExitCode = 6;
 
-const migration = Effect.gen(function* () {
-  const db = yield* Database;
-  yield* migratePostgres(db);
-  // After the schema change has committed, so no lock on the users table is held meanwhile.
-  // People need the operator's reserved names, which only the runtime configuration holds, so
-  // the backfill runs here rather than in a SQL migration, in short transactions of its own.
-  yield* backfillUsernames(db, reserved);
-});
+const migration = (retrySeconds: number, requireIdle: boolean) =>
+  Effect.gen(function* () {
+    const db = yield* Database;
+    yield* migratePostgres(db, { retrySeconds, requireIdle }).pipe(
+      Effect.tapError((error) =>
+        error instanceof MigrationClientsPresent
+          ? Effect.sync(() => {
+              for (const client of error.clients)
+                console.error(`PostgreSQL client session: ${JSON.stringify(client)}`);
+            })
+          : Effect.void,
+      ),
+    );
+    // After the schema change has committed, so no lock on the users table is held meanwhile.
+    // People need the operator's reserved names, which only the runtime configuration holds, so
+    // the backfill runs here rather than in a SQL migration, in short transactions of its own.
+    yield* backfillUsernames(db, reserved);
+  });
 
-// Drizzle records each applied migration by name in drizzle.__drizzle_migrations and applies the rest.
-const check = Effect.gen(function* () {
-  const db = yield* Database;
-  const status = yield* postgresMigrationStatus(db);
+function showStatus(status: MigrationStatus | undefined) {
   if (!status) {
     console.log("The database has no migration history.");
     return pendingExitCode;
@@ -37,29 +55,13 @@ const check = Effect.gen(function* () {
     console.log(
       `The database has ${unknown} migration(s) this API does not know: it may be newer than this API.`,
     );
-  if (!pending) {
+  if (!pending.length) {
     console.log("The database has every migration this API needs.");
     return 0;
   }
-  console.log(`The database lacks ${pending} migration(s) this API needs.`);
+  console.log(`The database lacks ${pending.length} migration(s) this API needs.`);
   return pendingExitCode;
-});
-
-// The same contract on SQLite. Its status reads the file through a read-only connection, so a missing file is an error.
-const checkSqlite = (path: string) =>
-  Effect.gen(function* () {
-    const { pending, unknown } = yield* sqliteMigrationStatus(path, sqliteMigrationsFolder);
-    if (unknown)
-      console.log(
-        `The database has ${unknown} migration(s) this API does not know: it may be newer than this API.`,
-      );
-    if (!pending) {
-      console.log("The database has every migration this API needs.");
-      return 0;
-    }
-    console.log(`The database lacks ${pending} migration(s) this API needs.`);
-    return pendingExitCode;
-  });
+}
 
 function fail(message: string): never {
   console.error(message);
@@ -67,6 +69,7 @@ function fail(message: string): never {
 }
 
 const checking = process.argv.includes("--check");
+const requireIdle = process.argv.includes("--require-idle");
 const database: DatabaseSelection = (() => {
   try {
     return databaseSelection(process.env);
@@ -76,19 +79,47 @@ const database: DatabaseSelection = (() => {
 })();
 
 try {
+  if (requireIdle && (checking || database.backend !== "postgres"))
+    throw new MigrationConfigurationError("--require-idle applies only to PostgreSQL migrations.");
   if (database.backend === "sqlite") {
-    if (checking) process.exitCode = await Effect.runPromise(checkSqlite(database.path));
+    if (checking)
+      process.exitCode = await Effect.runPromise(
+        sqliteMigrationStatus(database.path, sqliteMigrationsFolder).pipe(Effect.map(showStatus)),
+      );
     else await Effect.runPromise(migrateSqlite(database.path, sqliteMigrationsFolder));
   } else {
-    const layer = databaseLayer(database.url);
-    if (checking) process.exitCode = await Effect.runPromise(check.pipe(Effect.provide(layer)));
-    else await Effect.runPromise(migration.pipe(Effect.provide(layer)));
+    // The idle check excludes its own backend. The migration command should never
+    // create another client session on the target database itself.
+    const layer = databaseLayer(database.url, 1);
+    if (checking)
+      process.exitCode = await Effect.runPromise(
+        Effect.flatMap(Database, postgresMigrationStatus).pipe(
+          Effect.map(showStatus),
+          Effect.provide(layer),
+        ),
+      );
+    else {
+      const retrySeconds = migrationLockRetrySeconds(
+        process.env.SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS,
+      );
+      await Effect.runPromise(migration(retrySeconds, requireIdle).pipe(Effect.provide(layer)));
+    }
   }
-} catch {
+} catch (error) {
+  const code =
+    error instanceof MigrationLocksBusy
+      ? busyExitCode
+      : error instanceof MigrationConfigurationError
+        ? configurationExitCode
+        : error instanceof MigrationClientsPresent
+          ? clientsPresentExitCode
+          : 1;
   console.error(
-    checking
-      ? "Could not read the database's migration history. Check the database settings and its permissions."
-      : "Database migration failed. Check the database settings, migration files and permissions.",
+    code !== 1 && error instanceof Error
+      ? error.message
+      : checking
+        ? "Could not read the database's migration history. Check the database settings and its permissions."
+        : "Database migration failed. Check the database settings, migration files and permissions.",
   );
-  process.exitCode = 1;
+  process.exitCode = code;
 }

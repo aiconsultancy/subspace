@@ -46,7 +46,7 @@ export function notifyDecision(
 }
 
 export function validateAssignee(
-  store: DecisionWriteStore,
+  store: Pick<DecisionWriteStore, "approvals" | "authorisation">,
   actor: Member,
   project: Pick<ProjectRow, "id" | "initiativeId">,
   assigneeId: string | null | undefined,

@@ -164,7 +164,25 @@ docker run --rm -i --network none --user 0 --entrypoint tar \
   subspace-api-local -C /app/.data --numeric-owner -xpf - < subspace-api-backup.tar
 ```
 
-Start a replacement container with `subspace-api-restored`, the same
+Before anything serves the restored database, retire any service identities
+it brings back: a backup taken while they were enabled restores them active,
+with their keys (see [Enabling service identities, and rolling
+back](#enabling-service-identities-and-rolling-back)). Run the switch
+command on the restored volume, with the same settings, and check that
+`status` then reports `"enabled": false, "active": 0, "activeKeys": 0`, or
+`"available": false` for a backup from before service identities:
+
+```sh
+for command in disable status; do
+  docker run --rm --network none --env-file api.env \
+    -e DATABASE_BACKEND=sqlite \
+    -e SQLITE_DATABASE_PATH=/app/.data/subspace.sqlite \
+    --mount type=volume,source=subspace-api-restored,target=/app/.data \
+    --entrypoint bun subspace-api-local run service-identities "$command"
+done
+```
+
+Then start a replacement container with `subspace-api-restored`, the same
 absolute database path and the original API settings. Check `/health`,
 then sign in and read an existing issue and attachment. Keep the original
 volume until those checks pass.
@@ -574,6 +592,31 @@ Upgrading from a version without first sign-in changes nobody's access by itself
 - IRC sign-in stays off until its settings are configured.
 - [Agent tokens](#agent-key-credentials) stay off until `AGENT_TOKEN_AUDIENCE` is
   set, and no agent is enrolled until an administrator issues an enrolment token.
+
+**PostgreSQL schema migration.** Supported deploys stop the old API before
+the new API migrates. A single Kubernetes Deployment using `Recreate` stops
+the old pods before starting the new ones; allow time for startup and rollout
+(for example, 600 and 900 seconds respectively). The installer's managed
+Compose stack replaces its one API container before the new image runs
+`db:migrate` (`vm/fleet_setup.py` and `Dockerfile`). The installer’s external
+PostgreSQL `--migrate` path stops the API service, verifies the container
+and both API ports (including loopback), and refuses to migrate if it sees
+any other client session in the target database. This is a pre-check,
+not a fence against reconnects. All API instances on every host that can
+access the database must stay stopped until the migration completes.
+
+The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for
+DDL. This does not limit how long an acquired statement runs, nor guarantee
+that a concurrently running writer cannot become a deadlock victim. On a
+lock timeout it rolls back the transaction and retries with capped, jittered
+backoff. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets the retry window from
+the first timeout (integer 1–1800, default 300). On exhaustion it reports
+possible relation lock holders from the same pool after rollback. Let readers,
+backups or vacuum finish and retry; do not broaden database permissions for
+a lock timeout. If raising the window, size platform startup and rollout
+deadlines for the longer budget and the migration's execution time.
+The managed Compose installer derives its health-check start period and
+outer wait from this setting, including the operator override.
 
 ### The membership command
 
@@ -1619,7 +1662,8 @@ The API accepts a token when all of these hold, and the caller is then that agen
 1. The header has that `typ`, an `alg` of `EdDSA` or `ES256`, and a `kid` of 64
    hexadecimal digits, compared without regard to case.
 2. The `kid` names an active, unrevoked credential with scope `api` whose key
-   signs with the header's `alg`.
+   signs with the header's `alg`, or a service identity's credential with the
+   scope `decisions` alone (see [Service identities](#service-identities)).
 3. The signature verifies with that certificate's public key.
 4. `iss`, `aud` and `sub` are as above. `exp` has not passed and `iat` is not in
    the future, each with the five seconds' tolerance the providers' tokens have,
@@ -1740,6 +1784,164 @@ An organisation administrator manages an agent's credentials:
   as [Credentials](#credentials) says.
 
 These routes are on the main listener only.
+
+### Service identities
+
+A service identity represents an installation service that asks people to
+decide questions, such as the Chief Engineer. It is an agent of the rank
+`crew` with no ship, no IRC nick and no officer role, confined to the decisions
+of one project. This release is off-only; activation and the proof it requires
+are deferred to PR B.
+
+- `POST /api/v1/service-identities` refuses enrolment (409 for an administrator,
+  403 otherwise), even with an on switch restored from another database.
+- A service credential has the scope `decisions` alone, and no other key may
+  have that scope. An API from before service identities refuses the scope
+  rather than taking the key for an ordinary agent's.
+- It signs short-lived agent tokens with its own key, exactly as an enrolled
+  officer does (above). A compatible agent listener never resolves it.
+- With those tokens it may only call the endpoints marked for it, as the
+  router matched them:
+  - search decisions (`GET /api/v1/decisions`);
+  - read one (`GET /api/v1/decisions/{reference}`);
+  - propose one (`POST /api/v1/decisions`);
+  - read and add comments on a decision
+    (`GET` and `POST /api/v1/decisions/{reference}/comments`, and reading one
+    comment or its replies).
+
+  Every other endpoint, including the decision counts, issues, fleets and
+  ships, enrolment, `/me`, the administrator routes and MCP, answers 403
+  before its handler runs.
+
+- Its reads see its project's decisions only: another project's decision is
+  missing (404, as one that does not exist), and a search finds nothing
+  there. Linked issues and the targets of document and design approvals
+  (their issue, document and answer) are left out of everything it reads,
+  even in its own project.
+- It cannot mention people in its comments (403), and the people mentioned in
+  others' comments are not looked up for it.
+- It only proposes decisions of its own, in its project (404 for another):
+  - the status is `proposed`; it cannot accept, reject or supersede a
+    decision, request a document or design approval, link issues, open a chat
+    answer window, or name a person as the maker or give evidence (403);
+  - the maker is itself: its maker fields may be left out, or name it with the
+    rank `crew` (403 otherwise);
+  - the proposal goes to its configured assignee; it may name that assignee
+    and no one else (400). If the assignee can no longer answer in the
+    project, it goes to the administrator who enrolled the identity; if
+    neither can, the proposal is refused (409). Enrolment is unavailable in
+    this release.
+- Its credential and standing are read again under the write lock when it
+  proposes or comments, so a revocation or deactivation that
+  committed first refuses the write.
+- The agent routes cannot edit its rank, fleet, ship or IRC nick (409).
+  Its key's sign-in also refuses it if any of
+  them changed another way, so it never gains officer powers, and fleet
+  enrolment cannot register an officer key for it.
+- In an organisation with scoped initiative access, it also needs the
+  project's initiative access granted, as any agent does, before it can write
+  there.
+- Revoke its credential with the credential routes above, or deactivate it
+  with `POST /api/v1/agents/{agentId}/deactivate`: its tokens are then refused
+  (401 and 403). Reactivation and adding a credential both refuse with 409.
+
+Revocation and deactivation are audited.
+
+#### Enabling service identities, and rolling back
+
+An API from before service identities knows nothing of them. The database
+refuses incompatible writes from an older API.
+
+- **The switch.** `service_identity_switch` holds one row, off when it is
+  migrated. An off or missing row refuses service-key sign-in (401).
+  This release refuses enrolment, reactivation and re-keying regardless of the row.
+  Only `bun run service-identities` changes it, run like `db:migrate` with
+  the API's database settings, and it only turns it off; no route changes
+  it.
+  - `status` prints one JSON line: `{"available", "enabled", "identities",
+    "active", "activeKeys"}`, with `{"available": false}` on a database
+    without the switch. When the switch's row is missing, `enabled` is
+    `null` and it exits 1: such a database is neither on nor retired.
+  - `enable` is refused in this release (exit 2), whatever its arguments:
+    see the activation boundary below. Turning service identities on needs
+    proof this release cannot yet validate.
+  - `disable` turns it off and, in the same transaction, revokes every
+    service identity's key and deactivates every service identity, each
+    audited (`agentCredentialRevoked`, `agentDeactivated`, and
+    `serviceIdentitiesDisabled` in each organisation). Run it before any
+    instance is rolled back past this version. It does nothing on a database
+    without the switch, and holds no organisation when the switch is already
+    off and no service identity is active or holds an unrevoked key. Run
+    again, it revokes and deactivates only what is left and audits only those
+    changes; the switch's own change is recorded once. If the switch's row is
+    missing, it puts it back, off, retires everything as usual, and then
+    exits 1. Two at once repair it once: the second waits for the first,
+    then finds nothing left to do.
+  - After `disable`, the old keys stay revoked. Only PR B can restore a
+    retired identity with a new key after validating activation proof.
+  - `disable` locks the switch first, then every organisation `FOR NO KEY UPDATE`
+    before any agent or key, the lock proposals, comments and agent changes
+    take first, so it neither deadlocks with one in flight nor slips between
+    an agent change's version check and its write.
+- **What the database refuses, whichever version writes** (triggers on
+  `users` and `agent_credentials`, both engines):
+  - any key for a service identity but one of the scope `decisions` alone,
+    any key of that scope for another agent, and moving a key to or from a
+    service identity;
+  - any change of a service identity's rank, fleet, ship, IRC nick,
+    username, role or subject;
+  - reactivating a service identity. This release does not ship an override.
+
+  These guards protect the identity and its keys. An older API's re-key,
+  placement edit (rank, fleet, ship or IRC nick), fleet move, username
+  command or reactivation of a service identity therefore fails with a
+  server error and changes nothing; its edit of the name or model alone
+  succeeds. Its deactivation is never refused: it sticks, as this API reads
+  `users.active` as it does for any agent. Its revoke of a service key
+  commits, then answers 500, because its response cannot name the
+  `decisions` scope; list the agent's keys with this API to confirm. This
+  version's username command refuses a service identity with its own
+  message.
+
+  They do not guard the data an identity writes. An older API's agent
+  listener that resolves an active service identity (below) acts as an
+  ordinary crew agent, so it can write decisions, comments and anything
+  else such an agent may, outside the project confinement; the triggers
+  do not cover those rows.
+
+- **The activation boundary.** An API from before service identities still
+  has one way in: its agent listener resolves an active service identity by
+  name, with no key, as an ordinary crew agent without the project
+  confinement. Its bearer sign-in still refuses the identity's key. The
+  database guards identity and credential rows, not actions taken through
+  that older listener. So:
+  - **Unsupported (D-00129-SUB, accepted):** once enrolment is enabled, do
+    not hand-start an older API or hand-run an older installer outside the
+    deploy workflow. Before
+    activation is supported, the workflow must automatically disable and
+    revoke service credentials before downgrade, tested on both database
+    engines. The older-writer triggers stay, and activation requires proof
+    that older listeners, including loopback, cannot serve the installation.
+    That proof cannot prevent someone running an older installer afterwards.
+  - **The invariant:** keep service identities off unless every older or
+    unverified API listener is proven unable to serve this database or any
+    of its serving copies (replicas, restores), the loopback agent listener
+    included. Missing or stale evidence means off.
+  - **Retire first:** run `disable` before any incompatible listener can
+    start, and repeat the verification after a restore or a rebind.
+  - **Restores:** a database or snapshot restore can bring back an enabled
+    switch with active identities and keys, without any command running.
+    Before serving a restored database, check `status` and run `disable`.
+  - **Proof:** a list of instances someone asserts is intent, not proof.
+    This release has no way to validate proof, so `enable` is refused and
+    service identities stay off. A later change is to add a validated proof
+    input, bound to the database generation, the deployment and its cutover.
+
+- **SQLite** serves one instance, and an API from before service identities
+  refuses to start on a SQLite file with this version's migrations.
+- **The installer and the Engineer** don't run `disable` yet; their
+  workflow comes with the Engineer's activation, as does `enable`. Until then
+  a deployment runs `status` and `disable` itself.
 
 ### Audit and logs
 

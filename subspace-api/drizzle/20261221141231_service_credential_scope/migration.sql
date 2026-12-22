@@ -1,0 +1,1 @@
+ALTER TABLE "agent_credentials" DROP CONSTRAINT "agent_credentials_scopes", ADD CONSTRAINT "agent_credentials_scopes" CHECK (cardinality("scopes") between 1 and 2 and "scopes" <@ array['api', 'irc', 'decisions']::text[] and (cardinality("scopes") = 1 or not 'decisions' = any("scopes")));

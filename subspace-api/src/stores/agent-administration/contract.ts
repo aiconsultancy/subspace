@@ -46,7 +46,6 @@ export interface AgentShip {
  */
 export interface AgentAdministrationEdits extends AgentCatalogueEdits {
   readonly reads: (organisationId: string) => AgentReadStore;
-  readonly lockOrganisation: (organisationId: string) => Query<void>;
   /** The organisation's sign-in provider, which sets the form a service token subject takes. */
   readonly signupProvider: (organisationId: string) => Query<string | undefined>;
   /** A fleet by ID or slug, with its row locked for the rest of the transaction. */
@@ -63,6 +62,8 @@ export interface AgentAdministrationEdits extends AgentCatalogueEdits {
     name: string,
   ) => Query<AgentShip | undefined>;
   readonly agentById: (organisationId: string, id: string) => Query<AgentRow | undefined>;
+  /** Whether the agent is a service identity (`service-identity.ts`). */
+  readonly isServiceAgent: (organisationId: string, agentId: string) => Query<boolean>;
   /** Revokes the agent's active credentials and returns the ones it revoked. */
   readonly revokeCredentials: (
     organisationId: string,
@@ -73,7 +74,9 @@ export interface AgentAdministrationEdits extends AgentCatalogueEdits {
 }
 
 export interface AgentAdministrationStore {
+  /** Runs a change in one transaction; PostgreSQL first takes the organisation's lock. */
   readonly transaction: <A, E>(
+    organisationId: string,
     work: (edits: AgentAdministrationEdits) => Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | SqlError | EffectDrizzleQueryError>;
 }

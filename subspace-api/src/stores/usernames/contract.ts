@@ -16,6 +16,8 @@ export interface UsernameRecord {
   readonly version: number;
   readonly username: string | null;
   readonly agentRank: "rearAdmiral" | "captain" | "crew" | null;
+  /** Whether it is a service identity, whose username never changes (`service-identity.ts`). */
+  readonly service: boolean;
 }
 
 /** The record that retired a name, for a refusal that names it. */

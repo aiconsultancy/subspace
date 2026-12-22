@@ -1,7 +1,14 @@
 import { and, eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
-import { auditLogs, fleets, organisations, retiredUsernames, users } from "../../schema";
+import {
+  auditLogs,
+  fleets,
+  organisations,
+  retiredUsernames,
+  serviceAgents,
+  users,
+} from "../../schema";
 import type { OrganisationRef, UsernameEdits } from "./contract";
 import { commandAudit } from "./policy";
 import { usernameQueries } from "./queries";
@@ -29,7 +36,7 @@ export const lockUsernames = (db: Db, organisationId: string) =>
  */
 export function usernameEditsPostgres(db: Db): UsernameEdits {
   const { retiredName, ...reads } = usernameQueries(
-    { fleets, retiredUsernames, users },
+    { fleets, retiredUsernames, serviceAgents, users },
     usernameKey,
     <Row extends object>(query: SQL) => db.execute<Row>(query, "objects"),
   );

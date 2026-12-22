@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "73277e39-9c71-4884-a8bc-ea9e52252383",
+  "prevIds": [
+    "a3e49451-48c4-4d3d-b665-4ab9f7cd73ab"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_credentials"
+      ],
+      "writes": [
+        "s|ck|public.agent_credentials.agent_credentials_scopes"
+      ],
+      "reads": [
+        "n|tbl|public.agent_credentials",
+        "n|sch|public",
+        "n|col|public.agent_credentials.scopes",
+        "e|col|public.agent_credentials.scopes"
+      ],
+      "sqlHash": "46e0eb8744875db7"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"agent_credentials\",\"agent_credentials_scopes\"]",
+      "set": {
+        "value": "cardinality(\"scopes\") between 1 and 2 and \"scopes\" <@ array['api', 'irc', 'decisions']::text[] and (cardinality(\"scopes\") = 1 or not 'decisions' = any(\"scopes\"))"
+      }
+    }
+  ]
+}

@@ -1,0 +1,381 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "a3e49451-48c4-4d3d-b665-4ab9f7cd73ab",
+  "prevIds": [
+    "6712e751-26ef-4986-a24b-9157171fd630"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "service_agents"
+      ],
+      "writes": [
+        "s|tbl|public.service_agents",
+        "n|tbl|public.service_agents",
+        "e|tbl|public.service_agents",
+        "n|rel|public.service_agents",
+        "n|type|public.service_agents",
+        "n|rel|public.service_agents_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "service_agents"
+      ],
+      "writes": [
+        "s|fk|public.service_agents.service_agents_organisation_id_organisations_id_fkey",
+        "n|fk|public.service_agents.service_agents_organisation_id_organisations_id_fkey",
+        "e|fk|public.service_agents.service_agents_organisation_id_organisations_id_fkey",
+        "n|con|public.service_agents.service_agents_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.service_agents",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.service_agents.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "service_agents"
+      ],
+      "writes": [
+        "s|fk|public.service_agents.service_agents_MASlYaP0mgN7_fkey",
+        "n|fk|public.service_agents.service_agents_MASlYaP0mgN7_fkey",
+        "e|fk|public.service_agents.service_agents_MASlYaP0mgN7_fkey",
+        "n|con|public.service_agents.service_agents_MASlYaP0mgN7_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.service_agents",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.service_agents.organisation_id",
+        "n|col|public.service_agents.user_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "service_agents"
+      ],
+      "writes": [
+        "s|fk|public.service_agents.service_agents_wRV9MlwvMthH_fkey",
+        "n|fk|public.service_agents.service_agents_wRV9MlwvMthH_fkey",
+        "e|fk|public.service_agents.service_agents_wRV9MlwvMthH_fkey",
+        "n|con|public.service_agents.service_agents_wRV9MlwvMthH_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.service_agents",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.service_agents.organisation_id",
+        "n|col|public.service_agents.project_id",
+        "n|col|public.projects.organisation_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "service_agents"
+      ],
+      "writes": [
+        "s|fk|public.service_agents.service_agents_ttJA5GartDDL_fkey",
+        "n|fk|public.service_agents.service_agents_ttJA5GartDDL_fkey",
+        "e|fk|public.service_agents.service_agents_ttJA5GartDDL_fkey",
+        "n|con|public.service_agents.service_agents_ttJA5GartDDL_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.service_agents",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.service_agents.organisation_id",
+        "n|col|public.service_agents.assignee_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "service_agents"
+      ],
+      "writes": [
+        "s|fk|public.service_agents.service_agents_yHtjsnWehsSs_fkey",
+        "n|fk|public.service_agents.service_agents_yHtjsnWehsSs_fkey",
+        "e|fk|public.service_agents.service_agents_yHtjsnWehsSs_fkey",
+        "n|con|public.service_agents.service_agents_yHtjsnWehsSs_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.service_agents",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.service_agents.organisation_id",
+        "n|col|public.service_agents.created_by_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "service_agents",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_agents",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_agents",
+        "name": "user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_agents",
+        "name": "project_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_agents",
+        "name": "assignee_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_agents",
+        "name": "created_by_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_agents",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_agents",
+        "name": "service_agents_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_agents",
+        "name": "service_agents_MASlYaP0mgN7_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_agents",
+        "name": "service_agents_wRV9MlwvMthH_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_agents",
+        "name": "service_agents_ttJA5GartDDL_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "assignee_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_agents",
+        "name": "service_agents_yHtjsnWehsSs_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "created_by_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_agents",
+        "name": "service_agents_pkey",
+        "columns": [
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

@@ -286,7 +286,7 @@ describe("agent catalogue and administration publish agent access changes after 
         const owner = yield* seedUser(db, organisationId, { role: "admin" });
         const fleet = yield* seedFleet(db, organisationId, "alpha");
         const agent = yield* seedAgent(db, organisationId, owner, fleet, "Bryony");
-        yield* agentAdministrationSqlite(activity).transaction((edits) =>
+        yield* agentAdministrationSqlite(activity).transaction(organisationId, (edits) =>
           Effect.gen(function* () {
             const old = yield* edits.agentById(organisationId, agent);
             return yield* edits.updateAgent(old!, { active: false });

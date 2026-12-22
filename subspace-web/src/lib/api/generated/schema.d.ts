@@ -2476,7 +2476,7 @@ export interface paths {
         /** @description An organisation administrator lists an agent's key credentials, revoked ones included, newest first. */
         get: operations["agentCredentials.listAgentCredentials"];
         put?: never;
-        /** @description An organisation administrator registers a certificate with an Ed25519 or ECDSA P-256 key as one of the agent's key credentials, with scopes api, irc or both. 409 when the certificate is already registered, or was revoked in this organisation. */
+        /** @description An organisation administrator registers a certificate with an Ed25519 or ECDSA P-256 key as one of the agent's key credentials, with scopes api, irc or both; a service identity's keys have the scope decisions alone, and no other key may. 409 when the certificate is already registered, was revoked in this organisation, or its scopes do not fit the agent. */
         post: operations["agentCredentials.addAgentCredential"];
         delete?: never;
         options?: never;
@@ -2564,6 +2564,23 @@ export interface paths {
         put?: never;
         /** @description A fleet's installer asks, with the fleet's enrolment token, what enrolling each of up to 50 agents would do, by the same rules as enrolment: existing (a key is added to the active agent of that name and rank in the token's fleet), new (the name and IRC nick are free) or refused, with the reason, which names the agent and fleet that hold a name. It takes no key, changes nothing and uses none of the token's uses. 401 for a missing, unknown, expired or revoked token. */
         post: operations["enrolment.checkEnrolment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/service-identities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Service identity enrolment is unavailable in this release. Returns 409 for an organisation administrator and 403 for anyone else. */
+        post: operations["serviceIdentities.enrolServiceIdentity"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3339,7 +3356,7 @@ export interface components {
             fingerprint: string;
             /** @enum {string} */
             algorithm: "EdDSA" | "ES256";
-            scopes: ("api" | "irc")[];
+            scopes: ("api" | "irc" | "decisions")[];
             label: string | null;
             createdAt: string;
             pairingInviteId: string | null;
@@ -3373,7 +3390,7 @@ export interface components {
             /** Format: uuid */
             credentialId: string;
             fingerprint: string;
-            scopes: ("api" | "irc")[];
+            scopes: ("api" | "irc" | "decisions")[];
             deviceToken: components["schemas"]["DeviceTokenProfile"];
         };
         DeviceTokenProfile: {
@@ -3431,7 +3448,7 @@ export interface components {
             model: string;
             ircNick?: string | null;
             certificate: string;
-            scopes: ("api" | "irc")[];
+            scopes: ("api" | "irc" | "decisions")[];
         };
         EnrolmentToken: {
             /** Format: uuid */
@@ -3466,7 +3483,7 @@ export interface components {
             fingerprint: string;
             /** @enum {string} */
             algorithm: "EdDSA" | "ES256";
-            scopes: ("api" | "irc")[];
+            scopes: ("api" | "irc" | "decisions")[];
             label: string | null;
             certificate: string;
             createdAt: string;
@@ -3478,7 +3495,7 @@ export interface components {
         };
         NewAgentCredential: {
             certificate: string;
-            scopes: ("api" | "irc")[];
+            scopes: ("api" | "irc" | "decisions")[];
             label?: string | null;
         };
         IssueEvidence: {
@@ -28550,6 +28567,53 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "serviceIdentities.enrolServiceIdentity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
                 };
             };
         };

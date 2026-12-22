@@ -30,13 +30,25 @@ export type Member = typeof users.$inferSelect &
     relayedCrew?: { name: string; model: string } | null;
     keyCredential?: KeyCredentialUse;
     rearAdmiralDocumentWrites?: boolean;
+    /** What confines a service identity signed in with its key; absent for every other member. */
+    service?: ServiceGrant;
   };
+/**
+ * A service identity's confinement (`service-identity.ts`): the one project whose decisions it
+ * may propose, read and comment on, and the person its proposals are assigned to.
+ */
+export interface ServiceGrant {
+  readonly projectId: string;
+  readonly assigneeId: string;
+  /** The administrator who enrolled it, who takes its proposals if the assignee no longer can. */
+  readonly enrolledById: string;
+}
 /**
  * The key credential an agent or device token was signed with, when the caller signed in that way.
  */
 export interface KeyCredentialUse {
   readonly id: string;
-  readonly scopes: readonly ("api" | "irc")[];
+  readonly scopes: readonly ("api" | "irc" | "decisions")[];
 }
 /** Whether a member administers their organisation: a person with the admin role, never an agent. */
 export const isAdministrator = (member: Pick<Member, "role" | "agentRank">) =>

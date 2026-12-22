@@ -18,6 +18,7 @@
     "format": "oxfmt .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/mcp-apps/tsconfig.json",
     "db:migrate": "bun scripts/migrate.ts",
+    "service-identities": "bun scripts/service-identities.ts",
     "db:generate": "drizzle-kit generate",
     "openapi": "bun scripts/openapi.ts",
     "test:tear": "TEAR_BUN=\"${TEAR_BUN:-$npm_execpath}\" bunx --no-install tear test --fixed --seed 1 --runs 50 --max-steps 20",

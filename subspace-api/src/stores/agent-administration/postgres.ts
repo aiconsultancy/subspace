@@ -10,16 +10,19 @@ import {
 } from "../agent-catalogue/postgres";
 import { recordAuditPostgres } from "../audit/postgres";
 import { placeShipPostgres } from "../ship-placement/postgres";
+import { credentialReadsPostgres } from "../credential-management/postgres";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type Db = (typeof Database)["Service"];
 
-/** The PostgreSQL operations of an administrator agent change, on the transaction the caller holds. */
+/**
+ * The PostgreSQL operations of an administrator agent change, on the transaction the caller holds.
+ */
 export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdits {
   return {
     ...agentEditsPostgres(tx),
     reads: (organisationId) => agentReadsPostgres(tx, organisationId),
-    lockOrganisation: (organisationId) => Effect.asVoid(lockOrganisation(tx, organisationId)),
+    isServiceAgent: credentialReadsPostgres(tx).isServiceAgent,
     signupProvider: (organisationId) =>
       tx
         .select({ provider: organisations.provider })
@@ -70,6 +73,12 @@ export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdi
 
 export function agentAdministrationPostgres(db: Db): AgentAdministrationStore {
   return {
-    transaction: (work) => db.transaction((tx) => work(agentAdministrationEditsPostgres(tx))),
+    transaction: (organisationId, work) =>
+      db.transaction((tx) =>
+        Effect.andThen(
+          lockOrganisation(tx, organisationId),
+          work(agentAdministrationEditsPostgres(tx)),
+        ),
+      ),
   };
 }

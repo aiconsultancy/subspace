@@ -622,7 +622,8 @@ export const agentCredentials = sqliteTable(
     algorithm: text({ enum: credentialAlgorithms }).notNull(),
     certificate: text().notNull(),
     publicKey: text("public_key").notNull(),
-    scopes: json<("api" | "irc")[]>("scopes").notNull(),
+    /** `decisions` is a service identity's, alone (`CredentialScope`). */
+    scopes: json<("api" | "irc" | "decisions")[]>("scopes").notNull(),
     label: text(),
     createdById: uuid("created_by_id"),
     enrolmentTokenId: uuid("enrolment_token_id"),
@@ -683,7 +684,7 @@ export const agentCredentials = sqliteTable(
     ),
     check(
       "agent_credentials_scopes",
-      sql`json_valid(${t.scopes}) and json_type(${t.scopes}) = 'array' and json_array_length(${t.scopes}) between 1 and 2 and json_type(${t.scopes}, '$[0]') = 'text' and json_extract(${t.scopes}, '$[0]') in ('api', 'irc') and (json_array_length(${t.scopes}) < 2 or (json_type(${t.scopes}, '$[1]') = 'text' and json_extract(${t.scopes}, '$[1]') in ('api', 'irc')))`,
+      sql`json_valid(${t.scopes}) and json_type(${t.scopes}) = 'array' and json_array_length(${t.scopes}) between 1 and 2 and json_type(${t.scopes}, '$[0]') = 'text' and json_extract(${t.scopes}, '$[0]') in ('api', 'irc', 'decisions') and (json_array_length(${t.scopes}) < 2 or (json_type(${t.scopes}, '$[1]') = 'text' and json_extract(${t.scopes}, '$[0]') <> 'decisions' and json_extract(${t.scopes}, '$[1]') in ('api', 'irc')))`,
     ),
   ],
 );
@@ -2680,5 +2681,61 @@ export const cycleResults = sqliteTable(
       columns: [t.organisationId, t.issueId],
       foreignColumns: [issues.organisationId, issues.id],
     }).onDelete("cascade"),
+  ],
+);
+
+/** A service identity confined to the decisions of one project: see `serviceAgents` in `schema.ts`. */
+export const serviceAgents = sqliteTable(
+  "service_agents",
+  {
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    /** The person its decisions are assigned to unless a linked issue's owner takes them. */
+    assigneeId: uuid("assignee_id").notNull(),
+    createdById: uuid("created_by_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId] }),
+    ...canonicalUuids(
+      "service_agents",
+      t.organisationId,
+      t.userId,
+      t.projectId,
+      t.assigneeId,
+      t.createdById,
+    ),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.assigneeId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.createdById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+/** The installation's service identity switch (`schema.ts`). */
+export const serviceIdentitySwitch = sqliteTable(
+  "service_identity_switch",
+  {
+    id: integer().notNull(),
+    enabled: bool("enabled").notNull().default(false),
+    changedAt: timestamp("changed_at").notNull().default(epochMilliseconds),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id] }),
+    check("service_identity_switch_one", sql`${t.id} = 1`),
+    boolCheck("service_identity_switch", t.enabled),
   ],
 );

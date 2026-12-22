@@ -31,6 +31,8 @@ export interface CredentialReads {
   readonly revokedInOrganisation: (organisationId: string, fingerprint: string) => Query<boolean>;
   /** Whether the organisation has an agent with this ID: a person with the ID does not count. */
   readonly agentExists: (organisationId: string, agentId: string) => Query<boolean>;
+  /** Whether the agent is a service identity, confined to one project (`service-identity.ts`). */
+  readonly isServiceAgent: (organisationId: string, agentId: string) => Query<boolean>;
   readonly listCredentials: (
     organisationId: string,
     agentId: string,
