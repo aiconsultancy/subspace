@@ -13,7 +13,7 @@ import time
 import engineer_decisions as api
 from engineer_deploy_choices import Choice, answer_locked, current_answer
 import engineer_deploys as deploys
-from engineer_plans import checked_name, digest, loaded
+from engineer_plans import checked_name, digest, encoded, loaded
 
 
 @dataclass(frozen=True)
@@ -39,8 +39,8 @@ def correlation(db, choice, clock):
                            "AND key=?", choice.identity()).fetchone())
         db.execute("INSERT INTO deploy_proposals (deploy,attempt,target_digest,nonce) VALUES (?,?,?,?) "
                    "ON CONFLICT DO NOTHING", (*identity, secrets.token_hex(16)))
-        return db.execute("SELECT nonce FROM deploy_proposals WHERE deploy=? AND attempt=? AND target_digest=?",
-                          identity).fetchone()[0]
+        return db.execute("SELECT nonce,scope,contract FROM deploy_proposals WHERE deploy=? AND attempt=? "
+                          "AND target_digest=?", identity).fetchone()
 
 
 def proposal(db, service, choice, question, clock=time.time):
@@ -48,14 +48,20 @@ def proposal(db, service, choice, question, clock=time.time):
         raise api.DecisionsUnavailable("No enrolled recorder")
     checked_name(question.installation)
     require(choice.key == question.key)
+    nonce, prior, contract = correlation(db, choice, clock)
+    scope = digest([nonce, service.client.base, service.recorder, service.project_id.lower()])
+    require(prior in (None, scope))
+    identity = digest(["deploy-choice", nonce, question.installation, *choice.identity()])
+    tag = "engineer-deploy-" + identity[:24]
+    if contract:
+        body = loaded(contract)
+        require(body["tags"] == [tag])
+        return Proposal(choice, scope, body, tag)
     question = replace(question, options=tuple(sorted(question.options, key=lambda option: option.id)))
     body = api.decision_body(question, project_id=service.project_id.lower(), decided_on=service.today(),
                              agent=service.agent, assignee_id=service.assignee_id)
-    identity = digest(["deploy-choice", correlation(db, choice, clock), question.installation, *choice.identity()])
-    tag = "engineer-deploy-" + identity[:24]
     body["tags"] = [tag]
     body["context"] += f"\nRecovery for deployment {choice.deploy}, attempt {choice.attempt}, target {choice.target}."
-    scope = digest([service.client.base, service.recorder, {k: v for k, v in body.items() if k != "decidedOn"}])
     return Proposal(choice, scope, body, tag)
 
 
@@ -68,7 +74,7 @@ def require(condition):
 class Binding:
     disposition: str
     attached: str | None
-    scope: str | None
+    reserved: bool
     identifier: str | None
     answer: str | None
 
@@ -79,35 +85,37 @@ class Stale(api.InvalidDecision):
 
 def binding(db, item):
     choice = item.choice
-    row = db.execute("SELECT c.options, c.disposition, c.decision_id, p.scope, c.identifier, c.answer "
+    row = db.execute("SELECT c.options, c.disposition, c.decision_id, p.reserved, c.identifier, c.answer, p.scope, p.contract "
                      "FROM deploy_decisions c LEFT JOIN deploy_proposals p USING (deploy,attempt,target_digest) "
                      "WHERE c.deploy=? AND c.attempt=? AND c.target_digest=? AND c.key=?", choice.identity()).fetchone()
     require(row)
     if row[1] == "stale" or not choice.matches(deploys.one(db, "d.id=?", choice.deploy)):
         raise Stale("Deployment attempt changed")
-    require(sorted(loaded(row[0])) == sorted(item.options) and row[3] in (None, item.scope))
-    return Binding(*row[1:])
+    require(sorted(loaded(row[0])) == sorted(item.options) and row[6] in (None, item.scope))
+    require(row[7] is None or loaded(row[7]) == item.body)
+    return Binding(*row[1:6])
 
 
 def history(db, item):
-    rows = db.execute("SELECT candidate,version FROM deploy_candidates WHERE deploy=? AND attempt=? "
-                      "AND target_digest=? AND scope=? ORDER BY rowid DESC LIMIT 1",
+    rows = db.execute("SELECT candidate,version FROM deploy_candidates JOIN deploy_proposals "
+                      "USING(deploy,attempt,target_digest,scope,candidate) WHERE deploy=? AND attempt=? "
+                      "AND target_digest=? AND scope=?",
                       (*item.choice.identity()[:3], item.scope))
     return [{"decision": identity, "version": version, "verified": False} for identity, version in rows]
 
 
-def bind_scope(db, item):
-    db.execute("UPDATE deploy_proposals SET scope=? WHERE deploy=? AND attempt=? AND target_digest=?",
-               (item.scope, *item.choice.identity()[:3]))
+def bind_scope(db, item, *, reserved):
+    db.execute("UPDATE deploy_proposals SET scope=?, contract=?, reserved=? WHERE deploy=? AND attempt=? "
+               "AND target_digest=?", (item.scope, encoded(item.body), reserved, *item.choice.identity()[:3]))
 
 
 def reserve(db, item, clock):
     """The last check before the client sends. An earlier sender may still commit."""
     with deploys.writing(db, clock, housekeeping=False):
         state = binding(db, item)
-        if state.scope or state.attached or state.disposition != "open" or history(db, item):
+        if state.reserved or state.attached or state.disposition != "open" or history(db, item):
             raise api.CreateUncertain("The proposal cannot be sent again")
-        bind_scope(db, item)
+        bind_scope(db, item, reserved=True)
 
 
 def discover(db, service, item, state, clock):
@@ -123,12 +131,13 @@ def discover(db, service, item, state, clock):
         reserved = True
 
     try:
-        found = api.ensure_tag(service.client, item.tag, item.body, may_create=not state.scope,
+        found = api.ensure_tag(service.client, item.tag, item.body, may_create=not state.reserved,
                                before_send=before_send)
     except api.ProposalRefused:
         if reserved:
             with deploys.writing(db, clock, housekeeping=False):
-                db.execute("UPDATE deploy_proposals SET scope=NULL WHERE deploy=? AND attempt=? AND target_digest=? "
+                db.execute("UPDATE deploy_proposals SET reserved=0,scope=NULL,contract=NULL WHERE candidate IS NULL "
+                           "AND deploy=? AND attempt=? AND target_digest=? "
                            "AND scope=? AND NOT EXISTS (SELECT 1 FROM deploy_decisions WHERE deploy=? "
                            "AND attempt=? AND target_digest=? AND decision_id IS NOT NULL)",
                            (*item.choice.identity()[:3], item.scope, *item.choice.identity()[:3]))
@@ -148,7 +157,11 @@ def observe(db, item, candidate, clock):
     """Retain a floor per candidate. An unverified record cannot claim the attachment."""
     require(candidate.version < 2**63)
     with deploys.writing(db, clock, housekeeping=False):
-        require(binding(db, item).attached in (None, candidate.id))
+        state = binding(db, item)
+        require(state.attached in (None, candidate.id))
+        bind_scope(db, item, reserved=state.reserved)
+        db.execute("UPDATE deploy_proposals SET candidate=? WHERE deploy=? AND attempt=? AND target_digest=?",
+                   (candidate.id, *item.choice.identity()[:3]))
         db.execute("INSERT INTO deploy_candidates (deploy,attempt,target_digest,scope,candidate,version) "
                    "VALUES (?,?,?,?,?,?) ON CONFLICT (deploy,attempt,target_digest,scope,candidate) "
                    "DO UPDATE SET version=max(version,excluded.version)",
@@ -173,7 +186,7 @@ def sync(db, service, choice, question, *, administrator, clock=time.time):
     """Independent conflict reconciliation. Stale ends polling for this attempt."""
     item = proposal(db, service, choice, question, clock)
     state = binding(db, item)
-    if state.answer and not state.scope and not state.attached and not history(db, item):
+    if state.answer and not state.reserved and not state.attached and not history(db, item):
         return state.answer
     identity = state.attached or discover(db, service, item, state, clock)
     detail = service.client.get(identity)
@@ -192,8 +205,7 @@ def sync(db, service, choice, question, *, administrator, clock=time.time):
     with deploys.writing(db, clock, housekeeping=False) as journal:
         state = binding(db, item)
         require(state.attached in (None, identity) and floor(db, item, identity) == candidate.version)
-        if not state.scope:
-            bind_scope(db, item)
+        bind_scope(db, item, reserved=False)
         if isinstance(result, api.Closed):
             db.execute("UPDATE deploy_decisions SET decision_id=?, identifier=NULL WHERE deploy=? AND attempt=? "
                        "AND target_digest=? AND key=?", (identity, *choice.identity()))

@@ -152,6 +152,12 @@ class Recovery(Store):
             self.db.execute("DELETE FROM deploy_proposals")
         self.assertNotEqual(first, tag())
 
+    def test_assignee_or_model_change_still_verifies_original_offer(self):
+        self.reconcile()
+        self.service = replace(self.service, agent=("Chief Engineer", "updated-model"), assignee_id=None)
+        self.client.accept()
+        self.assertEqual(self.reconcile(), "certificate")
+
     def test_local_before_first_pass_needs_no_post(self):
         choices.answer_local(self.db, self.choice, "keep-release", "root")
         self.assertEqual(self.reconcile(), "keep-release")

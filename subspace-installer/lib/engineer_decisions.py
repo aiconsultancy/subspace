@@ -199,12 +199,19 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class ReservationFailed(Exception):
+    """Carry a local callback error across urllib's network error conversion."""
+
+
 class ReserveOnConnect:
     """A failed DNS lookup, connection or TLS handshake cannot have sent a proposal."""
     def connect(self):
         super().connect()
         if self.reserve:
-            self.reserve()
+            try:
+                self.reserve()
+            except (OSError, ValueError, HTTPException) as error:
+                raise ReservationFailed() from error
 
 
 class DirectHTTP(ReserveOnConnect, HTTPConnection):
@@ -249,6 +256,8 @@ class DecisionsClient:
                 if not isinstance(result, dict):
                     raise DecisionsUnavailable("Expected a Decisions API object")
                 return result
+        except ReservationFailed as error:
+            raise error.__cause__ from None
         except HTTPError as error:
             with error:
                 if method == "GET" and error.code == 404:
