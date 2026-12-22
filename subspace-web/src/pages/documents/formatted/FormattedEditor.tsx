@@ -7,14 +7,17 @@ import {
 import { history, redo, undo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import { EditorState } from "prosemirror-state";
-import type { Command } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { useLayoutEffect, useRef } from "react";
+
 import { Button } from "@/components/ui/button.tsx";
+
 import { documentSchema, parseDocument, printDocument } from "./markdown.ts";
 import "prosemirror-view/style/prosemirror.css";
 import "@/components/content/content.css";
 import "./formatted.css";
+
+import type { Command } from "prosemirror-state";
 
 const bold = toggleMark(documentSchema.marks.strong);
 const italic = toggleMark(documentSchema.marks.em);
@@ -48,9 +51,9 @@ function createState(value: string) {
 }
 
 interface Props {
-  value: string;
-  onChange: (value: string) => void;
-  disabled?: boolean;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  readonly disabled?: boolean;
 }
 
 export function FormattedEditor({ value, onChange, disabled = false }: Props) {

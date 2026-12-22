@@ -4,8 +4,9 @@ import { Callout } from "@/components/patterns/Callout.tsx";
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { useDocumentDraft } from "./use-document-draft.ts";
+
 import { DraftEditor } from "./DraftEditor.tsx";
+import { useDocumentDraft } from "./use-document-draft.ts";
 
 import type { ReactNode } from "react";
 import type { DraftTarget, SaveDraft } from "@/integrations/documents/types.ts";
@@ -137,6 +138,7 @@ export function EditableDocument({
           setRestoreToken(undefined);
         }}
         onConfirm={() => {
+          setRestoreToken(undefined);
           setEditing(true);
         }}
       />

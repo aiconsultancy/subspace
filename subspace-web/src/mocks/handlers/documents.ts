@@ -6,11 +6,11 @@
  */
 import { HttpResponse, http } from "msw";
 
-import { issueDocuments, projectDocuments } from "./document-drafts.ts";
 import { personOf } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
+import { issueDocuments, projectDocuments } from "./documents-store.ts";
 import { findIssue, keyOf } from "./issues-store.ts";
 
 import type {

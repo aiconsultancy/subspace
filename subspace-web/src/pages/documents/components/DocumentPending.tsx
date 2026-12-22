@@ -8,26 +8,26 @@ import { CatalogueReturn } from "./CatalogueReturn.tsx";
 
 import type { DocumentSearch } from "@/lib/document-search.ts";
 
-interface DocumentPendingProps {
-  readonly reference?: string;
+type DocumentPendingProps = (
+  | { readonly kind: "issue"; readonly reference: string }
+  | { readonly kind: "project" }
+) & {
   readonly search: DocumentSearch;
   readonly error: Error | null;
   readonly onRetry: () => void;
-}
+};
 
-export function DocumentPending({
-  reference,
-  search,
-  error,
-  onRetry,
-}: DocumentPendingProps) {
+export function DocumentPending(props: DocumentPendingProps) {
+  const { search, error, onRetry } = props;
+  const issue = props.kind === "issue";
+
   return (
     <>
-      <PageHeader title={reference ?? "Document"} />
-      <CatalogueReturn search={search} issue={reference !== undefined} />
+      <PageHeader title={issue ? props.reference : "Document"} />
+      <CatalogueReturn search={search} issue={issue} />
       {error ? (
         <ProblemState
-          error={reference ? documentProblem(error) : toApiError(error)}
+          error={issue ? documentProblem(error) : toApiError(error)}
           what="document"
           onRetry={onRetry}
         />

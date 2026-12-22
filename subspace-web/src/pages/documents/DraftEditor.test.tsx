@@ -87,6 +87,23 @@ describe("private document editing", () => {
     expect(markdown().value).toContain("This is revision 5.");
   });
 
+  it("closes a confirmed restoration without re-opening the replacement prompt", async () => {
+    await renderApp(`${issue}?revision=2`);
+    await click("Restore as draft");
+    edit("Keep the saved version");
+    await click("Save draft");
+    await screen.findByText("Saved privately");
+    await click("Close editor");
+    await click("Restore as draft");
+    await click("Replace draft");
+    await click("Close editor");
+    await click("Leave");
+    await screen.findByRole("article");
+    expect(
+      screen.queryByText("Replace your private draft?"),
+    ).not.toBeInTheDocument();
+  });
+
   it("keeps local edits after another tab saves, including when leaving is cancelled", async () => {
     const { services } = await renderApp(issue);
     await click("Edit document");

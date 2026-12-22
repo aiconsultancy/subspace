@@ -28,6 +28,7 @@ export function DocumentPage() {
   if (document === undefined)
     return (
       <DocumentPending
+        kind="issue"
         reference={reference}
         search={search}
         error={page.document.error}

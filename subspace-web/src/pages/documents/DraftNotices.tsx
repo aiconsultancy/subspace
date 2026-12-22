@@ -87,8 +87,8 @@ export function DraftNotices({
       ) : null}
       {error && (!conflict || toApiError(error).status !== 409) ? (
         <Callout tone="error">
-          {toApiError(error).problem?.detail ?? "The request failed."} Autosave
-          paused. Check your edits and try again.
+          {toApiError(error).problem?.detail ?? "The request failed."} Check
+          your edits and try again.
         </Callout>
       ) : null}
     </>

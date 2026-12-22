@@ -10,7 +10,7 @@ import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
 import { allRecords, canReadKey, projectOf } from "./decisions-store.ts";
-import { issueDocuments, published } from "./document-drafts.ts";
+import { issueDocuments, published } from "./documents-store.ts";
 import { findIssue } from "./issues-store.ts";
 
 import type {

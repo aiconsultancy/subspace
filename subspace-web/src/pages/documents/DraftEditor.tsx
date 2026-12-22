@@ -41,6 +41,8 @@ function writeStatus(
 
   if (conflict) return "Review changes";
 
+  if (write.isError) return "Autosave paused";
+
   if (dirty) return "Unsaved changes";
 
   return saved ? "Saved privately" : "No changes";
@@ -129,22 +131,16 @@ export function DraftEditor({
     };
   }, [title, content, automatic]);
 
-  const finish = (rebase: boolean) => {
-    const done = () => {
-      if (!rebase) {
-        onClose();
+  const rebase = () => {
+    write.reset();
+    setBase({
+      title: latest.title,
+      content: latest.content,
+      baseRevision: revision,
+    });
+  };
 
-        return;
-      }
-
-      write.reset();
-      setBase({
-        title: latest.title,
-        content: latest.content,
-        baseRevision: revision,
-      });
-    };
-
+  const discard = (done: () => void) => {
     if (!draft) {
       done();
 
@@ -259,12 +255,13 @@ export function DraftEditor({
         }
         cancel="Cancel"
         confirm={confirm?.action === "rebase" ? "Keep my edits" : "Discard"}
+        // Require fresh confirmation if another tab changed the saved draft.
         busy={busy || refreshing || confirm?.state !== state}
         onCancel={() => {
           setConfirm(null);
         }}
         onConfirm={() => {
-          finish(confirm?.action === "rebase");
+          discard(confirm?.action === "rebase" ? rebase : onClose);
         }}
       />
     </>

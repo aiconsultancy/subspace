@@ -34,6 +34,7 @@ export function ProjectDocumentPage() {
   if (document === undefined)
     return (
       <DocumentPending
+        kind="project"
         search={search}
         error={page.document.error}
         onRetry={page.handleRetry}
