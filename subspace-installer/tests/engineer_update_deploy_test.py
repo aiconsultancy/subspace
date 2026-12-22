@@ -28,7 +28,7 @@ from engineer_deploy_repo import DeploymentStore  # noqa: E402
 from engineer_deploy_repo_test import IDENTITY, run_locally  # noqa: E402
 from engineer_forge import CredentialUnavailable, Forge  # noqa: E402
 from engineer_git import GroupUncertain, Result, Terminated, run  # noqa: E402
-from engineer_inventory_fixture import url  # noqa: E402
+from engineer_inventory_fixture import GitTagCatalogue, Runner, installed_paths, local_producers, url  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
 from engineer_plans import PlanStore  # noqa: E402
 from engineer_repository_lease import intent_path  # noqa: E402
@@ -37,7 +37,7 @@ from engineer_update_acceptance_test import PlannerTestCase  # noqa: E402
 import engineer_update_deploy  # noqa: E402
 from engineer_update_deploy import STEP, Checkpoint  # noqa: E402
 from engineer_source_cache import SourceCache, Store  # noqa: E402
-from engineer_update_fixture import KIT_FIX, TEMPLATE_HELPER, LocalForge, ResponseLost, git, tag  # noqa: E402
+from engineer_update_fixture import KIT_FIX, TAG_PATTERN, TEMPLATE_HELPER, LocalForge, ResponseLost, git, tag  # noqa: E402
 import engineer_update_runner as runner  # noqa: E402
 import engineer_updates as updates  # noqa: E402
 
@@ -496,6 +496,91 @@ class ProductionDeployTests(DeployStepTestCase):
 
     def plan_with(self, production):
         return self.check(self.steps(deploy_repo=production.steps().deploy_repo))
+
+    def installed_pair(self, subspace, stargate):
+        gateway = "subspace-fleet-gateway-opencode.service"
+        self.fx.payload({"repo": url(self.fx.subspace_oss), "commit": subspace, "localChanges": False},
+                        self.fx.root / "opt/subspace/bootstrap")
+        self.fx.checkout("stargate", self.fx.stargate_oss, stargate)
+        config = self.fx.config(units=(gateway,))
+        return config, Runner(self.fx.started({gateway: self.fx.gateway(stargate)}))
+
+    def observed_production(self, remote, subspace, stargate):
+        config, observed = self.installed_pair(subspace, stargate)
+        config.update(stateDir=str(self.state), deploymentRepositoryUrl=url(remote))
+        host = runner.host_for(config, observed, schemes=("file",), process=observed.process)
+        snapshot, failure = runner.collect_snapshot(config, host, plans=PlanStore.reader(self.db))
+        self.assertIsNone(failure)
+
+        def forge(repository):
+            self.assertEqual(repository, url(remote))
+            return Forge(REPO, TOKEN, opener=self.github.open)
+
+        production = self.production(forge)
+        production.snapshot, production.catalogue = snapshot, GitTagCatalogue(self.cache)
+        production.inputs = runner.UpdateInputs.from_json({
+            "fleet": {"irc": {"auth": "password"}}, "fixtureSecrets": {}, "bun": str(self.root / "bun"),
+            "bunDigest": "9" * 64, "bunCache": str(self.root / "bun-cache"),
+            "tagPatterns": {"subspace": TAG_PATTERN, "stargate": "v*"},
+        })
+        production.effective, production.pair = self.effective, self.pair_test
+        return production
+
+    def test_running_pair_resumes_the_bound_merge_despite_new_desired_pins(self):
+        installed_paths(self, self.fx)
+        local_producers(self, self.fx)
+        candidate, remote = self.fx.clean_release(), self.deployment_remote()
+        running = (self.fx.base, self.fx.st1)
+        initial = self.observed_production(remote, *running)
+        first = initial.run(self.db, url(remote), clock=self.clock)
+        self.assertEqual(first["state"], "waiting")
+        plan_id = first["plan"]
+        checkpoint = self.deploy(plan_id).external
+        baseline = PlanStore(self.db).get(plan_id).base
+        merged = self.forge.merge(REPO, checkpoint["pull"], "squash")
+        self.assertNotEqual(merged, checkpoint["head"])
+
+        resumed = self.observed_production(remote, *running)
+        self.assertEqual(resumed.snapshot.deployment_head, merged)
+        self.assertEqual([(item["status"], item["desiredPin"]["commit"])
+                          for item in (resumed.snapshot.report["components"][name] for name in runner.NAMES)],
+                         [("drift", candidate), ("drift", self.fx.st2)])
+        self.assertEqual(resumed.run(self.db, url(remote), clock=self.clock), {"plan": plan_id, "state": "blocked"})
+        self.assertEqual(self.deploy(plan_id).result["checks"], "none")
+        self.assertIsNone(updates.show(self.db, plan_id)["selected"])
+        self.assertNotIn("pair-test", [name for name, _ in self.calls])
+
+        self.assertEqual(self.forge.run_ci(REPO, checkpoint["pull"])["conclusion"], "success")
+        check_passed = self.observed_production(remote, *running)
+        self.assertEqual(check_passed.run(self.db, url(remote), clock=self.clock), {"plan": plan_id, "state": "ready"})
+        selected = updates.show(self.db, plan_id)["selected"]
+        self.assertEqual(selected["deployment"], {"repository": url(remote), "commit": merged})
+        self.assertEqual(self.calls[-1], ("pair-test", selected))
+        self.assertEqual(PlanStore(self.db).get(plan_id).base, baseline)
+        self.assertEqual(self.deploy(plan_id).external, checkpoint)
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
+
+    def test_bound_merge_refuses_an_unexpected_running_pair_even_when_pins_match_it(self):
+        installed_paths(self, self.fx)
+        local_producers(self, self.fx)
+        candidate, remote = self.fx.clean_release(), self.deployment_remote()
+        initial = self.observed_production(remote, self.fx.base, self.fx.st1)
+        first = initial.run(self.db, url(remote), clock=self.clock)
+        self.assertEqual(first["state"], "waiting")
+        plan_id = first["plan"]
+        checkpoint = self.deploy(plan_id).external
+        self.forge.run_ci(REPO, checkpoint["pull"])
+        self.forge.merge(REPO, checkpoint["pull"], "squash")
+        changed = self.observed_production(remote, candidate, self.fx.st2)
+        self.assertEqual([changed.snapshot.report["components"][name]["status"] for name in runner.NAMES],
+                         ["match", "match"])
+        before, calls = updates.show(self.db, plan_id), list(self.github.calls)
+
+        with self.assertRaisesRegex(ValueError, "running component revision"):
+            changed.run(self.db, url(remote), clock=self.clock)
+        self.assertEqual(updates.show(self.db, plan_id), before)
+        self.assertEqual(self.github.calls, calls)
+        self.assertNotIn("pair-test", [name for name, _ in self.calls])
 
     def test_missing_deployment_default_branch_blocks_before_pushing(self):
         self.fx.clean_release()

@@ -178,6 +178,14 @@ class Planner:
 
     def check(self, scope, base):
         """Plan the scope's newest candidate and advance its plan in flight: {"plan", "state"}, or no plan."""
+        if callable(base):
+            published = self.published_deployment(scope)
+            if published is not None:
+                # The default branch may already contain the tested pins. Prove the running installation
+                # against this plan, but never let newer declarations replace the publication's inputs.
+                base(published.base)
+                return self.continue_plan(published)
+            base = base()
         self.store.invalidate_ready(scope, base)
         try:
             target = self.steps.resolve(base)
@@ -208,6 +216,18 @@ class Planner:
             plan = self.store.active(scope) or self.store.promote(scope)
         if plan.base != base:
             self.store.refresh_base(plan, base)
+        return self.continue_plan(plan)
+
+    def published_deployment(self, scope):
+        plan = self.store.active(scope)
+        if plan is None or not plan.base.get("deployment"):
+            return None
+        step = self.store.step(plan.id, "deploy-repo")
+        external = step.external if step else None
+        pull = external.get("pull") if isinstance(external, dict) else None
+        return plan if type(pull) is int and pull > 0 else None
+
+    def continue_plan(self, plan):
         self.store.recover_running(plan.id)
         state, selected = self.advance(self.store.get(plan.id))
         plan = self.store.get(plan.id)  # Evaluation moves the version: transition from what is stored now.
@@ -215,7 +235,7 @@ class Planner:
             self.store.transition(plan, state, selected, report=lambda run_id: self.report(run_id, plan, state))
             plan = self.store.get(plan.id)
         if plan.state in FINAL:
-            self.store.promote(scope)
+            self.store.promote(plan.scope)
         return {"plan": plan.id, "state": plan.state.value}
 
     @staticmethod
@@ -451,7 +471,7 @@ class Planner:
 
 
 def check(db, steps, *, scope, base, state_dir, decisions=None, clock=time.time):
-    """One planner run under updates.lock; busy if locked or initial discovery needs a retry."""
+    """One run under updates.lock. A base reader builds a fresh base or verifies a published plan's base."""
     with updates_lock(state_dir) as held:
         if not held:
             return {"busy": True}

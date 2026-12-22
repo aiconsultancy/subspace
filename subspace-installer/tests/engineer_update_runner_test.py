@@ -698,6 +698,7 @@ class InputTests(unittest.TestCase):
                 "deployment": {"repository": deploy_url, "commit": "d" * 40}}
 
         def check(db, steps, *, base, **_):
+            base = base()
             plan = SimpleNamespace(base=base, target={"stargate": {"repository": "https://github.com/example/upstream.git",
                                                                   "commit": "c" * 40}})
             steps.integrate(plan, "stargate", SimpleNamespace(store=None))
