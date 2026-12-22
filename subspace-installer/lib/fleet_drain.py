@@ -128,7 +128,10 @@ class MaintenanceDrain:
             self.release("completed" if self.drained else "aborted")
 
     def claim(self, run_id, entry=None):
-        if self.record is not None or any(self.request(user, "read") is not None for user in self.users):
+        # Checkout relies on Stargate's locked claim to repair malformed markers.
+        # An unattended deploy additionally requires a readable initial roster.
+        if self.record is not None or (entry is not None and
+                                       any(self.request(user, "read") is not None for user in self.users)):
             raise Invalid("Maintenance already in progress")
         self.entry = entry
         self.confirmed = self.drained = False

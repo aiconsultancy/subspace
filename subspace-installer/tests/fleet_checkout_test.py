@@ -120,6 +120,22 @@ class FleetCheckoutTests(unittest.TestCase):
             client.return_value.request.side_effect = request
             self.assertFalse(fleet_checkout.local_work_idle(None, [engine]))
 
+    def test_checkout_can_repair_a_malformed_marker_through_stargate_claim(self):
+        marker = "malformed"
+
+        def request(bun, source, user, action, record):
+            nonlocal marker
+            if action == "read":
+                if marker == "malformed":
+                    raise subprocess.CalledProcessError(1, [bun])
+                return marker
+            marker = [record[k] for k in ("runID", "pid", "startedAt")] if action == "claim" else None
+
+        with patch.object(fleet_drain, "drain_request", request):
+            with fleet_checkout.hold_admission("bun", "source", ["gateway"]):
+                self.assertTrue(marker[0].startswith("fleet-checkout-"))
+        self.assertIsNone(marker)
+
     def test_partial_drain_claim_releases_users_that_were_already_held(self):
         events = []
 
