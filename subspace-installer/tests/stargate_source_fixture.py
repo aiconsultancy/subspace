@@ -26,6 +26,7 @@ BUN_VERSION = source_tools.release_row("bun").version
 FLEET_BUN = runtime.APP / "bin/bun"
 # The real staging, which setup_stubs replaces while setup's tests run.
 REAL_STAGE = source_tools.stage_stargate
+REAL_PUBLICATION_CHECK = source_tools.check_publication_ready
 # Guided setup (vm/fleet_setup.py), loaded by load_setup(): only the tests that drive it import it.
 setup = None
 
@@ -209,6 +210,13 @@ class SourcePreflightCase(unittest.TestCase):
         self.enterContext(patch.object(setup.pwd, "getpwnam"))
         self.enterContext(setup_stubs.effective_uid(setup, 0))
         self.install = self.enterContext(setup_stubs.patch_installer(setup))
+
+        def check_fixture_pins(app):
+            self.assertEqual(app, self.root / "app")
+            REAL_PUBLICATION_CHECK(app)
+
+        # Both APP paths point to this fixture, so restore the publication gate after the shared host stub.
+        self.enterContext(patch.object(source_tools, "check_publication_ready", check_fixture_pins))
         self.pending = self.root / "pending"
         (runtime.APP / "src").mkdir(parents=True)
         self.save = self.enterContext(patch.object(setup, "save_answers"))
