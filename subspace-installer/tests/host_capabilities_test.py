@@ -60,6 +60,17 @@ class Probes(unittest.TestCase):
         with patch.object(Path, "is_file", lambda path: True), patch.object(subprocess, "run", return_value=GRANTED):
             self.assertTrue(h.namespace_loopback())
 
+    def test_a_chown_failure_is_not_a_setgid_refusal(self):
+        def chown(path, uid, gid):
+            raise PermissionError(errno.EPERM, "chown")
+
+        with patch.object(os, "getgid", return_value=os.getgid() + 1), patch.object(os, "chown", chown):
+            self.required(None)
+            self.assertTrue(h.setgid_directories(), "the test runs and shows the failure")
+            self.required("1")
+            with self.assertRaisesRegex(h.HostCapabilityRefused, "could not take this account's group: EPERM"):
+                h.setgid_directories()
+
     def test_only_the_value_1_requires(self):
         self.required("0")
         with patch.object(Path, "chmod", chmod_raising(errno.EPERM)):
