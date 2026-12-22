@@ -407,10 +407,12 @@ operator provides independent capacity.
   by confirming the workload has stopped. If there is no record, confirm
   both that no workload is running and that no launcher or supervisor can
   still start it.
-- The slot release names the granted job's ID, or the grant if no ID was
-  issued, and follows its ended record, never an empty Running list.
-  Account for every job covered by the grant before the next waitlisted
-  ship is promoted.
+- The slot release names the granted job's ID and follows its ended
+  record, never an empty Running list. If the job has no record, the
+  release names the grant and follows the named captain's or the
+  operator's confirmation in the grant thread that no workload is running
+  and none can start. Account for every job covered by the grant before
+  the next waitlisted ship is promoted.
 - The captain posts one result in the grant thread: the outcome, the failed
   step if any and the pushed head. If the job has no record, say whether it
   never started or has stopped.""",
@@ -437,7 +439,7 @@ pressure and report the failed step.""",
     },
     "flock": {
         "build_captain": "Run routine heavy jobs through `fleet-job`, under the shared host lock.",
-        "build_missing_start": "and follow the abnormal-ending rule in\n"
+        "build_missing_start": "and follow the fleet-wide stop in\n"
                                "   **Shared build capacity** before retrying or starting another heavy job.",
         "build_protocol": """**Admission and recovery under the flock policy.** There are no chat
 grants: acquiring the shared lock authorises a routine heavy run.
@@ -446,14 +448,20 @@ grants: acquiring the shared lock authorises a routine heavy run.
   82dcef20 lands, use `--no-wait` and keep pending work out of the tool's
   queue: if a job exits 75 on contention, continue light work and retry at
   your next check-in.
-- After an abnormal ending, such as `interrupted (supervisor-gone)`,
-  confirm the workload has stopped before your ship starts another heavy
-  job, whether or not it is a retry. If there is no record, confirm both
-  that no workload is running and that no launcher or supervisor can still
-  start it.
+- **Fleet-wide stop.** Until SUB-181 to-do 82dcef20 lands, an abnormal
+  ending such as `interrupted (supervisor-gone)` suspends lock-only
+  admission for the whole fleet, as the lock is then free to every ship
+  while the workload may survive. The owning captain reports it in fleet
+  command; crew tell their captain. No ship starts a heavy job until that
+  captain or the operator posts in fleet command that the workload has
+  stopped and, if there is no record, that no workload is running and no
+  launcher or supervisor can still start it. This is a stop, not a grant.
+- Before every heavy launch, check `fleet-job status` for an abnormal
+  ending with no such post; crew ask their captain.
 - Crew send the job ID to their captain as soon as it is known.""",
         "build_admission": "Acquiring the shared lock authorises the run without a chat grant.\n"
-                           "   Attempt the lock only when ready to start.",
+                           "   Attempt the lock only when ready to start and the fleet-wide stop\n"
+                           "   above is clear.",
         "build_lock": "Add `--no-wait` for now, by the rules above: a busy lock then refuses\n"
                       "   the job at once with exit 75.",
         "build_busy": "Continue light work and retry at your next check-in.",

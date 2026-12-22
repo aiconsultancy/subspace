@@ -2366,8 +2366,9 @@ class CaptainPolicyTests(unittest.TestCase):
                 "the grant, the named captain or the operator resolves any uncertain ending, such as "
                 "`interrupted (supervisor-gone)`, by confirming the workload has stopped. If there is no record, "
                 "confirm both that no workload is running and that no launcher or supervisor can still start it.",
-                "The slot release names the granted job's ID, or the grant if no ID was issued, and follows its ended "
-                "record, never an empty Running list.",
+                "The slot release names the granted job's ID and follows its ended record, never an empty Running "
+                "list. If the job has no record, the release names the grant and follows the named captain's or the "
+                "operator's confirmation in the grant thread that no workload is running and none can start.",
                 "Account for every job covered by the grant before the next waitlisted ship is promoted.",
                 "The captain posts one result in the grant thread: the outcome, the failed step if any and the pushed "
                 "head. If the job has no record, say whether it never started or has stopped.",
@@ -2377,9 +2378,15 @@ class CaptainPolicyTests(unittest.TestCase):
                 "`fleet-job` waits for a busy fleet lock by default. Until SUB-181 to-do 82dcef20 lands, use "
                 "`--no-wait` and keep pending work out of the tool's queue: if a job exits 75 on contention, continue "
                 "light work and retry at your next check-in.",
-                "After an abnormal ending, such as `interrupted (supervisor-gone)`, confirm the workload has stopped "
-                "before your ship starts another heavy job, whether or not it is a retry. If there is no record, "
-                "confirm both that no workload is running and that no launcher or supervisor can still start it.",
+                "**Fleet-wide stop.** Until SUB-181 to-do 82dcef20 lands, an abnormal ending such as "
+                "`interrupted (supervisor-gone)` suspends lock-only admission for the whole fleet, as the lock is then "
+                "free to every ship while the workload may survive.",
+                "The owning captain reports it in fleet command; crew tell their captain.",
+                "No ship starts a heavy job until that captain or the operator posts in fleet command that the "
+                "workload has stopped and, if there is no record, that no workload is running and no launcher or "
+                "supervisor can still start it. This is a stop, not a grant.",
+                "Before every heavy launch, check `fleet-job status` for an abnormal ending with no such post; crew "
+                "ask their captain.",
                 "Crew send the job ID to their captain as soon as it is known.",
             ),
         }
@@ -2406,8 +2413,11 @@ class CaptainPolicyTests(unittest.TestCase):
             "After `checkout-changed-during-push`, verify the remote SHA for the pushed ref.",
             "Rerun the required checks for the pinned head in a clean checkout, using `fleet-job run` if they are "
             "heavy.",
-            "A configured signed-publication route stays as it is, with its heavy checks scheduled the same way; "
-            "`--signed` is refused for now.",
+            "An approved alternate route, such as a configured signed-publication route, stays as it is, and its "
+            "heavy checks enter the ledger the same way: run them for the pinned head with "
+            "`fleet-job run --label check:NAME` before publishing, or wrap an approved shell command in "
+            "`fleet-job run --label push:NAME --`, as long as it does not itself call `fleet-job`, which is refused "
+            "inside a job. `--signed` is refused for now.",
             "Keep normal hooks and all checks, and never use `--no-verify`.",
             "`--timeout SECONDS` limits only the wait for the locks, not the run.",
             "A waiter that times out or is stopped exits 75 as `left-queue`, and a busy ship or checkout lock acts "
@@ -2426,7 +2436,8 @@ class CaptainPolicyTests(unittest.TestCase):
                 "who posts it in the grant thread.",
             ),
             "flock": (
-                "Acquiring the shared lock authorises the run without a chat grant.",
+                "Acquiring the shared lock authorises the run without a chat grant. Attempt the lock only when ready "
+                "to start and the fleet-wide stop above is clear.",
                 "Add `--no-wait` for now, by the rules above: a busy lock then refuses the job at once with exit 75.",
                 "Report the outcome and the job ID in the task hand-back or regular check-in.",
             ),
@@ -2446,8 +2457,13 @@ class CaptainPolicyTests(unittest.TestCase):
             "`--json` gives the full report within the `--since HOURS` window.",
             "If status says the fleet lock is held by a job outside the ledger, ask each ship which job holds it.",
         )
+        # Each rule lives in the block only: its key phrases appear in no role's own text.
+        block_only = {"coordinated": ("**One gate.**", "never an empty Running list",
+                                      "no launcher or supervisor can still start it"),
+                      "flock": ("**Fleet-wide stop.**", "suspends lock-only admission", "This is a stop, not a grant",
+                                "no launcher or supervisor can still start it")}
         missing_start = {"coordinated": "pass the one gate in **Shared build capacity** before retrying or releasing",
-                         "flock": "follow the abnormal-ending rule in **Shared build capacity** before retrying or "
+                         "flock": "follow the fleet-wide stop in **Shared build capacity** before retrying or "
                                   "starting another heavy job."}
 
         def section(text, level, title="Shared build capacity"):
@@ -2518,6 +2534,8 @@ class CaptainPolicyTests(unittest.TestCase):
                     assert_step_three_layout(outside)
                     self.assertEqual(raw_lock_commands(body), [])
                     guide = flat(outside)
+                    for phrase in block_only[mode]:
+                        self.assertNotIn(phrase, guide)
                     self.assertIn("memory.pressure", guide)
                     self.assertIn("$HOME/.local/state/subspace/handoffs", text)
                     for sentence in steps:
@@ -2534,6 +2552,8 @@ class CaptainPolicyTests(unittest.TestCase):
                     self.assertNotIn(foreign, body)
                     self.assertEqual(raw_lock_commands(body), [])
                     guide = flat(body.replace(block, ""))
+                    for phrase in block_only[mode]:
+                        self.assertNotIn(phrase, guide)
                     for sentence in rear_shared:
                         self.assertIn(sentence, guide)
                     for sentence in rear_steps[mode]:

@@ -108,8 +108,12 @@ $build_protocol
    verify the remote SHA for the pushed ref. Rerun the required checks for
    the pinned head in a clean checkout, using `fleet-job run` if they are
    heavy. A captain that delegates coding has its crew run the
-   push. A configured signed-publication route stays as it is, with its
-   heavy checks scheduled the same way; `--signed` is refused for now.
+   push. An approved alternate route, such as a configured signed-publication
+   route, stays as it is, and its heavy checks enter the ledger the same
+   way: run them for the pinned head with `fleet-job run --label check:NAME`
+   before publishing, or wrap an approved shell command in
+   `fleet-job run --label push:NAME --`, as long as it does not itself call
+   `fleet-job`, which is refused inside a job. `--signed` is refused for now.
    Keep normal hooks and all checks, and never use `--no-verify`. The fleet
    lock only coordinates participants on the same filesystem.
    $build_lock
