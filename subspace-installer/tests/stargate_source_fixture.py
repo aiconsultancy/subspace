@@ -208,7 +208,7 @@ class SourcePreflightCase(unittest.TestCase):
         self.enterContext(patch.object(setup, "say"))
         self.enterContext(patch.object(setup.pwd, "getpwnam"))
         self.enterContext(setup_stubs.effective_uid(setup, 0))
-        self.install = self.enterContext(setup_stubs.patch_installer(setup))
+        self.install = self.enterContext(setup_stubs.patch_installer(setup, source_fixture=self.root / "app"))
         self.pending = self.root / "pending"
         (runtime.APP / "src").mkdir(parents=True)
         self.save = self.enterContext(patch.object(setup, "save_answers"))
