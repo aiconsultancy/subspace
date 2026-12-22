@@ -471,8 +471,12 @@ class Guarded(unittest.TestCase):
         def from_work(lease):  # Its answers are checked after the tick: the driver turns a raise into unknown.
             started = time.monotonic()
             lease.__exit__()  # Returns at once: waiting for its own section would deadlock.
-            lease.__enter__()  # No new grant while the section runs.
-            regrant.append((lease.lock, lease.why, lease.current(lease.acquisition), time.monotonic() - started < 1))
+            busy = None
+            try:
+                lease.__enter__()  # No new grant while the section runs.
+            except reapplier.LeaseBusy as error:
+                busy = error
+            regrant.append((type(busy), lease.lock, lease.current(lease.acquisition), time.monotonic() - started < 1))
         for at, crash, expected, journal in (("observe", None, Outcome.RECOVERING, [DeployState.RECOVERING]),
                                              ("effect", "after", Crash, [])):
             with self.subTest(at=at, crash=crash):
@@ -481,8 +485,8 @@ class Guarded(unittest.TestCase):
                     outcome, asked, settled, released, refused = self.exiting(lease, from_work, at, crash)
                     self.assertEqual(outcome, expected)
                     self.assertEqual(asked, [(False, False, False)])
-                    self.assertEqual(regrant.pop(), (reapplier.LockState.UNKNOWN, f"{reapplier.LEASE_UNAVAILABLE}: "
-                                                     "the previous grant is still in use", False, True))
+                    self.assertEqual(regrant.pop(), (reapplier.LeaseBusy, reapplier.LockState.FREE, False, True),
+                                     "refused, leaving the ending grant as it was")
                     self.assertEqual(settled, [(state, False, False) for state in journal])
                     self.assertEqual((released, refused), ((True, True, [], None), False),
                                      "released when the section ends, even by an exception")
@@ -503,6 +507,78 @@ class Guarded(unittest.TestCase):
         with self.assertRaises(OSError):
             lease.__exit__()
         self.assertEqual((list(lease.descriptors), lease.acquisition, self.contend(1)), ([], None, True))
+
+    def guard_over(self, lease):
+        return guards.InstallationGuard(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                                        db=self.db)
+
+    def test_an_old_exit_that_wakes_after_the_next_grant_leaves_it_alone(self):
+        lease, exits = reapplier.Lease(self.spawn), []
+        lease.__enter__()
+        first = lease.acquisition
+        exiting = threading.Thread(target=lambda: exits.append(lease.__exit__()))
+        self.addCleanup(exiting.join, 10)
+        with lease._lifecycle:  # The old exit cannot wake until the next grant is taken: the race, made certain.
+            with lease.pinned(first) as pinned:
+                exiting.start()
+                deadline = time.monotonic() + 10
+                while not first.closing and time.monotonic() < deadline:
+                    lease._lifecycle.wait(0.01)  # Lets the exit in, to ask for the release and wait on this pin.
+                self.assertTrue(pinned and first.closing and exiting.is_alive())
+            self.assertTrue(first.closed and lease.acquisition is None, "the pin's end released grant 1")
+            self.assertIs(lease.__enter__(), lease)
+            second = lease.acquisition
+        exiting.join(10)
+        self.assertEqual((exits, exiting.is_alive()), ([None], False), "the old exit has woken and returned")
+        self.assertTrue(lease.current(second), "grant 2 is still current")
+        self.assertEqual((self.contend(0), self.contend(1)), (False, False), "and its locks still held")
+        guard = self.guard_over(lease)
+        self.assertIsNotNone(guard.lease(), "a guard can claim grant 2")
+        lease.__exit__()
+        self.assertEqual((guard.lease(), self.contend(0), self.contend(1)), (None, True, True))
+
+    def test_an_exit_during_an_acquire_cancels_it_and_closes_what_it_received(self):
+        lease = reapplier.Lease(self.spawn)
+
+        def cancelled(args, **kwargs):
+            holder = self.spawn(args, **kwargs)  # The broker has sent the locked descriptors.
+            lease.__exit__()  # An exit arrives before they are published.
+            return holder
+        lease.spawn = cancelled
+        with lease, guards.held(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                                db=self.db) as guard:
+            self.guard = guard
+            self.assertEqual((lease.lock, lease.why, lease.acquisition, list(lease.descriptors)),
+                             (reapplier.LockState.UNKNOWN, f"{reapplier.LEASE_UNAVAILABLE}: released while being "
+                              "acquired", None, []))
+            self.assertEqual((self.contend(0), self.contend(1)), (True, True), "the received descriptors are closed")
+            self.refused(guard, None)
+        lease.spawn = self.spawn
+        with lease:
+            self.assertIs(lease.lock, reapplier.LockState.FREE, "a genuine acquisition afterwards")
+
+    def test_an_acquire_overlapping_another_or_a_held_grant_is_refused_leaving_it_untouched(self):
+        lease, overlapping = reapplier.Lease(self.spawn), []
+
+        def overlapped(args, **kwargs):
+            holder = self.spawn(args, **kwargs)
+            with self.assertRaises(reapplier.LeaseBusy):
+                lease.acquire()  # A second acquire while the first holds the reservation.
+            overlapping.append((lease.lock, lease.acquisition, list(lease.descriptors)))
+            return holder
+        lease.spawn = overlapped
+        with lease:
+            self.assertEqual(overlapping, [(reapplier.LockState.UNKNOWN, None, [])])
+            self.assertIs(lease.lock, reapplier.LockState.FREE, "the first acquire still completes")
+            guard, grant, descriptors = self.guard_over(lease), lease.acquisition, tuple(lease.descriptors)
+            token = guard.lease()
+            self.assertIsNotNone(token)
+            with self.assertRaises(reapplier.LeaseBusy):
+                lease.__enter__()  # Entered again while its grant is held.
+            self.assertEqual((lease.acquisition, tuple(lease.descriptors), lease.lock, guard.lease()),
+                             (grant, descriptors, reapplier.LockState.FREE, token), "the held grant is untouched")
+            self.assertEqual((self.contend(0), self.contend(1)), (False, False))
+        self.assertEqual((guard.lease(), self.contend(0), self.contend(1)), (None, True, True))
 
     def test_one_guard_per_acquisition_even_nested_or_after_the_first_ends(self):
         nested = []

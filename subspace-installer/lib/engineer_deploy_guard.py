@@ -104,7 +104,7 @@ class InstallationGuard:
         self._token = self._held = None
         try:
             acquisition = lease.acquisition if type(lease) is Lease else None
-            descriptors = tuple(lease.descriptors) if acquisition is not None else ()
+            descriptors = (lease.held(acquisition) or ()) if acquisition is not None else ()
             files = tuple(identity(descriptor) for descriptor in descriptors)
         except (OSError, ValueError, TypeError):
             return
@@ -126,8 +126,7 @@ class InstallationGuard:
             return False
         acquisition, descriptors, files = self._held
         try:
-            held = (self._lease.current(acquisition) and self._lease.lock is LockState.FREE
-                    and tuple(self._lease.descriptors) == descriptors
+            held = (self._lease.held(acquisition) == descriptors and self._lease.lock is LockState.FREE
                     and tuple(identity(descriptor) for descriptor in descriptors) == files
                     and tuple((named.st_dev, named.st_ino) for named in
                               (os.stat(path, follow_symlinks=False) for path in self._paths)) == files)
