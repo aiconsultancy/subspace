@@ -17,6 +17,12 @@ part of the procedure.
   template must already use that digest and annotation. This check supports
   a dedicated Service, direct single-stack pod addresses and `Recreate`.
   Unsupported shapes fail rather than matching by name alone.
+- For a TLS sidecar, pass its exact name and separately pinned digest from
+  trusted deployment configuration with `--proxy` and `--proxy-digest`. For a
+  second Service targeting the same pods, pass its name with `--hook-service`.
+  Verify the returned `proxy`, `proxyDigest` and `hookService.name` against
+  these inputs. Both Services must route to the same complete set of ready
+  pods. No additional containers or Services are inferred from the cluster.
 - Give the workflow identity `get` on the Deployment and `list` on the
   namespace's ReplicaSets, Pods, Services, Endpoints and EndpointSlices. It
   needs read visibility over the namespace, not permissions to change it.
