@@ -30,13 +30,16 @@ function readOwner(value: unknown) {
   return value === "me" || value === "none" ? value : readId(value);
 }
 
+type SearchInput = Partial<Record<keyof IssuesSearch, unknown>>;
+
 export function readIssuesSearch(
-  search: Record<string, unknown>,
+  search: SearchInput,
+  trackersOnly = false,
 ): IssuesSearch {
   return {
     project: readString(search["project"]),
     view: readString(search["view"]),
-    type: readIssueType(search["type"]),
+    type: trackersOnly ? undefined : readIssueType(search["type"]),
     hasEvidence: readBoolean(search["hasEvidence"]),
     q: readString(search["q"])?.slice(0, maxSearchLength),
     priority: readIssuePriority(search["priority"]),

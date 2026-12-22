@@ -8,7 +8,7 @@ export const Route = createFileRoute("/_shell/issues/")({
   head: () => titleHead("Issues"),
   validateSearch: readIssuesSearch,
   search: {
-    middlewares: [({ search, next }) => readIssuesSearch({ ...next(search) })],
+    middlewares: [({ search, next }) => readIssuesSearch(next(search))],
   },
   component: IssuesPage,
 });
