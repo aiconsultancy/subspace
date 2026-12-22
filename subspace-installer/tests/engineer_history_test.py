@@ -22,14 +22,17 @@ class HistoryTests(unittest.TestCase):
         self.planner = SimpleNamespace(store=SimpleNamespace(step=lambda *_: self.step))
 
     def test_incomplete_or_unknown_pair_never_authorises_republication(self):
-        for remote in (None, "invalid"):
-            for snapshot in (self.prior.base, self.prior.selected):
-                if remote is None:
-                    del snapshot["components"]["stargate"]
-                else:
-                    snapshot["components"]["stargate"] = {"repository": remote, "commit": "b" * 40}
-            self.assertFalse(Planner.changed_installation(self.prior, self.base))
-            self.assertIsNone(Planner.deployment_receipt(self.planner, self.prior))
+        for fields in (("base",), ("selected",), ("base", "selected")):
+            for remote in (None, "invalid"):
+                prior = deepcopy(self.prior)
+                for field in fields:
+                    pair = getattr(prior, field)["components"]
+                    if remote is None:
+                        del pair["stargate"]
+                    else:
+                        pair["stargate"]["repository"] = remote
+                self.assertFalse(Planner.changed_installation(prior, self.base))
+                self.assertIsNone(Planner.deployment_receipt(self.planner, prior))
 
     def test_unchanged_is_bound_to_the_recorded_base(self):
         self.assertIs(Planner.deployment_receipt(self.planner, self.prior), self.step)

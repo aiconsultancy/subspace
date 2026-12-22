@@ -37,7 +37,6 @@ from engineer_compare import bounded_record, compare
 from engineer_decisions import (Answer, Closed, DecisionMissing, DecisionsUnavailable, InvalidDecision, Option, Pending,
                                 ProposalRefused, Question, attached, decide_step, decision_body, ensure, poll,
                                 question_record, verified_proposal)
-from engineer_deployment_evidence import history_key, recorded_revision, selected_revision
 from engineer_forge import (RECONCILIATION_SECONDS, CreateRejected, CredentialUnavailable, HTTPFailure,
                             PublicationPrerequisite, PublicationScopeError, PushRejected, ReconciliationUnavailable,
                             RetryableForgeError)
@@ -52,6 +51,7 @@ from git_source import remote_key
 if TYPE_CHECKING:
     from engineer_update_deploy import DeploymentContext
 
+NAMES = ("subspace", "stargate")
 LOCK = "updates.lock"
 BACKOFF = (3600, 6 * 3600)  # after a failed step; then it waits until what it reads changes
 HELD = 2 ** 62
@@ -242,6 +242,32 @@ def question_json(question):
     if not question.tested_pair:
         del result["tested_pair"]  # Keep historic ordinary question digests unchanged.
     return result
+
+
+def selected_revision(entry, repository):
+    return (isinstance(entry, dict) and isinstance(repository, str) and bool(repository)
+            and entry.get("repository") == repository and isinstance(entry.get("commit"), str)
+            and COMMIT_SHA.fullmatch(entry["commit"]))
+
+
+def recorded_revision(entry, repository):
+    key = remote_key(repository)
+    return (key is not None and isinstance(entry, dict) and remote_key(entry.get("repository")) == key
+            and isinstance(entry.get("commit"), str) and COMMIT_SHA.fullmatch(entry["commit"]))
+
+
+def history_key(prior):
+    """Only complete, canonical evidence can authorise another publication of the same target."""
+    base, selected = prior.base, prior.selected
+    if not all(isinstance(s, dict) and isinstance(s.get("components"), dict)
+               and s["components"].keys() == set(NAMES) for s in (base, selected)):
+        return None
+    for name in (*NAMES, "deployment"):
+        old, new = (s.get(name) if name == "deployment" else s["components"][name] for s in (base, selected))
+        repo = old.get("repository") if isinstance(old, dict) else None
+        if not recorded_revision(old, repo) or not recorded_revision(new, repo):
+            return None
+    return remote_key(base["deployment"]["repository"])
 
 
 class UnprovedRevision(ValueError):

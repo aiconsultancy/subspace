@@ -40,14 +40,13 @@ from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
 from engineer_update_deploy import DeployRepoStep, publication_access_failure, publication_hold, read_default
 from engineer_update_policy import Reason
-from engineer_updates import (Baseline, Decisions, Outcome, Steps, UnprovedBaseline, check, compared, forge_outcome, kept_defaults,
+from engineer_updates import (NAMES, Baseline, Decisions, Outcome, Steps, UnprovedBaseline, check, compared, forge_outcome, kept_defaults,
                               release_target, show)
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern
 from stargate_source import StargateSelection, file_digest
 
-NAMES = ("subspace", "stargate")
 UNREPORTED_BASE = ("check the installed snapshot, sandbox and effective-config support before retrying "
                    "the installed revision")
 PROJECTION = "update-check-inputs.json"
