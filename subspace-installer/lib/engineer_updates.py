@@ -116,6 +116,11 @@ def reconciliation_left(started, now):
     return RECONCILIATION_SECONDS - max(0, now - started)
 
 
+def recovery_due(started, now):
+    """Leave a full retry interval after expiry before looking for a restored pull request."""
+    return type(started) is int and started >= 0 and reconciliation_left(started, now) <= -60
+
+
 def start_reconciliation(started, passes, now):
     """Reserve one attempt in a bounded window, before any forge I/O."""
     if started is None and passes == 0:

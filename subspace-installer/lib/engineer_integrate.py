@@ -21,7 +21,7 @@ from typing import Literal, NamedTuple
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
 from engineer_forge import (CREATE_POLLS, BaseBranchUnavailable, BranchMissing, BranchMoved, CreateLag, CreateRejected,
-                            ForgeError, PublicationPrerequisite, Pull, PushRejected, ReconciliationUnavailable,
+                            ForgeError, PublicationPrerequisite, Pull, PushRejected, PushUnavailable, ReconciliationUnavailable,
                             VisibilityLag, branch_ref, commit_sha, merge_record)
 from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Terminated, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
@@ -31,7 +31,7 @@ from engineer_plans import CreateReservation, digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
 from engineer_repository_lease import RetryableStoreError, StoreNeedsReconciliation
 from engineer_updates import (Outcome, StepContext, bound_reconciliation, error_text, forge_outcome, fork_inputs,
-                              reconciliation_left, start_reconciliation)
+                              reconciliation_left, recovery_due, start_reconciliation)
 from git_source import remote_key
 
 
@@ -289,6 +289,9 @@ class ForgePublication:
                                           before_write=lambda: reserve(push_attempts=checkpoint.push_attempts + 1))
                 if existing is not None:
                     return existing
+            except PushUnavailable:
+                record(push_attempts=checkpoint.push_attempts)
+                raise
             except PushRejected as error:
                 record(refused=error_text(error))
                 raise
@@ -778,14 +781,16 @@ class Integrator:
                                **({"reconcile_started": None, "reconcile_passes": 0} if renewed_push else {}))
                     if checkpoint.refused is not None:
                         raise PushRejected(checkpoint.refused)
-                    record(**start_reconciliation(checkpoint.reconcile_started, checkpoint.reconcile_passes,
-                                                  context.store.now()))
-
                     def within_budget():
                         if reconciliation_left(checkpoint.reconcile_started, context.store.now()) <= 0:
                             raise ReconciliationUnavailable()
 
-                    pull = self._publish(plan, fork, publication, checkpoint, record, within_budget)
+                    now = context.store.now()
+                    if recovery_due(checkpoint.reconcile_started, now):
+                        pull = publication.pull.recover(checkpoint.number, checkpoint.tested_head)
+                    else:
+                        record(**start_reconciliation(checkpoint.reconcile_started, checkpoint.reconcile_passes, now))
+                        pull = self._publish(plan, fork, publication, checkpoint, record, within_budget)
                     checkpoint = replace(checkpoint, phase=Phase.FOLLOW, number=pull.number)
                     outcome = Outcome(StepState.WAITING)
                 else:

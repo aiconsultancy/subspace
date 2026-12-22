@@ -20,7 +20,7 @@ from urllib.response import addinfourl
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from engineer_forge import (CREDENTIAL, CreateLag, CreateRejected, Forge, ForgeError, HTTPFailure, NoAnswer, Publication, Pull, RateLimited, StaleHead, Unconfirmed,  # noqa: E402
-                            merge_record)
+                            HeadNotVisible, PushUnavailable, ReconciliationUnavailable, merge_record, push_failure)
 from engineer_git import ISOLATED, ORIGINAL_OBJECTS, Result, git as hardened_git, run  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git  # noqa: E402
 from engineer_plans import CreateReservation, PlanStore, StepState, digest  # noqa: E402
@@ -170,6 +170,28 @@ class ForgeTests(unittest.TestCase):
 
     def create(self):
         return bind_fixture(self.forge.publication(BRANCH, "main"), SHA)
+
+    def test_failed_connection_does_not_count_as_a_refusal(self):
+        for message in ("Could not resolve host: example.com", "Failed to connect to example.com"):
+            self.assertIsInstance(push_failure(Result(128, "", message), ""), PushUnavailable)
+
+    def test_read_only_recovery_requires_a_matching_pull(self):
+        publication = self.forge.publication(BRANCH, "main")
+        with self.assertRaises(ReconciliationUnavailable):
+            publication.recover(None, SHA)
+        pull = self.create()
+        self.assertEqual(publication.recover(None, SHA), pull)
+        self.assertEqual(publication.recover(pull.number, SHA), pull)
+        with self.assertRaises(ReconciliationUnavailable):
+            publication.recover(pull.number, "b" * 40 if SHA != "b" * 40 else "a" * 40)
+        self.assertEqual(self.fake.calls.count(("POST", "/pulls")), 1)
+
+    def test_422_head_lag_is_retryable(self):
+        self.fake.commit_create = False
+        self.fake.create_error = 422
+        self.fake.create_error_body = b'{"errors":[{"field":"head","code":"invalid"}]}'
+        with self.assertRaises(HeadNotVisible):
+            self.create()
 
     def test_replacement_plan_cannot_create_again_even_after_repository_rename(self):
         for successor in (REPO, "example-org/renamed"):

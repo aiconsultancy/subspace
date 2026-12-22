@@ -308,6 +308,14 @@ class PrivateDeploymentPinTests(DeployStepTestCase):
         self.assertIn("deployment repository and its commit", self.deploy(result["plan"]).result["action"])
         self.assertEqual(self.forge.pulls(REPO), [])
 
+    def test_many_confirmed_targets_keep_only_recent_receipts(self):
+        previous = Checkpoint("0" * 64)
+        for n in range(1, 51):
+            stored = previous.wire()
+            stored.update(branch=f"engineer/pins-{n}", base="main", head="b" * 40, pull=n)
+            previous = Checkpoint.resume(stored, f"{n:064x}")
+        self.assertEqual(sorted(row["pull"] for row in previous.earlier.values()), list(range(46, 51)))
+
     def test_new_inputs_remember_the_pull_request_they_replace(self):
         stored = Checkpoint("a" * 64, "engineer/pins-old", "main", "b" * 40, 7).wire()
         self.assertEqual(Checkpoint.resume(stored, "a" * 64), Checkpoint("a" * 64, "engineer/pins-old", "main",

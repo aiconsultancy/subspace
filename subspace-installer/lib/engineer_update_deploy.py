@@ -32,12 +32,12 @@ from engineer_checks import CheckReceipt
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
 from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag, CreateRejected, Forge, ForgeError,
-                            PublicationPrerequisite, PushRejected, ReconciliationUnavailable, RetryableForgeError,
+                            PublicationPrerequisite, PushRejected, PushUnavailable, ReconciliationUnavailable, RetryableForgeError,
                             Unconfirmed, VisibilityLag, require_commit)
 from engineer_plan_model import StepState
 from engineer_plans import CreateReservation, PlanStore, digest, encoded
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation
-from engineer_updates import (Outcome, bound_reconciliation, done, error_text, forge_outcome, reconciliation_left,
+from engineer_updates import (Outcome, bound_reconciliation, done, error_text, forge_outcome, reconciliation_left, recovery_due,
                               start_reconciliation)
 from fleet_validate import COMMIT_SHA
 
@@ -126,15 +126,20 @@ class Checkpoint:
             if previous.repository is None and repository is not None:
                 return replace(previous, repository=repository)
             return previous
+        replaced = ({"branch": previous.branch, "pull": previous.pull},) if previous.pull is not None else ()
+        recent = (*previous.superseded, *replaced)[-SUPERSEDED:]
         earlier = dict(previous.earlier)
         if previous.branch is not None:
             key = digest([previous.repository, previous.branch])
             evidence = replace(previous, earlier={}, superseded=()).wire()
             earlier[key] = evidence
-            # Never evict a reservation to admit publication of a new branch.
+            # Completed creates remain reserved in the journal. Limit the
+            # local cache of confirmed PRs without losing unfinished pushes.
+            retained = {(row["branch"], row["pull"]) for row in recent}
+            earlier = {k: row for k, row in earlier.items() if row.get("pending") or not row.get("pull")
+                       or (row.get("branch"), row["pull"]) in retained}
             encoded(earlier)
-        replaced = ({"branch": previous.branch, "pull": previous.pull},) if previous.pull is not None else ()
-        return cls(inputs, superseded=(*previous.superseded, *replaced)[-SUPERSEDED:], repository=repository,
+        return cls(inputs, superseded=recent, repository=repository,
                    earlier=earlier)
 
     def revisit(self, branch):
@@ -463,6 +468,10 @@ class Run:
         try:
             existing = publication.push(store.store, store.runner, pending.intended, previous=previous,
                                         before_write=reserve_write, remember=self.remember_pull)
+        except PushUnavailable:
+            self.update_pending(attempted=pending.attempted, redeliveries=pending.redeliveries,
+                                observations=pending.observations)
+            raise
         except PushRejected as error:
             self.update_pending(refused=error_text(error))
             raise
@@ -567,6 +576,10 @@ class Run:
         pending = checkpoint.pending
         if pending.refused is not None:
             return Outcome.blocked({"action": pending.refused}, operator=False)
+        if recovery_due(pending.reconcile_started, int(self.clock())):
+            pull = self.publication().recover(checkpoint.pull, pending.intended)
+            self.confirm(pull)
+            return pull
         self.start_reconciliation()
         publication = self.publication()
         try:

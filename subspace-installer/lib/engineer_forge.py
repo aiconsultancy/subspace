@@ -140,6 +140,14 @@ class NoAnswer(RetryableForgeError):
         super().__init__(message, retry_after=retry_after)
 
 
+class PushUnavailable(NoAnswer):
+    """Git could not establish the connection to send a push."""
+
+
+class HeadNotVisible(VisibilityLag):
+    """The create was refused before GitHub could see the pushed head."""
+
+
 class RateLimited(NoAnswer):
     """The request was explicitly throttled, not an ambiguous write."""
 
@@ -178,6 +186,8 @@ def create_validation(response):
         return "duplicate"
     if any(text.startswith("no commits between") for text in messages):
         return "no-commits"
+    if errors and all(item.get("field") == "head" and item.get("code") == "invalid" for item in errors):
+        return "head-lag"
     if any(item.get("code") in ("invalid", "missing", "missing_field") for item in errors):
         return "invalid"
     return None
@@ -253,6 +263,9 @@ def push_failure(result, authorization):
     rejected = ("[rejected]", "[remote rejected]", "gh013", "protected branch", "pre-receive hook",
                 "permission", "refusing to allow", "stale info", "authentication failed", "write access")
     definite = next((line for line in lines if any(word in line.lower() for word in rejected)), "")
+    unavailable = ("could not resolve host", "failed to connect to", "connection refused", "network is unreachable")
+    if not definite and any(word in output.lower() for word in unavailable):
+        return PushUnavailable("Git could not connect to publish the Engineer branch")
     ambiguous = ("connection closed", "connection reset", "unexpected disconnect", "remote end hung up",
                  "failed to report status", "timed out", "early eof")
     if not definite and (result.returncode == 124 or any(word in output.lower() for word in ambiguous)):
@@ -611,6 +624,16 @@ class Publication:
         pull = self._find(remember)
         return self.require_head(pull, commit, delivered=delivered) if pull is not None else None
 
+    def recover(self, number, commit):
+        """After the write window, only an existing PR at the tested commit can resume the step."""
+        try:
+            pull = self.pending_status(number) if number is not None else self.find(commit, delivered=True)
+        except RetryableForgeError:
+            raise ReconciliationUnavailable() from None
+        if pull is None or pull.commit != commit:
+            raise ReconciliationUnavailable()
+        return pull
+
     def _create(self, title, body):
         try:
             row = self.forge._request("POST", "/pulls", data={"head": self.branch, "base": self.base,
@@ -620,6 +643,8 @@ class Publication:
         except HTTPFailure as error:
             if error.code == 422 and error.validation == "no-commits":
                 raise CreateRejected("GitHub refused the pull request: no commits between its base and head. Verify the plan inputs.") from None
+            if error.code == 422 and error.validation == "head-lag":
+                raise HeadNotVisible("GitHub cannot yet resolve the pushed pull request head") from None
             if error.code == 422 and error.validation == "invalid":
                 raise CreateRejected("GitHub refused pull request validation. Verify the publication inputs before resetting the plan.") from None
             if error.code != 408 and error.code < 500:
@@ -667,7 +692,7 @@ class Publication:
 
             try:
                 number = self._create(title, body)
-            except (RateLimited, CreateRejected):
+            except (RateLimited, CreateRejected, HeadNotVisible):
                 creation.refused(identity, self.branch)
                 raise
             except (Unconfirmed, HTTPFailure) as error:
