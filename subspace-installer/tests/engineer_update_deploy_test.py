@@ -663,6 +663,7 @@ class MergeVerificationTests(DeployStepTestCase):
         self.forge.update(REPO, 1, merge_commit_sha=other)  # GitHub names a commit it did not test
         self.assertEqual(self.plan()["state"], "blocked")
         self.assertIn("not the tested update", self.deploy(plan).result["action"])
+        self.assertNotIn("publicationObsolete", self.deploy(plan).result)
         self.assertIsNone(updates.show(self.db, plan)["selected"])
 
     def test_a_pull_request_merged_without_passing_checks_is_not_selected(self):
@@ -686,11 +687,13 @@ class MergeVerificationTests(DeployStepTestCase):
         plan = self.plan()["plan"]
         self.forge.run_ci(REPO, 1)
         self.forge.update(REPO, 1, state="merged", merge_commit_sha="not-a-commit")
-        self.assertEqual(self.plan()["state"], "failed")
+        self.assertEqual(self.plan()["state"], "waiting", "malformed forge evidence stays unverified")
+        self.assertNotIn("publicationObsolete", self.deploy(plan).result)
         self.forge.update(REPO, 1, merge_commit_sha="e" * 40)
-        self.clock.now += 3600
-        self.assertEqual(self.plan()["state"], "waiting")
-        self.assertIn("fetch the merged deployment commit", self.deploy(plan).result["action"])
+        self.clock.now = self.deploy(plan).due
+        self.assertEqual(self.plan()["state"], "blocked")
+        self.assertIn("no longer on the default branch", self.deploy(plan).result["action"])
+        self.assertTrue(self.deploy(plan).result["publicationObsolete"])
         self.assertIsNone(updates.show(self.db, plan)["selected"])
 
     def test_a_merge_that_changes_the_tested_settings_is_not_selected(self):
@@ -1084,6 +1087,7 @@ class ProductionDeployTests(ProductionDeployFixture):
                          "the refusal must come from the merge proof, not a shallow boundary")
         self.assertEqual(git("rev-list", "--parents", "-n", "1", merged, cwd=destination).split()[-1], tested)
         self.assertIn("not the tested update landed on its base", self.deploy(plan).result["action"])
+        self.assertNotIn("publicationObsolete", self.deploy(plan).result)
         self.assertIsNone(updates.show(self.db, plan)["selected"])
 
     def test_a_restart_after_publication_continues_the_same_branch_and_pull_request(self):

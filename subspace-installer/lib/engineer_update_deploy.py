@@ -309,7 +309,7 @@ def merge_currentness(objects, pull, tip):
     shallow = objects("rev-parse", "--is-shallow-repository")
     if not shallow.ok or shallow.stdout.strip() != "false":
         return PublicationState.UNVERIFIED, "Fetch the complete deployment default history"
-    merged, tested = pull.merged_commit, pull.commit
+    merged = pull.merged_commit
     # Walk the tip, not the merge object: a removed merge need not have been fetched at all.
     ancestry = objects("rev-list", tip, "--")
     commits = ancestry.stdout.splitlines()
@@ -320,17 +320,29 @@ def merge_currentness(objects, pull, tip):
     parent = objects("rev-parse", "--verify", f"{merged}^1")
     if not parent.ok or not COMMIT_SHA.fullmatch(parent.stdout.strip()):
         return PublicationState.UNVERIFIED, "Verify the deployment merge's first parent"
-    changed = objects("diff", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "-z",
-                      parent.stdout.strip(), merged, "--", binary=True)
-    if not changed.ok or (changed.stdout and not changed.stdout.endswith(b"\0")):
+    paths = merge_paths(objects, parent.stdout.strip(), merged)
+    if paths is None:
         return PublicationState.UNVERIFIED, "verify the paths changed by the deployment merge"
-    paths = list(dict.fromkeys((PINS, FLEET_INPUTS, *map(os.fsdecode, changed.stdout.split(b"\0")[:-1]))))
-    same = objects("--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--no-textconv", tested, tip, "--", *paths)
+    # Compare what actually landed with today's tip. A merge that never matched the tested update is not a revert.
+    same = compare_paths(objects, merged, tip, paths)
     if same.returncode == 1:
         return PublicationState.WITHDRAWN, "the default branch no longer has the tested pins, fleet inputs or other deployment changes"
     if not same.ok:
         return PublicationState.UNVERIFIED, "verify the tested paths at the deployment default HEAD"
     return PublicationState.USABLE, None
+
+
+def merge_paths(objects, onto, merged):
+    changed = objects("diff", "--name-only", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-renames",
+                      "-z", onto, merged, "--", binary=True)
+    if not changed.ok or (changed.stdout and not changed.stdout.endswith(b"\0")):
+        return None
+    return tuple(dict.fromkeys((PINS, FLEET_INPUTS, *map(os.fsdecode, changed.stdout.split(b"\0")[:-1]))))
+
+
+def compare_paths(objects, left, right, paths):
+    return objects("--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                   left, right, "--", *paths)
 
 
 @dataclass(frozen=True)
@@ -883,8 +895,8 @@ class Run:
                 same_tree = expected.ok and actual.ok and expected.stdout.split("\n", 1)[0] == actual.stdout.strip()
             else:
                 same_tree = False
-            same_files = objects("diff", "--quiet", "--no-ext-diff", "--no-textconv", head, merged,
-                                 "--", PINS, FLEET_INPUTS).ok
+            paths = merge_paths(objects, onto, merged) if same_tree else None
+            same_files = paths is not None and compare_paths(objects, head, merged, paths).ok
             if not (same_tree and same_files):
                 return Outcome.blocked({**reference, "action": "the merged deployment commit is not the tested "
                                                                "update landed on its base; review it"}, operator=False)
