@@ -32,7 +32,6 @@ import time
 import uuid
 
 import engineer_grant
-from engineer_grant import OWNER
 from fleet_validate import LINUX_USER
 import engineer_update_entry as updates
 import people
@@ -47,7 +46,7 @@ MAX_FRAME = 16 * 1024
 ORIGIN = "local"
 # The caller who may answer an update decision: root, the installation's administrator. Other granted requesters may
 # ask for repairs and updates, not choose how the installation changes. Any automation running as root may answer too.
-Peer = namedtuple("Peer", "uid channel")
+ADMINISTRATOR = 0
 TIMEOUT = 2
 # How long a client waits for each reply, the hello included. The server reads a body within TIMEOUT, and admission
 # waits up to BUSY_MS for each journal lock it takes, the write lock and then the commit, so that a request made
@@ -171,7 +170,7 @@ def decode_answer(peer, frame):
     if sudo is not None and (not isinstance(sudo, str) or not LINUX_USER.fullmatch(sudo)):
         raise ValueError("Invalid sudo user")
     channel = f"{peer.channel}:sudo={sudo}" if sudo else peer.channel
-    return channel, peer.uid == OWNER, plan, key, option
+    return channel, peer.uid == ADMINISTRATOR, plan, key, option
 
 
 def answer_decision(journal, query):
@@ -202,6 +201,7 @@ def answer_decision(journal, query):
 # can also return any COMMON reply. Anything else leaves the result unconfirmed.
 HELLO = {Reply.READY: bare, Reply.NOT_AUTHORISED: bare}
 COMMON = {Reply.RETRY: bare, Reply.INVALID: bare, Reply.UNAVAILABLE: bare}
+Peer = namedtuple("Peer", "uid channel")
 Operation = namedtuple("Operation", "name writes decode handle replies")
 OPERATIONS = {op.name: op for op in (
     Operation("request", True, decode_request, submit_request, {Reply.ADMITTED: admitted, Reply.REUSED: bare}),
