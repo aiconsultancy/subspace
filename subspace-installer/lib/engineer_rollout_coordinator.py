@@ -243,6 +243,10 @@ class Rollouts:
         ready = self.plans.ready_for_scope(self.settings.scope)
         return next((plan for plan in ready if target_digest is None or digest(plan.selected) == target_digest), None)
 
+    def bound_plan(self, key):
+        existing = self.store.find(key)
+        return existing.plan if existing else self.store.intended(key)
+
     def still_ready(self, plan_id, target_digest):
         """A newer plan with identical inputs cannot revive a withdrawn rollout."""
         plan = self.plans.get(plan_id)
@@ -271,8 +275,7 @@ class Rollouts:
             return None
         if all(self.settings.fleet not in wave for wave in waves):
             return None
-        existing = self.store.find(document["key"])
-        bound = existing.plan if existing else self.store.intended(document["key"])
+        bound = self.bound_plan(document["key"])
         if bound is not None:
             plan = self.plans.get(bound)
             if not self.still_ready(bound, document["targetDigest"]):
@@ -494,8 +497,7 @@ class Rollouts:
                 trusted = self.trusted(document)
                 if not trusted:
                     # Only a locally identified withdrawn plan permits replacement without adoption.
-                    prior = self.store.find(document["key"])
-                    bound = prior.plan if prior else self.store.intended(document["key"])
+                    bound = self.bound_plan(document["key"])
                     if (self.settings.fleet == self.settings.coordinator and bound is not None
                             and self.plans.get(bound).state is PlanState.SUPERSEDED):
                         self.rollout_for(document, version=read.version)
@@ -566,19 +568,32 @@ class Rollouts:
                 self.store.report(rollout, new.value, f"{old.value} to {new.value}", lambda run: rollout_line(
                     run, self.settings.scope, event, self.settings.channel, next_step, impact=impact))
 
-    def rollout_for(self, document, adopt=False, version=None):
-        """The local rollout to coordinate: on the designated coordinator, the newest ready plan's, which supersedes
-        another document; otherwise the document's, taking on its state from a previous holder."""
-        plan = self.ready_plan()
-        if not adopt and plan is not None and self.settings.fleet == self.settings.coordinator:
-            waves = checked_waves(self.settings.waves)
-            shared = checked_shared(self.settings.shared, [fleet for wave in waves for fleet in wave])
-            shared = tuple(item for item in shared if item["kind"] != SharedKind.VM.value
+    def replacement(self, document):
+        """Newest eligible ready selection. Never go backwards past the published plan.
+        A retired key remains unusable even if a later plan selects those inputs again."""
+        bound = self.bound_plan(document["key"]) if document else None
+        waves = checked_waves(self.settings.waves)
+        designation = checked_shared(self.settings.shared, [fleet for wave in waves for fleet in wave])
+        for plan in self.plans.ready_for_scope(self.settings.scope):
+            if bound is not None and plan.id < bound:
+                break
+            shared = tuple(item for item in designation if item["kind"] != SharedKind.VM.value
                            or item["component"] in selected_names(plan))
             key = rollout_key(self.settings.scope, digest(plan.selected), waves, shared)
-            eligible = (self.store.intended(key) in (None, plan.id)
-                        and bool(fleet_local(plan.selected, shared)["components"]))
-            if eligible and (document is None or document["key"] != key) and self.store.find(key) is None:
+            if self.store.intended(key) not in (None, plan.id) or self.store.find(key) is not None:
+                continue
+            if document and key == document["key"]:
+                break
+            if fleet_local(plan.selected, shared)["components"]:
+                return plan, key, waves, shared
+        return None
+
+    def rollout_for(self, document, adopt=False, version=None):
+        """Publish a replacement if eligible, otherwise follow the shared rollout."""
+        if not adopt and self.settings.fleet == self.settings.coordinator:
+            candidate = self.replacement(document)
+            if candidate:
+                plan, key, waves, shared = candidate
                 # The exchange owns supersession. Until it accepts this replacement, keep serving the old rollout.
                 names = [name for wave in waves for name in wave]
                 names.extend(SHARED_PREFIX + item["component"] for item in shared)

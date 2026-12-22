@@ -345,6 +345,20 @@ class PublicationTest(Rollout):
         self.run_until(lambda: self.state() == S.HALTED.value, limit=5)
         self.assertEqual(self.pins.opened, 0)
 
+    def test_retired_repeat_cannot_hide_a_newer_eligible_replacement(self):
+        a = self.fleets(standby=None)["fleet-a"]
+        self.round()
+        plans = a.rollouts.plans
+        self.assertTrue(plans.withdraw_ready(a.plan, "reverted"))
+        changed = plans.create(SCOPE, {"revision": "new"}, {})
+        plans.transition(changed, PlanState.READY, selected={**SELECTED, "settings": {"changed": True}})
+        repeat = plans.create(SCOPE, {"revision": "repeat"}, {})
+        plans.transition(repeat, PlanState.READY, selected=SELECTED)
+        a.rollouts.coordinate()
+        self.assertEqual(a.local().plan, changed.id)
+        a.rollouts.coordinate()
+        self.assertEqual(a.local().plan, changed.id)
+
     def test_retired_replacement_key_does_not_starve_the_current_rollout(self):
         a = self.fleets(standby=None)["fleet-a"]
         self.round()
