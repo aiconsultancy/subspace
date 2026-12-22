@@ -191,6 +191,41 @@ test.skipIf(!testDatabase)(
 );
 
 test.skipIf(!testDatabase)(
+  "synthetic migration DDL sees a 1ms lock timeout in its own transaction",
+  async () => {
+    const database = await isolatedDatabase("migration_lock_timeout", false);
+    const directory = await mkdtemp(join(tmpdir(), "subspace-ddl-lock-timeout-"));
+    try {
+      const fixture = join(directory, "20261221131043_fixture_lock_timeout");
+      await mkdir(fixture);
+      // Check the server setting inside the migration, independently of when
+      // any competing transaction's deadlock timer happens to fire.
+      await writeFile(
+        join(fixture, "migration.sql"),
+        `DO $fixture$
+BEGIN
+  IF current_setting('lock_timeout') IS DISTINCT FROM '1ms' THEN
+    RAISE EXCEPTION 'fixture expected lock_timeout of 1ms, got %', current_setting('lock_timeout');
+  END IF;
+  CREATE TABLE fixture_lock_timeout (id integer);
+END;
+$fixture$;
+`,
+      );
+      await applyMigrations(database.url, directory);
+      expect(
+        (await database.client.query("SELECT to_regclass('fixture_lock_timeout')::text AS name"))
+          .rows,
+      ).toEqual([{ name: "fixture_lock_timeout" }]);
+    } finally {
+      await database.drop();
+      await rm(directory, { recursive: true });
+    }
+  },
+  20_000,
+);
+
+test.skipIf(!testDatabase)(
   "a low deadlock-timeout enrolment requests its second lock during a migration attempt",
   async () => {
     await upgradedFrom({ before: serviceAgents }, async (database) => {

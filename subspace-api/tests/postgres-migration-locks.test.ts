@@ -160,6 +160,27 @@ test("the idle check distinguishes hidden role-owned sessions from role-less wor
   ).toEqual([["client"], ["hidden client or extension worker"]]);
 });
 
+test("the migrator sets a transaction-local 1ms timeout before opening the journal", async () => {
+  const dialect = new PgDialect();
+  const stop = new Error("fixture stopped before accessing the migration journal");
+  const statements: string[] = [];
+  const tx = {
+    execute: (query: SQL) =>
+      Effect.suspend(() => {
+        const { sql } = dialect.sqlToQuery(query);
+        statements.push(sql);
+        return sql.includes("to_regclass") ? Effect.fail(stop) : Effect.succeed([]);
+      }),
+  };
+  const db = {
+    transaction: (work: (transaction: typeof tx) => Effect.Effect<unknown>) => work(tx),
+  };
+
+  expect(await Effect.runPromise(Effect.flip(migratePostgres(db as never)))).toBe(stop);
+  expect(statements.at(-2)).toBe("SET LOCAL lock_timeout = '1ms'");
+  expect(statements.at(-1)).toContain("to_regclass('drizzle.__drizzle_migrations')");
+});
+
 test("the migration CLI reports invalid PostgreSQL configuration before opening a connection", () => {
   const done = Bun.spawnSync(["bun", "scripts/migrate.ts"], {
     cwd: join(import.meta.dir, ".."),
