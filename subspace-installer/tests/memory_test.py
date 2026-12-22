@@ -17,7 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import memory  # noqa: E402
 from memory import GIB, OFF  # noqa: E402
-from policy_test import copy_installer_payload  # noqa: E402
+from policy_test import fresh_host_installer  # noqa: E402
 import runtime  # noqa: E402
 import setup_stubs  # noqa: E402
 import fixture  # noqa: E402
@@ -361,8 +361,8 @@ class ReportTests(setup_stubs.OfflineStargateTest):
         root = Path(work.name)
         installer = root / "subspace-installer"
         # A dry run still validates the complete required payload before reaching the runtime stub.
-        copy_installer_payload(installer)
-        # install.sh as it is, on a VM it accepts (Ubuntu 24.04, amd64), with a runtime.py that prints its arguments.
+        fresh_host_installer(installer)
+        # The isolated install.sh on a VM it accepts (Ubuntu 24.04, amd64), with a runtime.py that prints its arguments.
         release = root / "os-release"
         release.write_text("ID=ubuntu\nVERSION_ID=24.04\n")
         script = (installer / "install.sh").read_text()
