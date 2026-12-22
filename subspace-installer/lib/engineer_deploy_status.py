@@ -7,6 +7,7 @@ mode=ro; check_now writes one IMMEDIATE transaction.
     check_now(db) -> (run_id, check_id)   a check request, verified later by the verify change
     check_result(db, check_id)            {id, requested, at, verification}: verification is null while pending
 
+An observed failure is false even on a deferred pass. A deferred pass cannot assert success.
 Each source the snapshot reads may be missing (no Engineer settings, survey, health pass, plan or deploy tables yet):
 its fields then take their unknown form (null, {} or []), never an error. window is {"open": true, "next": null}
 until maintenance windows exist (a later change): a deploy may start whenever it is due. paused is {"by": "control",

@@ -129,6 +129,26 @@ ACCESS_ACL = "system.posix_acl_access"
 NO_XATTRS = {errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP}
 
 
+def check_status_directory(directory, owner, group):
+    info = directory.lstat()
+    if (type(group) is not int or group <= 0 or info.st_uid != owner or info.st_gid != group
+            or not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o2750):
+        raise ValueError("Invalid status directory")
+    check_status_acl(directory)
+
+
+def check_status_acl(directory):
+    if has_access_acl(directory):
+        raise ValueError("Unexpected status access permissions")
+    try:
+        os.getxattr(directory, "system.posix_acl_default", follow_symlinks=False)
+    except OSError as error:
+        if error.errno not in NO_XATTRS:
+            raise
+    else:
+        raise ValueError("Unexpected inherited permissions")
+
+
 def has_access_acl(path):
     try:
         os.getxattr(path, ACCESS_ACL, follow_symlinks=False)

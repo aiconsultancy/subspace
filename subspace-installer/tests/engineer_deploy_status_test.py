@@ -56,6 +56,10 @@ class Snapshot(unittest.TestCase):
                 journal.set_status(LAST_PASS, {"at": 1050, "checks": checks})
                 self.assertEqual(self.snapshot()["health"], {"at": 1050, "ok": expected, "failing": []})
 
+    def test_deferred_pass_retains_observed_failure_without_displaying_private_probe(self):
+        Journal(self.db).set_status(LAST_PASS, {"at": 1050, "checks": {"Subspace API": False}, "deferred": True})
+        self.assertEqual(self.snapshot()["health"], {"at": 1050, "ok": False, "failing": []})
+
     def ready(self, commit):
         plans = PlanStore(self.db, self.clock)
         plan = plans.create(f"scope-{commit[:4]}", selected(commit), {})

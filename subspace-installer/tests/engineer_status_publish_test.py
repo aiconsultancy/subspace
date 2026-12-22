@@ -382,13 +382,13 @@ class Gathered(unittest.TestCase):
         self.assertEqual(json.loads(target.read_text()), updated)
 
     def test_publication_is_optional_and_failure_does_not_stop_repair(self):
-        config = SimpleNamespace(status_group=None, database=self.path)
+        config = SimpleNamespace(status_group=None, database=self.path, state_dir=self.path.parent, status_fleet="alt")
         with patch.object(export, "publish", side_effect=OSError("fixture-secret")) as send, patch("builtins.print") as log:
             export.after_pass(config)
             send.assert_not_called()
             config.status_group = 42
             export.after_pass(config)
-            send.assert_called_once_with(self.path, 42)
+            send.assert_called_once_with(self.path, 42, config={"stateDir": str(self.path.parent), "fleet": "alt"})
             self.assertNotIn("fixture-secret", str(log.call_args))
 
     def test_a_database_with_no_journal_is_reported_as_unavailable(self):

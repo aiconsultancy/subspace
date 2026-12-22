@@ -99,6 +99,7 @@ class EngineerConfig:
     skipped_units: tuple
     pins: dict[str, str | None] | None = None
     status_group: int | None = None
+    status_fleet: str | None = None
 
     @property
     def database(self):
@@ -874,7 +875,8 @@ def load_config(path):
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
     return EngineerConfig(paths.state, paths.config, interval, irc_settings, targets(supported),
-                          skipped, {name: spec.get("ref") for name, spec in data["components"].items()}, data.get("statusGroup"))
+                          skipped, {name: spec.get("ref") for name, spec in data["components"].items()}, data.get("statusGroup"),
+                          data.get("fleet"))
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):

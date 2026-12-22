@@ -26,6 +26,27 @@ from github_policy import is_pins_repository
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
 
+
+def operator_status_group(path, cfg, source, gateway):
+    """Grant the shared gateway read access only while both ends support publication."""
+    enabled = (UPDATE_ENABLED and cfg["engineer"] and cfg["stargate"]["api"]
+               and gateway is not None and source.has("engineer_status"))
+    if not enabled:
+        if os.path.lexists(path):
+            require(stat.S_ISDIR(path.lstat().st_mode), "Expected an Engineer status directory")
+            path.chmod(0o700)
+        return None
+    uid, gid = pwd.getpwnam(ENGINEER_USER).pw_uid, gateway.gid
+    require(type(gid) is int and gid > 0, "Invalid gateway group")
+    path.mkdir(mode=0o700, exist_ok=True)
+    require(stat.S_ISDIR(path.lstat().st_mode), "Expected an Engineer status directory")
+    installer_io.check_status_acl(path)
+    os.chown(path, uid, gid, follow_symlinks=False)
+    path.chmod(0o2750)
+    installer_io.check_status_directory(path, uid, gid)
+    return gid
+
+
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = ENGINEER_USER
 # Its settings, with its IRC password and the proxy key, and its OpenCode model profile: <etc>/<name>.json, both

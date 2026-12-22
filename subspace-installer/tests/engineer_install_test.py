@@ -631,21 +631,31 @@ class SettingsTests(unittest.TestCase):
 
     def test_status_needs_an_enabled_build_and_a_capable_shared_operator_gateway(self):
         cfg = {"engineer": {"account": "example"}, "stargate": {"api": {"port": 8000}}}
-        shared = SimpleNamespace(primary=True, user=runtime.GATEWAY)
-        native = SimpleNamespace(primary=True, user="example-officer")
+        gateway = SimpleNamespace(gid=42)
         source = SimpleNamespace(has=lambda name: name == "engineer_status")
-        with patch.object(engineer_install, "UPDATE_ENABLED", False):
-            self.assertIsNone(runtime.operator_status_group(cfg, source, [shared]))
-        with patch.object(engineer_install, "UPDATE_ENABLED", True), patch.object(runtime, "directory") as create, \
-                patch.object(runtime, "group_id", return_value=42), patch.object(runtime.pwd, "getpwnam",
-                return_value=SimpleNamespace(pw_uid=40)), patch("engineer_status_export.check_directory") as verify:
-            self.assertIsNone(runtime.operator_status_group(cfg, source, [native]))
-            self.assertIsNone(runtime.operator_status_group(cfg, SimpleNamespace(has=lambda _: False), [shared]))
-            create.assert_not_called()
-            self.assertEqual(runtime.operator_status_group(cfg, source, [shared]), 42)
-            path = runtime.STATE / "engineer-status"
-            create.assert_called_once_with(path, 0o2750, ENGINEER_USER, 42)
+        provision = engineer_install.operator_status_group
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp, patch.object(engineer_install, "UPDATE_ENABLED", True), \
+                patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=40)), \
+                patch("os.chown") as assign, patch("installer_io.check_status_directory") as verify, \
+                patch("installer_io.check_status_acl") as acl:
+            path = Path(temp) / "status"
+            self.assertIsNone(provision(path, cfg, source, None))
+            self.assertIsNone(provision(path, cfg, SimpleNamespace(has=lambda _: False), gateway))
+            self.assertFalse(path.exists())
+            acl.side_effect = ValueError
+            with self.assertRaises(ValueError):
+                provision(path, cfg, source, gateway)
+            assign.assert_not_called()
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+            acl.side_effect = None
+            self.assertEqual(provision(path, cfg, source, gateway), 42)
+            assign.assert_called_once_with(path, 40, 42, follow_symlinks=False)
             verify.assert_called_once_with(path, 40, 42)
+            with patch.object(engineer_install, "UPDATE_ENABLED", False):
+                self.assertIsNone(provision(path, cfg, source, gateway))
+            self.assertEqual(path.stat().st_mode & 0o7777, 0o700)
+
 
     def test_settings_name_each_components_source_and_the_service_accepts_them(self):
         url = "https://git.example.com/example/deployment.git"
