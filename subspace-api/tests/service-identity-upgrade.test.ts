@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
@@ -53,11 +53,17 @@ async function upgradedFrom(start: Before, work: (fixture: Fixture) => Promise<v
 /** Record outer transaction failures after rollback, not a transient lock waiter that can last 1 ms. */
 function beginUpgrade(database: Fixture, folder?: string, retrySeconds?: number) {
   const failures: unknown[] = [];
+  const advisoryMisses: false[] = [];
   const done = Effect.runPromise(
     Effect.flatMap(Database, (db) => {
       const observed: Db = Object.create(db);
       observed.transaction = (work, config) =>
         db.transaction(work, config).pipe(
+          Effect.tap((result) =>
+            Effect.sync(() => {
+              if (result === false) advisoryMisses.push(false);
+            }),
+          ),
           Effect.tapError((error) =>
             Effect.sync(() => {
               failures.push(error);
@@ -70,7 +76,7 @@ function beginUpgrade(database: Fixture, folder?: string, retrySeconds?: number)
     () => ({ ok: true as const }),
     (error: unknown) => ({ ok: false as const, error }),
   );
-  return { failures, done };
+  return { failures, advisoryMisses, done };
 }
 
 async function firstLockFailure(upgrade: ReturnType<typeof beginUpgrade>, statement?: RegExp) {
@@ -326,10 +332,12 @@ test.skipIf(!testDatabase)(
 );
 
 // Requires a disposable server started with autovacuum_naptime=1s and
-// deadlock_timeout=100ms. The test only changes settings on its own table.
+// deadlock_timeout=100ms, log_line_prefix='%p ' and lc_messages=C.
 test.skipIf(!testDatabase || process.env.TEST_MIGRATION_AUTOVACUUM !== "1")(
   "startup gives PostgreSQL time to make a blocking autovacuum yield",
   async () => {
+    const log = process.env.TEST_MIGRATION_AUTOVACUUM_LOG;
+    if (!log) throw new Error("Set TEST_MIGRATION_AUTOVACUUM_LOG to the disposable server log.");
     const database = await isolatedDatabase("migration_vacuum", false);
     const folder = await mkdtemp(join(tmpdir(), "subspace-vacuum-migration-"));
     const observer = new pg.Client({ connectionString: testDatabase });
@@ -358,26 +366,36 @@ test.skipIf(!testDatabase || process.env.TEST_MIGRATION_AUTOVACUUM !== "1")(
         "ALTER TABLE fixture_vacuum ADD COLUMN marker boolean;",
       );
       await client.end();
-      await until(
-        async () =>
-          (
-            await observer.query(
-              `
-        SELECT 1 FROM pg_catalog.pg_stat_activity AS a
+      let worker: number | undefined;
+      await until(async () => {
+        const { rows } = await observer.query<{ pid: number }>(
+          `
+        SELECT a.pid FROM pg_catalog.pg_stat_activity AS a
         JOIN pg_catalog.pg_locks AS l USING (pid)
         WHERE a.datid = $1 AND a.backend_type = 'autovacuum worker'
           AND l.database = $1 AND l.relation = $2 AND l.mode = 'ShareUpdateExclusiveLock' AND l.granted
       `,
-              [target!.oid, target!.relation],
-            )
-          ).rows.length > 0,
-        15_000,
-      );
+          [target!.oid, target!.relation],
+        );
+        worker = rows[0]?.pid;
+        return worker !== undefined;
+      }, 15_000);
 
       const upgrade = beginUpgrade(database, folder, 4);
       try {
         await firstLockFailure(upgrade, /ALTER TABLE fixture_vacuum/u);
         expect(await upgrade.done).toEqual({ ok: true });
+        const cancellation = new RegExp(`^${worker} ERROR:\\s+canceling autovacuum task`, "mu");
+        await until(async () => cancellation.test(await readFile(log, "utf8")));
+        const verify = new pg.Client({ connectionString: database.url });
+        await verify.connect();
+        try {
+          expect((await verify.query("SELECT marker FROM fixture_vacuum LIMIT 1")).rows).toEqual([
+            { marker: null },
+          ]);
+        } finally {
+          await verify.end();
+        }
       } finally {
         await upgrade.done;
       }
@@ -478,6 +496,9 @@ test.skipIf(!testDatabase)(
     await upgradedFrom({ before: serviceAgents }, async (database) => {
       const { client } = database;
       const { id, insertUser, insertKey } = await seedOfficer(database);
+      const {
+        rows: [holder],
+      } = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
       await client.query("BEGIN");
       await client.query("SELECT id FROM agent_credentials WHERE user_id = $1", [id]);
       await client.query("SELECT 'fixture blocker query text is private'");
@@ -498,17 +519,18 @@ test.skipIf(!testDatabase)(
         ]);
         expect(code).toBe(4);
         expect(stderr).toContain("Let active writers, readers, backups or vacuum finish");
-        const blocker = stderr
+        const reported = stderr
           .split("\n")
-          .find((line) => line.startsWith("Possible migration lock blocker: "));
-        const reported = JSON.parse(blocker?.split(": ").slice(1).join(": ") ?? "null");
+          .filter((line) => line.startsWith("Possible migration lock blocker: "))
+          .map((line) => JSON.parse(line.slice("Possible migration lock blocker: ".length)))
+          .find((row) => row.pid === holder!.pid);
         expect(reported).toMatchObject({
-          backend_type: "client backend",
-          pid: expect.any(Number),
-          state: "idle in transaction",
-          relations: expect.arrayContaining(["agent_credentials"]),
+          pid: holder!.pid,
+          client_addr: expect.any(String),
+          backend_start: expect.any(String),
         });
-        expect(Object.keys(reported).sort()).toEqual(["backend_type", "pid", "relations", "state"]);
+        expect(Object.keys(reported).sort()).toEqual(["backend_start", "client_addr", "pid"]);
+        expect(stderr).not.toContain("agent_credentials");
         expect(stderr).not.toContain("fixture blocker query text is private");
         expect(
           (await client.query("SELECT to_regclass('service_identity_switch') AS name")).rows,
@@ -573,6 +595,25 @@ test.skipIf(!testDatabase)(
 );
 
 test.skipIf(!testDatabase)(
+  "startup retries after an observed advisory-lock miss and migrates when the holder releases",
+  async () => {
+    await upgradedFrom({ before: serviceAgents }, async (database) => {
+      const lock = "pg_catalog.hashtext('subspace-api-migrations')";
+      await database.client.query(`SELECT pg_catalog.pg_advisory_lock(${lock})`);
+      const upgrade = beginUpgrade(database, undefined, 4);
+      try {
+        await until(async () => upgrade.advisoryMisses.length > 0);
+      } finally {
+        await database.client.query(`SELECT pg_catalog.pg_advisory_unlock(${lock})`);
+        await upgrade.done;
+      }
+      await assertUpgraded(database, upgrade);
+    });
+  },
+  20_000,
+);
+
+test.skipIf(!testDatabase)(
   "startup exhausts the retry budget while an advisory lock is still held",
   async () => {
     await upgradedFrom({ before: serviceAgents }, async (database) => {
@@ -630,6 +671,13 @@ test.skipIf(!testDatabase).each(["another role's session", "an idle database"] a
         await client.query(`CREATE VIEW idle_fixture.pg_stat_activity AS
           SELECT pid, backend_type, client_addr, backend_start, usesysid, datname
           FROM pg_catalog.pg_stat_activity WHERE false`);
+        const {
+          rows: [other],
+        } = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+        await client.query(`CREATE FUNCTION idle_fixture.current_database() RETURNS name
+          LANGUAGE sql AS $$ SELECT 'fixture_unrelated_database'::name $$`);
+        await client.query(`CREATE FUNCTION idle_fixture.pg_backend_pid() RETURNS integer
+          LANGUAGE sql AS $$ SELECT ${other!.pid} $$`);
         await client.query(`GRANT USAGE ON SCHEMA idle_fixture TO "${role}"`);
         await client.query(`GRANT SELECT ON idle_fixture.pg_stat_activity TO "${role}"`);
         await client.query(
@@ -649,6 +697,9 @@ test.skipIf(!testDatabase).each(["another role's session", "an idle database"] a
         if (blocked) {
           expect((await owner.query("SELECT pid FROM pg_stat_activity")).rows).toEqual([]);
           const other = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+          expect(
+            (await owner.query("SELECT current_database() AS name, pg_backend_pid() AS pid")).rows,
+          ).toEqual([{ name: "fixture_unrelated_database", pid: other.rows[0]!.pid }]);
           expect(
             (
               await owner.query(

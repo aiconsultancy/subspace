@@ -612,19 +612,22 @@ workers from clients, `pg_read_all_stats` grants the necessary visibility.
 `pg_monitor` also includes that privilege but grants broader access. Neither
 grant is needed to refuse an ordinary client session.
 
-The migrator normally uses PostgreSQL's minimum positive lock wait of 1 ms
-for DDL. After a lock timeout, if it sees autovacuum and no other clients,
-it allows the deadlock timer to make an interruptible autovacuum yield when
-enough retry time remains. PostgreSQL does not interrupt anti-wraparound
+The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for the
+idle check and DDL. If an actual migration statement times out on a lock,
+the migrator can give PostgreSQL's deadlock timer time to make an interruptible
+autovacuum yield. It probes a single table held by autovacuum in a separate
+short transaction, only when it sees no other clients and enough retry time
+remains. It never uses the longer wait for DDL. PostgreSQL does not interrupt anti-wraparound
 autovacuum for a lock waiter. A limited role that cannot see the worker's
 backend type keeps the short wait. These waits do not limit how long an
 acquired statement runs, nor guarantee that a concurrent writer cannot
 become a deadlock victim. On a lock timeout it rolls back the transaction
-and retries with capped, jittered
-backoff. The migration advisory lock is also tried without waiting and retried
+and retries with capped, jittered backoff. The migration advisory lock is
+also tried without waiting and retried
 within the same window. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets that window
 from the first contention (integer 1–1800, default 300). On exhaustion the CLI
-reports possible relation lock holders from the same pool after rollback. Let readers,
+reports only PID, address and start time for possible relation lock holders
+from the same pool after rollback. Let readers,
 backups or vacuum finish and retry; do not broaden database permissions for
 a lock timeout. If raising the window, size platform startup and rollout
 deadlines for the longer budget and the migration's execution time.
@@ -3073,7 +3076,9 @@ on the server named in `TEST_DATABASE_URL`.
 To exercise cancellation of a real autovacuum worker, run
 `tests/service-identity-upgrade.test.ts` with `TEST_MIGRATION_AUTOVACUUM=1`
 against a disposable PostgreSQL started with `autovacuum_naptime=1s` and
-`deadlock_timeout=100ms`. The fixture changes only its own database.
+`deadlock_timeout=100ms`. Also set `log_line_prefix='%p '` and `lc_messages=C`,
+and point `TEST_MIGRATION_AUTOVACUUM_LOG` at its server log. The fixture
+checks cancellation of the observed worker and changes only its own database.
 The sign-in, username, IRC, agent key, enrolment, pairing and device tests need only
 `TEST_DATABASE_URL`: each creates an isolated database there and runs the API
 in-process, trusting a fictional Entra tenant whose keys only the test holds. The

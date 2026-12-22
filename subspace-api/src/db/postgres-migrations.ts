@@ -46,15 +46,8 @@ export function migrationLockRetrySeconds(setting: string | undefined) {
 
 export class MigrationConfigurationError extends Error {}
 
-type MigrationLockHolder = {
-  backend_type: string | null;
-  pid: number;
-  state: string | null;
-  relations: string[];
-};
-
 export class MigrationLocksBusy extends Error {
-  constructor(readonly holders: readonly MigrationLockHolder[] | undefined) {
+  constructor(readonly holders: readonly MigrationClient[] | undefined) {
     super(
       "Could not acquire PostgreSQL migration locks before the retry budget expired. Let active writers, readers, backups or vacuum finish, then retry the upgrade.",
     );
@@ -78,30 +71,55 @@ export function isMigrationLockTimeout(error: unknown): error is EffectDrizzleQu
   );
 }
 
-/** After rollback, sample current candidates, not an exact historical wait graph. */
-function sampleLockHolders(db: Db) {
-  return db.execute<MigrationLockHolder>(
-    sql`
-    SELECT a.backend_type, l.pid, a.state, array_agg(DISTINCT c.relname::text ORDER BY c.relname::text) AS relations
-    FROM pg_catalog.pg_locks l
-    JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid AND a.datname = current_database()
-    JOIN pg_catalog.pg_class c ON c.oid = l.relation
-    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      WHERE l.granted AND l.locktype = 'relation' AND l.pid <> pg_backend_pid()
-        AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
-      AND n.nspname = ANY(current_schemas(false)) AND c.relkind IN ('r', 'p', 'f', 'm')
-    GROUP BY a.backend_type, l.pid, a.state
-      ORDER BY l.pid
-  `,
-    "objects",
-  );
-}
-
 type MigrationClient = {
   readonly pid: number;
   readonly client_addr: string | null;
   readonly backend_start: string | null;
 };
+
+const activityIdentifiers = sql`a.pid, host(a.client_addr) AS client_addr,
+  to_char(a.backend_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS backend_start`;
+
+/** Within a transaction, do not resolve catalog helpers or operators through user schemas. */
+function catalogActivity<A, E>(db: Db, work: (schemas: string[]) => Effect.Effect<A, E>) {
+  return Effect.gen(function* () {
+    const [original] = yield* db.execute<{ path: string; schemas: string[] }>(
+      sql`SELECT pg_catalog.current_setting('search_path') AS path, pg_catalog.current_schemas(false)::pg_catalog.text[] AS schemas`,
+      "objects",
+    );
+    if (!original)
+      return yield* Effect.fail(new Error("Could not read the migration search path."));
+    yield* db.execute(sql`SET LOCAL search_path = pg_catalog, pg_temp`);
+    const result = yield* work(original.schemas);
+    // On error the enclosing transaction rolls back the setting along with the read.
+    yield* db.execute(sql`SELECT pg_catalog.set_config('search_path', ${original.path}, true)`);
+    return result;
+  });
+}
+
+/** After rollback, sample current candidates, not an exact historical wait graph. */
+function sampleLockHolders(db: Db) {
+  return db.transaction((tx) =>
+    catalogActivity(tx, (schemas) =>
+      tx.execute<MigrationClient>(
+        sql`
+        SELECT ${activityIdentifiers}
+        FROM pg_catalog.pg_stat_activity a
+        WHERE a.datname = current_database() AND a.pid <> pg_backend_pid()
+          AND EXISTS (
+            SELECT 1 FROM pg_catalog.pg_locks l
+            JOIN pg_catalog.pg_class c ON c.oid = l.relation
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE l.pid = a.pid AND l.granted AND l.locktype = 'relation' AND l.database = a.datid
+              AND n.nspname = ANY(${sql.param(schemas)}::name[]) AND c.relkind IN ('r', 'p', 'f', 'm')
+          )
+        ORDER BY a.pid
+      `,
+        "objects",
+      ),
+    ),
+  );
+}
 
 export class MigrationClientsPresent extends Error {
   constructor(readonly clients: readonly MigrationClient[]) {
@@ -120,50 +138,70 @@ export const migrationClientPredicate = sql`(
 )`;
 
 function requireIdleDatabase(db: Db) {
-  return db
-    .execute<MigrationClient>(
+  return catalogActivity(db, () =>
+    db.execute<MigrationClient>(
       sql`
-    SELECT pid, host(client_addr) AS client_addr,
-           to_char(backend_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS backend_start
-    FROM pg_catalog.pg_stat_activity
+    SELECT ${activityIdentifiers}
+    FROM pg_catalog.pg_stat_activity a
     WHERE datname = current_database() AND pid <> pg_backend_pid()
       AND ${migrationClientPredicate}
       ORDER BY pid
   `,
       "objects",
-    )
-    .pipe(
-      Effect.flatMap((clients) =>
-        clients.length ? Effect.fail(new MigrationClientsPresent(clients)) : Effect.void,
-      ),
-    );
+    ),
+  ).pipe(
+    Effect.flatMap((clients) =>
+      clients.length ? Effect.fail(new MigrationClientsPresent(clients)) : Effect.void,
+    ),
+  );
 }
 
 function letAutovacuumYield(db: Db, deadline: number) {
-  return Effect.gen(function* () {
-    // On an otherwise idle database, let PostgreSQL's deadlock timer fire
-    // before lock_timeout so it can cancel a blocking, interruptible autovacuum.
-    // Do not widen the wait just because an ordinary writer or reader holds a lock.
-    const [setting] = yield* db.execute<{ deadlock_ms: number }>(
-      sql`
-        SELECT setting::int AS deadlock_ms
-        FROM pg_catalog.pg_settings WHERE name = 'deadlock_timeout'
-          AND EXISTS (
-            SELECT 1 FROM pg_catalog.pg_stat_activity
-            WHERE datname = current_database() AND backend_type = 'autovacuum worker'
-          )
+  const probe = db.transaction((tx) =>
+    Effect.gen(function* () {
+      yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
+      const [vacuum] = yield* catalogActivity(tx, (schemas) =>
+        tx.execute<{
+          deadlock_ms: number;
+          schema: string;
+          relation: string;
+        }>(
+          sql`
+        SELECT s.setting::int AS deadlock_ms, n.nspname AS schema, c.relname AS relation
+        FROM pg_catalog.pg_stat_activity a
+        JOIN pg_catalog.pg_locks l ON l.pid = a.pid AND l.database = a.datid
+        JOIN pg_catalog.pg_class c ON c.oid = l.relation
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        CROSS JOIN pg_catalog.pg_settings s
+        WHERE a.datname = current_database() AND a.backend_type = 'autovacuum worker'
+          AND s.name = 'deadlock_timeout' AND l.granted AND l.mode = 'ShareUpdateExclusiveLock'
+          AND c.relkind = 'r' AND n.nspname = ANY(${sql.param(schemas)}::name[])
           AND NOT EXISTS (
             SELECT 1 FROM pg_catalog.pg_stat_activity
             WHERE datname = current_database() AND pid <> pg_backend_pid()
               AND ${migrationClientPredicate}
           )
+        ORDER BY l.pid, l.relation LIMIT 1
       `,
-      "objects",
-    );
-    if (!setting) return;
-    const wait = setting.deadlock_ms + 100; // Leave time for the worker to release its locks after the signal.
-    if (wait >= deadline - performance.now()) return;
-    yield* db.execute(sql`SELECT pg_catalog.set_config('lock_timeout', ${`${wait}ms`}, true)`);
+          "objects",
+        ),
+      );
+      if (!vacuum) return;
+      const wait = vacuum.deadlock_ms + 100; // Time for the worker to release the lock after the signal.
+      if (wait >= deadline - performance.now()) return;
+      // Widen only this single lock statement, never DDL or a whole migration transaction.
+      // This mode conflicts with autovacuum, not ordinary readers or writers, and ONLY
+      // prevents walking descendant tables. PostgreSQL decides whether the worker can yield.
+      const timeout = `${wait}ms`;
+      yield* tx.execute(sql`SELECT pg_catalog.set_config('statement_timeout', ${timeout}, true),
+      pg_catalog.set_config('lock_timeout', ${timeout}, true)`);
+      yield* tx.execute(sql`LOCK TABLE ONLY ${sql.identifier(vacuum.schema)}.${sql.identifier(vacuum.relation)}
+      IN SHARE UPDATE EXCLUSIVE MODE`);
+    }),
+  );
+  return Effect.suspend(() => {
+    const remaining = deadline - performance.now();
+    return remaining > 1 ? probe.pipe(Effect.timeout(remaining), Effect.ignore) : Effect.void;
   });
 }
 
@@ -177,54 +215,56 @@ export function migratePostgres(
 ) {
   return Effect.gen(function* () {
     const lineage = migrationLineage(folder);
-    const migrateOnce = (ddlRetryDeadline: number | undefined) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          // Check before looking for the advisory lock, on every attempt. This
-          // is not a fence against reconnects; all API instances must stay stopped.
-          if (requireIdle) yield* requireIdleDatabase(tx);
-          // Serialise the legacy upgrade and its baseline receipt with API startup on any replica.
-          const [lock] = yield* tx.execute<{ acquired: boolean }>(
-            sql`SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('subspace-api-migrations')) AS acquired`,
-            "objects",
-          );
-          if (!lock?.acquired) return false;
-          // DDL cannot generally request NOWAIT. Use PostgreSQL's minimum positive lock wait for
-          // all remaining statements, independent of any writer's deadlock timer. This is not a
-          // statement deadline: a migration can still run for as long as it needs once a lock is granted.
-          yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
-          if (ddlRetryDeadline !== undefined) yield* letAutovacuumYield(tx, ddlRetryDeadline);
-          const applied = (yield* appliedNames(tx)) ?? [];
-          const plan = migrationPlan(lineage, applied);
-          if (lineage.baseline && plan.pending.length > 0 && plan.unknown > 0)
-            return yield* Effect.fail(new Error("The database has unknown migrations."));
+    const migrationStatements = new Set(
+      [...lineage.active, ...lineage.legacy].flatMap(({ sql }) => sql),
+    );
+    const migrateOnce = db.transaction((tx) =>
+      Effect.gen(function* () {
+        // Also bound the idle read itself. A timeout rolls back the attempt and
+        // the next attempt checks clients again before ever taking the advisory lock.
+        yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
+        // Check before looking for the advisory lock, on every attempt. This
+        // is not a fence against reconnects; all API instances must stay stopped.
+        if (requireIdle) yield* requireIdleDatabase(tx);
+        // Serialise the legacy upgrade and its baseline receipt with API startup on any replica.
+        const [lock] = yield* tx.execute<{ acquired: boolean }>(
+          sql`SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('subspace-api-migrations')) AS acquired`,
+          "objects",
+        );
+        if (!lock?.acquired) return false;
+        const applied = (yield* appliedNames(tx)) ?? [];
+        const plan = migrationPlan(lineage, applied);
+        if (lineage.baseline && plan.pending.length > 0 && plan.unknown > 0)
+          return yield* Effect.fail(new Error("The database has unknown migrations."));
 
-          if (plan.bridging) {
-            yield* migrate(tx, { migrationsFolder: lineage.legacyFolder });
-            const { name, hash, folderMillis } = plan.bridging;
-            yield* tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (name, hash, created_at)
+        if (plan.bridging) {
+          yield* migrate(tx, { migrationsFolder: lineage.legacyFolder });
+          const { name, hash, folderMillis } = plan.bridging;
+          yield* tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (name, hash, created_at)
         VALUES (${name}, ${hash}, ${folderMillis})`);
-          }
-          yield* migrate(tx, { migrationsFolder: folder });
-          return true;
-        }),
-      );
+        }
+        yield* migrate(tx, { migrationsFolder: folder });
+        return true;
+      }),
+    );
     let deadline: number | undefined;
-    let ddlContended = false;
     let backoff = 100;
     while (deadline === undefined || performance.now() < deadline) {
-      const result = yield* Effect.result(migrateOnce(ddlContended ? deadline : undefined));
+      const result = yield* Effect.result(migrateOnce);
+      let ddlContended = false;
       // The outer transaction has rolled back all DDL, journal writes and partial locks.
       if (Result.isSuccess(result)) {
         if (result.success) return;
-        ddlContended = false;
       } else {
         if (!isMigrationLockTimeout(result.failure)) return yield* Effect.fail(result.failure);
-        ddlContended = true;
+        ddlContended = migrationStatements.has(result.failure.query);
       }
       const now = performance.now();
       deadline ??= now + retrySeconds * 1000;
-      const remaining = deadline - now;
+      // This is the application's own migration statement, not a session SQL lookup.
+      // Exclude the guard and both our and Drizzle's migration history queries.
+      if (ddlContended) yield* letAutovacuumYield(db, deadline);
+      const remaining = deadline - performance.now();
       if (remaining <= 1) break;
       const delay = backoff * (0.5 + Math.random() * 0.5);
       // Leave room for a final non-blocking attempt, but never start it after the deadline.
