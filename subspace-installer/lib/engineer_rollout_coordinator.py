@@ -435,19 +435,30 @@ class Rollouts:
             return document is None or lapsed
         return document is not None and lapsed and bool(lease.get("holder"))
 
-    def publish_bound(self, plan, document, version):
-        """One binding before any first publication, lease takeover or replacement.
-        A lost acknowledgement leaves its intent intact for the next read."""
+    def publish_bound(self, plan, document, version, expected=None):
+        """One publication boundary for initial plans, replacement, takeover and phase changes.
+        The final successful readiness and journal version checks admit the write. Never hold
+        the SQLite writer lock over the exchange. A lost acknowledgement retains its binding."""
         key = document["key"]
         reserved, fresh = self.store.reserve(key, plan)
         if not reserved:
             return False
-        if self.still_ready(plan.id, document["targetDigest"]) and self.exchange.write_rollout(
-                self.settings.scope, document, version):
+        admitted = (self.still_ready(plan.id, document["targetDigest"])
+                    and self.store.find(key) == expected
+                    and (expected is None or expected.plan == plan.id))
+        claiming = document["lease"].get("adopting")
+        if claiming and expected and expected.state in FINAL:
+            return False
+        completing = (expected and expected.state not in FINAL
+                      and document["state"] == RolloutState.DONE.value)
+        if admitted and completing and expected.state is not RolloutState.CANARY_VERIFY:
+            # Rolling completion is durable once admitted even on a lost acknowledgement.
+            admitted = self.move(expected, RolloutState.DONE, "done", "monitor")
+        if admitted and self.exchange.write_rollout(self.settings.scope, document, version):
+            if completing and expected.state is RolloutState.CANARY_VERIFY:
+                self.complete_canary(expected)
             return True
-        # A takeover already observed this key on the exchange. Its local binding
-        # survives even a lost lease race. Only new keys can be unreserved.
-        if fresh and not document["lease"].get("adopting"):
+        if fresh and not claiming and expected is None:
             self.store.release_rejected(key, plan.id)
         return False
 
@@ -482,7 +493,8 @@ class Rollouts:
                         self.rollout_for(document, version=read.version)
                     return
                 claimed = {"holder": self.settings.fleet, "adopting": True, "expires": self.now() + self.settings.lease_seconds}
-                if self.publish_bound(trusted[2], {**document, "lease": claimed}, read.version):
+                if self.publish_bound(trusted[2], {**document, "lease": claimed}, read.version,
+                                      self.store.find(document["key"])):
                     self.rollout_for(document, adopt=True)
                 return
         if document and document["state"] == RolloutState.DONE.value:
@@ -541,17 +553,7 @@ class Rollouts:
         if unchanged and not renewing and not adopting:
             return
         updated["lease"] = {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}
-        if not self.still_ready(rollout.plan, rollout.target_digest):
-            return
-        if completing and rollout.state is not RolloutState.CANARY_VERIFY:
-            # Rolling completion is durable once admitted even on a lost acknowledgement.
-            if not self.move(rollout, RolloutState.DONE, "done", "monitor"):
-                return
-        elif completing and self.store.get(rollout.id) != completing:
-            return
-        if self.exchange.write_rollout(self.settings.scope, updated, read.version):
-            if completing and rollout.state is RolloutState.CANARY_VERIFY:
-                self.complete_canary(rollout)
+        if self.publish_bound(self.plans.get(rollout.plan), updated, read.version, rollout):
             for old, new, event, next_step, impact in self.unpublished:
                 self.store.report(rollout, new.value, f"{old.value} to {new.value}", lambda run: rollout_line(
                     run, self.settings.scope, event, self.settings.channel, next_step, impact=impact))
@@ -920,7 +922,8 @@ class Rollouts:
         if (not isinstance(revisions, dict) or not revisions or not isinstance(components, dict)
                 or set(revisions) != set(self.local(rollout)["components"])):
             return Verdict.FAILED
-        if any(not isinstance(components.get(name), dict) or components[name].get("running") != commit
+        if any(not isinstance(commit, str) or not commit or not isinstance(components.get(name), dict)
+               or components[name].get("running") != commit
                for name, commit in revisions.items()):
             return Verdict.FAILED
         return Verdict.PASSED if check.get("healthy") is True else Verdict.FAILED

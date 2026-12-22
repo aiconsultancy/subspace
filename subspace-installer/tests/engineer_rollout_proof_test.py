@@ -222,6 +222,21 @@ class PhaseGateTest(Rollout):
 
 
 class PublicationTest(Rollout):
+    def test_abandonment_before_shared_publication_stops_the_turn(self):
+        a = self.fleets()["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        publish = a.rollouts.publish_bound
+
+        def abandon(plan, document, version, expected=None):
+            self.assertEqual(document["state"], S.SHARED.value)
+            self.assertTrue(a.store.transition(expected, S.ABANDONED))
+            return publish(plan, document, version, expected)
+
+        a.rollouts.publish_bound = abandon
+        self.round()
+        self.assertEqual(self.state(), S.CANARY_VERIFY.value)
+        self.assertEqual(self.pins.opened, 0)
+
     def test_abandonment_during_the_final_gate_prevents_completion(self):
         a = self.fleets(waves=(("fleet-a",),), shared=(), standby=None)["fleet-a"]
         self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
