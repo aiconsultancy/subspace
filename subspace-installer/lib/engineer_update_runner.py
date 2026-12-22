@@ -356,9 +356,10 @@ class Production:
             inputs = PlanInputs(config,
                                 self.inputs.fixture_secrets,
                                 installed=self.inputs.installed_fleet if selected.get("upgrade") else None)
+            sandbox = partial(projection_check, spawn=supervisor, run=privileged)
             receipts = self.pair_runner(sources, inputs, self.scratch.path, state_dir=self.state,
                                         check_workspace=check_workspace,
-                                        check_runner=partial(projection_check, spawn=supervisor, run=privileged),
+                                        check_runner=sandbox, installer_runner=sandbox,
                                         spawn=supervisor, run=privileged)
         summary = [{"name": record.name, "status": record.outcome, "exitCode": record.exit_code,
                     **({"reason": record.reason} if record.reason else {})} for record in receipts]

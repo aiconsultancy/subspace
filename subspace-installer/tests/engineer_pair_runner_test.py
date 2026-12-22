@@ -112,6 +112,11 @@ class FleetVM:
             phase = exec_argv[0]
             binds = {inner[i + 2]: Path(inner[i + 1]) for i, flag in enumerate(inner) if flag == "--ro-bind"}
             path = next(inner[i + 2] for i, flag in enumerate(inner) if flag == "--setenv" and inner[i + 1] == "PATH")
+            if "/etc" in binds:
+                assert not (binds["/etc"] / "sudoers").exists()
+                assert len((binds["/etc"] / "passwd").read_text().splitlines()) == 1
+                assert (binds["/etc"] / "ssl/certs/ca-certificates.crt").stat().st_size
+                assert exec_argv != ("test", "-f", "fixture")
             tools = binds.get(TOOLS)
             self.check_launches.append((app, tuple(exec_argv), path,
                                         tools and stargate_source.file_digest(tools / "bun")))
@@ -746,35 +751,35 @@ class PairTests(unittest.TestCase):
         self.assertEqual((export / stage.BUN_CACHE / "fixture").read_text(), "private write")
         self.assertEqual((self.sources.bun_cache / "fixture").read_bytes(), b"")
 
-    def test_projection_check_supplies_disposable_tool_settings_without_host_accounts(self):
-        worktree = self.root / "source"
-        worktree.mkdir()
-        with patch.object(pair, "_phase") as phase:
-            def inspect(name, app, mounts, *args, **kwargs):
-                nonlocal etc
-                ((etc, target),) = mounts
-                self.assertEqual(target, "/etc")
-                self.assertEqual(etc.parent.parent, self.root)
-                self.assertEqual((etc / "os-release").readlink(), Path("/usr/lib/os-release"))
-                self.assertEqual((etc / "hosts").read_text(), "127.0.0.1 localhost\n")
-                self.assertEqual((etc / "ssl/certs/ca-certificates.crt").readlink().parent,
-                                 Path("/usr/share/ca-certificates/mozilla"))
-                self.assertIn("distinguished_name", (etc / "ssl/openssl.cnf").read_text())
-                self.assertEqual(len((etc / "passwd").read_text().splitlines()), 1)
-                if Path("/usr/bin/mawk").is_file():
-                    self.assertEqual((etc / "alternatives/awk").readlink(), Path("/usr/bin/mawk"))
-                raise TimeoutError
-
-            etc = None
-            phase.side_effect = inspect
-            with self.assertRaises(TimeoutError):
-                pair.projection_check(Check("fixture", ("true",), 5), worktree)
-            self.assertFalse(etc.parent.exists())
+    def test_installer_tools_use_the_configured_awk_and_public_roots(self):
+        usr = self.root / "usr"
+        (usr / "bin").mkdir(parents=True)
+        for name in ("mawk", "gawk"):
+            (usr / "bin" / name).touch(mode=0o755)
+        awk = usr / "bin/awk"
+        awk.symlink_to("gawk")
+        roots = usr / "share/ca-certificates/mozilla"
+        roots.mkdir(parents=True)
+        (roots / "public.crt").write_bytes(b"fixture")
+        (roots / "other.crt").symlink_to(roots / "public.crt")
+        etc = self.root / "tools"
+        etc.mkdir()
+        pair._installer_tools(etc, usr)
+        self.assertEqual((etc / "alternatives/awk").readlink(), usr / "bin/gawk")
+        self.assertEqual((etc / "ssl/certs/ca-certificates.crt").read_bytes(), b"fixture")
+        self.assertEqual((etc / "hosts").read_text(), "127.0.0.1 localhost\n")
+        self.assertIn("distinguished_name", (etc / "ssl/openssl.cnf").read_text())
+        awk.unlink()
+        awk.symlink_to("/bin/false")
+        other = self.root / "other"
+        other.mkdir()
+        with self.assertRaises(ValueError):
+            pair._installer_tools(other, usr)
 
     def test_plan_passwd_contains_only_root_and_synthetic_requesters(self):
         etc = self.root / "plan-etc"
         config = {"engineer": {"requestUsers": ["fixture-reader", "root", "fixture-admin", "fixture-reader"]}}
-        pair._plan_etc(etc, config)
+        pair._synthetic_etc(etc, config["engineer"]["requestUsers"])
         accounts = [line.split(":") for line in (etc / "passwd").read_text().splitlines()]
         self.assertEqual([(fields[0], fields[2], fields[3]) for fields in accounts],
                          [("root", "0", "0"), ("fixture-admin", "40000", "40000"), ("fixture-reader", "40001", "40001")])
@@ -787,7 +792,7 @@ class PairTests(unittest.TestCase):
         app = self.root / "app"
         (app / "plan").mkdir(parents=True, mode=0o700)
         etc = self.root / "etc"
-        pair._plan_etc(etc, engineer_fixture().config)
+        pair._synthetic_etc(etc, engineer_fixture().config["engineer"]["requestUsers"])
         stargate = self.root / "stargate"
         mirror = self.sources.stargate_mirror
         stargate_source.git(mirror, "init", "--quiet")

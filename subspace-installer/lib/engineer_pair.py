@@ -10,7 +10,6 @@ import re
 import shutil
 import stat
 import subprocess
-import tempfile
 from typing import NamedTuple
 
 from engineer_checks import CheckReceipt, read_checks, run_check, tool_binding
@@ -103,9 +102,8 @@ def _write_inputs(app, inputs):
             json.dump(value, stream, allow_nan=False)
 
 
-def _plan_etc(directory, config):
-    """Resolve fixture requesters with unique synthetic UIDs and no sudo grants."""
-    users = linux_users(config.get("engineer", {}).get("requestUsers", []), "engineer.requestUsers")
+def _synthetic_etc(directory, users=(), *, installer=False):
+    """Only synthetic accounts. Built-in installer tests also use the distribution's public tools."""
     accounts = sorted(set(users) - {"root"})
     if len(accounts) > 1024:
         raise ValueError("Too many synthetic Engineer requester accounts")
@@ -115,9 +113,33 @@ def _plan_etc(directory, config):
         f"{user}:x:{uid}:{uid}:Fixture requester:/nonexistent:/usr/sbin/nologin\n" for uid, user in ids))
     (directory / "group").write_text("root:x:0:\n" + "".join(f"{user}:x:{uid}:\n" for uid, user in ids))
     (directory / "nsswitch.conf").write_text("passwd: files\ngroup: files\n")
+    if installer:
+        _installer_tools(directory)
+        return
     (directory / "sudoers.d").mkdir(mode=0o755)
     (directory / "sudoers").write_text("# Synthetic policy; no grants.\n@includedir /etc/sudoers.d\n")
     (directory / "sudoers").chmod(0o440)
+
+
+def _installer_tools(directory, usr=Path("/usr")):
+    """Supply the settings for localhost, awk and ephemeral test certificates without exposing host /etc."""
+    (directory / "os-release").symlink_to("/usr/lib/os-release")
+    (directory / "hosts").write_text("127.0.0.1 localhost\n")
+    (directory / "ssl/certs").mkdir(parents=True)
+    (directory / "ssl/openssl.cnf").write_text("[req]\ndistinguished_name = dn\n[dn]\n")
+    roots = usr / "share/ca-certificates/mozilla"
+    with (directory / "ssl/certs/ca-certificates.crt").open("xb") as bundle:
+        for cert in sorted(roots.glob("*.crt")):
+            if cert.is_file() and not cert.is_symlink():
+                with cert.open("rb") as source:
+                    shutil.copyfileobj(source, bundle)
+        if not bundle.tell():
+            raise ValueError("Installer checks require the distribution ca-certificates package")
+    awk = (usr / "bin/awk").resolve(strict=True)
+    if awk.parent != usr / "bin" or not awk.is_file() or not os.access(awk, os.X_OK):
+        raise ValueError("Installer checks need awk under /usr/bin")
+    (directory / "alternatives").mkdir()
+    (directory / "alternatives/awk").symlink_to(awk)
 
 
 def interface(tree):
@@ -228,30 +250,15 @@ def effective_settings(mirror, commit, inputs, scratch, *, spawn=subprocess.Pope
         return Effective.from_report(report, upgrade)
 
 
-def projection_check(check, worktree, *, tools=None, spawn=subprocess.Popen, run=systemd_command):
+def projection_check(check, worktree, *, tools=None, etc=None, spawn=subprocess.Popen, run=systemd_command):
     """Run a pair check in the projection worktree, in the pair's sandbox. With tools, a directory of verified
     programs, the check finds them first on its PATH, bound read-only at engineer_checks.TOOLS."""
     bind, search_path = tool_binding(tools)
     mounts = () if bind is None else (bind,)
-    # Debian and Ubuntu resolve awk through /etc/alternatives. OpenSSL also needs a request
-    # configuration for the installer's ephemeral certificates. Never expose the host's /etc.
-    with tempfile.TemporaryDirectory(dir=worktree.parent) as temp:
-        etc = Path(temp) / "etc"
-        _plan_etc(etc, {})
-        (etc / "os-release").symlink_to("/usr/lib/os-release")
-        (etc / "hosts").write_text("127.0.0.1 localhost\n")
-        (etc / "ssl/certs").mkdir(parents=True)
-        # One public distribution root for tests of the Git trust prerequisite. The namespace stays offline.
-        (etc / "ssl/certs/ca-certificates.crt").symlink_to("/usr/share/ca-certificates/mozilla/ISRG_Root_X1.crt")
-        (etc / "ssl/openssl.cnf").write_text("[req]\ndistinguished_name = dn\n[dn]\n")
-        (etc / "alternatives").mkdir()
-        for name in ("mawk", "gawk", "original-awk"):
-            program = Path("/usr/bin") / name
-            if program.is_file():
-                (etc / "alternatives/awk").symlink_to(program)
-                break
-        return _phase(check.name, worktree, (*mounts, (etc, "/etc")), check.run, check.timeout_seconds, spawn, run,
-                      memory=f"{check.memory_mib}M", search_path=search_path)
+    if etc is not None:
+        mounts = (*mounts, (etc, "/etc"))
+    return _phase(check.name, worktree, mounts, check.run, check.timeout_seconds, spawn, run,
+                  memory=f"{check.memory_mib}M", search_path=search_path)
 
 
 def _plan_command(offline=True, installed=False):
@@ -307,7 +314,7 @@ def _verified_bun(sources, tools):
 
 def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, state_dir: Path, check_workspace,
              spawn=subprocess.Popen, check_runner=run_check, run=systemd_command,
-             probe: Probe = Probe()) -> list[CheckReceipt]:
+             installer_runner=None, probe: Probe = Probe()) -> list[CheckReceipt]:
     """Prepare two exact commits, run the dry plan, and collect ordered check receipts.
 
     check_workspace is a trusted context manager factory for credential-free
@@ -350,7 +357,7 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         _write_inputs(plan_app, pair_inputs(inputs, selected))
         shutil.copyfile(app / PAYLOAD_MANIFEST, plan_app / PAYLOAD_MANIFEST)
         accounts = root / "plan-etc"
-        _plan_etc(accounts, inputs.config)
+        _synthetic_etc(accounts, linux_users(inputs.config.get("engineer", {}).get("requestUsers", []), "engineer.requestUsers"))
         plan_mounts = ((subspace, BOOTSTRAP), (stargate, STARGATE_INPUT), (accounts, "/etc"))
         declared = interface(subspace)
         offline, upgrade = OFFLINE in declared, inputs.installed is not None
@@ -368,8 +375,14 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         deps = _phase("stargate-dependencies", app, (helper, (bun, BUN_INPUT)),
                       _isolated_helper("install-deps"), STAGING_TIMEOUT, spawn, run)
         receipts = [staged, plan, deps, *repository_refused]
-        checks = (*named_checks("installer", installer_checks()), *repository)
-        receipts.extend(run_check_group(checks, subspace, scratch, check_workspace, check_runner))
+        builtins = named_checks("installer", installer_checks())
+        if installer_runner is not None:
+            etc = root / "installer-etc"
+            _synthetic_etc(etc, installer=True)
+            receipts.extend(run_check_group(builtins, subspace, scratch, check_workspace,
+                                            partial(installer_runner, etc=etc)))
+            builtins = ()
+        receipts.extend(run_check_group((*builtins, *repository), subspace, scratch, check_workspace, check_runner))
         receipts.extend(gateway_refused)
         if deps.exit_code != 0:
             receipts.extend(CheckReceipt.not_run(name, "Stargate's dependencies did not install.")
