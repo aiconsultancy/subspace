@@ -35,7 +35,7 @@ from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag,
                             PublicationPrerequisite, PushRejected, ReconciliationUnavailable, RetryableForgeError,
                             Unconfirmed, VisibilityLag, require_commit)
 from engineer_plan_model import StepState
-from engineer_plans import PlanStore, digest, encoded
+from engineer_plans import CreateReservation, PlanStore, digest, encoded
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation
 from engineer_updates import (Outcome, bound_reconciliation, done, error_text, forge_outcome, reconciliation_left,
                               start_reconciliation)
@@ -102,10 +102,10 @@ class Checkpoint:
             polls = stored.pop("delivery_polls", 0)
             stored.pop("create_pull", None)  # Legacy checkpoints cached PR text; the tested commit owns it now.
             if isinstance(stored.get("pending"), dict):
-                stored["pending"] = Pending(**{"attempted": True, **stored["pending"]})
+                stored["pending"] = Pending(**{"attempted": True, "create_attempted": True, **stored["pending"]})
             elif intended is not None:
                 stored["pending"] = Pending(intended, delivered, 0 if delivered else polls, polls if delivered else 0,
-                                            attempted=True)
+                                            attempted=True, create_attempted=True)
             previous = cls(**{**stored, "superseded": tuple(stored.get("superseded") or ())})
         except TypeError:
             if stored.get("branch") is not None or stored.get("earlier") or stored.get("pending") is not None:
@@ -485,6 +485,7 @@ class Run:
             if checkpoint.pull is None and isinstance(error, (BranchMissing, BranchMoved)):
                 action = f"Restore the tested {name} or reset the plan: {error_text(error)}"
                 return self.refuse_publication(PushRejected(action))
+            self.suspend_reconciliation()
             return Outcome.blocked({"action": f"Verify {name} on GitHub: {error_text(error)}"}, operator=True)
         return forge_outcome(error)
 
@@ -513,17 +514,16 @@ class Run:
                 return self.bind_pending(publication, store)
         try:
             if checkpoint.pull is None:
-                def reserve_create():
-                    if self.plans is None:
-                        raise CreateRejected("Publication requires a persistent plan store")
-                    self.within_budget()
-                    self.update_pending(create_attempted=True)
+                def record_create(attempted):
+                    if attempted:
+                        self.within_budget()
+                    self.update_pending(create_attempted=attempted)
 
+                if self.plans is None:
+                    raise CreateRejected("Publication requires a persistent plan store")
+                creation = CreateReservation(self.plans, pending.create_attempted, record_create)
                 pull = publication.bind(pending.intended, lambda: self.create_message(pending.intended, store),
-                                        delivered=pending.delivered, remember=self.remember_pull,
-                                        observing_create=pending.create_attempted, plans=self.plans,
-                                        before_create=reserve_create,
-                                        retry_create=lambda: self.update_pending(create_attempted=False))
+                                        delivered=pending.delivered, remember=self.remember_pull, creation=creation)
             else:
                 return self.observe_delivered_pull(publication, publication.pending_status(checkpoint.pull))
         except CreateLag as error:

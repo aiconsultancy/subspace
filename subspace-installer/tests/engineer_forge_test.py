@@ -19,11 +19,11 @@ from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_forge import (CREDENTIAL, CreateRejected, Forge, ForgeError, HTTPFailure, NoAnswer, Publication, Pull, RateLimited, StaleHead, Unconfirmed,  # noqa: E402
+from engineer_forge import (CREDENTIAL, CreateLag, CreateRejected, Forge, ForgeError, HTTPFailure, NoAnswer, Publication, Pull, RateLimited, StaleHead, Unconfirmed,  # noqa: E402
                             merge_record)
 from engineer_git import ISOLATED, ORIGINAL_OBJECTS, Result, git as hardened_git, run  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git  # noqa: E402
-from engineer_plans import PlanStore, StepState, digest  # noqa: E402
+from engineer_plans import CreateReservation, PlanStore, StepState, digest  # noqa: E402
 
 REPO = "example-org/project"
 TOKEN = "fixture_secret_not_a_real_token"
@@ -93,6 +93,20 @@ class FakeForge:
         return BytesIO(json.dumps(value).encode())
 
 
+def bind_fixture(publication, commit, *, delivered=False):
+    db = sqlite3.connect(":memory:")
+    try:
+        creation = CreateReservation(PlanStore(db), False, lambda _: None)
+        return publication.bind(commit, lambda: ("Fixture update", "Engineer-Plan: 42"),
+                                delivered=delivered, creation=creation)
+    finally:
+        db.close()
+
+
+def publish_fixture(publication, store, runner, commit):
+    return publication.push(store, runner, commit) or bind_fixture(publication, commit, delivered=True)
+
+
 class ForgeTests(unittest.TestCase):
     def test_short_paginated_pull_lookup_cannot_authorise_create(self):
         for paginated_lookup in (1, 2):
@@ -109,7 +123,7 @@ class ForgeTests(unittest.TestCase):
 
                 publication = Forge(REPO, TOKEN, opener=opener).publication(BRANCH, "main")
                 with self.assertRaisesRegex(ForgeError, "paginated pull request lookup"):
-                    publication.find_or_create(SHA, "Title", "Body")
+                    bind_fixture(publication, SHA)
                 self.assertEqual(fake.calls.count(("GET", "/pulls")), paginated_lookup)
                 self.assertNotIn(("POST", "/pulls"), fake.calls)
                 self.assertIsNone(fake.row)
@@ -155,7 +169,7 @@ class ForgeTests(unittest.TestCase):
         self.assertEqual(minted, [True])
 
     def create(self):
-        return self.forge.publication(BRANCH, "main").find_or_create(SHA, "Fixture update", "Engineer-Plan: 42")
+        return bind_fixture(self.forge.publication(BRANCH, "main"), SHA)
 
     def test_replacement_plan_cannot_create_again_even_after_repository_rename(self):
         for successor in (REPO, "example-org/renamed"):
@@ -167,7 +181,7 @@ class ForgeTests(unittest.TestCase):
                     store = PlanStore(db)
                     store.create("fixture", {"target": "first"}, {})
                     publication = Forge(REPO, TOKEN, opener=fake.open).publication(BRANCH, "main")
-                    publication.bind(SHA, lambda: ("title", "body"), plans=store)
+                    publication.bind(SHA, lambda: ("title", "body"), creation=CreateReservation(store, False, lambda _: None))
                 finally:
                     db.close()
                 # A closed PR is omitted from both of the successor's all-state lookups.
@@ -178,11 +192,11 @@ class ForgeTests(unittest.TestCase):
                     store.create("fixture", {"target": "replacement"}, {})
                     with patch.object(sys.modules[__name__], "REPO", successor):
                         publication = Forge(successor, TOKEN, opener=fake.open).publication(BRANCH, "main")
-                        with self.assertRaisesRegex(CreateRejected, "previous plan"):
-                            publication.bind(SHA, lambda: ("title", "body"), plans=store)
+                        with self.assertRaisesRegex(CreateLag, "previous plan"):
+                            publication.bind(SHA, lambda: ("title", "body"), creation=CreateReservation(store, False, lambda _: None))
                     self.assertEqual(fake.calls.count(("POST", "/pulls")), 1)
-                    self.assertTrue(store.reserve_create(82, BRANCH))
-                    self.assertTrue(store.reserve_create(81, BRANCH + "-other"))
+                    self.assertTrue(CreateReservation(store, False, lambda _: None).reserve(82, BRANCH))
+                    self.assertTrue(CreateReservation(store, False, lambda _: None).reserve(81, BRANCH + "-other"))
                 finally:
                     db.close()
 
@@ -194,7 +208,7 @@ class ForgeTests(unittest.TestCase):
             with self.subTest(identity=identity):
                 self.fake.replies[""] = {"default_branch": "main", "id": identity, "full_name": REPO}
                 with self.assertRaisesRegex(ForgeError, "repository identity"):
-                    self.forge.publication(BRANCH, "main").bind(SHA, lambda: ("title", "body"), plans=store)
+                    self.forge.publication(BRANCH, "main").bind(SHA, lambda: ("title", "body"), creation=CreateReservation(store, False, lambda _: None))
         self.assertNotIn(("POST", "/pulls"), self.fake.calls)
 
     def test_create_recovers_lost_response_and_reuses_the_pr_even_after_merge(self):
@@ -387,8 +401,7 @@ class ForgeTests(unittest.TestCase):
                 self.fake.branch_commit = commit  # Expose the successful Git write to the fixture REST endpoint.
             return result
 
-        with patch.object(Publication, "find_or_create", return_value=Pull(17, commit, "open", None)):
-            return self.publication().publish(store, transport, commit, "Fixture update", "Fixture body")
+        return self.publication().push(store, transport, commit) or Pull(17, commit, "open", None)
 
     def test_push_ref_is_pinned_and_token_is_passed_only_in_child_environment(self):
         self.fake.branch_commit = None
@@ -466,7 +479,7 @@ class ForgeTests(unittest.TestCase):
 
         request = self.forge._request
         with tempfile.TemporaryDirectory() as temp, patch.object(self.forge, "_request", side_effect=changed):
-            adopted = self.publication().publish(self.store(temp), self.no_push, SHA, "Fixture update", "Fixture body")
+            adopted = publish_fixture(self.publication(), self.store(temp), self.no_push, SHA)
         self.assertEqual(adopted, Pull(17, SHA, "merged", MERGED))
         self.assertEqual(self.fake.calls[:4], [("GET", "/pulls"), ("GET", BRANCH_REF), ("GET", ""), ("GET", "/pulls")])
         self.assertNotIn(("POST", "/pulls"), self.fake.calls)
@@ -479,7 +492,7 @@ class ForgeTests(unittest.TestCase):
 
         request = self.forge._request
         with tempfile.TemporaryDirectory() as temp, patch.object(self.forge, "_request", side_effect=changed):
-            adopted = self.publication().publish(self.store(temp), self.no_push, SHA, "Fixture update", "Fixture body")
+            adopted = publish_fixture(self.publication(), self.store(temp), self.no_push, SHA)
         self.assertEqual(adopted, Pull(17, SHA, "closed", None))
         self.assertNotIn(("POST", "/pulls"), self.fake.calls)
 
@@ -494,7 +507,7 @@ class ForgeTests(unittest.TestCase):
             return self.answer(argv)
 
         with tempfile.TemporaryDirectory() as temp, self.assertRaisesRegex(ForgeError, "current default branch"):
-            self.publication().publish(self.store(temp), transport, SHA, "Fixture update", "Fixture body")
+            publish_fixture(self.publication(), self.store(temp), transport, SHA)
         self.assertEqual(self.fake.branch_commit, SHA)
         self.assertNotIn(("POST", "/pulls"), self.fake.calls)
 

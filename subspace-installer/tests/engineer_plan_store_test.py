@@ -311,6 +311,28 @@ class StepTest(Store):
         self.plans.evaluate(self.plan, {"compare": digest("moved")})
         self.assertFalse(self.plans.transition(plan, PlanState.READY))
 
+    def test_create_reservation_and_checkpoint_roll_back_together_on_lost_claim(self):
+        from engineer_plans import CreateReservation
+        key = digest("deploy")
+        self.plans.evaluate(self.plan, {"deploy-repo": key})
+        claim = self.plans.start_step(self.plan, "deploy-repo", key)
+
+        def checkpoint(attempted):
+            if not self.plans.checkpoint_step(self.plan, "deploy-repo", key, {"attempted": attempted}, claim=token):
+                raise RuntimeError("lost claim")
+
+        reservation = CreateReservation(self.plans, False, checkpoint)
+        token = "stale"
+        with self.assertRaisesRegex(RuntimeError, "lost claim"):
+            reservation.reserve(81, "branch")
+        token = claim.token
+        self.assertTrue(reservation.reserve(81, "branch"))
+        token = "stale"
+        with self.assertRaisesRegex(RuntimeError, "lost claim"):
+            reservation.refused(81, "branch")
+        self.assertFalse(reservation.reserve(81, "branch"))
+        self.assertEqual(self.plans.step(self.plan, "deploy-repo").external, {"attempted": True})
+
     def test_a_running_step_saves_its_external_reference_only_under_its_own_claim(self):
         key = digest("deploy")
         self.plans.evaluate(self.plan, {"deploy-repo": key})

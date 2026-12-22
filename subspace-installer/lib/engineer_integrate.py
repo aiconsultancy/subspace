@@ -27,7 +27,7 @@ from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Terminated, commit_fi
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
-from engineer_plans import digest, encoded
+from engineer_plans import CreateReservation, digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
 from engineer_repository_lease import RetryableStoreError, StoreNeedsReconciliation
 from engineer_updates import (Outcome, StepContext, bound_reconciliation, error_text, forge_outcome, fork_inputs,
@@ -229,7 +229,7 @@ class StepRepair:
 class ForgePublication:
     """Use the already authorised forge adapter; this adapter never approves or merges a PR."""
 
-    def __init__(self, forge, mirror, fork, runner=run, *, plans=None):
+    def __init__(self, forge, mirror, fork, runner=run, *, plans):
         self.plans = plans
         if remote_key(fork.repository) != remote_key(f"https://github.com/{forge.repository}.git"):
             raise IntegrationError("The forge does not belong to the recorded fork repository")
@@ -297,10 +297,13 @@ class ForgePublication:
         if not checkpoint.delivered:
             record(delivered=True)
         try:
-            return self.pull.bind(commit, lambda: (title, body), delivered=True, remember=remember,
-                                  observing_create=checkpoint.create_attempted, plans=self.plans,
-                                  before_create=lambda: reserve(create_attempted=True),
-                                  retry_create=lambda: record(create_attempted=False))
+            def record_create(attempted):
+                if attempted:
+                    guard()
+                record(create_attempted=attempted)
+
+            creation = CreateReservation(self.plans, checkpoint.create_attempted, record_create)
+            return self.pull.bind(commit, lambda: (title, body), delivered=True, remember=remember, creation=creation)
         except (BranchMissing, BranchMoved):
             polls = checkpoint.ref_polls + 1
             if polls < MAX_REF_OBSERVATIONS:

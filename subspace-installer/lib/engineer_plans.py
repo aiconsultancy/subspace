@@ -42,7 +42,8 @@ change of state is checked against the version it was read at, so a concurrent w
 Standard library only.
 """
 
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import hashlib
 import json
@@ -213,9 +214,24 @@ def in_clause(states):
     return f"({','.join('?' * len(states))})", tuple(state.value for state in states)
 
 
+@dataclass(frozen=True)
+class CreateReservation:
+    """One durable create per repository and branch, including across replacement plans."""
+    store: "PlanStore"
+    attempted: bool
+    checkpoint: Callable[[bool], None]
+
+    def reserve(self, repository_id, branch):
+        return self.store.change_create(repository_id, branch, True, self.checkpoint)
+
+    def refused(self, repository_id, branch):
+        self.store.change_create(repository_id, branch, False, self.checkpoint)
+
+
 class PlanStore:
     def __init__(self, db, clock=time.time, *, create=True):
         self.db, self.clock, self.read_only = db, clock, not create
+        self._saving_create = False
         if create:
             self.journal = Journal(db, clock)
         else:
@@ -247,16 +263,22 @@ class PlanStore:
             self.db.execute("BEGIN IMMEDIATE")
             yield self.db
 
-    def reserve_create(self, repository_id, branch):
-        """Keep a single create attempt across plan replacement and repository renames."""
+    def change_create(self, repository_id, branch, attempted, checkpoint):
+        """Commit the reservation and claim-checked checkpoint together, before network I/O."""
         with self.write() as db:
-            return db.execute("INSERT INTO publication_creates(repository_id, branch) VALUES (?, ?) "
-                              "ON CONFLICT DO NOTHING", (repository_id, branch)).rowcount == 1
-
-    def release_create(self, repository_id, branch):
-        """Only a definite refusal permits another attempt. An empty listing never does."""
-        with self.write() as db:
-            db.execute("DELETE FROM publication_creates WHERE repository_id=? AND branch=?", (repository_id, branch))
+            key = repository_id, branch
+            if attempted:
+                if not db.execute("INSERT INTO publication_creates(repository_id, branch) VALUES (?, ?) "
+                                  "ON CONFLICT DO NOTHING", key).rowcount:
+                    return False
+            else:
+                db.execute("DELETE FROM publication_creates WHERE repository_id=? AND branch=?", key)
+            self._saving_create = True
+            try:
+                checkpoint(attempted)  # A lost claim raises and rolls back both records.
+            finally:
+                self._saving_create = False
+            return True
 
     def _plans(self, clause, *args):
         cursor = self.db.cursor()
@@ -458,7 +480,7 @@ class PlanStore:
     def checkpoint_step(self, plan_id, step, input_digest, external, *, claim: str):
         """Record a running step's external reference before it acts outside, under its claim: a run that dies
         after acting is reconciled from it. False when the claim no longer owns the step (nothing is written)."""
-        with self.write() as db:
+        with (nullcontext(self.db) if self._saving_create else self.write()) as db:
             return db.execute(f"UPDATE plan_steps SET external=:external WHERE {RUNNING_CLAIM}",
                               {**claim_params(plan_id, step, input_digest, claim),
                                "external": encoded(external)}).rowcount > 0

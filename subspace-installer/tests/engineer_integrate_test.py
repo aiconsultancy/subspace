@@ -113,7 +113,7 @@ class IntegrationTests(unittest.TestCase):
         return Fork("subspace", self.fixture.fork.as_uri(), "main", self.fixture.private, self.fixture.base, candidate)
 
     def publication(self, fork, integration):
-        return ForgePublication(integration.forge, integration.mirror, fork, runner=integration.runner)
+        return ForgePublication(integration.forge, integration.mirror, fork, runner=integration.runner, plans=self.plans)
 
     def plan(self, fork, scope="example-fork"):
         return self.plans.create(scope, {"subspace": {"repository": self.fixture.subspace_oss.as_uri(), "commit": fork.upstream}},
