@@ -780,19 +780,22 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         original = fixtures.PlanStore(self.db).get(plan).base["components"]
         with patch.object(fallback, "resolve", return_value=original):
             self.assertEqual(self.run_production(fallback), ready)
-        self.assertFalse(fixtures.PlanStore(self.db).queued("fleet"))
+        store = fixtures.PlanStore(self.db)
+        self.assertFalse(store.discoveries("fleet"))
         next_release = self.fx.newer_release()
         calls = list(self.calls)
         for _ in range(2):
             self.assertEqual(self.run_production(), ready)
-            self.assert_queued(next_release)
+            [(_, source, target)] = store.discoveries("fleet")
+            self.assertEqual((source, target["subspace"]["commit"], store.queued("fleet")), (plan, next_release, []))
             self.assertEqual(self.calls, calls)
             self.assertEqual(len(self.forge.pulls(REPO)), 1)
-        self.running = (self.candidate, self.fx.st2)
-        result = self.run_production()
-        self.assertNotEqual(result["plan"], plan)
+        fresh = self.observed_production((self.candidate, self.fx.st2))
+        with patch.object(fresh, "resolve", return_value=None):
+            result = self.run_production(fresh)
+        self.assertFalse(store.discoveries("fleet"))
         self.assertEqual(result["state"], "waiting")
-        new = fixtures.PlanStore(self.db).get(result["plan"])
+        new = store.get(result["plan"])
         self.assertEqual(new.base["components"]["subspace"]["commit"], self.candidate)
         self.assertEqual(new.target["subspace"]["commit"], next_release)
 

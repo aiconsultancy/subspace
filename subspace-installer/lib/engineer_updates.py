@@ -46,7 +46,7 @@ from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, St
 from engineer_repository_lease import RetryableStoreError
 from engineer_update_policy import Reason, preserve_defaults, refusal_action
 from fleet_validate import COMMIT_SHA
-from engineer_plan_history import NAMES, changed_installation, history_key, release_changed
+from engineer_plan_history import NAMES, changed_installation, history_key, proved_new_release
 
 if TYPE_CHECKING:
     from engineer_update_deploy import DeploymentContext
@@ -284,14 +284,17 @@ class Planner:
             fresh = None  # No preparation without fresh inputs. A verified rollout may still queue a release.
 
         rolling = self.review_ready_scope(scope, fresh) if self.steps.guarded_deployment else None
+        if fresh is None and rolling and baseline.proves(rolling.base):
+            self.observe_release(rolling)
+        else:
+            rolling = None
         installed = self.discover(scope, fresh) if fresh is not None else None
         plan = self.store.active(scope)
         if plan is None and fresh is not None:
             plan = self.store.promote(scope)
         if plan is None:
             if unproved is not None:
-                if rolling and baseline.proves(rolling.base):
-                    self.discover(scope, rolling.base, rolling=rolling)
+                if rolling:
                     return {"plan": rolling.id, "state": rolling.state.value, "rolling": True}
                 raise unproved
             return {"plan": None, "state": None}
@@ -379,14 +382,14 @@ class Planner:
                    (commits(other) != commits(plan) or any("retestOf" in item for item in other.target.values()))
                    for other in self.store.queued(plan.scope))
 
-    def review_successor(self, predecessor, base, *, defer=False):
+    def review_successor(self, predecessor, base):
         active = self.store.active(predecessor.scope)
         for other in (active, *self.store.queued(predecessor.scope)):
             if other and self.review_predecessor(other) == predecessor:
                 return other
         target = {name: {**entry, "replacesPlan": predecessor.id, "reviewVersion": predecessor.version}
                   for name, entry in predecessor.target.items()}
-        return self.store.create(predecessor.scope, target, base, defer=defer)
+        return self.store.create(predecessor.scope, target, base)
 
     def review_predecessor(self, plan):
         if not self.steps.guarded_deployment:
@@ -487,22 +490,38 @@ class Planner:
                                     selected_commit=deployment["commit"])
         return None, context
 
-    def discover(self, scope, base, *, rolling=None):
-        """For a proved rollout only queue new releases. Promotion requires a fresh installed base."""
+    def observe_release(self, prior):
+        """During rollout remember raw releases only. Never choose a retest on the old base."""
+        target = self.steps.resolve(prior.base)
+        if target and proved_new_release(prior.target, target):
+            installed = prior.base["components"]
+            if any(target[n]["commit"] != (installed[n].get("incorporatedUpstream") or installed[n]["commit"])
+                   for n in NAMES):
+                self.store.remember_release(prior.id, target)
+
+    def discover(self, scope, base):
+        """Discover and queue only against the fresh scope baseline."""
         if not self.steps.guarded_deployment:
             self.store.invalidate_ready(scope, base)
         try:
             target = self.steps.resolve(base)
         except Exception:
-            if rolling is not None:
-                raise UnprovedBaseline("Release discovery unavailable during rollout") from None
             if self.store.active(scope) is None:
                 raise
             target = None  # The pinned release can still progress through a discovery outage.
         installed = {name: entry.get("incorporatedUpstream") or entry["commit"] for name, entry in base["components"].items()}
+        if self.steps.guarded_deployment:
+            for key, plan_id, saved in self.store.discoveries(scope):
+                prior = self.store.get(plan_id)
+                if (prior.state is PlanState.READY and not changed_installation(prior, base)
+                        and proved_new_release(prior.target, saved)):
+                    self.queue_release(scope, base, installed, saved)
+                self.store.forget_release(key)
+        self.queue_release(scope, base, installed, target)
+        return installed
+
+    def queue_release(self, scope, base, installed, target):
         if target is not None and any(entry["commit"] != installed.get(name) for name, entry in target.items()):
-            if rolling is not None and not release_changed(rolling.target, target):
-                return installed
             # An invalidated build remains immutable. Distinguish the replacement from its historical target.
             previous = self.store.find(scope, target)
             while self.steps.guarded_deployment and previous and (previous.selected or {}).get("deployment"):
@@ -511,13 +530,12 @@ class Planner:
                     target = {name: {**entry, "retestOf": previous.id} for name, entry in target.items()}
                     previous = self.store.find(scope, target)
                     continue
-                self.review_successor(previous, base, defer=rolling is not None)
-                return installed
+                self.review_successor(previous, base)
+                return
             while previous and previous.state is PlanState.SUPERSEDED and previous.selected is not None:
                 target = {name: {**entry, "replacesPlan": previous.id} for name, entry in target.items()}
                 previous = self.store.find(scope, target)
-            self.store.create(scope, target, base, defer=rolling is not None)
-        return installed
+            self.store.create(scope, target, base)
 
     def replaceable(self, plan):
         return (plan.state in (PlanState.FAILED, PlanState.BLOCKED)

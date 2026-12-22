@@ -55,7 +55,7 @@ def changed_installation(prior, base):
     return False
 
 
-def release_changed(previous, target):
+def proved_new_release(previous, target):
     """Compare complete release pairs from the same upstream sources."""
     if not all(isinstance(pair, dict) and pair.keys() == set(NAMES) for pair in (previous, target)):
         return False
