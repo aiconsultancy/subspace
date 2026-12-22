@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { adminKeys } from "@/integrations/admin/keys.ts";
 import { fleetDirectoryQuery } from "@/integrations/fleets/queries.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import {
@@ -64,7 +65,13 @@ export function useInitiativeFleetSettings(initiative: Initiative) {
       });
     },
     onSuccess: async (_result, change) => {
-      await client.invalidateQueries({ queryKey: initiativeKeys.all });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: initiativeKeys.all }),
+        client.invalidateQueries({ queryKey: adminKeys.roster(initiative.id) }),
+        "repository" in change
+          ? client.invalidateQueries({ queryKey: ["projects"] })
+          : Promise.resolve(),
+      ]);
 
       if ("fleetIds" in change) setDraft(null);
 

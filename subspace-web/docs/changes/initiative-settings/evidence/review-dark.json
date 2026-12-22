@@ -1,0 +1,7 @@
+{
+  "title": "Initiative settings · dark theme",
+  "description": "The initiative page now offers details, a parent picker, channels and archive actions.",
+  "issue": "SUB-346",
+  "crop": [210, 32, 1160, 850],
+  "panels": [{ "image": "dark-before.png" }, { "image": "dark-after.png" }]
+}

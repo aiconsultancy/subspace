@@ -7,16 +7,18 @@ import {
 
 import { useServices } from "@/app/services-context.ts";
 
-import { fetchDailyUpdates, fetchInitiatives } from "./api.ts";
+import { fetchDailyUpdates, fetchInitiative, fetchInitiatives } from "./api.ts";
 import { initiativeKeys } from "./keys.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 
 /** Every readable initiative: names, parents, paths and the person's access. */
-export function initiativesQuery(api: ApiClient) {
+export function initiativesQuery(api: ApiClient, includeArchived = false) {
   return queryOptions({
-    queryKey: initiativeKeys.list,
-    queryFn: async () => fetchInitiatives(api),
+    queryKey: includeArchived
+      ? initiativeKeys.includingArchived
+      : initiativeKeys.list,
+    queryFn: async () => fetchInitiatives(api, includeArchived),
   });
 }
 
@@ -24,12 +26,26 @@ export function initiativesQuery(api: ApiClient) {
  * Every readable initiative. `fresh` reads them again whenever the page
  * opens, for the administration pages, which act on the whole list.
  */
-export function useInitiatives(fresh = false) {
+export function useInitiatives(
+  fresh = false,
+  includeArchived = false,
+  enabled = true,
+) {
   const { api } = useServices();
 
   return useQuery({
-    ...initiativesQuery(api),
+    ...initiativesQuery(api, includeArchived),
+    enabled,
     ...(fresh && { staleTime: 0 }),
+  });
+}
+
+export function useInitiative(id: string) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: initiativeKeys.detail(id),
+    queryFn: async () => fetchInitiative(api, id),
   });
 }
 

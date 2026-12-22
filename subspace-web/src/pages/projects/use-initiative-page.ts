@@ -1,8 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
-import { useInitiatives } from "@/integrations/initiatives/queries.ts";
+import {
+  useInitiative,
+  useInitiatives,
+} from "@/integrations/initiatives/queries.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
+import { isApiError } from "@/lib/api/errors.ts";
 
 import { useProjectRows } from "./use-project-rows.ts";
 import { useTabTitle } from "./use-tab-title.ts";
@@ -17,12 +21,26 @@ export function useInitiativePage(initiativeId: string, tabTitle: string) {
   const queryClient = useQueryClient();
   const directory = useProjectDirectory();
   const initiatives = useInitiatives();
+  const detail = useInitiative(initiativeId);
 
-  const list = initiatives.data ?? [];
-  const initiative = list.find((item) => item.id === initiativeId);
+  const unavailable =
+    isApiError(detail.error, "notFound") ||
+    isApiError(detail.error, "forbidden");
+
+  const initiative = unavailable ? undefined : detail.data;
+
+  const archived =
+    initiative?.archived === true || initiative?.ancestorArchived === true;
+
+  const fullTree = useInitiatives(false, true, archived);
+
+  const list = (archived ? fullTree.data : undefined) ?? initiatives.data ?? [];
 
   const projects = (directory.data ?? []).filter(
-    (project) => project.initiativeId === initiativeId && !project.archived,
+    (project) =>
+      !unavailable &&
+      project.initiativeId === initiativeId &&
+      !project.archived,
   );
 
   const rowProgress = useProjectRows(projects, () => {
@@ -33,7 +51,10 @@ export function useInitiativePage(initiativeId: string, tabTitle: string) {
 
   useTabTitle("/_shell/projects/", tabTitle, initiative?.name ?? "Projects");
 
-  const loaded = directory.data !== undefined && initiatives.data !== undefined;
+  const loaded =
+    initiative !== undefined &&
+    directory.data !== undefined &&
+    initiatives.data !== undefined;
 
   return {
     initiative,
@@ -42,10 +63,18 @@ export function useInitiativePage(initiativeId: string, tabTitle: string) {
     projects,
     rowProgress,
     loaded,
-    error: loaded ? null : (directory.error ?? initiatives.error),
+    error: loaded
+      ? null
+      : (detail.error ?? directory.error ?? initiatives.error),
+    refreshFailed:
+      detail.isRefetchError ||
+      directory.isRefetchError ||
+      initiatives.isRefetchError ||
+      (archived && fullTree.isError),
     handleRetry: () => {
       void directory.refetch();
       void initiatives.refetch();
+      void detail.refetch();
     },
     nameOf: (id: string) => list.find((item) => item.id === id)?.name,
   };
