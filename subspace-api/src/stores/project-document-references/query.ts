@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, lt, lte, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, lte, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 
@@ -17,6 +17,7 @@ export type DocumentFields<T extends ProjectDocumentTables> = Record<
   | T["projectDocumentRevisions"]["content"]
   | T["projectDocumentRevisions"]["createdAt"]
   | T["projectDocumentReferences"]["documentId"]
+  | SQL<string | null>
 >;
 
 /**
@@ -37,6 +38,9 @@ export function projectDocumentQueries(schema: ProjectDocumentTables, organisati
     lte(revisions.number, documents.revisionNumber),
   );
   return {
+    // The document's creator is known for legacy revision one.
+    revisionAuthor: sql<string | null>`coalesce(${revisions.authorId},
+      case when ${revisions.number} = 1 then ${documents.authorId} end)`,
     historyJoin: (before?: number) =>
       and(published, before === undefined ? undefined : lt(revisions.number, before)),
     revisionJoin: (number?: number) =>

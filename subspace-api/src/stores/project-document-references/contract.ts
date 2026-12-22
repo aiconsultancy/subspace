@@ -25,10 +25,14 @@ export type RevisionMetadata = {
   readonly number: number;
   readonly title: string;
   readonly createdAt: Date;
-  readonly authorId: string;
+  readonly authorId: string | null;
   readonly latestRevisionNumber: number;
 };
-export type ReadDocument = DocumentSummary & { readonly content: string; readonly createdAt: Date };
+export type ReadDocument = DocumentSummary & {
+  readonly content: string;
+  readonly createdAt: Date;
+  readonly authorId: string | null;
+};
 export type RecentDocument = DocumentSummary & { readonly edited: Date };
 
 export type DocumentInsert = {

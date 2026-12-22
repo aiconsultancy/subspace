@@ -38,7 +38,10 @@ function sourceScope(member: Member, policy: InitiativePolicy | null) {
   `;
 }
 
-function readsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentReads {
+export function projectDocumentReadsSqlite(
+  tx: SqliteTransaction,
+  member: Member,
+): ProjectDocumentReads {
   const organisation = canonical(member.organisationId);
   const query = projectDocumentQueries(sqlite, organisation);
   const documentRows = <T extends DocumentFields<typeof sqlite>>(fields: T, revision?: number) =>
@@ -61,7 +64,12 @@ function readsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentRead
         ),
     read: (projectId, documentId, policy, revision) =>
       documentRows(
-        { title: revisions.title, content: revisions.content, createdAt: revisions.createdAt },
+        {
+          title: revisions.title,
+          content: revisions.content,
+          createdAt: revisions.createdAt,
+          authorId: query.revisionAuthor,
+        },
         revision,
       )
         .innerJoin(links, query.linkJoin(canonical(projectId)))
@@ -73,7 +81,7 @@ function readsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentRead
           number: revisions.number,
           title: revisions.title,
           createdAt: revisions.createdAt,
-          authorId: documents.authorId,
+          authorId: query.revisionAuthor,
           latestRevisionNumber: documents.revisionNumber,
         })
         .from(documents)
@@ -127,6 +135,7 @@ function editsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentEdit
           organisationId: organisation,
           documentId: document.id,
           number: 1,
+          authorId: canonical(input.authorId),
           title: input.title,
           content: input.content,
         });
@@ -178,7 +187,7 @@ function editsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentEdit
 export function projectDocumentStoreSqlite(db: SqliteDatabase): ProjectDocumentStore {
   return {
     reads: (member, work) =>
-      sqliteReadSnapshot(db.transaction((tx) => work(readsSqlite(tx, member)))),
+      sqliteReadSnapshot(db.transaction((tx) => work(projectDocumentReadsSqlite(tx, member)))),
     transaction: (member, work) => db.transaction((tx) => work(editsSqlite(tx, member))),
   };
 }

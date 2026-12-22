@@ -54,6 +54,7 @@ import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
 import { appHeaders, clientConfigRoute, webAppRoutes } from "./web";
 import { McpAllowedOrigins, mcpChallenge, mcpMetadataRoutes } from "./mcp-access";
+import { documentDraftGroup, documentDraftHandlers } from "./document-drafts";
 import { documentGroup, documentHandlers } from "./documents";
 import { projectDocumentGroup, projectDocumentHandlers } from "./project-documents";
 import { reviewGroup, reviewHandlers } from "./reviews";
@@ -494,6 +495,7 @@ const groups = [
   decisionGroup,
   decisionCommentGroup,
   documentGroup,
+  documentDraftGroup,
   projectDocumentGroup,
   reviewGroup,
   githubGroup,
@@ -520,6 +522,7 @@ const api = HttpApi.make("subspace")
     decisionGroup,
     decisionCommentGroup,
     documentGroup,
+    documentDraftGroup,
     projectDocumentGroup,
     reviewGroup,
     githubGroup,
@@ -918,6 +921,7 @@ function handlerLayers(hiddenTools: ReadonlySet<string>) {
     HttpApiBuilder.group(api, "decisions", decisionHandlers),
     HttpApiBuilder.group(api, "decisionComments", decisionCommentHandlers),
     HttpApiBuilder.group(api, "documents", documentHandlers),
+    HttpApiBuilder.group(api, "documentDrafts", documentDraftHandlers),
     HttpApiBuilder.group(api, "projectDocuments", projectDocumentHandlers),
     HttpApiBuilder.group(api, "reviews", reviewHandlers),
     HttpApiBuilder.group(api, "github", githubHandlers),

@@ -41,7 +41,7 @@ function sourceScope(member: Member, policy: InitiativePolicy | null) {
   `;
 }
 
-function readsPostgres(db: Db, member: Member): ProjectDocumentReads {
+export function projectDocumentReadsPostgres(db: Db, member: Member): ProjectDocumentReads {
   const organisationId = member.organisationId;
   const query = projectDocumentQueries(tables, organisationId);
   const documentRows = <T extends DocumentFields<typeof postgres>>(fields: T, revision?: number) =>
@@ -64,7 +64,12 @@ function readsPostgres(db: Db, member: Member): ProjectDocumentReads {
         ),
     read: (projectId, documentId, policy, revision) =>
       documentRows(
-        { title: revisions.title, content: revisions.content, createdAt: revisions.createdAt },
+        {
+          title: revisions.title,
+          content: revisions.content,
+          createdAt: revisions.createdAt,
+          authorId: query.revisionAuthor,
+        },
         revision,
       )
         .innerJoin(links, query.linkJoin(projectId))
@@ -76,7 +81,7 @@ function readsPostgres(db: Db, member: Member): ProjectDocumentReads {
           number: revisions.number,
           title: revisions.title,
           createdAt: revisions.createdAt,
-          authorId: documents.authorId,
+          authorId: query.revisionAuthor,
           latestRevisionNumber: documents.revisionNumber,
         })
         .from(documents)
@@ -126,6 +131,7 @@ function editsPostgres(tx: Db, member: Member): ProjectDocumentEdits {
           organisationId: input.organisationId,
           documentId: document.id,
           number: 1,
+          authorId: input.authorId,
           title: input.title,
           content: input.content,
         });
@@ -167,7 +173,7 @@ function editsPostgres(tx: Db, member: Member): ProjectDocumentEdits {
 
 export function projectDocumentStorePostgres(db: Db): ProjectDocumentStore {
   return {
-    reads: (member, work) => work(readsPostgres(db, member)),
+    reads: (member, work) => work(projectDocumentReadsPostgres(db, member)),
     transaction: (member, work) =>
       db.transaction((tx) =>
         Effect.andThen(

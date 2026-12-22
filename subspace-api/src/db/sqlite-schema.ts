@@ -2229,11 +2229,16 @@ export const projectDocumentRevisions = sqliteTable(
     number: integer().notNull(),
     title: text().notNull(),
     content: text().notNull(),
+    authorId: uuid("author_id"),
     createdAt: createdAt(),
   },
   (t) => [
-    ...canonicalUuids("project_document_revisions", t.organisationId, t.documentId),
+    ...canonicalUuids("project_document_revisions", t.organisationId, t.documentId, t.authorId),
     primaryKey({ columns: [t.organisationId, t.documentId, t.number] }),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
     foreignKey({
       columns: [t.organisationId, t.documentId],
       foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
@@ -2310,6 +2315,48 @@ export const issueDocuments = sqliteTable(
       columns: [t.organisationId, t.authorId],
       foreignColumns: [users.organisationId, users.id],
     }),
+  ],
+);
+
+export const documentDrafts = sqliteTable(
+  "document_drafts",
+  {
+    organisationId: organisationId(),
+    authorId: uuid("author_id").notNull(),
+    issueDocumentId: uuid("issue_document_id"),
+    projectDocumentId: uuid("project_document_id"),
+    token: uuid("token").notNull(),
+    baseRevision: integer("base_revision").notNull(),
+    title: text().notNull(),
+    content: text().notNull(),
+  },
+  (t) => [
+    ...canonicalUuids(
+      "document_drafts",
+      t.organisationId,
+      t.authorId,
+      t.issueDocumentId,
+      t.projectDocumentId,
+      t.token,
+    ),
+    check(
+      "document_drafts_one_document",
+      sql`(${t.issueDocumentId} is null) <> (${t.projectDocumentId} is null)`,
+    ),
+    unique().on(t.organisationId, t.issueDocumentId, t.authorId),
+    unique().on(t.organisationId, t.projectDocumentId, t.authorId),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.issueDocumentId],
+      foreignColumns: [issueDocuments.organisationId, issueDocuments.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.projectDocumentId],
+      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+    }).onDelete("cascade"),
   ],
 );
 

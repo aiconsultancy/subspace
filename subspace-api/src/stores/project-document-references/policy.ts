@@ -92,11 +92,12 @@ export function listProjectDocumentsWith(
   );
 }
 
-function revisionDetails(row: Omit<RevisionMetadata, "title">) {
+function revisionDetails(
+  row: Pick<RevisionMetadata, "createdAt" | "authorId" | "latestRevisionNumber">,
+) {
   return {
     createdAt: dateTime(row.createdAt),
-    // Only the initial publication has a recorded author in legacy project documents.
-    authorUserId: row.number === 1 ? row.authorId : null,
+    authorUserId: row.authorId,
     latestRevisionNumber: row.latestRevisionNumber,
   };
 }
@@ -159,9 +160,8 @@ export function readProjectDocumentWith(
       return {
         ...summary(row),
         ...revisionDetails({
-          number,
           createdAt: row.createdAt,
-          authorId: row.document.authorId,
+          authorId: row.authorId,
           latestRevisionNumber: row.document.revisionNumber,
         }),
         revisionNumber: number,
