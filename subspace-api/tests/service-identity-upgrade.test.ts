@@ -66,7 +66,7 @@ function beginUpgrade(
         db.transaction(work, config).pipe(
           Effect.tap((result) =>
             Effect.sync(() => {
-              if (result === "busy") advisoryMisses.push(result);
+              if (result === "busy") advisoryMisses.push("busy");
             }),
           ),
           Effect.tapError((error) =>

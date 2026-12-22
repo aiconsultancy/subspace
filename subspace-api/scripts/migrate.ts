@@ -1,17 +1,13 @@
-import { PgClient } from "@effect/sql-pg";
-import * as PgDrizzle from "drizzle-orm/effect-postgres";
-import { Effect, Exit, Redacted, Scope } from "effect";
-import * as Reactivity from "effect/reactivity/Reactivity";
+import { Effect } from "effect";
 import { reservedUsernames } from "../src/config";
 import { Database, databaseLayer } from "../src/db";
 import type { MigrationStatus } from "../src/db/migration-lineage";
 import {
-  initialMigrationAdmissionDeadline,
   MigrationClientsPresent,
   MigrationConfigurationError,
   MigrationLocksBusy,
   migrationLockRetrySeconds,
-  migratePostgres,
+  openMigratedPostgres,
   postgresMigrationStatus,
 } from "../src/db/postgres-migrations";
 import { databaseSelection, type DatabaseSelection } from "../src/db/settings";
@@ -29,37 +25,6 @@ const pendingExitCode = 3;
 const busyExitCode = 4; // Also recognised by the fleet installer's external --migrate step.
 const configurationExitCode = 5;
 const clientsPresentExitCode = 6;
-
-const migration = (url: string, retrySeconds: number, requireIdle: boolean) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      // Own the physical connection so an admission timeout can close it. A
-      // wedged BEGIN or idle query must not outlive the deadline on a pooled lease.
-      const scope = yield* Scope.fork(yield* Effect.scope);
-      const close = Scope.close(scope, Exit.void);
-      const firstDeadline = initialMigrationAdmissionDeadline(retrySeconds);
-      const client = yield* PgClient.makeClient({ url: Redacted.make(url) }).pipe(
-        Effect.provide(Reactivity.layer),
-        Scope.provide(scope),
-        Effect.timeoutOrElse({
-          duration: Math.max(0, firstDeadline - performance.now()),
-          orElse: () => Effect.andThen(close, Effect.fail(new MigrationLocksBusy(undefined))),
-        }),
-      );
-      const db = yield* PgDrizzle.makeWithDefaults().pipe(
-        Effect.provideService(PgClient.PgClient, client),
-      );
-      yield* migratePostgres(db, {
-        retrySeconds,
-        requireIdle,
-        admission: { firstDeadline, close },
-      });
-      // After the schema change has committed, so no lock on the users table is held meanwhile.
-      // People need the operator's reserved names, which only the runtime configuration holds, so
-      // the backfill runs here rather than in a SQL migration, in short transactions of its own.
-      yield* backfillUsernames(db, reserved);
-    }),
-  );
 
 function showStatus(status: MigrationStatus | undefined) {
   if (!status) {
@@ -118,7 +83,14 @@ try {
       const retrySeconds = migrationLockRetrySeconds(
         process.env.SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS,
       );
-      await Effect.runPromise(migration(database.url, retrySeconds, requireIdle));
+      // Backfill in short transactions after schema changes have committed.
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.flatMap(openMigratedPostgres(database.url, retrySeconds, requireIdle), (db) =>
+            backfillUsernames(db, reserved),
+          ),
+        ),
+      );
     }
   }
 } catch (error) {

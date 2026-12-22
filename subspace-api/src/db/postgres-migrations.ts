@@ -1,3 +1,7 @@
+import { PgClient } from "@effect/sql-pg";
+import * as PgDrizzle from "drizzle-orm/effect-postgres";
+import { Exit, Redacted, Scope } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import { sql } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { migrate } from "drizzle-orm/effect-postgres/migrator";
@@ -6,6 +10,14 @@ import { isSqlError } from "effect/sql/SqlError";
 import { fileURLToPath } from "node:url";
 import type { Database } from "../db";
 import { migrationLineage, migrationPlan, type MigrationStatus } from "./migration-lineage";
+
+import {
+  catalogActivity,
+  migrationClientPredicate,
+  letAutovacuumYield,
+  vacuumStatement,
+} from "./postgres-migration-activity";
+export { migrationClientPredicate } from "./postgres-migration-activity";
 
 export const postgresMigrationsFolder = fileURLToPath(new URL("../../drizzle", import.meta.url));
 export const DEFAULT_MIGRATION_LOCK_RETRY_SECONDS = 300;
@@ -46,7 +58,7 @@ export function migrationLockRetrySeconds(setting: string | undefined) {
 
 export class MigrationConfigurationError extends Error {}
 
-export const initialMigrationAdmissionDeadline = (retrySeconds: number) =>
+const initialMigrationAdmissionDeadline = (retrySeconds: number) =>
   performance.now() + Math.min(5000, retrySeconds * 1000);
 
 export class MigrationLocksBusy extends Error {
@@ -83,23 +95,6 @@ type MigrationClient = {
 const activityIdentifiers = sql`a.pid, host(a.client_addr) AS client_addr,
   to_char(a.backend_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS backend_start`;
 
-/** Within a transaction, do not resolve catalog helpers or operators through user schemas. */
-function catalogActivity<A, E>(db: Db, work: (schemas: string[]) => Effect.Effect<A, E>) {
-  return Effect.gen(function* () {
-    const [original] = yield* db.execute<{ path: string; schemas: string[] }>(
-      sql`SELECT pg_catalog.current_setting('search_path') AS path, pg_catalog.current_schemas(false)::pg_catalog.text[] AS schemas`,
-      "objects",
-    );
-    if (!original)
-      return yield* Effect.fail(new Error("Could not read the migration search path."));
-    yield* db.execute(sql`SET LOCAL search_path = pg_catalog, pg_temp`);
-    const result = yield* work(original.schemas);
-    // On error the enclosing transaction rolls back the setting along with the read.
-    yield* db.execute(sql`SELECT pg_catalog.set_config('search_path', ${original.path}, true)`);
-    return result;
-  });
-}
-
 /** After rollback, sample current candidates, not an exact historical wait graph. */
 function sampleLockHolders(db: Db) {
   return db.transaction((tx) =>
@@ -133,13 +128,6 @@ export class MigrationClientsPresent extends Error {
   }
 }
 
-// Non-members can see usesysid, but not backend_type. Treat a hidden role-owned
-// session as a client: it could also be an extension worker. Hidden role-less
-// processes (such as autovacuum) are not client sessions.
-export const migrationClientPredicate = sql`(
-  backend_type = 'client backend' OR (backend_type IS NULL AND usesysid IS NOT NULL)
-)`;
-
 function requireIdleDatabase(db: Db) {
   return catalogActivity(db, () =>
     db.execute<MigrationClient>(
@@ -157,68 +145,6 @@ function requireIdleDatabase(db: Db) {
       clients.length ? Effect.fail(new MigrationClientsPresent(clients)) : Effect.void,
     ),
   );
-}
-
-// Only this reviewed, single-table constraint change may ask PostgreSQL
-// to yield a vacuum. Other statements retain the normal 1 ms lock wait.
-const credentialScopeMigration = "20261221141231_service_credential_scope";
-function letAutovacuumYield(db: Db, deadline: number, close: Effect.Effect<void>) {
-  const probe = db.transaction((tx) =>
-    Effect.gen(function* () {
-      yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
-      // Resolve the DDL's name using the restored migration path, not the
-      // trusted path used to look at the activity and lock catalogs.
-      const [resolved] = yield* tx.execute<{ oid: number | null }>(
-        sql`SELECT pg_catalog.to_regclass('public.agent_credentials')::pg_catalog.oid AS oid
-          WHERE pg_catalog.to_regclass('agent_credentials') = pg_catalog.to_regclass('public.agent_credentials')`,
-        "objects",
-      );
-      if (!resolved?.oid) return;
-      const [vacuum] = yield* catalogActivity(tx, () =>
-        tx.execute<{
-          deadlock_ms: number;
-          schema: string;
-          relation: string;
-        }>(
-          sql`
-        SELECT s.setting::int AS deadlock_ms, n.nspname AS schema, c.relname AS relation
-        FROM pg_catalog.pg_stat_activity a
-        JOIN pg_catalog.pg_locks l ON l.pid = a.pid AND l.database = a.datid
-        JOIN pg_catalog.pg_class c ON c.oid = l.relation
-        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        CROSS JOIN pg_catalog.pg_settings s
-        WHERE a.datname = current_database() AND a.backend_type = 'autovacuum worker'
-          AND s.name = 'deadlock_timeout' AND l.granted AND l.mode = 'ShareUpdateExclusiveLock'
-          AND c.relkind = 'r' AND NOT c.relhassubclass AND l.relation = ${resolved.oid}::oid
-          AND NOT EXISTS (
-            SELECT 1 FROM pg_catalog.pg_stat_activity
-            WHERE datname = current_database() AND pid <> pg_backend_pid()
-              AND ${migrationClientPredicate}
-          )
-        ORDER BY l.pid, l.relation LIMIT 1
-      `,
-          "objects",
-        ),
-      );
-      if (!vacuum) return;
-      const wait = vacuum.deadlock_ms + 100; // Time for the worker to release the lock after the signal.
-      if (wait >= deadline - performance.now()) return;
-      // Widen only this single lock statement, never DDL or a whole migration transaction.
-      // This mode conflicts with autovacuum, not ordinary readers or writers, and ONLY
-      // prevents walking descendant tables. PostgreSQL decides whether the worker can yield.
-      const timeout = `${wait}ms`;
-      yield* tx.execute(sql`SELECT pg_catalog.set_config('statement_timeout', ${timeout}, true),
-      pg_catalog.set_config('lock_timeout', ${timeout}, true)`);
-      yield* tx.execute(sql`LOCK TABLE ONLY ${sql.identifier(vacuum.schema)}.${sql.identifier(vacuum.relation)}
-      IN SHARE UPDATE EXCLUSIVE MODE`);
-    }),
-  );
-  return Effect.suspend(() => {
-    const remaining = deadline - performance.now();
-    return remaining > 100
-      ? withAdmission(deadline, close, () => Effect.ignore(probe))
-      : Effect.void;
-  });
 }
 
 /** Bound acquisition, BEGIN and all admission reads, but never interrupt admitted DDL. */
@@ -277,8 +203,7 @@ export function migratePostgres(
 ) {
   return Effect.gen(function* () {
     const lineage = migrationLineage(folder);
-    const scope = lineage.active.find(({ name }) => name === credentialScopeMigration);
-    const eligible = scope?.sql.length === 1 ? scope.sql[0] : undefined;
+    const eligible = vacuumStatement(lineage);
     const migrateOnce = (admit: Effect.Effect<void, MigrationLocksBusy>) =>
       db.transaction((tx) =>
         Effect.gen(function* () {
@@ -299,6 +224,8 @@ export function migratePostgres(
           if (lineage.baseline && plan.pending.length > 0 && plan.unknown > 0)
             return yield* Effect.fail(new Error("The database has unknown migrations."));
 
+          // Drizzle starts with CREATE SCHEMA and may upgrade its own journal
+          // before its next read. The transaction is already doing DDL then.
           yield* admit;
           if (plan.bridging) {
             yield* migrate(tx, { migrationsFolder: lineage.legacyFolder });
@@ -324,19 +251,22 @@ export function migratePostgres(
       const result = yield* Effect.result(
         withAdmission(deadline ?? firstDeadline, close, migrateOnce),
       );
-      let scopeBlocked = false;
+      let vacuumBlocked = false;
       // The outer transaction has rolled back all DDL, journal writes and partial locks.
       if (Result.isSuccess(result)) {
         if (result.success === "migrated") return;
       } else {
         if (!isMigrationLockTimeout(result.failure)) return yield* Effect.fail(result.failure);
-        scopeBlocked = eligible !== undefined && result.failure.query === eligible;
+        vacuumBlocked = eligible !== undefined && result.failure.query === eligible;
       }
       const now = performance.now();
       deadline ??= now + retrySeconds * 1000;
       // This is the application's own migration statement, not a session SQL lookup.
       // Exclude the guard and both our and Drizzle's migration history queries.
-      if (scopeBlocked) yield* letAutovacuumYield(db, deadline, close);
+      if (vacuumBlocked && deadline - now > admissionMargin) {
+        const until = deadline;
+        yield* withAdmission(until, close, () => Effect.ignore(letAutovacuumYield(db, until)));
+      }
       const remaining = deadline - performance.now();
       if (remaining <= admissionMargin) break;
       const delay = backoff * (0.5 + Math.random() * 0.5);
@@ -351,3 +281,30 @@ export function migratePostgres(
     );
   });
 }
+
+/** Production migrator. Its caller owns the scope, including the post-commit backfill. */
+export const openMigratedPostgres = (url: string, retrySeconds: number, requireIdle: boolean) =>
+  Effect.gen(function* () {
+    // Own the physical connection so an admission timeout can close it. A
+    // wedged BEGIN or idle query must not outlive the deadline on a pooled lease.
+    const scope = yield* Scope.fork(yield* Effect.scope);
+    const close = Scope.close(scope, Exit.void);
+    const firstDeadline = initialMigrationAdmissionDeadline(retrySeconds);
+    const client = yield* PgClient.makeClient({ url: Redacted.make(url) }).pipe(
+      Effect.provide(Reactivity.layer),
+      Scope.provide(scope),
+      Effect.timeoutOrElse({
+        duration: Math.max(0, firstDeadline - performance.now()),
+        orElse: () => Effect.andThen(close, Effect.fail(new MigrationLocksBusy(undefined))),
+      }),
+    );
+    const db = yield* PgDrizzle.makeWithDefaults().pipe(
+      Effect.provideService(PgClient.PgClient, client),
+    );
+    yield* migratePostgres(db, {
+      retrySeconds,
+      requireIdle,
+      admission: { firstDeadline, close },
+    });
+    return db;
+  });
