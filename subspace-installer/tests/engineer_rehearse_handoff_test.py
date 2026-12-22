@@ -136,6 +136,40 @@ class HandoffTests(unittest.TestCase):
         # 0, 1, 2, the result pipe and the listing's own descriptor (which may reuse held's number), nothing else.
         self.assertEqual((found[:3], len(found)), ([0, 1, 2], 5), found)
 
+    def test_an_interrupted_parent_kills_and_reaps_the_child_before_it_returns(self):
+        import signal
+        import subprocess
+        import time
+
+        pids = self.root / "pids"
+
+        def work():
+            sleeper = subprocess.Popen(["sleep", "60"])
+            pids.write_text(f"{os.getpid()} {sleeper.pid}")
+            time.sleep(60)
+
+        def interrupt(*_):
+            raise KeyboardInterrupt
+
+        previous = signal.signal(signal.SIGALRM, interrupt)
+        self.addCleanup(signal.signal, signal.SIGALRM, previous)
+        signal.setitimer(signal.ITIMER_REAL, 2.0)  # once the child has written its pids
+        started = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            handoff.as_engineer(None, self.root, work)
+        self.assertLess(time.monotonic() - started, 30)
+        child, grandchild = map(int, pids.read_text().split())
+        with self.assertRaises(ChildProcessError):  # already reaped: nothing is left to wait for
+            os.waitpid(child, os.WNOHANG)
+        for _ in range(100):  # its group went too; init reaps the orphaned sleeper
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("the child's process group outlived the interrupt")
+
     def test_the_engineer_has_exactly_the_units_groups(self):
         with patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=990, pw_gid=990)), \
                 patch("grp.getgrnam", return_value=SimpleNamespace(gr_gid=991)), \

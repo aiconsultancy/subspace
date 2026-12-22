@@ -189,8 +189,10 @@ def require_sudo(name, run=None):
 
 def as_engineer(engineer, state, work):
     """work() in a forked child as the Engineer (or, with engineer None, as the caller), with UMask 0077 and the
-    unit's PATH, working in state, holding no descriptor of root's but 0, 1, 2 and its result pipe. Its JSON
-    result; a child that fails raises RuntimeError."""
+    unit's PATH, working in state, holding no descriptor of root's but 0, 1, 2 and its result pipe, in a process
+    group of its own. Its JSON result; a child that fails raises RuntimeError. If the parent is interrupted or fails
+    while it waits, it kills the child's process group and reaps the child before it re-raises, so the acceptance
+    lock is released only once the child has exited."""
     import json
     import resource
     import traceback
@@ -202,6 +204,7 @@ def as_engineer(engineer, state, work):
     if pid == 0:
         code = 1
         try:
+            os.setpgid(0, 0)
             os.close(read)
             limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
             os.closerange(3, write)  # the acceptance lock, the evidence and anything else root holds
@@ -219,14 +222,44 @@ def as_engineer(engineer, state, work):
             traceback.print_exc()
         finally:
             os._exit(code)
+    try:
+        os.setpgid(pid, pid)  # as the child does itself, whichever runs first
+    except OSError:
+        pass  # it already has, or has already exited
     os.close(write)
-    with os.fdopen(read, "rb") as pipe:
-        data = pipe.read()
-    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    try:
+        with os.fdopen(read, "rb") as pipe:
+            data = pipe.read()
+        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    except BaseException:
+        stop(pid)
+        raise
     if code != 0 or not data:
         raise RuntimeError(f"the planner run as {engineer.name if engineer else 'the caller'} failed (exit {code}); "
                            f"{NEEDS}")
     return json.loads(data)
+
+
+def stop(pid):
+    """Kill the child's process group and reap the child, whatever interrupts this."""
+    import signal
+
+    for kill, target in ((os.killpg, pid), (os.kill, pid)):
+        try:
+            kill(target, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            continue
+        break
+    while True:
+        try:
+            os.waitpid(pid, 0)
+        except InterruptedError:
+            continue
+        except ChildProcessError:
+            return
+        except KeyboardInterrupt:
+            continue  # a second stop signal: still reap before the lock goes
+        return
 
 
 def engineer_identity():
