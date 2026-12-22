@@ -21,7 +21,7 @@ from engineer_checks import run_check
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
 from engineer_deploy_repo import DeploymentStore
-from engineer_forge import CredentialUnavailable, PublicationPrerequisite, branch_ref
+from engineer_forge import CredentialUnavailable, ForgeError, PublicationPrerequisite, branch_ref
 from engineer_git import GroupUncertain
 from engineer_integrate import Fork, Integrator, RepairNotConfirmed
 from engineer_inventory import COMPONENTS, host_for
@@ -38,9 +38,10 @@ from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
-from engineer_update_deploy import DeployRepoStep
+from engineer_update_deploy import REFRESH_HEAD, Checkpoint, DeployRepoStep, default_tip
 from engineer_update_policy import Reason
-from engineer_updates import Baseline, Decisions, Outcome, Steps, check, compared, kept_defaults, release_target, show
+from engineer_updates import (Baseline, Decisions, Outcome, Steps, UnprovedBaseline, check, compared, kept_defaults,
+                              release_target, show)
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern
@@ -138,13 +139,13 @@ def base_from_inventory(snapshot, inputs, deployment=None):
         local = snapshot.components.get(name)
         pin = local.installed if local else None
         if pin is None or local.upstream is None or not COMMIT_SHA.fullmatch(pin.commit) or remote_key(pin.repo) is None:
-            raise ValueError("An installed component revision is not proved")
+            raise UnprovedBaseline("An installed component revision is not proved")
         entry = {"repository": pin.repo, "commit": pin.commit, "release": pin.release or ""}
         if local.provenance.model == "private-fork":
             upstream = local.incorporated
             branch = inputs.fork_branches.get(name)
             if not isinstance(upstream, str) or not COMMIT_SHA.fullmatch(upstream):
-                raise ValueError("A fork needs a verified upstream base")
+                raise UnprovedBaseline("A fork needs a verified upstream base")
             entry.update(incorporatedUpstream=upstream, branch=branch)
             forks[name] = pin.repo
         components[name] = entry
@@ -157,7 +158,7 @@ def base_from_inventory(snapshot, inputs, deployment=None):
 def deployment_base(snapshot, deployment):
     head = snapshot.deployment_head
     if remote_key(deployment) is None or not isinstance(head, str) or not COMMIT_SHA.fullmatch(head):
-        raise ValueError("The deployment repository revision is not proved")
+        raise UnprovedBaseline("The deployment repository revision is not proved")
     return {"repository": deployment, "commit": head}
 
 
@@ -379,7 +380,28 @@ class Production:
 
     def steps(self):
         return Steps(self.resolve, compared(self.cache, partial(save_detail, self.state)), self.effective, self.pair,
-                     integrate=self.integrate, deploy_repo=self.deploy)
+                     integrate=self.integrate, deploy_repo=self.deploy,
+                     deployment_head=self.snapshot.deployment_head if self.snapshot else None,
+                     adopt_deployment=self.adopt_deployment,
+                     confirm_deployment=self.confirm_deployment if self.snapshot else None)
+
+    def adopt_deployment(self, plan, external):
+        intent = Checkpoint.intent(external)
+        if intent is None:
+            return None
+        forge = self._publication_inputs(plan.base["deployment"]["repository"], "deployment")
+        return None if isinstance(forge, Outcome) else intent.identify(forge)
+
+    def confirm_deployment(self, selected):
+        """The pair check can be long; don't mark READY from a deployment survey the forge no longer confirms."""
+        forge = self._publication_inputs(selected["repository"], "deployment")
+        if isinstance(forge, Outcome):
+            return forge.result["action"]
+        try:
+            tip = default_tip(forge)
+        except ForgeError:
+            return REFRESH_HEAD
+        return None if tip and tip == self.snapshot.deployment_head else REFRESH_HEAD
 
     def publication_matches(self, deployment, base):
         if self.publication is None:

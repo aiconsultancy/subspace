@@ -84,6 +84,8 @@ class StepContext:
     previous: Step
     store: PlanStore
     save: Callable[[dict], bool] | None = None
+    deployment_head: str | None = None
+    publication: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -103,6 +105,10 @@ class Baseline:
         return cls(lambda: base, lambda _: False)
 
 
+class UnprovedBaseline(ValueError):
+    """The current installation cannot supply a fresh base for this scope."""
+
+
 @dataclass(frozen=True)
 class Steps:
     """The planner's seams, each with typed inputs: base and target are the plan's, answers {key: option}."""
@@ -112,6 +118,9 @@ class Steps:
     pair_test: Callable[[dict], Outcome]  # selected -> the pair test's receipts
     integrate: Callable[[object, str, StepContext], Outcome] | None = None
     deploy_repo: Callable[[object, dict, StepContext], Outcome] | None = None  # (plan, selected, context)
+    deployment_head: str | None = None  # freshly surveyed, never taken from the plan's baseline
+    adopt_deployment: Callable[[object, dict], dict | None] | None = None  # read-only lookup of a saved intent
+    confirm_deployment: Callable[[dict], str | None] | None = None  # last read before selecting a deployment
 
 
 @dataclass(frozen=True)
@@ -189,13 +198,68 @@ class Planner:
 
     def check(self, scope, baseline: Baseline):
         """Plan the scope's newest candidate and advance its plan in flight: {"plan", "state"}, or no plan."""
-        from engineer_update_deploy import STEP, Checkpoint  # The deploy step imports the Outcome seam defined here.
-
         active = self.store.active(scope)
-        deploy = self.store.step(active.id, STEP) if active and active.base.get("deployment") else None
-        # A published PR keeps its inputs only when fresh evidence proves its original installation.
-        base = (active.base if deploy and Checkpoint.published(deploy.external) and baseline.proves(active.base)
-                else baseline.fresh())
+        publication = self.recorded_publication(active, baseline)
+        try:
+            fresh = baseline.fresh()
+        except UnprovedBaseline:
+            if publication is None:
+                raise
+            fresh = None  # No scope-level discovery, invalidation or new work without fresh inputs.
+
+        installed = self.discover(scope, fresh) if fresh is not None else None
+        plan = self.store.active(scope)
+        if plan is None and fresh is not None:
+            plan = self.store.promote(scope)
+        if plan is None:
+            return {"plan": None, "state": None}
+        bound = publication if active is not None and plan.id == active.id else None
+        base = plan.base if bound is not None else fresh
+        if installed is not None and all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
+            return self.supersede(plan)
+        if plan.base == base and self.store.queued(scope) and self.replaceable(plan):
+            ended = self.supersede(plan)
+            if fresh is None:
+                return ended  # Leave the replacement queued until its own installation can be proved.
+            plan = self.store.active(scope) or self.store.promote(scope)
+            if all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
+                return self.supersede(plan)
+            bound, base = None, fresh
+        if base is None:
+            raise UnprovedBaseline("A fresh installation baseline is required to advance this plan")
+        if plan.base != base:
+            self.store.refresh_base(plan, base)
+        self.store.recover_running(plan.id)
+        state, selected = self.advance(self.store.get(plan.id), publication=bound)
+        plan = self.store.get(plan.id)  # Evaluation moves the version: transition from what is stored now.
+        action = None
+        if state is PlanState.READY and self.steps.confirm_deployment and selected.get("deployment"):
+            action = self.steps.confirm_deployment(selected["deployment"])
+            if action is not None:
+                state, selected = PlanState.WAITING, None
+        if state is not plan.state:
+            self.store.transition(plan, state, selected, report=lambda run_id: self.report(run_id, plan, state))
+            plan = self.store.get(plan.id)
+        if fresh is not None and plan.state in FINAL:
+            self.store.promote(scope)
+        return {"plan": plan.id, "state": plan.state.value, **({"action": action} if action else {})}
+
+    def recorded_publication(self, plan, baseline):
+        from engineer_update_deploy import STEP, Checkpoint  # The deploy step imports the Outcome seam here.
+
+        deploy = self.store.step(plan.id, STEP) if plan and plan.base.get("deployment") else None
+        if not deploy or not (Checkpoint.published(deploy.external) or Checkpoint.intent(deploy.external)):
+            return None
+        if not baseline.proves(plan.base):
+            return None
+        if Checkpoint.published(deploy.external):
+            return deploy.external
+        adopt = self.steps.adopt_deployment
+        adopted = adopt(plan, deploy.external) if adopt else None
+        return adopted if Checkpoint.published(adopted) else None
+
+    def discover(self, scope, base):
+        """Discover and queue only against the fresh scope baseline."""
         self.store.invalidate_ready(scope, base)
         try:
             target = self.steps.resolve(base)
@@ -211,32 +275,21 @@ class Planner:
                 target = {name: {**entry, "replacesPlan": previous.id} for name, entry in target.items()}
                 previous = self.store.find(scope, target)
             self.store.create(scope, target, base)
-        plan = self.store.active(scope) or self.store.promote(scope)
-        if plan is None:
-            return {"plan": None, "state": None}
-        if all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
-            self.store.transition(plan, PlanState.SUPERSEDED,
-                                  report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
-            return {"plan": plan.id, "state": PlanState.SUPERSEDED.value}
-        if (plan.state in (PlanState.FAILED, PlanState.BLOCKED) and plan.base == base and self.store.queued(scope)
+        return installed
+
+    def replaceable(self, plan):
+        from engineer_update_deploy import STEP, Checkpoint
+
+        return (plan.state in (PlanState.FAILED, PlanState.BLOCKED)
                 and any(step.state in (StepState.FAILED, StepState.BLOCKED)
                         and (step.due == HELD or
                              step.name == STEP and Checkpoint.closed_unmerged(step.external, step.result))
-                        for step in self.store.steps(plan.id))):
-            self.store.transition(plan, PlanState.SUPERSEDED,
-                                  report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
-            plan = self.store.active(scope) or self.store.promote(scope)
-        if plan.base != base:
-            self.store.refresh_base(plan, base)
-        self.store.recover_running(plan.id)
-        state, selected = self.advance(self.store.get(plan.id))
-        plan = self.store.get(plan.id)  # Evaluation moves the version: transition from what is stored now.
-        if state is not plan.state:
-            self.store.transition(plan, state, selected, report=lambda run_id: self.report(run_id, plan, state))
-            plan = self.store.get(plan.id)
-        if plan.state in FINAL:
-            self.store.promote(scope)
-        return {"plan": plan.id, "state": plan.state.value}
+                        for step in self.store.steps(plan.id)))
+
+    def supersede(self, plan):
+        self.store.transition(plan, PlanState.SUPERSEDED,
+                              report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
+        return {"plan": plan.id, "state": PlanState.SUPERSEDED.value}
 
     @staticmethod
     def report(run_id, plan, state):
@@ -246,7 +299,7 @@ class Planner:
         line = f"Engineer #{run_id}: update plan {plan.id} for {plan.scope} is {state.value}; next: {hint}"
         return "".join(char if char.isprintable() else " " for char in line)[:LINE_LIMIT]
 
-    def advance(self, plan):
+    def advance(self, plan, *, publication=None):
         """Run due steps in order until one is not done: (the plan's state, its selected inputs when READY)."""
         while True:
             wanted = self.wanted(plan, {step.name: step for step in self.store.steps(plan.id)})
@@ -255,7 +308,7 @@ class Planner:
             pending = next((name for name in wanted if steps[name].state is not StepState.DONE), None)
             if pending is None:
                 return PlanState.READY, self.selected(plan, steps)
-            outcome = self.run(plan, pending, wanted[pending], steps)
+            outcome = self.run(plan, pending, wanted[pending], steps, publication=publication)
             if outcome is None:  # Not due: still backing off, or settled by a concurrent run.
                 return self.waiting(pending, steps[pending].state), None
             if outcome.state is not StepState.DONE:
@@ -310,7 +363,8 @@ class Planner:
                 return wanted
         partial = self.deployment_inputs(plan, steps)
         if plan.base.get("deployment"):
-            wanted["deploy-repo"] = digest(partial)
+            head = self.steps.deployment_head
+            wanted["deploy-repo"] = digest([partial, head] if head else partial)
             if not ok("deploy-repo"):
                 return wanted
             partial = self.selected(plan, steps)
@@ -371,14 +425,14 @@ class Planner:
                 selected["settings"] = part["settings"]
         return selected
 
-    def run(self, plan, name, inputs, steps):
+    def run(self, plan, name, inputs, steps, *, publication=None):
         """Claim the step, perform it and settle it for exactly those inputs; None if it was not startable."""
         claim = self.store.start_step(plan.id, name, inputs)
         if claim is None:
             return None
         try:
             context = StepContext(name, inputs, claim.token, steps[name], self.store, lambda external: self.store.checkpoint_step(
-                plan.id, name, inputs, external, claim=claim.token))
+                plan.id, name, inputs, external, claim=claim.token), self.steps.deployment_head, publication)
             outcome = self.perform(plan, context, steps)
         except DecisionsUnavailable as error:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": error_text(error)})

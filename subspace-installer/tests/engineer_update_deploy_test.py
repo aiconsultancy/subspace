@@ -313,8 +313,16 @@ class ForgeCheckTests(DeployStepTestCase):
 
     def test_a_lost_lookup_after_a_repair_push_keeps_the_repaired_head(self):
         plan, number, first = self.published()
-        self.github.lose_lookup = True
-        self.assertEqual(self.plan()["state"], "waiting")
+        branch = self.forge.find_number(REPO, number)["head"]
+        request = self.github.open
+
+        def lose_after_push(incoming, *, timeout):
+            if urlsplit(incoming.full_url).path == f"/repos/{REPO}/pulls/{number}" and self.forge.ref(REPO, branch) != first:
+                raise URLError("lost status response after the repair push")
+            return request(incoming, timeout=timeout)
+
+        with patch.object(self.github, "open", side_effect=lose_after_push):
+            self.assertEqual(self.plan()["state"], "waiting")
         repaired = self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"])
         self.assertNotEqual(repaired, first)
         self.assertEqual({key: self.deploy(plan).external[key] for key in ("head", "intended", "repairs", "pull")},

@@ -26,11 +26,13 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+import re
 
 from engineer_checks import CheckReceipt
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
-from engineer_forge import Forge, ForgeError, PublicationPrerequisite, Unconfirmed, require_commit, retryable
+from engineer_forge import (Forge, ForgeError, PublicationPrerequisite, Unconfirmed, branch_ref, engineer_branch,
+                            require_commit, retryable)
 from engineer_plan_model import StepState
 from engineer_plans import digest
 from engineer_repository_lease import RetryableStoreError, StoreNeedsReconciliation
@@ -38,6 +40,7 @@ from engineer_updates import Outcome, done, error_text
 from fleet_validate import COMMIT_SHA
 
 STEP = "deploy-repo"
+REFRESH_HEAD = "refresh the surveyed deployment default HEAD"
 REPAIR_ROUNDS = 2
 TAIL = 1000  # characters of a failed check's output kept in the step's result
 SUPERSEDED = 5  # earlier pull requests a checkpoint remembers
@@ -65,6 +68,31 @@ class Checkpoint:
     def published(external):
         pull = external.get("pull") if isinstance(external, dict) else None
         return type(pull) is int and pull > 0
+
+    @classmethod
+    def intent(cls, external):
+        """The saved first-publication intent, complete enough for a read-only lookup."""
+        if not isinstance(external, dict) or external.get("pull") is not None or external.get("head") is not None:
+            return None
+        inputs, intended = external.get("inputs"), external.get("intended")
+        if not (isinstance(inputs, str) and re.fullmatch(r"[0-9a-f]{64}", inputs)
+                and isinstance(intended, str) and COMMIT_SHA.fullmatch(intended)):
+            return None
+        checkpoint = cls.resume(external, inputs)
+        try:
+            if engineer_branch(checkpoint.branch) == branch_ref(checkpoint.base):
+                return None
+        except ForgeError:
+            return None
+        return checkpoint
+
+    def identify(self, forge):
+        """Adopt exactly the PR GitHub confirms for this recorded branch, base and intended head."""
+        try:
+            pull = forge.publication(self.branch, self.base).find(self.intended)
+        except ForgeError:
+            return None
+        return replace(self, head=pull.commit, pull=pull.number, intended=None).wire() if pull is not None else None
 
     @classmethod
     def closed_unmerged(cls, external, result):
@@ -141,6 +169,10 @@ def settings_for(selected):
     return {tuple(key.split(".")): value for key, value in (selected.get("settings") or {}).items()}
 
 
+def default_tip(forge):
+    return forge.remote_head(forge.default_branch())
+
+
 @dataclass(frozen=True)
 class DeployRepoStep:
     """The deploy-repo seam (engineer_updates.Steps.deploy_repo), over injected services:
@@ -170,8 +202,14 @@ class DeployRepoStep:
             return Outcome(StepState.BLOCKED, {"action": str(error)})
         inputs = digest([repository, base, [list(pin) for pin in move], sorted([list(path), value]
                                                                             for path, value in settings.items())])
-        stored = context.previous.external if context.previous is not None else None
-        run = Run(self, repository, base, move, settings, Checkpoint.resume(stored, inputs), context.save)
+        bound = getattr(context, "publication", None)
+        stored = bound if bound is not None else context.previous.external if context.previous is not None else None
+        checkpoint = Checkpoint.resume(stored, inputs)
+        if bound is not None and checkpoint.pull != bound["pull"]:
+            return Outcome(StepState.BLOCKED, {"action": "the bound deployment publication has different inputs; "
+                                                        "prove a fresh baseline before preparing another one"})
+        run = Run(self, repository, base, move, settings, checkpoint, context.save,
+                  getattr(context, "deployment_head", None))
         try:
             outcome = run.advance()
         except RetryableStoreError:
@@ -208,6 +246,7 @@ class Run:
     settings: dict
     checkpoint: Checkpoint
     save: Callable[[dict], bool] | None = None
+    deployment_head: str | None = None
 
     def record(self, checkpoint):
         """Keep checkpoint, saved to the journal under the step's claim before anything is pushed for it."""
@@ -241,6 +280,8 @@ class Run:
             with store.scratch(step.scratch) as workdir:
                 prepared = store.prepare(self.base, self.move, workdir, settings=self.settings)
             if isinstance(prepared, Unchanged):
+                if checkpoint.pull is not None:
+                    return Outcome(StepState.BLOCKED, {"action": "the prepared update no longer matches the bound publication"})
                 return done({"unchanged": True, "kept": dict(prepared.kept)},
                             selected={"deployment": {"repository": self.repository, "commit": self.base}})
             repairs = checkpoint.repairs
@@ -258,6 +299,8 @@ class Run:
                 with store.scratch(step.scratch) as workdir:
                     prepared = store.add_fix(prepared, workdir, *change)
                 failures = tuple(map(brief, failed_receipts(prepared.receipts)))
+            if checkpoint.pull is not None and prepared.branch != checkpoint.branch:
+                raise DeployRepoError("the prepared branch is not the bound deployment publication")
             publication = step.forge.publication(prepared.branch, checkpoint.base or step.forge.default_branch())
             # A head already published moves on only by a fast-forward from it (Publication.push, previous=).
             previous = checkpoint.head if checkpoint.head not in (None, prepared.commit) else None
@@ -266,8 +309,14 @@ class Run:
             self.record(replace(checkpoint, branch=prepared.branch, base=publication.base, intended=prepared.commit,
                                 repairs=repairs))
             checkpoint = self.checkpoint
-            pull = publication.publish(store.store, store.runner, prepared.commit, prepared.title, prepared.body,
-                                       previous=previous)
+            if checkpoint.pull is None:
+                pull = publication.publish(store.store, store.runner, prepared.commit, prepared.title, prepared.body,
+                                           previous=previous)
+            else:
+                if previous is not None:
+                    publication.push(store.store, store.runner, prepared.commit, previous=previous)
+                pull = publication.status(checkpoint.pull)
+                require_commit(pull.commit, prepared.commit, "the bound deployment pull request")
         self.checkpoint = replace(checkpoint, head=prepared.commit, intended=None, pull=pull.number)
         return None
 
@@ -323,7 +372,22 @@ class Run:
                 same_tree = False
             same_files = objects("diff", "--quiet", "--no-ext-diff", "--no-textconv", head, merged,
                                  "--", PINS, FLEET_INPUTS).ok
-        if not (same_tree and same_files):
-            return Outcome(StepState.BLOCKED, {**reference, "action": "the merged deployment commit is not the tested "
-                                                                    "update landed on its base; review it"})
+            if not (same_tree and same_files):
+                return Outcome(StepState.BLOCKED, {**reference, "action": "the merged deployment commit is not the tested "
+                                                                        "update landed on its base; review it"})
+            if problem := self.current_merge(objects, merged, head, reference):
+                return problem
         return done(reference, selected={"deployment": {"repository": self.repository, "commit": merged}})
+
+    def current_merge(self, objects, merged, tested, reference):
+        tip = default_tip(self.step.forge)
+        if not tip or (self.deployment_head is not None and self.deployment_head != tip):
+            return Outcome(StepState.WAITING, {**reference, "action": REFRESH_HEAD})
+        if not objects("cat-file", "-e", f"{tip}^{{commit}}").ok:
+            return Outcome(StepState.WAITING, {**reference, "action": "fetch the current deployment default HEAD"})
+        if not objects("merge-base", "--is-ancestor", merged, tip).ok:
+            return Outcome(StepState.BLOCKED, {**reference, "action": "the deployment merge is no longer on the default branch"})
+        if not objects("diff", "--quiet", "--no-ext-diff", "--no-textconv", tested, tip, "--", PINS, FLEET_INPUTS).ok:
+            return Outcome(StepState.BLOCKED, {**reference, "action": "the default branch no longer has the tested pins "
+                                                                    "and fleet inputs; review the later changes"})
+        return None

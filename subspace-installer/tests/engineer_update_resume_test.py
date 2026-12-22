@@ -2,16 +2,19 @@
 
 from dataclasses import replace
 import json
+from types import SimpleNamespace
 import unittest
 
 import engineer_update_deploy_test as fixtures
 from engineer_inventory import RunningRevision, running_revision
 from engineer_inventory_fixture import GitTagCatalogue, Runner, installed_paths, local_producers, url
 from engineer_observe import Observation, Observed
+from engineer_plan_model import StepState
+from engineer_source_cache import SourceCache
 from engineer_update_deploy import Checkpoint
-from engineer_update_fixture import TAG_PATTERN, tag
+from engineer_update_fixture import TAG_PATTERN, git, tag
 from engineer_update_runner import NAMES, UpdateInputs, collect_snapshot, host_for
-from engineer_updates import HELD, PlanState, done, show
+from engineer_updates import HELD, Outcome, PlanState, done, show
 
 REPO = fixtures.REPO
 
@@ -30,7 +33,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
             "tagPatterns": {"subspace": TAG_PATTERN, "stargate": "v*"},
         })
 
-    def observed_production(self, running=None, *, dirty=False, payload=True):
+    def observed_production(self, running=None, *, dirty=False, payload=True, scoped=False):
         subspace, stargate = self.running if running is None else running
         gateway = "subspace-fleet-gateway-opencode.service"
         record = {"repo": url(self.fx.subspace_oss), "commit": subspace, "localChanges": dirty}
@@ -41,7 +44,9 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         config.update(stateDir=str(self.state), deploymentRepositoryUrl=self.repository)
         containers = None if payload else {"fixture": f"running|fixture-image|{subspace}"}
         observed = Runner(self.fx.started({gateway: self.fx.gateway(stargate)}), containers=containers)
-        host = host_for(config, observed, schemes=("file",), process=observed.process)
+        schemes = ("file", "https") if scoped else ("file",)
+        credentials = ((f"url.{url(self.deployment)}.insteadOf", self.repository),) if scoped else ()
+        host = host_for(config, observed, schemes=schemes, process=observed.process, credentials=credentials)
         snapshot, failure = collect_snapshot(config, host, plans=fixtures.PlanStore.reader(self.db))
         self.assertIsNone(failure)
 
@@ -49,7 +54,10 @@ class ResumeTests(fixtures.ProductionDeployFixture):
             self.assertEqual(repository, self.repository)
             return fixtures.Forge(REPO, fixtures.TOKEN, opener=self.github.open)
 
-        production = self.production(forge)
+        publication = SimpleNamespace(repositories={REPO}) if scoped else None
+        production = self.production(forge, publication=publication)
+        if scoped:
+            production.cache = SourceCache(production.cache.root, self.transport, schemes, credentials, temporary=True)
         production.snapshot, production.catalogue = snapshot, GitTagCatalogue(self.cache)
         production.inputs = self.inputs
         production.effective, production.pair = self.effective, self.pair_test
@@ -184,6 +192,138 @@ class ResumeTests(fixtures.ProductionDeployFixture):
                 self.assertEqual(show(self.db, plan), saved)
                 self.assertEqual(self.github.calls, calls)
 
+    def test_a_queued_replacement_cannot_publish_from_the_held_plans_pre_merge_base(self):
+        plan, old = self.published()
+        candidate = self.fx.newer_release()
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "waiting"})
+        store = fixtures.PlanStore(self.db)
+        [queued] = store.queued("fleet")
+        self.assertEqual(queued.target["subspace"]["commit"], candidate)
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "squash")
+
+        self.pair = Outcome(StepState.FAILED)
+        for advance in (0, 3600, 6 * 3600):
+            self.clock.now += advance
+            self.assertEqual(self.run_production(), {"plan": plan, "state": "failed"})
+        self.assertEqual(store.step(plan, "pair-test").due, HELD)
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "superseded"})
+        self.assertIs(store.get(queued.id).state, PlanState.QUEUED)
+        self.assertIsNone(store.step(queued.id, "deploy-repo"))
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
+
+        self.pair = done()
+        after = self.observed_production((self.candidate, self.fx.st2))
+        self.assertEqual(self.run_production(after), {"plan": queued.id, "state": "waiting"})
+        self.assertEqual(store.get(queued.id).base["deployment"]["commit"], merged)
+        new = self.deploy(queued.id).external
+        self.assertEqual(git("rev-parse", f"{new['head']}^", cwd=self.deployment), merged)
+
+    def test_a_reverted_merge_cannot_be_selected_after_the_pair_test_waited(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "squash")
+        self.pair = Outcome(StepState.WAITING)
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "waiting"})
+        self.assertIs(self.deploy(plan).state, StepState.DONE)
+        stale = self.observed_production()
+        with self.forge.worktree(REPO, "main") as work:
+            git("revert", "--no-edit", merged, cwd=work)
+            git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+
+        self.pair = done()
+        deferred = self.run_production(stale)
+        self.assertEqual((deferred["plan"], deferred["state"]), (plan, "waiting"))
+        self.assertIn("refresh the surveyed deployment default HEAD", deferred["action"])
+        self.assertIsNone(show(self.db, plan)["selected"])
+        fresh = self.observed_production()
+        resolve, discovery = fresh.resolve, []
+
+        def capture_base(base):
+            discovery.append(base["deployment"]["commit"])
+            return resolve(base)
+
+        fresh.resolve = capture_base
+        self.assertEqual(self.run_production(fresh), {"plan": plan, "state": "blocked"})
+        self.assertEqual(discovery, [fresh.snapshot.deployment_head])
+        self.assertIn("no longer has the tested pins", self.deploy(plan).result["action"])
+        self.assertIsNone(show(self.db, plan)["selected"])
+
+    def test_a_merge_removed_from_the_default_history_cannot_be_selected(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "merge")
+        git("update-ref", "refs/heads/archived-merge", merged, cwd=self.deployment)
+        base = fixtures.PlanStore(self.db).get(plan).base["deployment"]["commit"]
+        git("update-ref", "refs/heads/main", base, cwd=self.deployment)
+
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "blocked"})
+        self.assertIn("no longer on the default branch", self.deploy(plan).result["action"])
+        self.assertIsNone(show(self.db, plan)["selected"])
+
+    def test_a_lost_create_is_reconciled_without_republishing_after_the_merge(self):
+        self.forge.lose_next_create = True
+        plan, intent = self.published()
+        self.assertIsNone(intent["pull"])
+        [pull] = self.forge.pulls(REPO)
+        self.assertEqual(intent["intended"], pull["tested_head"])
+        self.forge.run_ci(REPO, pull["number"])
+        merged = self.forge.merge(REPO, pull["number"], "squash")
+        git("update-ref", "-d", f"refs/heads/{pull['head']}", cwd=self.deployment)
+
+        self.clock.now += 61
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
+        self.assertEqual(self.deploy(plan).external["pull"], pull["number"])
+        self.assertEqual(show(self.db, plan)["selected"]["deployment"]["commit"], merged)
+        self.assertEqual(self.github.calls.count(("POST", "/pulls")), 1)
+        self.assertIsNone(self.forge.ref(REPO, pull["head"]))
+
+    def test_an_intent_with_no_matching_pull_cannot_publish_from_the_recorded_base(self):
+        self.drop_push = True
+        first = self.run_production()
+        self.assertEqual(first["state"], "failed")
+        plan = first["plan"]
+        old = self.deploy(plan).external
+        self.assertIsNotNone(Checkpoint.intent(old))
+        self.assertEqual(self.forge.pulls(REPO), [])
+        pins = json.loads(self.shown("main", "pins.json"))
+        pins["subspace"].update(commit=self.candidate, release=tag("1.1.0"))
+        self.fx.commit_files(self.deployment, {"pins.json": json.dumps(pins)}, "fixture: different desired pins")
+        calls = len(self.github.calls)
+
+        self.clock.now += 3600
+        with self.assertRaisesRegex(ValueError, "An installed component revision is not proved"):
+            self.run_production()
+        self.assertEqual(self.github.calls[calls:], [("GET", "/pulls")])
+        self.assertEqual(self.deploy(plan).external, old)
+        self.assertEqual(self.forge.pulls(REPO), [])
+
+    def test_a_changed_deployment_remote_cannot_resume_the_old_publication(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        self.forge.merge(REPO, old["pull"], "squash")
+        other = self.fx.remote("different-deployment.git")
+        git("push", "--quiet", str(other), "main:main", cwd=self.deployment)
+        self.repository = url(other)
+        calls = list(self.github.calls)
+
+        with self.assertRaisesRegex(ValueError, "An installed component revision is not proved"):
+            self.run_production()
+        self.assertEqual(self.github.calls, calls)
+        self.assertIsNone(show(self.db, plan)["selected"])
+
+    def test_scoped_publication_resumes_with_its_own_remote(self):
+        self.repository = fixtures.URL
+        first = self.run_production(self.observed_production(scoped=True))
+        self.assertEqual(first["state"], "waiting")
+        plan = first["plan"]
+        old = self.deploy(plan).external
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "squash")
+
+        self.assertEqual(self.run_production(self.observed_production(scoped=True)), {"plan": plan, "state": "ready"})
+        self.assertEqual(show(self.db, plan)["selected"]["deployment"], {"repository": self.repository, "commit": merged})
+
 
 class EvidenceTests(unittest.TestCase):
     def test_running_revision_requires_clean_consensus_and_known_origins_to_agree(self):
@@ -209,6 +349,13 @@ class EvidenceTests(unittest.TestCase):
         for invalid in (None, {}, {"pull": True}, {"pull": "3"}, {"pull": 0}, {"pull": -1}):
             with self.subTest(invalid=invalid):
                 self.assertFalse(Checkpoint.published(invalid))
+
+    def test_an_intent_needs_its_input_digest_engineer_branch_base_and_exact_head(self):
+        valid = Checkpoint("b" * 64, branch="engineer/pins-fixture", base="main", intended="a" * 40).wire()
+        self.assertIsNotNone(Checkpoint.intent(valid))
+        for bad in ({"branch": "main"}, {"intended": "HEAD"}, {"base": None}, {"pull": False}, {"inputs": "legacy"}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(Checkpoint.intent({**valid, **bad}))
 
 
 if __name__ == "__main__":
