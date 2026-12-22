@@ -456,8 +456,15 @@ assignee on an ordinary proposal means it is open to eligible people. An
 authorised person can use **Change assignment** to route it to another eligible
 person. Use an IRC mention to draw attention to the saved decision.
 
-For document or design approvals, check the saved `requiredApprover` for the
-document revision before notifying anyone. Put these three short paragraphs
+For document or design approvals, check `requiredApprovers` on the current
+revision before notifying anyone. Use `requiredApprover` on older servers.
+When `approvalProgress` is present, follow its mode and reviewer IDs. In
+`any` mode one named person can approve. In `all` mode each named person
+must approve. Notify only those who still need to answer. Never infer that
+a decision is open to everyone from an empty assignee. Re-read the decision
+after a rule change and respect `canAnswer` and the saved outcome.
+
+Put these three short paragraphs
 at the top of the Decision field, before the details:
 
 - **Summary** Explain what needs deciding and why it matters now. Use plain
@@ -531,10 +538,17 @@ answer a decision assigned to someone else. A fleet agent never answers for
 a person, and its rules for decisions that need a person are unchanged.
 
 1. Read the decision with `subspace_get_decision`. Check that it is still
-   proposed, that it is assigned to the person or open to eligible people,
-   and which outcome and option the person chose. If the decision, the
-   outcome or the option is unclear, ask rather than guess.
-2. Call `subspace_set_decision_status` with the current `version`, `status`
+   proposed and `canAnswer` is true for the signed-in person. For an ordinary
+   proposal, check it is assigned to them or open to eligible people. For a
+   document or design, check the exact revision and `requiredApprovers` (or
+   `requiredApprover` on older servers). If named, the person must be on the
+   list. Check `approvalProgress` for the current rule and any vote already
+   recorded. Stop if eligibility is unclear. Confirm which outcome and option
+   the person chose. If unclear, ask rather than guess.
+2. If the decision has `approvalProgress`, include its `ruleVersion` as
+   `approvalRuleVersion`. If the tool cannot send that field, stop and ask the
+   person to use Decisions. Call `subspace_set_decision_status` with the
+   current `version`, `status`
    (`accepted` or `rejected`), `selectedOptionId` for a proposal with options,
    the person's notes in `answerNotes` (or `revisionNotes` for a document
    change request), and `onBehalf`:
