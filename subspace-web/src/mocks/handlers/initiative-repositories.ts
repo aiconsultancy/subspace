@@ -10,11 +10,13 @@ import {
   archivedBranch,
   checkMockInitiativeWrite,
 } from "./initiative-settings.ts";
-import { projects } from "./project-store.ts";
+import {
+  hasProjectLink,
+  linkedRepository,
+  repositoryName,
+} from "./project-repositories.ts";
 
 const endpoint = "*/api/v1/initiatives/:id/repositories";
-const linkedRepository = "example/platform-api";
-const repositoryName = /^[a-z\d-]{1,39}\/[a-z\d_.-]{1,100}$/u;
 
 function initialRepositories() {
   return new Map([
@@ -63,13 +65,7 @@ function changeRepository(
   )
     return problem(400, "Invalid repository name.");
 
-  if (
-    enable === null &&
-    repository === linkedRepository &&
-    projects.some(
-      (project) => project.key === "PLAT" && project.initiativeId === id,
-    )
-  )
+  if (enable === null && hasProjectLink(id, repository))
     return problem(409, "Remove the repository from its projects first.");
 
   const items = repositories.get(id) ?? new Map<string, boolean>();

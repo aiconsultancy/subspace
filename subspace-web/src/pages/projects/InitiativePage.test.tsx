@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
@@ -16,6 +16,35 @@ function failWith(status: number) {
 }
 
 describe("an initiative's page", () => {
+  it("allows removal from the catalogue once the project releases the repository", async () => {
+    const user = userEvent.setup();
+    const { router } = await renderApp("/projects/PLAT");
+
+    const option = await screen.findByRole("checkbox", {
+      name: "example/platform-api",
+    });
+
+    await waitFor(() => expect(option).toBeChecked());
+    await user.click(option);
+    const save = screen.getByRole("button", { name: "Save repositories" });
+    await user.click(save);
+    await waitFor(() => expect(save).toBeDisabled());
+
+    await act(async () =>
+      router.navigate({
+        to: "/admin/access",
+        search: { initiative: initiativeIds.platform },
+      }),
+    );
+
+    const remove = await screen.findByRole("button", {
+      name: "Remove example/platform-api",
+    });
+
+    await user.click(remove);
+    await waitFor(() => expect(remove).not.toBeInTheDocument());
+  });
+
   it("retries a failed hierarchy read before offering settings", async () => {
     const user = userEvent.setup();
     server.use(
