@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 test("shares the comment order and keeps replies oldest first", async ({
   page,
 }) => {
-  await page.goto("/decisions/D-00042-PLAT?as=admin&latency=0", {
+  await page.goto("/decisions/D-00041-PLAT?as=admin&latency=0", {
     waitUntil: "domcontentloaded",
   });
   const panel = page.getByRole("region", { name: "Comments", exact: true });

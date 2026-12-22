@@ -7,6 +7,19 @@ same origin, so a deployment needs no separate web server.
 Built with React 19, TanStack Router and Query, Tailwind CSS 4 and
 shadcn/ui, bundled by Vite.
 
+## Inbox
+
+**Inbox** in the main menu shows the total unread count. **Unread** is the
+default view. Switch to **All** to see read notifications as well. Filter by
+people, agents, important notifications or one or more notification types.
+The address keeps these filters so you can return to the same view.
+
+Open a notification to go to its issue or decision. If the linked comment is
+available in the discussion, the page moves focus to it. Use **Mark read** or
+**Mark unread** on a row to change its state. **Mark matching as read** applies
+the filters to every matching unread notification, including further pages.
+Use **Show more** to load the next page.
+
 ## Issue evidence
 
 On an issue, use **Add evidence** between To-dos and Attachments to record

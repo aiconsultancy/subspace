@@ -43,13 +43,20 @@ describe("the shell", () => {
     const { container } = await shellAt("/project-evidence?project=PLAT");
     const work = within(screen.getByRole("list", { name: "Work" }));
 
+    const inbox = await work.findByRole("link", {
+      name: /^Inbox\s*6\s*unread$/u,
+    });
+
     const current = await work.findByRole("link", {
       name: "Project evidence",
       current: "page",
     });
 
     expect(
-      work.getAllByRole("link").map((link) => link.textContent),
+      work
+        .getAllByRole("link")
+        .filter((link) => link !== inbox)
+        .map((link) => link.textContent),
     ).toStrictEqual([
       "My issues",
       "Issues",
@@ -57,6 +64,7 @@ describe("the shell", () => {
       "Projects",
       "Project evidence",
     ]);
+    expect(work.getAllByRole("link")[0]).toBe(inbox);
     expect(work.getAllByRole("link", { current: "page" })).toStrictEqual([
       current,
     ]);

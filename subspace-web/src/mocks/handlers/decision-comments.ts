@@ -1,5 +1,11 @@
 import { HttpResponse, http } from "msw";
 
+import {
+  decisionReplyId,
+  decisionThreadId,
+  linkedDecision,
+} from "@/mocks/fixtures/notifications.ts";
+import { people } from "@/mocks/fixtures/people.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
@@ -24,11 +30,51 @@ function comments(id: string) {
 
   if (prior) return prior;
 
-  const items: DecisionComment[] = [];
+  const items: DecisionComment[] =
+    id === linkedDecision
+      ? [
+          fixtureComment(
+            decisionThreadId,
+            null,
+            "Should the review checklist include a reconnect test?",
+            1,
+          ),
+          fixtureComment(
+            decisionReplyId,
+            decisionThreadId,
+            "Yes, include reconnecting after the network is restored.",
+            0,
+          ),
+        ]
+      : [];
 
   store.set(id, items);
 
   return items;
+}
+
+function fixtureComment(
+  id: string,
+  parentCommentId: string | null,
+  body: string,
+  replyCount: number,
+): DecisionComment {
+  const { id: userId, displayName } = people.ada;
+
+  return {
+    id,
+    decisionId: linkedDecision,
+    parentCommentId,
+    body,
+    replyCount,
+    version: 1,
+    authorUserId: userId,
+    author: { userId, displayName, kind: "human", available: true },
+    createdAt: "2026-12-01T09:00:00Z",
+    editedAt: null,
+    deletedAt: null,
+    mentions: [],
+  };
 }
 
 async function parsed(request: Request) {
@@ -65,6 +111,22 @@ const read = mockRoute<{ id: string; root?: string }>(({ request, params }) => {
 
 export const handlers = [
   http.get(rootsPath, read),
+  http.get<{ id: string; commentId: string }>(
+    itemPath,
+    mockRoute(({ params }) => {
+      const decision = findReadable(params.id);
+
+      if (decision === undefined) return problem(404, "Decision not found.");
+
+      const comment = comments(decision.id).find(
+        ({ id }) => id === params.commentId,
+      );
+
+      return comment
+        ? HttpResponse.json(comment)
+        : problem(404, "Comment not found.");
+    }),
+  ),
   http.get(`${rootsPath}/:root/replies`, read),
   http.post<{ id: string }>(
     rootsPath,
