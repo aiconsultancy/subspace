@@ -159,6 +159,7 @@ MIGRATIONS_PENDING = 3
 MIGRATIONS_LOCK_BUSY = 4
 MIGRATIONS_INVALID_CONFIGURATION = 5
 MIGRATIONS_CLIENTS_PRESENT = 6
+API_ENV_ASSIGNMENT = re.compile(r"[ \t]*(?:export[ \t]+)?([\w.\[\]-]+)[ \t]*(?:[=:][ \t]*(.*))?\Z")
 MIGRATION_RETRY_SETTING = "SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS"
 DEFAULT_MIGRATION_RETRY_SECONDS = 300  # Matches the API's default and Compose environment.
 # The fleet's toolchains as the person confirmed them, each with where it came from, beside answers.json: what
@@ -2751,7 +2752,7 @@ def fleet_api_choice(setting, stargate, features):
 
 def compose(*args, capture=False, check=True, env=None, input_text=None):
     api_env = INPUTS / "api.env"
-    if api_env.is_file() and SIGNED_LOCAL_API in api_env.read_text().splitlines():
+    if api_env.is_file() and signed_api_header(api_env.read_text()):
         # Compose gives the caller's environment precedence over --env-file.
         env = {**(os.environ if env is None else env), "AGENT_TOKEN_AUDIENCE": local_api_origin()}
     # Docker Compose passes its standard input to 'exec' and 'run' commands, which would otherwise read on from
@@ -3261,20 +3262,139 @@ def dev_sign_in(environment):
     return environment.get("ENABLE_DEV_AUTH") == "true" and "dev" in providers
 
 
+def api_quote_end(quote):
+    return re.compile(rf"(?:[^\\{quote}]|\\.)*{quote}", re.DOTALL)
+
+
+def api_env_assignments(text, *, comments=False):
+    """Keep raw Compose dotenv values, including whole quoted multiline assignments."""
+    lines = iter(enumerate(text.removeprefix("\ufeff").replace("\r\n", "\n").split("\n"), 1))
+    for number, line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            if comments and line.startswith("#"):
+                yield None, line
+            continue
+        match = API_ENV_ASSIGNMENT.fullmatch(line)
+        require(match is not None, f"Invalid api.env assignment at line {number}. The API was not stopped.")
+        key, value = match.groups()
+        if value is None:
+            yield key, None  # Bare names can inherit from Compose's environment.
+            continue
+        if value.startswith(("'", '"')):
+            quote = value[0]
+            # Keep escapes, interpolation and comments raw. A delimiter preceded
+            # by an escape does not finish the assignment.
+            closing = api_quote_end(quote)
+            parts = [value]
+            segment = value[1:]
+            while (end := closing.match(segment)) is None:
+                continuation = next(lines, None)
+                require(continuation is not None,
+                        f"Unterminated api.env value at line {number}. The API was not stopped.")
+                # The physical newline consumes any escape at the end of the prior segment.
+                segment = continuation[1]
+                parts.append(segment)
+            trailer = segment[end.end():].lstrip()
+            require(not trailer or trailer.startswith("#"),
+                    f"Invalid api.env quoted value at line {number}. The API was not stopped.")
+            value = "\n".join(parts)
+        yield key, value
+
+
+def api_settings(assignments):
+    """Interpret only literal settings used in setup decisions. Leave other Compose expressions untouched."""
+    settings = {}
+    for key, raw in assignments:
+        if raw is not None:
+            settings[key] = raw
+        elif key in os.environ:
+            settings[key] = os.environ[key]
+        else:
+            settings.setdefault(key, "")
+    for key in DEV_AUTH.keys() | {"AGENT_PORT", "AGENT_ORGANISATION", "AGENT_TOKEN_AUDIENCE"}:
+        if key not in settings:
+            continue
+        raw = settings[key]
+        if raw.startswith(("'", '"')):
+            end = api_quote_end(raw[0]).match(raw, 1)
+            require(end is not None, f"Unterminated value for {key} in api.env.")
+            value = raw[1:end.end() - 1]
+        else:
+            value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].strip()
+        # Expressions remain operator-owned. Only a listener decision needs
+        # proof that the deployment is outside production.
+        if not any(c in value for c in ("$", "\\", "\n")):
+            settings[key] = value
+    return settings
+
+
+def render_api_env(environment, *, signed, original, pin_port, connection=()):
+    """Preserve operator assignment order, including duplicates referenced by later interpolation."""
+    previous = api_settings(original)
+    owned = {MIGRATION_RETRY_SETTING}
+    # Pin a managed listener or an explicit off state. Replaying a custom
+    # port expression at a later bare key can change its interpolation.
+    if pin_port:
+        owned.add("AGENT_PORT")
+    # Replace managed settings at their last occurrence. Adding a setting
+    # before an existing expression can change its interpolation fallback.
+    last = {key: index for index, (key, _) in enumerate(original)}
+    # Connection values have always been supplied before operator expressions.
+    # Supply missing setup defaults there too, but leave existing operator
+    # assignments in their original order.
+    leading = set(connection) | ((DEV_AUTH.keys() | {"AGENT_PORT"}) - last.keys())
+    pairs = [(key, str(value)) for key, value in environment.items() if key in leading]
+    for index, (key, raw) in enumerate(original):
+        if key in leading or key not in environment:
+            continue
+        # Earlier definitions can feed expressions between two assignments.
+        if index != last[key] or (key not in owned and previous[key] == environment[key]):
+            pairs.append((key, raw))
+        else:
+            pairs.append((key, str(environment[key])))
+    pairs.extend((key, str(value)) for key, value in environment.items() if key not in last and key not in leading)
+    rendered = (SIGNED_LOCAL_API + "\n" if signed else "") + "".join(
+        f"{key}\n" if value is None else f"{key}={value}\n" for key, value in pairs)
+    require(list(api_env_assignments(rendered)) == pairs, "Could not render api.env as complete assignments.")
+    return rendered
+
+
+def signed_api_header(dotenv):
+    try:
+        return (None, SIGNED_LOCAL_API) in api_env_assignments(dotenv, comments=True)
+    except SetupError:
+        # Keep diagnostic Compose commands available for a damaged file.
+        return SIGNED_LOCAL_API in dotenv.splitlines()
+
+
+
+def api_assignments():
+    previous = INPUTS / "api.env"
+    return tuple(api_env_assignments(previous.read_text())) if previous.exists() else ()
+
+
 def api_environment(answers, environment, external=False):
+    return resolve_api_environment(answers, environment, external, api_snapshot())[:2]
+
+
+def api_snapshot():
+    path = INPUTS / "api.env"
+    if not path.exists():
+        return (), True
+    entries = tuple(api_env_assignments(path.read_text(), comments=True))
+    return tuple((key, raw) for key, raw in entries if key is not None), (None, SIGNED_LOCAL_API) in entries
+
+
+def resolve_api_environment(answers, environment, external, snapshot):
     """api.env as api_up writes it: environment (setup's own settings) over what an earlier run wrote there and
     the operator kept or changed. Returns the settings and whether the agent listener is on.
 
     external says the API uses an existing PostgreSQL, whose URL api_up passes in environment.
     """
-    previous = INPUTS / "api.env"
-    kept = {}
-    if previous.exists():
-        # Keep what the operator set, such as WorkOS or Entra and turning development sign-in off.
-        for line in previous.read_text().splitlines():
-            key, _, value = line.partition("=")
-            if key and not key.startswith("#") and key not in environment:
-                kept[key] = value
+    original, signed_default = snapshot
+    kept = api_settings(original)
+    for key in environment:
+        kept.pop(key, None)
     if not external:
         # The API's own PostgreSQL: never a URL an earlier run, or anyone, left in api.env, which Compose would
         # prefer to the local database and the image would migrate on start.
@@ -3299,17 +3419,26 @@ def api_environment(answers, environment, external=False):
         # an operator who turns development sign-in off turns it off too.
         merged["AGENT_PORT"] = ""
         merged.pop("AGENT_ORGANISATION", None)
+    if str(merged.get("AGENT_PORT")) == str(AGENT_API_PORT):
+        require(not any(c in merged.get("NODE_ENV", "") for c in ("$", "\\", "\n")),
+                "Use a literal NODE_ENV for the agent listener so setup can check production mode.")
     if merged.get("NODE_ENV") == "production":
         merged["AGENT_PORT"] = ""
     listener = str(merged.get("AGENT_PORT", "")) == str(AGENT_API_PORT)
-    if signed_local_access(answers, merged, listener):
+    if listener:
+        effective = {**merged, **{key: os.environ[key] for key in DEV_AUTH if key in os.environ}}
+        require(effective["NODE_ENV"] != "production" and dev_sign_in(effective)
+                and os.environ.get("AGENT_PORT", str(AGENT_API_PORT)) == str(AGENT_API_PORT),
+                "Check development sign-in, NODE_ENV and AGENT_PORT before publishing the managed listener.")
+    signed = signed_local_access(answers, merged, listener, signed_default)
+    if signed:
         audience = merged.get("AGENT_TOKEN_AUDIENCE", "").strip()
         origin = re.escape(local_api_origin())
         # Accept the canonical origin in Compose's quoted or unquoted form, with an optional comment.
         require(not audience or re.fullmatch(rf"""(['"]?){origin}\1(?:\s+#.*)?""", audience),
                 "Signed officer access on this VM requires AGENT_TOKEN_AUDIENCE to match the local API origin.")
         merged["AGENT_TOKEN_AUDIENCE"] = local_api_origin()
-    return merged, listener
+    return merged, listener, signed
 
 
 def local_api_origin():
@@ -3332,13 +3461,11 @@ def local_signed_api(config):
     return bool(api.get("enrolment") and urlsplit(api["url"]).hostname == LOOPBACK)
 
 
-def signed_local_access(answers, environment, listener):
+def signed_local_access(answers, environment, listener, signed_default):
     """Default new fleets to signed access and keep earlier operator choices."""
     if listener or not dev_sign_in(environment):
         return False
-    previous = INPUTS / "api.env"
-    return (answers.get("agentListener") is False or not previous.is_file()
-            or SIGNED_LOCAL_API in previous.read_text().splitlines()
+    return (answers.get("agentListener") is False or signed_default
             or local_signed_api(read_json(INPUTS / "fleet.json", {})))
 
 
@@ -3349,6 +3476,9 @@ class ApiMode(NamedTuple):
     listener: bool
     signed: bool
     environment: dict
+    original: tuple
+    pin_port: bool
+    retry_seconds: int
 
 
 def api_mode(answers):
@@ -3356,9 +3486,14 @@ def api_mode(answers):
     reads it. api_up writes exactly it, with only the connection values and secrets it learns then."""
     if not answers.get("api"):
         return None
-    environment, listener = api_environment(answers, {}, external=external_database(answers))
-    return ApiMode(dev_sign_in(environment), listener, signed_local_access(answers, environment, listener),
-                   environment)
+    snapshot = api_snapshot()
+    original, _ = snapshot
+    environment, listener, signed = resolve_api_environment(answers, {}, external_database(answers), snapshot)
+    retry_seconds = api_migration_retry_seconds(environment)
+    environment[MIGRATION_RETRY_SETTING] = str(retry_seconds)
+    pin_port = listener or answers.get("agentListener") is False
+    render_api_env(environment, signed=signed, original=original, pin_port=pin_port)
+    return ApiMode(dev_sign_in(environment), listener, signed, environment, original, pin_port, retry_seconds)
 
 
 def planned_api_block(answers, mode):
@@ -3397,7 +3532,16 @@ def replace_tree(source, target, *ignored):
 def api_migration_retry_seconds(environment):
     # Compose gives the process environment precedence over api.env. A blank
     # value uses the Compose default; write the validated decimal to api.env.
-    value = os.environ.get(MIGRATION_RETRY_SETTING, environment.get(MIGRATION_RETRY_SETTING, ""))
+    if MIGRATION_RETRY_SETTING in os.environ:
+        value = os.environ[MIGRATION_RETRY_SETTING]
+    else:
+        raw = environment.get(MIGRATION_RETRY_SETTING, "")
+        if raw.startswith(("'", '"')):
+            end = api_quote_end(raw[0]).match(raw, 1)
+            require(end is not None, f"Unterminated {MIGRATION_RETRY_SETTING} in api.env.")
+            value = raw[1:end.end() - 1]
+        else:
+            value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].strip()
     value = value or str(DEFAULT_MIGRATION_RETRY_SECONDS)
     require(re.fullmatch(r"[1-9][0-9]{0,3}", value) and int(value) <= 1800,
             f"Invalid PostgreSQL migration configuration: {MIGRATION_RETRY_SETTING} must be an integer from 1 to 1800. The API was not stopped.")
@@ -3407,7 +3551,7 @@ def api_migration_retry_seconds(environment):
 def api_up(answers, secret_store, hook, mode, migrate=False):
     """Start the API on this VM with the api.env of the run's ApiMode (mode, select's), never api.env reread now,
     overlaid with only setup's connection values and secrets, and its IRC hook."""
-    retry_seconds = api_migration_retry_seconds(mode.environment)
+    retry_seconds = mode.retry_seconds
     source = PAYLOAD / "subspace-api"
     require((source / "compose.yaml").is_file(), "The payload has no subspace-api/compose.yaml.")
     web = PAYLOAD / "subspace-web"
@@ -3437,9 +3581,9 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
         merged.pop(key, None)
     merged.update(hook)
     irc_volumes = irc_hook_files(hook, secret_store)
-    signing_marker = SIGNED_LOCAL_API + "\n" if mode.signed else ""
-    write_private(INPUTS / "api.env", signing_marker + "".join(
-        f"{key}={value}\n" for key, value in merged.items()))
+    # Unchanged operator hooks can reference earlier values in the file.
+    write_private(INPUTS / "api.env", render_api_env(
+        merged, signed=mode.signed, original=mode.original, pin_port=mode.pin_port, connection=connection))
     if external:
         ca = ""
         if answers.get("databaseCaFile"):
@@ -3550,6 +3694,9 @@ def external_override(listener, ca, irc_volumes=()):
         "    restart: unless-stopped",
         "    depends_on: !reset {}",
         '    command: ["bun", "src/main.ts"]',
+        # External migrations run separately before this container starts.
+        "    healthcheck:",
+        "      start_period: 10s",
         "    ports: !override",
         f'      - "{LOOPBACK}:{API_PORT}:3000"',
         *([f'      - "{LOOPBACK}:{AGENT_API_PORT}:{AGENT_API_PORT}"'] if listener else []),
@@ -3628,16 +3775,13 @@ def api_healthy():
 
 def dev_auth_enabled():
     """Whether the API still offers development sign-in, which setup uses to act as the admin."""
-    environment = {}
-    for line in (INPUTS / "api.env").read_text().splitlines():
-        key, _, value = line.partition("=")
-        environment[key] = value
+    environment = api_settings(api_assignments())
     return dev_sign_in(environment)
 
 
 def agent_listener_enabled():
     """Whether api.env turns the API's agent listener on, on the port the fleet's agents are given."""
-    environment = dict(line.partition("=")[::2] for line in (INPUTS / "api.env").read_text().splitlines())
+    environment = api_settings(api_assignments())
     return environment.get("AGENT_PORT") == str(AGENT_API_PORT)
 
 

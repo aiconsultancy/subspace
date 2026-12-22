@@ -3690,6 +3690,134 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(calls[-1][-1], "--require-idle")
         self.assertFalse(any(args[0] == "up" for args in calls))
 
+    def test_retry_budget_checked_in_mode_selection_without_compose(self):
+        answers, _ = self.answers()
+        setting = fleet_setup.MIGRATION_RETRY_SETTING
+        with patch.dict(os.environ), patch.object(fleet_setup, "compose", side_effect=AssertionError):
+            os.environ.pop(setting, None)
+            for raw in ("0", "1801", "invalid", "12.5", "'420 # seconds'", "'42\n0'", "'unterminated"):
+                before = f"{setting}={raw}\n"
+                self.private("api.env", before)
+                with self.subTest(raw=raw), self.assertRaises(fleet_setup.SetupError):
+                    fleet_setup.api_mode(answers)
+                self.assertEqual((fleet_setup.INPUTS / "api.env").read_text(), before)
+            self.private("api.env", f"export {setting} = '420' # seconds\n")
+            self.assertEqual(fleet_setup.api_mode(answers).environment[setting], "420")
+
+    def test_retry_override_replaces_whole_assignment_and_preserves_neighbour(self):
+        answers, _ = self.answers()
+        setting = fleet_setup.MIGRATION_RETRY_SETTING
+        kept = "TEXT='line one\nAGENT_PORT=99\nline three' # preserved\n"
+        self.private("api.env", f"{setting}='outside\ncontinued'\n{kept}")
+        with patch.dict(os.environ, {setting: "420"}):
+            self.up(answers)
+        written = (fleet_setup.INPUTS / "api.env").read_text()
+        self.assertEqual(written.count(f"{setting}=420\n"), 1)
+        self.assertNotIn("continued", written)
+        self.assertIn(kept, written)
+        self.assertFalse(fleet_setup.agent_listener_enabled())
+
+    def test_operator_order_and_quoted_sign_in_survive_setup(self):
+        answers, _ = self.answers()
+        text = ('AUDIENCE=one\r\nWORKOS_AUDIENCE=${AUDIENCE}\r\nexport AUDIENCE=two\r\n'
+                'ENABLE_DEV_AUTH=false\r\nexport ENABLE_DEV_AUTH="true" # local\r\n')
+        self.private("api.env", text)
+        self.assertTrue(fleet_setup.api_mode(answers).dev_sign_in)
+        self.up(answers)
+        written = (fleet_setup.INPUTS / "api.env").read_text()
+        self.assertIn("AUDIENCE=one\nWORKOS_AUDIENCE=${AUDIENCE}\nAUDIENCE=two\n", written)
+        self.assertTrue(fleet_setup.dev_auth_enabled())
+
+    def test_operator_hook_keeps_its_dependencies_and_unset_values(self):
+        answers, _ = self.answers()
+        text = ("IRC_ENDPOINTS=irc.example.com:6697\nIRC_AUTH_SERVERS=${IRC_ENDPOINTS}\n"
+                "OPTIONAL\nMESSAGE=${OPTIONAL-fallback}\n")
+        self.private("api.env", text)
+        self.up(answers)
+        self.assertIn(text, (fleet_setup.INPUTS / "api.env").read_text())
+
+    def test_production_and_sign_in_ignore_quotes_in_trailing_comments(self):
+        answers, _ = self.answers()
+        self.private("api.env", 'NODE_ENV="production" # "live"\nENABLE_DEV_AUTH="true" # "yes"\n'
+                     f'AGENT_PORT={fleet_setup.AGENT_API_PORT}\n')
+        mode = fleet_setup.api_mode(answers)
+        self.assertEqual(mode.environment["NODE_ENV"], "production")
+        self.assertTrue(mode.dev_sign_in)
+        self.assertFalse(mode.listener)
+
+    def test_listener_off_preserves_operator_node_env_expression(self):
+        answers, _ = self.answers()
+        self.private("api.env", "FLEET_ENV=development\nNODE_ENV=${FLEET_ENV}\n")
+        self.up({**answers, "agentListener": False})
+        written = (fleet_setup.INPUTS / "api.env").read_text()
+        self.assertIn("FLEET_ENV=development\nNODE_ENV=${FLEET_ENV}\n", written)
+        with self.assertRaisesRegex(fleet_setup.SetupError, "literal NODE_ENV"):
+            fleet_setup.api_mode({**answers, "agentListener": True})
+
+    def test_listener_checks_process_overrides_and_preserves_unset_ports(self):
+        answers, _ = self.answers()
+        self.private("api.env", 'AGENT_PORT="3001"\n')
+        with patch.dict(os.environ, NODE_ENV="production"), self.assertRaisesRegex(fleet_setup.SetupError, "NODE_ENV"):
+            fleet_setup.api_mode(answers)
+        original = "AGENT_PORT\nWORKOS_AUDIENCE=${AGENT_PORT-fallback}\n"
+        self.private("api.env", original)
+        with patch.dict(os.environ):
+            os.environ.pop("AGENT_PORT", None)
+            self.up(answers)
+        self.assertIn(original, (fleet_setup.INPUTS / "api.env").read_text())
+
+    def test_custom_port_expression_is_not_replayed_at_a_bare_key(self):
+        answers, _ = self.answers()
+        original = "NODE_ENV=${FLEET_ENV}\nPORT_HINT=99\nAGENT_PORT=${PORT_HINT:?required}\nPORT_HINT=\nAGENT_PORT\n"
+        self.private("api.env", original)
+        with patch.dict(os.environ):
+            os.environ.pop("AGENT_PORT", None)
+            self.up(answers)
+        self.assertIn(original, (fleet_setup.INPUTS / "api.env").read_text())
+
+    def test_retry_replacement_stays_after_fallback_and_listener_off_is_explicit(self):
+        answers, _ = self.answers()
+        setting = fleet_setup.MIGRATION_RETRY_SETTING
+        fallback = "WORKOS_AUDIENCE=${" + setting + "-fallback}\n"
+        self.private("api.env", fallback + f"{setting}='420'# seconds\nAGENT_PORT=99\nAGENT_PORT\n")
+        with patch.dict(os.environ):
+            os.environ.pop("AGENT_PORT", None)
+            os.environ.pop(setting, None)
+            self.up({**answers, "agentListener": False})
+        written = (fleet_setup.INPUTS / "api.env").read_text()
+        self.assertIn(fallback + f"{setting}=420\n", written)
+        self.assertEqual([line for line in written.splitlines() if line.startswith("AGENT_PORT")][-1], "AGENT_PORT=")
+
+    def test_signed_marker_is_only_a_top_level_comment(self):
+        marker = fleet_setup.SIGNED_LOCAL_API
+        self.assertTrue(fleet_setup.signed_api_header(f"# heading\n{marker}\n"))
+        self.assertFalse(fleet_setup.signed_api_header(f"TEXT='first\n{marker}\nlast'\n"))
+
+    def test_setup_connection_precedes_operator_interpolation(self):
+        answers, _ = self.answers()
+        expression = "IRC_HQ_SERVER=${DEV_IRC_HOST:?IRC host required}"
+        self.private("api.env", expression + "\n")
+        self.up(answers)
+        written = (fleet_setup.INPUTS / "api.env").read_text()
+        self.assertLess(written.index("DEV_IRC_HOST="), written.index(expression))
+
+    def test_repeated_retry_keeps_value_used_by_intervening_expression(self):
+        answers, _ = self.answers()
+        setting = fleet_setup.MIGRATION_RETRY_SETTING
+        prefix = f"{setting}=300\nWORKOS_AUDIENCE=" + "${" + setting + ":?required}\n"
+        self.private("api.env", prefix + f"{setting}='old\nvalue'\n")
+        with patch.dict(os.environ, {setting: "420"}):
+            self.up(answers)
+        written = (fleet_setup.INPUTS / "api.env").read_text()
+        self.assertIn(prefix + f"{setting}=420\n", written)
+        self.assertNotIn("old\nvalue", written)
+
+    def test_external_postgres_uses_short_health_grace(self):
+        answers, _ = self.answers("--database-url-file", self.url_file)
+        self.up(answers)
+        self.assertIn("    healthcheck:\n      start_period: 10s\n",
+                      (fleet_setup.INPUTS / "api.override.yaml").read_text())
+
     def test_invalid_migration_budget_does_not_stop_the_api(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
         calls = []
