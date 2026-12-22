@@ -115,6 +115,7 @@ class FakeCapture:
             entry=entry, pause=generation, footprint=write_set, handle=f"rp-{entry}",
             revisions=dict.fromkeys(write_set.components, "b" * 40),
             deployment="7" * 40 if write_set.deployment else None, artefacts=(LONG_ID,), config_digest="d" * 64,
+            origin=CONFIG["deploymentRepositoryUrl"] if write_set.deployment else None,
             data_point=f"dp-{entry}", verified=True), **self.shape)
         if self.during:
             self.during()
@@ -243,7 +244,7 @@ class Driver(DeployFixture):
                                                             "settings": ["engineer.example"]})
         self.assertEqual(self.capture.applied, [(entry, "gen-0001", FULL)], "irc is verify-only")
         self.assertEqual(deploy["previous"], dict.fromkeys(WRITTEN, "b" * 40))
-        self.assertEqual(deploy["recovery"], {"handle": f"rp-{entry}", "deployment": "7" * 40, "artefacts": [LONG_ID],
+        self.assertEqual(deploy["recovery"], {"handle": f"rp-{entry}", "deployment": "7" * 40, "deploymentOrigin": digest(CONFIG["deploymentRepositoryUrl"]), "artefacts": [LONG_ID],
                                               "configDigest": "d" * 64, "dataPoint": f"dp-{entry}"})
         self.assertTrue(self.revalidate(deploy_id))
         before = self.snapshot()
@@ -684,7 +685,7 @@ class Driver(DeployFixture):
                 self.capture.shape = {**shape, "artefacts": shape["artefacts"][:artefacts]}
                 writes = WriteSet(tuple(sorted((*WRITTEN, *extra))), True, ("engineer.example",))
                 record = {"handle": shape["handle"], "revisions": dict.fromkeys(writes.components, "b" * 40),
-                          "deployment": "7" * 40, "artefacts": list(shape["artefacts"][:artefacts]),
+                          "deployment": "7" * 40, "deploymentOrigin": digest(CONFIG["deploymentRepositoryUrl"]), "artefacts": list(shape["artefacts"][:artefacts]),
                           "configDigest": "d" * 64, "dataPoint": shape["data_point"]}
                 over = len(json.dumps(record).encode()) > deploys.EVIDENCE_LIMIT
                 self.assertEqual(over, expected is Outcome.FAILED, "the combined proof, and only it, is too big")
@@ -696,10 +697,19 @@ class Driver(DeployFixture):
                     self.assertEqual(json.loads(reason)["reason"], "capture-unproved")
                     self.assertFalse(self.quiesce.paused)
 
+    def test_capture_requires_the_installed_origin_even_for_the_same_commit(self):
+        for origin in (None, "https://github.com/example-oss/other"):
+            with self.subTest(origin):
+                self.setUp()
+                deploy_id, _ = self.submit()
+                self.capture.shape = {"origin": origin}
+                self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+                self.assertFalse(self.quiesce.paused)
+
     def test_a_confirmed_absence_differs_from_an_unknown_previous_revision(self):
         deploy_id, _ = self.submit()
         self.capture.shape = {"revisions": {**dict.fromkeys(WRITTEN, "b" * 40), "token-service": Prior.ABSENT},
-                              "deployment": Prior.ABSENT}
+                              "deployment": Prior.ABSENT, "origin": None}
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
         self.assertEqual(self.get(deploy_id)["previous"], {**dict.fromkeys(WRITTEN, "b" * 40), "token-service": None})
         self.assertIsNone(self.get(deploy_id)["recovery"]["deployment"])

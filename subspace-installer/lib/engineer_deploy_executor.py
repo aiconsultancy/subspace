@@ -131,6 +131,7 @@ class Recovery:
     config_digest: str
     data_point: str
     verified: bool  # the port verified it durable and restorable against the observed baseline
+    origin: str | None = None  # independently observed deployment remote, None for absent or unselected
 
 
 @dataclass(frozen=True)
@@ -234,18 +235,18 @@ def frozen(inputs):
     return entry, WriteSet(tuple(raw["components"]), raw["deployment"], tuple(raw["settings"]))
 
 
-def proof(seen, entry, generation, writes):
+def proof(seen, entry, generation, writes, target):
     """seen projected into the record to journal, if it is a verified Recovery taken under this entry's generation for
     exactly the frozen write set; Unknown otherwise, whatever the port's objects do while they are read."""
     try:
-        return projected(seen, entry, generation, writes)
+        return projected(seen, entry, generation, writes, target)
     except Unknown:
         raise
     except Exception:  # noqa: BLE001 - port objects: a value that cannot be read is no proof
         raise Unknown("capture-unproved") from None
 
 
-def projected(seen, entry, generation, writes):
+def projected(seen, entry, generation, writes, target):
     footprint = seen.footprint if type(seen) is Recovery else None
     if (type(seen) is not Recovery or not plain(seen.entry, ENTRY) or not plain(seen.pause, GENERATION)
             or type(seen.verified) is not bool or type(footprint) is not WriteSet
@@ -261,6 +262,13 @@ def projected(seen, entry, generation, writes):
         raise Unknown("capture-unproved")
     revisions = {name: prior(seen.revisions[name]) for name in footprint.components}
     deployment = {"deployment": prior(seen.deployment)} if footprint.deployment else {}
+    if deployment.get("deployment") is not None:
+        origin = remote_key(seen.origin)
+        if origin is None:
+            raise Unknown("capture-unproved")
+        deployment["deploymentOrigin"] = digest(origin)
+    elif seen.origin is not None:
+        raise Unknown("capture-unproved")
     artefacts = list(seen.artefacts) if type(seen.artefacts) in (tuple, list) else []
     if (not plain(seen.handle, STORE_ID) or not plain(seen.data_point, STORE_ID)
             or not plain(seen.config_digest, DIGEST) or not 0 < len(artefacts) <= ARTEFACTS
@@ -271,6 +279,8 @@ def projected(seen, entry, generation, writes):
     if len(json.dumps(record).encode()) > deploys.EVIDENCE_LIMIT:
         raise Unknown("capture-unproved")  # A deterministic refusal, never a truncated proof.
     if seen.entry != entry or seen.pause != generation or not seen.verified or footprint != writes:
+        raise Contradiction("capture-unproved")
+    if "deploymentOrigin" in deployment and origin != remote_key(target["deployment"]["repository"]):
         raise Contradiction("capture-unproved")
     return record
 
@@ -430,10 +440,10 @@ class Driver:
             if seen is Absent.NONE:
                 attempt(self.ports.capture.apply, entry, generation, writes)
                 seen = observe(self.ports.capture, entry)
-            record = proof(seen, entry, generation, writes)
+            record = proof(seen, entry, generation, writes, deploy["target"])
             self.fenced(entry, generation)
             self.mark("capture", entry, StepState.DONE, record, record["handle"])
-        if proof(observe(self.ports.capture, entry), entry, generation, writes) != record:
+        if proof(observe(self.ports.capture, entry), entry, generation, writes, deploy["target"]) != record:
             raise Unknown("capture-changed")
         self.fenced(entry, generation)  # The apply consumer checks again (revalidate) before any effect.
         # Last, after every capture effect and observation: the same accepted plan, selection, scope and write set,
@@ -601,7 +611,7 @@ class Driver:
         if type(capture) is not Recovery:
             raise Unknown("capture-unknown")
         try:
-            seen = proof(capture, entry, generation, writes)
+            seen = proof(capture, entry, generation, writes, deploy["target"])
         except Contradiction:
             return Refusal.LOST
         fresh = self.read()

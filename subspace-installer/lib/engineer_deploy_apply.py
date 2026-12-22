@@ -179,7 +179,7 @@ def revision(value):
 
 def deployment_revision(value):
     return (type(value) is DeploymentRevision and type(value.repository) is str
-            and revision(value.commit) is not None)
+            and remote_key(value.repository) == value.repository and revision(value.commit) is not None)
 
 
 def desired_revision(target):
@@ -192,7 +192,9 @@ def deployment_matches(value, target, recovery):
         return value is None and "deployment" not in recovery
     pin = target["deployment"]
     return (deploys.pinned(pin) and deployment_revision(value) and value.repository == remote_key(pin["repository"])
-            and "deployment" in recovery and recorded(value.commit) == recovery["deployment"])
+            and "deployment" in recovery and recorded(value.commit) == recovery["deployment"]
+            and (("deploymentOrigin" not in recovery) if value.commit is Prior.ABSENT
+                 else recovery.get("deploymentOrigin") == digest(value.repository)))
 
 
 def checked(handoff, deploy):
