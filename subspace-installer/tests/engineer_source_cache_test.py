@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import signal
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -11,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_git import Result, Terminated, run  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 from engineer_repository_lease import RepositoryNeedsRepair  # noqa: E402
-from engineer_source_cache import MIRROR_TIMEOUT, SourceCache  # noqa: E402
+from engineer_source_cache import MIRROR_TIMEOUT, UPDATE_STORE, SourceCache  # noqa: E402
 
 
 class SourceCacheTests(unittest.TestCase):
@@ -60,10 +61,12 @@ class SourceCacheTests(unittest.TestCase):
         self.assertEqual(MIRROR_TIMEOUT, 600)
 
     def legacy_deployment(self):
-        repo, first = self.remote("legacy")
+        repo, ancestor = self.remote("legacy")
+        git("commit", "--quiet", "--allow-empty", "-m", "First surveyed release", cwd=repo)
+        first = git("rev-parse", "HEAD", cwd=repo)
         git("commit", "--quiet", "--allow-empty", "-m", "Second surveyed release", cwd=repo)
         second = git("rev-parse", "HEAD", cwd=repo)
-        dest = self.root / "deployment.git"
+        dest = self.root / UPDATE_STORE
         git("init", "--quiet", "--bare", str(dest))
         dest.chmod(0o700)
         for boundary in (first, second):
@@ -73,7 +76,7 @@ class SourceCacheTests(unittest.TestCase):
         git("update-ref", "refs/heads/engineer/pins-fixture", unpublished, cwd=dest)
         git("update-ref", f"refs/engineer/inputs/{first}", first, cwd=dest)
         self.assertCountEqual((dest / "shallow").read_text().splitlines(), [first, second])
-        return repo, dest, first, second, unpublished
+        return repo, dest, ancestor, first, second, unpublished
 
     def assert_legacy_refs(self, dest, first, unpublished):
         self.assertEqual(git("rev-parse", "refs/heads/engineer/pins-fixture", cwd=dest), unpublished)
@@ -86,12 +89,20 @@ class SourceCacheTests(unittest.TestCase):
         return repo
 
     def test_recovers_all_legacy_boundaries_once_from_the_verified_local_mirror(self):
-        repo, dest, first, second, unpublished = self.legacy_deployment()
+        repo, dest, ancestor, first, second, unpublished = self.legacy_deployment()
+        with self.assertRaises(subprocess.CalledProcessError):
+            git("cat-file", "-e", ancestor, cwd=dest)
         with patch.object(self.cache, "runner", wraps=run) as commands:
             for _ in range(2):
-                with self.cache.persistent_work_store(repo.as_uri(), dest, recover_legacy=True) as store:
+                with self.cache.persistent_work_store(repo.as_uri(), dest) as store:
                     result = store.objects("rev-list", "--parents", "-n", "1", second)
                     self.assertEqual(result.stdout.strip().split(), [second, first])
+                    result = store.objects("rev-list", "--parents", "-n", "1", first)
+                    self.assertEqual(result.stdout.strip().split(), [first, ancestor])
+                    self.assertEqual(store.objects("cat-file", "-t", ancestor).stdout.strip(), "commit")
+        queries = [call.args[0] for call in commands.call_args_list if "--no-walk=unsorted" in call.args[0]]
+        self.assertEqual(len(queries), 1)
+        self.assertCountEqual(queries[0][queries[0].index("--end-of-options") + 1:-1], [first, second])
         deepen = [call.args[0] for call in commands.call_args_list if "--unshallow" in call.args[0]]
         self.assertEqual(len(deepen), 1)
         args = deepen[0]
@@ -103,16 +114,16 @@ class SourceCacheTests(unittest.TestCase):
 
         other = self.unrelated_remote()
         self.cache.refresh_deployment(other.as_uri())
-        with self.cache.persistent_work_store(other.as_uri(), dest, recover_legacy=True) as store:
+        with self.cache.persistent_work_store(other.as_uri(), dest) as store:
             self.assertEqual(store.objects("rev-parse", "--is-shallow-repository").stdout.strip(), "false")
         self.assert_legacy_refs(dest, first, unpublished)
 
     def test_refuses_a_legacy_boundary_force_pushed_out_of_the_mirror(self):
-        repo, dest, first, second, unpublished = self.legacy_deployment()
+        repo, dest, _, first, second, unpublished = self.legacy_deployment()
         git("reset", "--quiet", "--hard", first, cwd=repo)
         git("commit", "--quiet", "--allow-empty", "-m", "Replacement release", cwd=repo)
         with self.assertRaisesRegex(RepositoryNeedsRepair, second) as refused:
-            with self.cache.persistent_work_store(repo.as_uri(), dest, recover_legacy=True):
+            with self.cache.persistent_work_store(repo.as_uri(), dest):
                 self.fail("lent a store with a missing shallow boundary")
         self.assertEqual(refused.exception.destination, dest)
         self.assertIn("restore their source history", str(refused.exception))
@@ -120,15 +131,55 @@ class SourceCacheTests(unittest.TestCase):
         self.assert_legacy_refs(dest, first, unpublished)
 
     def test_a_switched_url_cannot_supply_the_legacy_boundaries(self):
-        _, dest, first, second, unpublished = self.legacy_deployment()
+        _, dest, _, first, second, unpublished = self.legacy_deployment()
         other = self.unrelated_remote()
         self.cache.refresh_deployment(other.as_uri())
         with self.assertRaises(RepositoryNeedsRepair) as refused:
-            with self.cache.persistent_work_store(other.as_uri(), dest, recover_legacy=True):
+            with self.cache.persistent_work_store(other.as_uri(), dest):
                 self.fail("lent a store with boundaries from another repository")
         self.assertIn(first, str(refused.exception))
         self.assertIn(second, str(refused.exception))
         self.assertEqual(refused.exception.destination, dest)
+        self.assertCountEqual((dest / "shallow").read_text().splitlines(), [first, second])
+        self.assert_legacy_refs(dest, first, unpublished)
+
+    def assert_recovery_refused_without_fetch(self, repo, dest, reason, reader):
+        before = (dest / "shallow").read_bytes()
+        with patch("engineer_source_cache.read_trusted", return_value=reader), \
+                patch.object(self.cache, "runner", wraps=run) as commands:
+            with self.assertRaisesRegex(RepositoryNeedsRepair, reason) as refused:
+                with self.cache.persistent_work_store(repo.as_uri(), dest):
+                    self.fail("lent a destination with unproved shallow metadata")
+        self.assertEqual(refused.exception.destination, dest)
+        self.assertFalse(any("--unshallow" in call.args[0] for call in commands.call_args_list))
+        self.assertEqual((dest / "shallow").read_bytes(), before)
+
+    def test_refuses_an_unreadable_shallow_file_before_fetching_history(self):
+        repo, dest, *_ = self.legacy_deployment()
+        self.assert_recovery_refused_without_fetch(repo, dest, "cannot read its legacy shallow boundaries",
+                                                   (None, "fixture: permission denied"))
+
+    def test_refuses_malformed_shallow_metadata_before_fetching_history(self):
+        repo, dest, *_ = self.legacy_deployment()
+        self.assert_recovery_refused_without_fetch(repo, dest, "legacy shallow metadata is malformed",
+                                                   ("not a commit\n", None))
+
+    def test_refuses_to_lend_the_store_when_unshallow_fails(self):
+        repo, dest, _, first, second, unpublished = self.legacy_deployment()
+        seen = []
+
+        def refuse(args, *values, **options):
+            if "--unshallow" in args:
+                seen.append(args)
+                return Result(1, "", "fixture refused unshallow")
+            return run(args, *values, **options)
+
+        with patch.object(self.cache, "runner", side_effect=refuse):
+            with self.assertRaisesRegex(RepositoryNeedsRepair, "could not recover shallow history") as refused:
+                with self.cache.persistent_work_store(repo.as_uri(), dest):
+                    self.fail("lent the store after a failed recovery")
+        self.assertEqual(refused.exception.destination, dest)
+        self.assertEqual(len(seen), 1)
         self.assertCountEqual((dest / "shallow").read_text().splitlines(), [first, second])
         self.assert_legacy_refs(dest, first, unpublished)
 

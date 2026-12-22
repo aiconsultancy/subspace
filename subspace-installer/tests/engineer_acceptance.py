@@ -47,8 +47,8 @@ try:
     import engineer
     from engineer_source import repair_source_problem
     from engineer_install import SUDOERS_D, USER as ENGINEER_ACCOUNT
+    from engineer_inventory import deployment_inventory_path
     from engineer_journal import InvalidJournal, Journal
-    from engineer_source_cache import deployment_survey_path
     import engineer_probes as probes
     from fleet_validate import (COMMIT_SHA, GATEWAY_ACCOUNT, HTTPS_GIT_URL, STARGATE_REPO, SUBSPACE_REPO, fleet_member_id,
                                 same_repository)
@@ -347,11 +347,11 @@ class Harness:
 
     def deployment_pins(self, settings):
         """Read the survey's published pins. Evidence checks them against installed components, not their transport."""
-        url, path = settings.get("deploymentRepositoryUrl"), settings.get("deploymentRepository")
-        if not (url and path):
+        if not settings.get("deploymentRepositoryUrl"):
             return None
+        path = deployment_inventory_path(settings)
         # HEAD is published last; refs/engineer/pin is intermediate and can change on an unsuccessful refresh.
-        result = self.as_engineer("/usr/bin/git", "--no-replace-objects", "--git-dir", str(deployment_survey_path(path)),
+        result = self.as_engineer("/usr/bin/git", "--no-replace-objects", "--git-dir", str(path),
                                   "show", "HEAD:pins.json", capture=True, timeout=30)
         if result.returncode:
             return None

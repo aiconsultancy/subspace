@@ -36,7 +36,7 @@ from engineer_releases import GitHubReleases  # noqa: E402
 from engineer_update_acceptance_test import PlannerTestCase  # noqa: E402
 import engineer_update_deploy  # noqa: E402
 from engineer_update_deploy import STEP, Checkpoint  # noqa: E402
-from engineer_source_cache import SourceCache, Store  # noqa: E402
+from engineer_source_cache import SURVEY_STORE, UPDATE_STORE, SourceCache, Store  # noqa: E402
 from engineer_update_fixture import KIT_FIX, TEMPLATE_HELPER, LocalForge, ResponseLost, git, tag  # noqa: E402
 import engineer_update_runner as runner  # noqa: E402
 import engineer_updates as updates  # noqa: E402
@@ -525,6 +525,27 @@ class ProductionDeployTests(ProductionDeployFixture):
             self.assertEqual(self.github.calls, [])
             self.assertEqual(self.forge.pulls(REPO), [])
 
+    def seed_legacy_store(self, remote):
+        base = self.base["deployment"]["commit"]
+        destination = self.state / UPDATE_STORE
+        git("init", "--quiet", "--bare", str(destination))
+        destination.chmod(0o700)
+        git("fetch", "--quiet", "--depth=1", url(remote), base, cwd=destination)
+        git("update-ref", "--no-deref", "HEAD", base, cwd=destination)
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "true")
+        return destination
+
+    def test_update_recovers_a_legacy_store_with_an_abandoned_shallow_lock(self):
+        remote = self.remote()
+        destination = self.seed_legacy_store(remote)
+        abandoned = destination / "shallow.lock"
+        abandoned.write_text("interrupted fixture fetch\n")
+        production = self.production(self.deployment_forge)
+        with production.deployment_store(url(remote), self.base["deployment"]["commit"], self.base) as store:
+            self.assertEqual(store.store, destination)
+            self.assertEqual(store.objects()("rev-parse", "--is-shallow-repository").stdout.strip(), "false")
+        self.assertFalse(abandoned.exists())
+
     def test_lost_create_then_merge_and_branch_deletion_does_not_push_again(self):
         self.fx.clean_release()
         remote = self.remote()
@@ -691,11 +712,13 @@ class ProductionDeployTests(ProductionDeployFixture):
         pins["stargate"].update(commit=self.fx.st2, release="v0.2.0")
         self.base["deployment"]["commit"] = self.fx.commit_files(
             remote, {"pins.json": json.dumps(pins, indent=2) + "\n"}, "Fixture: pins already prepared")
+        destination = self.seed_legacy_store(remote)
         production = self.production(self.deployment_forge)
         steps = self.steps(effective=lambda *_: updates.done(selected={"settings": {"stargate.exampleTimeout": 30}}),
                            deploy_repo=production.steps().deploy_repo)
         first = self.check(steps)
-        self.assertEqual(first["state"], "waiting")
+        self.assertEqual(first["state"], "waiting", self.deploy(first["plan"]).result)
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "false")
         [pull] = self.forge.pulls(REPO)
         self.assertEqual(self.forge.run_ci(REPO, pull["number"])["conclusion"], "success")
         return remote, steps, first["plan"], pull
@@ -706,11 +729,11 @@ class ProductionDeployTests(ProductionDeployFixture):
         survey = SourceCache(sources, run, schemes=("file",))
         survey.refresh_deployment(url(remote))
         snapshot = survey.store_path(url(remote), Store.DEPLOYMENT)
-        self.assertEqual(snapshot, self.state / "deployment-survey.git")
+        self.assertEqual(snapshot, self.state / SURVEY_STORE)
         self.assertEqual(git("rev-parse", "HEAD", cwd=snapshot), merged)
         self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=snapshot), "true")
         self.assertEqual(git("rev-list", "--parents", "-n", "1", merged, cwd=snapshot), merged)
-        destination = self.state / "deployment.git"
+        destination = self.state / UPDATE_STORE
         self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "false")
         return destination
 
