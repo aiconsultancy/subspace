@@ -5,13 +5,14 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_inventory import RunningRevision, running_revision
 from engineer_observe import Observation, Observed
 from engineer_plan_history import changed_installation, recorded_revision
 from engineer_update_deploy import Checkpoint, Pending
-from engineer_updates import Planner  # noqa: E402
+from engineer_updates import Planner, PlanState, UnprovedBaseline  # noqa: E402
 
 
 class HistoryTests(unittest.TestCase):
@@ -24,6 +25,26 @@ class HistoryTests(unittest.TestCase):
         self.prior = SimpleNamespace(id=1, base=deepcopy(self.base), selected=deepcopy(self.base))
         self.step = SimpleNamespace(result={"unchanged": True}, external={})
         self.planner = SimpleNamespace(store=SimpleNamespace(step=lambda *_: self.step))
+
+    def test_rediscovered_superseded_release_gets_a_queued_retest(self):
+        target = deepcopy(self.base["components"])
+        target["subspace"]["commit"] = "c" * 40
+        previous = self.prior
+        previous.state = PlanState.SUPERSEDED
+        previous.base["settingsDigest"] = "older"
+        rolling = SimpleNamespace(target=deepcopy(self.base["components"]))
+        rolling.target["subspace"]["commit"] = "b" * 40
+        self.planner.steps = SimpleNamespace(guarded_deployment=True, resolve=Mock(return_value=target))
+        store = self.planner.store
+        store.find = Mock(side_effect=[previous, None])
+        store.create = Mock()
+        Planner.discover(self.planner, "fleet", self.base, rolling=rolling)
+        retest = {name: {**entry, "retestOf": previous.id} for name, entry in target.items()}
+        store.create.assert_called_once_with("fleet", retest, self.base, defer=True)
+        self.planner.steps.resolve.side_effect = OSError("offline")
+        with self.assertRaises(UnprovedBaseline):
+            Planner.discover(self.planner, "fleet", self.base, rolling=rolling)
+        store.create.assert_called_once()
 
     def test_incomplete_or_unknown_pair_never_authorises_republication(self):
         for fields in (("base",), ("selected",), ("base", "selected")):

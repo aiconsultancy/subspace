@@ -53,3 +53,15 @@ def changed_installation(prior, base):
         if name in base.get("forks", {}) and entry.get("incorporatedUpstream") != prior.target.get(name, {}).get("commit"):
             return True
     return False
+
+
+def release_changed(previous, target):
+    """Compare complete release pairs from the same upstream sources."""
+    if not all(isinstance(pair, dict) and pair.keys() == set(NAMES) for pair in (previous, target)):
+        return False
+    for name in NAMES:
+        entry = previous[name]
+        repo = entry.get("repository") if isinstance(entry, dict) else None
+        if not recorded_revision(entry, repo) or not recorded_revision(target[name], repo):
+            return False
+    return any(target[name]["commit"] != previous[name]["commit"] for name in NAMES)

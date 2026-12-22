@@ -46,7 +46,7 @@ from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, St
 from engineer_repository_lease import RetryableStoreError
 from engineer_update_policy import Reason, preserve_defaults, refusal_action
 from fleet_validate import COMMIT_SHA
-from engineer_plan_history import NAMES, changed_installation, history_key, recorded_revision
+from engineer_plan_history import NAMES, changed_installation, history_key, release_changed
 
 if TYPE_CHECKING:
     from engineer_update_deploy import DeploymentContext
@@ -379,14 +379,14 @@ class Planner:
                    (commits(other) != commits(plan) or any("retestOf" in item for item in other.target.values()))
                    for other in self.store.queued(plan.scope))
 
-    def review_successor(self, predecessor, base):
+    def review_successor(self, predecessor, base, *, defer=False):
         active = self.store.active(predecessor.scope)
         for other in (active, *self.store.queued(predecessor.scope)):
             if other and self.review_predecessor(other) == predecessor:
                 return other
         target = {name: {**entry, "replacesPlan": predecessor.id, "reviewVersion": predecessor.version}
                   for name, entry in predecessor.target.items()}
-        return self.store.create(predecessor.scope, target, base)
+        return self.store.create(predecessor.scope, target, base, defer=defer)
 
     def review_predecessor(self, plan):
         if not self.steps.guarded_deployment:
@@ -494,15 +494,14 @@ class Planner:
         try:
             target = self.steps.resolve(base)
         except Exception:
-            if rolling is None and self.store.active(scope) is None:
+            if rolling is not None:
+                raise UnprovedBaseline("Release discovery unavailable during rollout") from None
+            if self.store.active(scope) is None:
                 raise
             target = None  # The pinned release can still progress through a discovery outage.
         installed = {name: entry.get("incorporatedUpstream") or entry["commit"] for name, entry in base["components"].items()}
         if target is not None and any(entry["commit"] != installed.get(name) for name, entry in target.items()):
-            if rolling is not None:
-                if (all(recorded_revision(target[name], rolling.target[name]["repository"]) for name in NAMES)
-                        and any(target[name]["commit"] != rolling.target[name]["commit"] for name in NAMES)):
-                    self.store.create(scope, target, base, defer=True)
+            if rolling is not None and not release_changed(rolling.target, target):
                 return installed
             # An invalidated build remains immutable. Distinguish the replacement from its historical target.
             previous = self.store.find(scope, target)
@@ -512,12 +511,12 @@ class Planner:
                     target = {name: {**entry, "retestOf": previous.id} for name, entry in target.items()}
                     previous = self.store.find(scope, target)
                     continue
-                self.review_successor(previous, base)
+                self.review_successor(previous, base, defer=rolling is not None)
                 return installed
             while previous and previous.state is PlanState.SUPERSEDED and previous.selected is not None:
                 target = {name: {**entry, "replacesPlan": previous.id} for name, entry in target.items()}
                 previous = self.store.find(scope, target)
-            self.store.create(scope, target, base)
+            self.store.create(scope, target, base, defer=rolling is not None)
         return installed
 
     def replaceable(self, plan):
