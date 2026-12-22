@@ -2,6 +2,7 @@ import { HttpResponse, http } from "msw";
 
 import { architectureHistory } from "@/mocks/fixtures/document-revisions.ts";
 import {
+  architectureId,
   issueDocuments,
   projectDocuments,
 } from "@/mocks/fixtures/documents.ts";
@@ -33,7 +34,7 @@ function projectRevisions(
   const { projectKey: _key, ...detail } = document;
 
   const history =
-    document === projectDocuments[0]
+    document.id === architectureId
       ? architectureHistory
       : [
           {

@@ -17,6 +17,7 @@ export type RequestedRevision =
   | { readonly kind: "number"; readonly number: number }
   | { readonly kind: "invalid"; readonly text: string };
 
+const maximumRevision = 2_147_483_647;
 const revisionNumber = /^[1-9]\d{0,9}$/u;
 
 /** Reads `?revision=`: only a whole number from 1 (no leading zero) names a revision. */
@@ -25,7 +26,7 @@ export function parseRevision(value: string | undefined): RequestedRevision {
 
   if (text === "") return { kind: "latest" };
 
-  return revisionNumber.test(text) && Number(text) <= 2_147_483_647
+  return revisionNumber.test(text) && Number(text) <= maximumRevision
     ? { kind: "number", number: Number(text) }
     : { kind: "invalid", text };
 }

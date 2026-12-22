@@ -3,8 +3,9 @@ import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 
-import type { ProjectDocument } from "@/integrations/documents/types.ts";
 import { ProjectRevisionReader } from "./ProjectRevisionReader.tsx";
+
+import type { ProjectDocument } from "@/integrations/documents/types.ts";
 
 import type { ProjectDocumentState } from "./use-project-document-page.ts";
 

@@ -22,7 +22,7 @@ export function ProjectRevisionList({
   readonly params: { readonly projectKey: string; readonly documentId: string };
   readonly shown: number;
   readonly latest: number;
-  readonly page: ProjectDocumentState;
+  readonly page: Pick<ProjectDocumentState, "history" | "revisions" | "author">;
 }) {
   return (
     <aside

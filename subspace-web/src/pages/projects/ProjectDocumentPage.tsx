@@ -35,7 +35,7 @@ export function ProjectDocumentPage() {
   if (document === undefined)
     return (
       <>
-        <PageHeader title="Document" width="narrow" />
+        <PageHeader title="Document" width="wide" />
         <CatalogueReturn search={search} />
         {page.document.error ? (
           <ProblemState

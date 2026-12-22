@@ -155,11 +155,7 @@ export function useRevisionApprovalEvidence(
   const { api } = useServices();
 
   return useQuery({
-    queryKey: [
-      ...documentKeys.document(reference),
-      "approval-evidence",
-      number,
-    ],
+    queryKey: [...documentKeys.approvalEvidence(reference), number],
     queryFn: async ({ signal }) =>
       fetchRevisionApprovalEvidence(api, reference, number ?? 0, signal),
     enabled: number !== null,

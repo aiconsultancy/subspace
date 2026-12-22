@@ -2,9 +2,9 @@ import {
   panelClass,
   panelHeadingClass,
 } from "@/components/patterns/classes.ts";
-import { unlessGone } from "@/lib/api/errors.ts";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { StateIcon } from "@/components/patterns/StateIcon.tsx";
+import { unlessGone } from "@/lib/api/errors.ts";
 
 import { reviewHeadline } from "@/pages/documents/document-view.ts";
 import { ApprovalHistory } from "./ApprovalHistory.tsx";

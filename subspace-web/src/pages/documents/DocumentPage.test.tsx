@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
 import { holdRefusal } from "@/test/held-refusal.ts";
+import { countRequests, renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -381,19 +382,29 @@ describe("revision approval history", () => {
   });
 
   it("hides cached approval evidence when the evidence read is refused", async () => {
-    const { services } = await renderApp("/documents/PLAT-DOC-4?revision=3");
+    const { live } = await renderLive("/documents/PLAT-DOC-4?revision=3");
     await screen.findByText("Approval recorded");
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
+
+    const snapshots = countRequests(
+      server.events,
+      "/api/v1/documents/PLAT-DOC-4/revisions/3",
+    );
+
     server.use(
       http.get(
         "*/api/v1/documents/PLAT-DOC-4/revisions/3/human-approval-evidence",
         failWith(403),
       ),
     );
-    await services.queryClient.invalidateQueries();
+    live.decisionChanged();
 
     await expect(
       screen.findByText("Approval history is unavailable for this revision."),
     ).resolves.toBeVisible();
     expect(screen.queryByText("Approval recorded")).toBeNull();
+    expect(snapshots()).toBe(0);
   });
 });

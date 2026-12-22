@@ -36,10 +36,12 @@ const architecture = [
   "2. Agree the export format.",
 ].join("\n");
 
+export const architectureId = "00000000-0000-4000-8000-000000000901";
+
 export const projectDocuments: readonly FixtureProjectDocument[] = [
   {
     projectKey: "PLAT",
-    id: "00000000-0000-4000-8000-000000000901",
+    id: architectureId,
     title: "Platform API architecture",
     version: 3,
     revisionNumber: 3,

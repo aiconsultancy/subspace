@@ -2,8 +2,8 @@ import {
   panelClass,
   panelHeadingClass,
 } from "@/components/patterns/classes.ts";
-import { unlessGone } from "@/lib/api/errors.ts";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
+import { unlessGone } from "@/lib/api/errors.ts";
 
 import { DocumentIssueLink } from "./DocumentIssueLink.tsx";
 import { RevisionRow } from "./RevisionRow.tsx";

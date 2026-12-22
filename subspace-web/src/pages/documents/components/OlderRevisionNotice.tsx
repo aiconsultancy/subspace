@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
-import { revisionSearch } from "@/lib/document-search.ts";
 
 import { Callout } from "@/components/patterns/Callout.tsx";
+import { revisionSearch } from "@/lib/document-search.ts";
 
 export interface OlderRevisionNoticeProps {
   readonly reference: string;

@@ -53,8 +53,13 @@ export function useDocumentPage(
 
   useOnDecisionChange(() => {
     void queryClient.invalidateQueries({
-      queryKey: documentKeys.document(reference),
+      queryKey: documentKeys.approvalEvidence(reference),
     });
+
+    if (issueId !== undefined)
+      void queryClient.invalidateQueries({
+        queryKey: documentKeys.approvals(reference, issueId),
+      });
   });
 
   const found =

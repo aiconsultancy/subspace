@@ -1,7 +1,7 @@
-import { panelClass, textLinkClass } from "@/components/patterns/classes.ts";
 import { Link } from "@tanstack/react-router";
-import { revisionSearch } from "@/lib/document-search.ts";
 
+import { panelClass, textLinkClass } from "@/components/patterns/classes.ts";
+import { revisionSearch } from "@/lib/document-search.ts";
 import { revisionCount } from "@/pages/documents/document-view.ts";
 
 export interface RevisionUnavailableProps {
