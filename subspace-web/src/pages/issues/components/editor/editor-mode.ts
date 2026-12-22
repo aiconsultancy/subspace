@@ -27,6 +27,7 @@ export type EditorMode =
       readonly projectKey: string | null;
       /** The state to start in (a board column's), else the default. */
       readonly stateId?: string | undefined;
+      /** The dedicated tracker action fixes the new issue type. */
       readonly tracker?: boolean | undefined;
     }
   | { readonly kind: "edit"; readonly issue: IssueDetail };

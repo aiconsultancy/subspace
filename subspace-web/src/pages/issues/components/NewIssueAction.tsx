@@ -15,6 +15,7 @@ export interface NewIssueActionProps {
   readonly projectKey: string | null;
   /** The state a new issue starts in, else the project's default. */
   readonly stateId?: string | undefined;
+  /** Create a tracker with its type fixed in the drawer. */
   readonly tracker?: boolean;
 }
 

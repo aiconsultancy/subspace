@@ -8,7 +8,7 @@ import { RowMarks } from "./RowMarks.tsx";
 import { RowMeta } from "./RowMeta.tsx";
 import { RowPeople } from "./RowPeople.tsx";
 import { TrackerChip } from "./TrackerChip.tsx";
-import { useRowIndent } from "./use-row-indent.ts";
+import { trackerDisclosureWidth, useRowIndent } from "./use-row-indent.ts";
 
 import type { IssueRowModel } from "@/pages/issues/tree.ts";
 
@@ -36,7 +36,7 @@ export function IssueRow({
 
   const { step, start, style } = useRowIndent(
     depth,
-    indentForExpansion ? 24 : 0,
+    indentForExpansion ? trackerDisclosureWidth : 0,
   );
 
   return (

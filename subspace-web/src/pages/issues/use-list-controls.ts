@@ -52,6 +52,10 @@ export function useListControls() {
     [updateSubIssues],
   );
 
+  const handleToggleTracker = useCallback((id: string, shown: boolean) => {
+    setTrackerExpansion((current) => new Map(current).set(id, shown));
+  }, []);
+
   return {
     filtersOpen,
     handleToggleFilters: () => {
@@ -60,9 +64,7 @@ export function useListControls() {
     subIssues,
     setSubIssues,
     trackerExpansion,
-    handleToggleTracker: (id: string, shown: boolean) => {
-      setTrackerExpansion((current) => new Map(current).set(id, shown));
-    },
+    handleToggleTracker,
     /** The open New issue drawer's start, or null when it is closed. */
     creating,
     /** Opens New issue in the project's default state, or closes it. */

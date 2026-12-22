@@ -7,11 +7,17 @@ import { toApiError } from "@/lib/api/errors.ts";
 import type { ParentRef, TreeOptions } from "./tree.ts";
 import type { IssueQuery, IssueSummary } from "@/integrations/issues/types.ts";
 
+interface TrackerChildren {
+  readonly query: IssueQuery;
+  /** Include a parent even when only its child matched the filters. */
+  readonly keepParent: boolean;
+}
+
 export interface IssueListOptions extends Omit<TreeOptions, "parents"> {
   /** Where to look for parents missing from the list; null for every project. */
   readonly trackerProject: string | null;
-  readonly trackerChildren?: IssueQuery | null;
-  readonly keepTrackerContext?: boolean;
+  /** The Trackers list reads its children separately from its top-level rows. */
+  readonly trackerChildren?: TrackerChildren | undefined;
 }
 
 function missesParent(items: readonly IssueSummary[]) {
@@ -20,6 +26,30 @@ function missesParent(items: readonly IssueSummary[]) {
   return items.some(
     (issue) => issue.parentId !== null && !ids.has(issue.parentId),
   );
+}
+
+/** Include only children whose readable tracker can be shown in this list. */
+function mergeTrackerRows(
+  trackers: readonly IssueSummary[],
+  children: readonly IssueSummary[],
+  possibleParents: readonly IssueSummary[] = [],
+) {
+  const ids = new Set(trackers.map(({ id }) => id));
+  const childParents = new Set(children.map(({ parentId }) => parentId));
+
+  const missingParents = possibleParents.filter(
+    ({ id }) => !ids.has(id) && childParents.has(id),
+  );
+
+  for (const { id } of missingParents) ids.add(id);
+
+  return [
+    ...trackers,
+    ...missingParents,
+    ...children.filter(
+      ({ parentId }) => parentId !== null && ids.has(parentId),
+    ),
+  ];
 }
 
 /**
@@ -31,10 +61,11 @@ export function useIssueListView(
   query: IssueQuery | null,
   options: IssueListOptions,
 ) {
-  const { trackerChildren = null, keepTrackerContext } = options;
-  const withChildren = trackerChildren !== null;
+  const { trackerChildren } = options;
+  const withChildren = trackerChildren !== undefined;
+  const keepParent = trackerChildren?.keepParent === true;
   const rows = useIssueList(query);
-  const children = useIssueList(trackerChildren);
+  const children = useIssueList(trackerChildren?.query ?? null);
 
   const childItems =
     withChildren && !children.isPlaceholderData && !rows.isPlaceholderData
@@ -47,7 +78,7 @@ export function useIssueListView(
   const items = failed ? undefined : rows.data;
 
   const needsContext =
-    keepTrackerContext === true &&
+    keepParent &&
     items !== undefined &&
     childItems !== undefined &&
     missesParent([...items, ...childItems]);
@@ -91,27 +122,14 @@ export function useIssueListView(
     if (items === undefined || (childrenPending && items.length === 0))
       return null;
 
-    if (childItems === undefined) return items;
-
-    const ids = new Set(items.map(({ id }) => id));
-    const childParents = new Set(childItems.map(({ parentId }) => parentId));
-
-    const context = keepTrackerContext
-      ? (trackers.data ?? []).filter(
-          ({ id }) => !ids.has(id) && childParents.has(id),
-        )
-      : [];
-
-    for (const { id } of context) ids.add(id);
-
-    return [
-      ...items,
-      ...context,
-      ...childItems.filter(
-        ({ parentId }) => parentId !== null && ids.has(parentId),
-      ),
-    ];
-  }, [items, childItems, keepTrackerContext, trackers.data, childrenPending]);
+    return childItems === undefined
+      ? items
+      : mergeTrackerRows(
+          items,
+          childItems,
+          keepParent ? trackers.data : undefined,
+        );
+  }, [items, childItems, keepParent, trackers.data, childrenPending]);
 
   const model = useMemo(
     () =>

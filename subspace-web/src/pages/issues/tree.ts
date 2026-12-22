@@ -288,12 +288,24 @@ function refOf(issue: IssueSummary): ParentRef {
 export function visibleRows(
   items: readonly IssueSummary[],
   showSubIssues: boolean,
+  trackerExpansion?: ReadonlyMap<string, boolean>,
 ) {
-  const visible = showSubIssues
-    ? items
-    : items.filter((issue) => issue.parentId === null);
+  if (showSubIssues && trackerExpansion === undefined)
+    return { visible: items, hiddenCount: 0 };
 
-  return { visible, hiddenCount: items.length - visible.length };
+  let hiddenCount = 0;
+
+  const visible = items.filter(({ parentId }) => {
+    if (parentId === null) return true;
+
+    const overridden = trackerExpansion?.get(parentId);
+
+    if (overridden === undefined && !showSubIssues) hiddenCount++;
+
+    return overridden ?? showSubIssues;
+  });
+
+  return { visible, hiddenCount };
 }
 
 /**
@@ -317,7 +329,7 @@ function rowOf(
   stem: boolean,
   options: TreeOptions,
   byId: ReadonlyMap<string, IssueSummary>,
-  expandable: ReadonlySet<string>,
+  parentsWithChildren: ReadonlySet<string | null>,
 ): IssueRowModel {
   const { issue, depth, guides, under } = placement;
 
@@ -328,7 +340,7 @@ function rowOf(
     depth,
     marks: treeMarks(depth, guides),
     stem,
-    ...(expandable.has(issue.id) &&
+    ...(parentsWithChildren.has(issue.id) &&
       options.trackerExpansion !== undefined && {
         expanded:
           options.trackerExpansion.get(issue.id) ?? options.showSubIssues,
@@ -344,21 +356,13 @@ export function buildIssueList(
   items: readonly IssueSummary[],
   options: TreeOptions,
 ): IssueListModel {
-  const { showSubIssues, trackerExpansion } = options;
-  const expandable = new Set<string>();
-  let hiddenCount = 0;
+  const { visible, hiddenCount } = visibleRows(
+    items,
+    options.showSubIssues,
+    options.trackerExpansion,
+  );
 
-  const visible = items.filter(({ parentId }) => {
-    if (parentId === null) return true;
-
-    expandable.add(parentId);
-    const overridden = trackerExpansion?.get(parentId);
-
-    if (overridden === undefined && !showSubIssues) hiddenCount++;
-
-    return overridden ?? showSubIssues;
-  });
-
+  const parentsWithChildren = new Set(items.map(({ parentId }) => parentId));
   const groups = groupRows(visible, options);
 
   const { isInitiallyFolded = isClosedType } = options;
@@ -393,7 +397,7 @@ export function buildIssueList(
           next !== undefined && next.depth > placement.depth,
           options,
           byId,
-          expandable,
+          parentsWithChildren,
         ),
       );
     }

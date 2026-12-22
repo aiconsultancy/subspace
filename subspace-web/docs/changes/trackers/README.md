@@ -6,7 +6,8 @@ board for one project, and the list for **All projects**.
 
 Each tracker with matching sub-issues has a chevron in the list. Activate
 it with a click, Enter or Space. The override applies to that tracker
-until you leave the page or change **Show sub-issues**. When a filter
+while you change projects, views and filters on the page. Leaving the page
+or changing **Show sub-issues** clears it. When a filter
 matches a sub-issue, its tracker stays visible for context. The sub-issues
 listed under the tracker are the matches.
 

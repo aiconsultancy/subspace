@@ -19,7 +19,7 @@ export interface IssueListSectionProps extends Pick<
   "fields" | "filters" | "onChange" | "trackersOnly"
 > {
   readonly controls: ListControls;
-  readonly hideSubIssuesToggle?: boolean;
+  readonly hideSubIssuesToggle?: boolean | undefined;
   readonly list: ReturnType<typeof useIssueListView>;
   readonly tabs: ReactNode;
   /** A control before the search (the project select). */

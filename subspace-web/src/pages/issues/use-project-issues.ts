@@ -49,10 +49,14 @@ export function useProjectIssues(
 
   const filtered = isFiltered(applied);
 
+  // Issue search can filter by one parent, but cannot ask for children
+  // across a set of trackers. Read one paged project search and discard
+  // its standalone issues, so filters can also find children whose parent
+  // did not match without a request for each tracker.
   const trackerChildren =
     trackersOnly && query && (all || layout === "list")
-      ? { ...query, type: "issue" as const }
-      : null;
+      ? { query: { ...query, type: "issue" as const }, keepParent: filtered }
+      : undefined;
 
   const list = useIssueListView(
     trackersOnly && query ? { ...query, type: "tracker" } : query,
@@ -60,7 +64,6 @@ export function useProjectIssues(
       showSubIssues: controls.subIssues,
       trackerExpansion: controls.trackerExpansion,
       trackerChildren,
-      keepTrackerContext: trackerChildren !== null && filtered,
       groupBy: all ? "stateType" : "state",
       isInitiallyFolded,
       states: workflow.data,
