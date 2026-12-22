@@ -96,36 +96,41 @@ def answer_local(db, choice, option, by, *, clock=time.time):
     if not isinstance(option, str) or not OPTION_ID.fullmatch(option):
         raise ValueError("Invalid choice")
     with deploys.writing(db, clock, housekeeping=False) as journal:
-        row = deploys.one(db, "d.id=?", choice.deploy)
-        if not row:
-            return None
-        found = db.execute("SELECT options, disposition, answer FROM deploy_decisions "
-                           "WHERE deploy=? AND attempt=? AND target_digest=? AND key=?", choice.identity()).fetchone()
-        # A lost reply can be confirmed even after a retry. The full identity and option
-        # must match an accepted answer. Never forward a historical choice to the new attempt.
-        if found and found[1] in ("answered", "stale") and found[2] == option:
-            record(journal, choice, option, by, "copy")
-            return option
-        if not found or not choice.matches(row) or found[1] == "stale":
-            record(journal, choice, option, by, "stale")
-            return None
-        if option not in loaded(found[0]):
-            raise NotOffered("Option not offered")
-        if found[1] == "answered":
-            if record(journal, choice, option, by, "conflict"):
-                journal.write_observation("deploy decision", "conflict", "first answer retained",
-                                          lambda run: f"Engineer #{run}: conflicting answer for deploy "
-                                          f"{choice.deploy} attempt {choice.attempt}, kept {found[2]}")
-            return found[2]
-        db.execute("UPDATE deploy_decisions SET disposition='answered', answer=?, source='local', "
-                   "answerer=?, answered=? WHERE deploy=? AND attempt=? AND target_digest=? AND key=?",
-                   (option, by, journal.now(), *choice.identity()))
-        deploys.decision_pointer(journal, choice.deploy, None)
-        record(journal, choice, option, by, "accepted")
+        return answer_locked(journal, choice, option, by, "local")
+
+
+def answer_locked(journal, choice, option, by, source):
+    db = journal.db
+    row = deploys.one(db, "d.id=?", choice.deploy)
+    if not row:
+        return None
+    found = db.execute("SELECT options, disposition, answer FROM deploy_decisions "
+                       "WHERE deploy=? AND attempt=? AND target_digest=? AND key=?", choice.identity()).fetchone()
+    # A lost reply can be confirmed even after a retry. The full identity and option
+    # must match an accepted answer. Never forward a historical choice to the new attempt.
+    if found and found[1] in ("answered", "stale") and found[2] == option:
+        record(journal, choice, option, by, source, "copy")
         return option
+    if not found or not choice.matches(row) or found[1] == "stale":
+        record(journal, choice, option, by, source, "stale")
+        return None
+    if option not in loaded(found[0]):
+        raise NotOffered("Option not offered")
+    if found[1] == "answered":
+        if record(journal, choice, option, by, source, "conflict"):
+            journal.write_observation("deploy decision", "conflict", "first answer retained",
+                                      lambda run: f"Engineer #{run}: conflicting answer for deploy "
+                                      f"{choice.deploy} attempt {choice.attempt}, kept {found[2]}")
+        return found[2]
+    db.execute("UPDATE deploy_decisions SET disposition='answered', answer=?, source=?, "
+               "answerer=?, answered=? WHERE deploy=? AND attempt=? AND target_digest=? AND key=?",
+               (option, source, by, journal.now(), *choice.identity()))
+    deploys.decision_pointer(journal, choice.deploy, None)
+    record(journal, choice, option, by, source, "accepted")
+    return option
 
 
-def record(journal, choice, option, by, outcome):
+def record(journal, choice, option, by, source, outcome):
     return journal.db.execute("INSERT INTO deploy_answers (deploy, attempt, target_digest, key, option, source, "
-                              "answerer, disposition, received) VALUES (?,?,?,?,?,'local',?,?,?) "
-                              "ON CONFLICT DO NOTHING", (*choice.identity(), option, by, outcome, journal.now())).rowcount
+                              "answerer, disposition, received) VALUES (?,?,?,?,?,?,?,?,?) "
+                              "ON CONFLICT DO NOTHING", (*choice.identity(), option, source, by, outcome, journal.now())).rowcount

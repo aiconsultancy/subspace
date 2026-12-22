@@ -105,6 +105,11 @@ DEPLOY_SCHEMA = ("""CREATE TABLE IF NOT EXISTS deploys (
     disposition TEXT NOT NULL CHECK(disposition IN ('open','answered','stale')),
     answer TEXT, source TEXT, answerer TEXT, answered INTEGER,
     PRIMARY KEY (deploy, attempt, target_digest)
+)""", """CREATE TABLE IF NOT EXISTS deploy_proposals (
+    deploy INTEGER NOT NULL, attempt INTEGER NOT NULL, target_digest TEXT NOT NULL,
+    scope TEXT NOT NULL, candidate TEXT, version INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (deploy, attempt, target_digest),
+    FOREIGN KEY (deploy, attempt, target_digest) REFERENCES deploy_decisions (deploy, attempt, target_digest)
 )""", """CREATE TABLE IF NOT EXISTS deploy_answers (
     deploy INTEGER NOT NULL REFERENCES deploys(id), attempt INTEGER NOT NULL, target_digest TEXT NOT NULL,
     key TEXT NOT NULL, option TEXT NOT NULL, source TEXT NOT NULL, answerer TEXT NOT NULL,
@@ -115,4 +120,5 @@ DEPLOY_SCHEMA = ("""CREATE TABLE IF NOT EXISTS deploys (
 )""")
 EXPECTED_OBJECTS = (("table", "deploys"), ("index", "deploys_rollout"), ("index", "active_deploy"),
                     ("table", "deploy_submissions"), ("table", "deploy_steps"), ("table", "release_failures"), ("table", "deploy_controls"),
-                    ("table", "deploy_checks"), ("table", "deploy_decisions"), ("table", "deploy_answers"))
+                    ("table", "deploy_checks"), ("table", "deploy_decisions"), ("table", "deploy_answers"),
+                    ("table", "deploy_proposals"))
