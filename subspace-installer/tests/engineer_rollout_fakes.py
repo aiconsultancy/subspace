@@ -114,6 +114,15 @@ class FakeDeploy:
                     "checks": [{"name": "api", "ok": self.compatible}]})
         return copy.deepcopy(row)
 
+    def receipt_identity(self, db, key):
+        """Who the deploy for key is, as engineer_rollout_deploy.DeployRecord.receipt_identity gives it."""
+        row = self.rows.get(key)
+        if row is None or row["kind"] != "deploy":
+            return None
+        verification = row.get("verification")
+        return {**{field: row.get(field) for field in ("key", "state", "attempts", "plan", "scope")},
+                "at": verification.get("at") if isinstance(verification, dict) else None}
+
     def runs_for_rollout(self, db, rollout):
         return [row for row in self.deploys() if row["rollout"] == rollout]
 

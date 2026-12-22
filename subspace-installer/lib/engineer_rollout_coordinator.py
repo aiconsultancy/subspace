@@ -383,6 +383,8 @@ class Rollouts:
                 self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
             target = self.store.target(rollout.id, name)
             run = self.deploy.get(self.db, key=target.deploy_key) if target.deploy_key else None
+            if run is None and name == self.settings.fleet and target.deploy_key:
+                run = self.withheld_drift(target, plan, local, snapshot)
             if name == self.settings.fleet and gate(run) is TargetState.HEALTHY and not running_target(
                     local, snapshot):
                 # The snapshot can predate a synchronous submit. A later fresh observation of drift is
@@ -431,6 +433,20 @@ class Rollouts:
             if run["state"] != "done" or not checked_since(check, document["sharedAt"]):
                 check = {"healthy": False, "at": self.now()}
         return {"checkRun": run_id, "checkNow": check if names is None else relayed(check, names)}
+
+    def withheld_drift(self, target, plan, local, snapshot):
+        """For a drift-marked target whose done receipt the port withholds: a newer fresh observation of other pins
+        as a failed run on that receipt's identity (this plan's fleet deploy, key and attempt), with the drift's time
+        only, never the receipt's success; else None."""
+        receipt, seen = self.deploy.receipt_identity(self.db, target.deploy_key), target.verification or {}
+        observed, times = (snapshot.get("health") or {}).get("at"), (seen.get("driftAt"), (receipt or {}).get("at"))
+        if (not isinstance(receipt, dict) or not all(type(at) is int for at in (*times, seen.get("attempt")))
+                or not self.recent(observed) or observed <= max(times) or running_target(local, snapshot) or (
+                    receipt.get("key"), receipt.get("state"), receipt.get("plan"), receipt.get("scope"),
+                    receipt.get("attempts")) != (target.deploy_key, "done", plan.id, "fleet", seen.get("attempt"))):
+            return None
+        return {"key": target.deploy_key, "state": "done", "attempts": seen["attempt"], "decision": None,
+                "verification": {"at": observed, "healthy": False, "driftAt": observed}}
 
     # Coordinator.
 

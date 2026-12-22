@@ -22,7 +22,7 @@ from engineer_rollout_deploy import ProofContext, WinningProofs  # noqa: E402
 from engineer_deploy_scope_verify import Held, Proof, Reason, Request  # noqa: E402
 from engineer_deploy_status import check_now, check_result  # noqa: E402
 from engineer_git import Result, run  # noqa: E402
-from engineer_rollout_coordinator import Settings  # noqa: E402
+from engineer_rollout_coordinator import Settings, gate  # noqa: E402
 from engineer_rollout_coordinator_test import API, DIGEST, LEASE, Fleet, Rollout  # noqa: E402
 from engineer_rollout_exchange import INVALID, Read, Unavailable  # noqa: E402
 from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakePins  # noqa: E402
@@ -1122,6 +1122,58 @@ class GitAcceptanceTest(GitRollout):
         held_back()
         third, context = winning()
         self.assertTrue(proofs.accept(a.db, third, context))
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.rollout_identity(), identity)
+        self.assertEqual(self.submits("fleet-a"), submissions["fleet-a"], "the canary is never deployed again")
+        self.assertEqual(self.deploy_row(a.db, original["id"]), row, "the done row is never rewritten")
+        self.assertEqual(a.db.execute("SELECT count(*) FROM deploys").fetchone()[0], deploys)
+
+    def test_a_later_drift_is_kept_while_the_old_receipt_is_withheld_and_an_earlier_check_releases_nobody(self):
+        a = self.fleets(shared=())["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST)
+        a.deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        a.deploy.running = dict(TARGET)
+        local = a.local()
+        target = a.store.target(local.id, "fleet-a")
+        first = target.verification["driftAt"]
+        original, done, row = self.done_row(a, target)
+        identity, submissions = self.rollout_identity(), {name: list(self.submits(name)) for name in self.fleet}
+        deploys = a.db.execute("SELECT count(*) FROM deploys").fetchone()[0]
+        proofs = WinningProofs(a.name, self.clock, a.rollouts.settings.stale_seconds)  # it holds no proof
+        get = a.deploy.get
+        a.deploy.get = lambda db, key=None, id=None: proofs.project(db, get(db, key=key, id=id))
+        self.round()
+        self.assertIsNone(self.exchange.read_status("fleet-a").document["targets"]["fleet-a"]["run"],
+                          "the old done receipt is withheld")
+        # A check requested between the first drift and a second one, settled once the pins are back.
+        early, _, request = self.recheck(a, original, target, done)
+        a.deploy.running = dict(PREVIOUS)
+        self.time += 1
+        self.round()
+        later = a.store.target(local.id, "fleet-a").verification
+        self.assertGreater(later["driftAt"], request.requested)
+        self.assertGreater(request.requested, first)
+        self.assertEqual(later["attempt"], target.verification["attempt"])
+        run = self.exchange.read_status("fleet-a").document["targets"]["fleet-a"]["run"]
+        self.assertEqual((gate(run), run["verification"]), (TargetState.FAILED, {
+            "at": later["driftAt"], "healthy": False, "driftAt": later["driftAt"]}), "only the drift is relayed")
+        a.deploy.running = dict(TARGET)
+        won = early()
+        self.assertIsInstance(self.committed_proof(won), Proof, "it looks like a winning check")
+        context = ProofContext(local.id, local.key, original["id"], target.deploy_key, later["attempt"], first,
+                               Held(a.plan.id, DIGEST), request)
+        self.assertFalse(proofs.accept(a.db, won, context), "it answers the earlier drift only")
+        self.assertFalse(proofs.accept(a.db, won, context._replace(drift=later["driftAt"])))
+        for _ in range(3):
+            self.round()
+        self.assertEqual((self.state(), self.rollout_identity()), (S.HALTED.value, identity))
+        self.assertEqual({name: list(self.submits(name)) for name in self.fleet}, submissions)
+        self.assertIsNone(self.exchange.read_status("fleet-a").document["targets"]["fleet-a"]["run"])
+        recheck, _, request = self.recheck(a, original, a.store.target(local.id, "fleet-a"), done)
+        won = recheck()
+        self.assertIsInstance(self.committed_proof(won), Proof)
+        self.assertTrue(proofs.accept(a.db, won, context._replace(drift=later["driftAt"], request=request)))
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.rollout_identity(), identity)
         self.assertEqual(self.submits("fleet-a"), submissions["fleet-a"], "the canary is never deployed again")

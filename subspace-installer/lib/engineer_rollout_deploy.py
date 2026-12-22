@@ -19,7 +19,8 @@ fleet deploy row and its attempt, the READY plan, the committed healthy check sh
 fleet's own canary target in that exact rollout (id and key, plan and digest), with that key, attempt and drift,
 failed or healed by a proof. A proof lives at most max_age from its request. get() shows its time and pins on the
 unchanged done receipt. While no proof holds, a canary target that records a drift its receipt predates publishes no
-run: an old receipt never stands in for a recheck. Nothing is written to A's rows and nothing private is published.
+run: an old receipt never stands in for a recheck; receipt_identity() still lets the member see a later drift.
+Nothing is written to A's rows and nothing private is published.
 """
 
 from enum import Enum
@@ -295,6 +296,16 @@ class DeployRecord:
             return None if id is None else self._check_result(db, id)
         record = engineer_deploys.get(db, key=key, clock=self.clock)
         return None if record is None else self.proofs.project(db, {field: record.get(field) for field in RUN_FIELDS})
+
+    def receipt_identity(self, db, key):
+        """Only who the done receipt for key is (key, state, attempts, plan, scope and its verification time), for
+        the member's own drift detector: never its health or revisions, never a run to publish or a proof."""
+        record = engineer_deploys.get(db, key=key, clock=self.clock)
+        if record is None:
+            return None
+        verification = record.get("verification")
+        return {**{field: record.get(field) for field in ("key", "state", "attempts", "plan", "scope")},
+                "at": verification.get("at") if isinstance(verification, dict) else None}
 
     def check_now(self, db):
         return self._check_now(db)

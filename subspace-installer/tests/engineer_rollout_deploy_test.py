@@ -435,6 +435,15 @@ class ProofTest(Harness):
         self.assertFalse(a.record.accept_proof(a.db, settled, context._replace(drift=later.verification["driftAt"])),
                          "a check requested before the later drift does not answer it")
 
+    def test_the_receipt_identity_names_the_done_deploy_and_shows_none_of_its_success(self):
+        a, target = self.drifted()
+        self.assertIsNone(self.shown(a, target.deploy_key), "the receipt itself is withheld")
+        record = deploys.get(a.db, key=target.deploy_key)
+        self.assertEqual(a.record.receipt_identity(a.db, target.deploy_key), {
+            "key": record["key"], "state": "done", "attempts": record["attempts"], "plan": a.plan.id,
+            "scope": "fleet", "at": record["verification"]["at"]})
+        self.assertIsNone(a.record.receipt_identity(a.db, "0" * 64))
+
     def test_an_open_caller_transaction_is_never_read_and_never_ended(self):
         a, target = self.drifted()
         settled, context = self.request(a, target, commit=False)
