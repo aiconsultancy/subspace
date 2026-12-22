@@ -5,10 +5,12 @@ show, read and root."""
 
 from array import array
 from collections import namedtuple
+from contextlib import contextmanager
 import json
 import os
 import socket
 import subprocess
+import threading
 
 from engineer_journal import REAPPLY_SHOWN
 from engineer_model import (APP, BUSY, BUSY_REASON, ERRORS, LEASE_DESCRIPTORS, LEASE_GRANTED, LEASE_REFUSED, PROPERTIES,
@@ -132,13 +134,52 @@ class Lease:
     """Own both locked file descriptions through the commit. The root broker (engineer_reapply_unit.py --lease)
     transfers them and can exit. lock is FREE once both arrived, HELD when the broker found an installer holding one,
     else UNKNOWN, with why. lock keeps its answer after the block; holding the locks is descriptors, which the block's
-    end closes and empties. acquisition identifies one grant: a new object for each FREE acquisition, None before one
-    and once the block ends, so a holder can tell a lease it was given from a later acquisition of the same object."""
+    end closes and empties.
+
+    One grant has one holder and outlives its sections. acquisition identifies the grant: a new object for each FREE
+    acquisition, None before one and once it is released. claim(acquisition) gives it to one holder, once, and only
+    while it is current with no exit requested. pinned(acquisition) keeps its descriptors open for a block: an exit
+    requested meanwhile ends the grant at once (no new claim or pin) but closes the descriptors only when the last pin
+    ends, waiting for it from another thread and leaving it to that pin's end from the pinning thread itself, so a
+    section that asks for the exit does not deadlock. No new grant is taken while a pin remains. Without pins (every
+    user but the deploy guard) exit closes them at once, as it always has."""
 
     def __init__(self, spawn):
         self.spawn, self.lock, self.released, self.why = spawn, LockState.UNKNOWN, False, None
         self.descriptors = array("i")
-        self.acquisition = None
+        self.acquisition = self._claimed = None
+        self._closing, self._pins, self._lifecycle = False, [], threading.Condition()
+
+    def current(self, acquisition):
+        """Whether acquisition is this lease's grant now, with no exit requested."""
+        with self._lifecycle:
+            return acquisition is not None and acquisition is self.acquisition and not self._closing
+
+    def claim(self, acquisition):
+        """Give the current grant to one holder: True the first time only."""
+        with self._lifecycle:
+            if not self.current(acquisition) or self._claimed is acquisition:
+                return False
+            self._claimed = acquisition
+            return True
+
+    @contextmanager
+    def pinned(self, acquisition):
+        """A block that keeps acquisition's descriptors open until it ends: True only while that grant is current."""
+        with self._lifecycle:
+            pinned = self.current(acquisition)
+            if pinned:
+                self._pins.append(threading.get_ident())
+        try:
+            yield pinned
+        finally:
+            if pinned:
+                with self._lifecycle:
+                    self._pins.remove(threading.get_ident())
+                    if not self._pins:
+                        self._lifecycle.notify_all()
+                        if self._closing:
+                            self._release()
 
     def __enter__(self):
         try:
@@ -149,14 +190,35 @@ class Lease:
         return self
 
     def __exit__(self, *_):
-        self.acquisition = None
-        for descriptor in self.descriptors:
-            os.close(descriptor)
+        with self._lifecycle:
+            self._closing = True
+            if threading.get_ident() not in self._pins:
+                self._lifecycle.wait_for(lambda: not self._pins)
+            if not self._pins:
+                self._release()
+
+    def _release(self):
+        """Close every descriptor, even if one fails (the first failure is raised once all are closed)."""
+        self.acquisition = self._claimed = None
+        self._closing = False
+        descriptors, failed = list(self.descriptors), None
         del self.descriptors[:]
+        for descriptor in descriptors:
+            try:
+                os.close(descriptor)
+            except OSError as error:
+                failed = failed or error
+        if failed:
+            raise failed
 
     def acquire(self):
         holder = None
+        self.lock, self.why = LockState.UNKNOWN, None  # No earlier grant's answer survives a new acquisition.
         try:
+            with self._lifecycle:
+                if self._pins:
+                    self.why = f"{LEASE_UNAVAILABLE}: the previous grant is still in use"
+                    return
             owner, broker = socket.socketpair()
             with owner, broker:
                 # Only standard descriptors survive sudo. Use stdin as the private descriptor channel.
@@ -172,7 +234,8 @@ class Lease:
                         self.descriptors.frombytes(data[:len(data) // size * size])
                 truncated = bool(msg_flags & socket.MSG_CTRUNC)
                 if message == LEASE_GRANTED and len(self.descriptors) == LEASE_DESCRIPTORS and not truncated:
-                    self.lock, self.acquisition = LockState.FREE, object()
+                    with self._lifecycle:
+                        self.lock, self.acquisition = LockState.FREE, object()
                 else:
                     had_descriptors = bool(self.descriptors)
                     self.__exit__()

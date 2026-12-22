@@ -15,6 +15,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
@@ -352,6 +353,7 @@ class Guarded(unittest.TestCase):
             with guards.held(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
                              db=self.db) as guard:
                 self.guard, token = guard, guard.lease()
+                self.assertIsNotNone(token, "a live token before the descriptors change")
                 copy = os.dup(install)
                 self.addCleanup(os.close, copy)
                 lease.descriptors[:] = array("i", (setup, copy))  # The same files, but not the descriptions it took.
@@ -365,6 +367,142 @@ class Guarded(unittest.TestCase):
                         db=self.db) as guard:
                     self.guard = guard
                     self.refused(guard, None)
+
+    def test_swapping_a_fresh_grants_descriptors_ends_its_live_token(self):
+        with reapplier.Lease(self.spawn) as lease, guards.held(lease, self.locks, pause=self.pause, store=self.store,
+                                                                handoff=self.handoff, db=self.db) as guard:
+            self.guard, token = guard, guard.lease()
+            self.assertRegex(token, r"^[0-9a-f]{32}$", "live before the swap")
+            lease.descriptors.reverse()  # The same two descriptions, in the wrong order.
+            self.assertIsNone(guard.lease())
+            lease.descriptors.reverse()
+            self.refused(guard, token)
+
+    def test_a_guard_that_read_a_released_grant_never_claims_the_next(self):
+        def regrant(lease, made):  # Guard A is between steps: the grant it read is released, granted again, to B.
+            if not made:
+                made.append(None)
+                lease.__exit__()
+                lease.__enter__()
+                made.append(guards.InstallationGuard(lease, self.locks, pause=self.pause, store=self.store,
+                                                     handoff=self.handoff, db=self.db))
+
+        def before_validation(lease, made):
+            read = guards.identity
+            return patch.object(guards, "identity", lambda descriptor: (regrant(lease, made), read(descriptor))[1])
+
+        def before_claim(lease, made):
+            return patch.object(lease, "claim", lambda acquisition: (
+                regrant(lease, made), reapplier.Lease.claim(lease, acquisition))[1])
+        for step in (before_validation, before_claim):
+            with self.subTest(step=step.__name__):
+                lease, made = reapplier.Lease(self.spawn), []
+                with lease:
+                    first = lease.acquisition
+                    with step(lease, made):
+                        stale = guards.InstallationGuard(lease, self.locks, pause=self.pause, store=self.store,
+                                                         handoff=self.handoff, db=self.db)
+                    fresh = made[1]
+                    self.assertIsNot(lease.acquisition, first)
+                    self.assertIsNone(stale.lease(), "A read grant 1, which is gone")
+                    self.assertIsNotNone(fresh.lease(), "B holds grant 2's claim")
+                    third = guards.InstallationGuard(lease, self.locks, pause=self.pause, store=self.store,
+                                                     handoff=self.handoff, db=self.db)
+                    self.assertIsNone(third.lease(), "A neither overwrote nor cleared it: grant 2 is not claimed twice")
+                    self.assertIsNotNone(fresh.lease())
+
+    def exiting(self, lease, ask, at="observe", crash=None):
+        """A tick in which ask(lease) asks for the lease's exit at the effect or at the observation after it, which
+        then finds the components changed under it (not ours), so the section still writes the move to recovering.
+        Contenders are sampled after the ask and at every journal transition; then once the section has ended."""
+        asked, settled, transition = [], [], deploys.transition
+        observe, self.installation.crash = self.installation.observe, crash
+
+        def asking(where):
+            if where == at and not asked:
+                ask(lease)
+                asked.append((self.contend(0), self.contend(1), lease.current(lease.acquisition)))
+
+        def observing(components, include_deployment):
+            if not self.installation.applied:
+                return observe(components, include_deployment)
+            asking("observe")
+            return Installed({name: "c" * 40 for name in components}, None)  # Changed by someone else.
+        self.installation.during = lambda: asking("effect")
+
+        def settling(db, deploy_id, state, **fields):
+            settled.append((state, self.contend(0), self.contend(1)))
+            return transition(db, deploy_id, state, **fields)
+        with patch.object(deploys, "transition", settling), patch.object(self.installation, "observe", observing), \
+                guards.held(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                            db=self.db) as guard:
+            self.guard = guard
+            try:
+                outcome = tick(self.db, self.deploy, Ports(guard, self.installation, Identities()), clock=self.clock)
+            except Crash:
+                outcome = Crash
+            released = self.contend(0), self.contend(1), list(lease.descriptors), lease.acquisition
+            refused = guard.guarded(guard.lease(), None, lambda: True)
+        return outcome, asked, settled, released, refused
+
+    def test_a_lease_exit_from_another_thread_waits_for_the_section_to_settle(self):
+        exits = []
+
+        def other_thread(lease):
+            exiting = threading.Thread(target=lambda: exits.append(lease.__exit__()))
+            self.addCleanup(exiting.join, 10)
+            exiting.start()
+            deadline = time.monotonic() + 10
+            while lease.current(lease.acquisition) and time.monotonic() < deadline:
+                time.sleep(0.01)  # Until the exit is asked for: it then waits on the section's pin.
+            exits.append(exiting)
+        with reapplier.Lease(self.spawn) as lease:
+            outcome, asked, settled, released, refused = self.exiting(lease, other_thread)
+            exits[0].join(10)
+            self.assertEqual(outcome, Outcome.RECOVERING, "the observation's own write still lands")
+            self.assertEqual(asked, [(False, False, False)], "asked: no new work, the locks still held")
+            self.assertEqual(settled, [(DeployState.RECOVERING, False, False)], "held through the journal write")
+            self.assertEqual(released, (True, True, [], None), "released as soon as the section ended")
+            self.assertEqual((exits[1:], exits[0].is_alive(), refused), ([None], False, False))
+
+    def test_a_lease_exit_from_inside_work_completes_as_the_section_unwinds(self):
+        regrant = []
+
+        def from_work(lease):  # Its answers are checked after the tick: the driver turns a raise into unknown.
+            started = time.monotonic()
+            lease.__exit__()  # Returns at once: waiting for its own section would deadlock.
+            lease.__enter__()  # No new grant while the section runs.
+            regrant.append((lease.lock, lease.why, lease.current(lease.acquisition), time.monotonic() - started < 1))
+        for at, crash, expected, journal in (("observe", None, Outcome.RECOVERING, [DeployState.RECOVERING]),
+                                             ("effect", "after", Crash, [])):
+            with self.subTest(at=at, crash=crash):
+                self.setUp()
+                with reapplier.Lease(self.spawn) as lease:
+                    outcome, asked, settled, released, refused = self.exiting(lease, from_work, at, crash)
+                    self.assertEqual(outcome, expected)
+                    self.assertEqual(asked, [(False, False, False)])
+                    self.assertEqual(regrant.pop(), (reapplier.LockState.UNKNOWN, f"{reapplier.LEASE_UNAVAILABLE}: "
+                                                     "the previous grant is still in use", False, True))
+                    self.assertEqual(settled, [(state, False, False) for state in journal])
+                    self.assertEqual((released, refused), ((True, True, [], None), False),
+                                     "released when the section ends, even by an exception")
+                    self.assertIs(lease.__enter__(), lease)
+                    self.assertIs(lease.lock, reapplier.LockState.FREE, "a new grant once it has")
+
+    def test_a_failed_reacquisition_keeps_no_earlier_free_and_one_failed_close_still_closes_the_rest(self):
+        lease = reapplier.Lease(self.spawn)
+        with lease:
+            self.assertIs(lease.lock, reapplier.LockState.FREE)
+        lease.spawn = MagicMock(side_effect=OSError(5, "Input/output error"))
+        with lease, guards.held(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
+                                db=self.db) as guard:
+            self.assertEqual((lease.lock, lease.acquisition, guard.lease()), (reapplier.LockState.UNKNOWN, None, None))
+        lease.spawn = self.spawn
+        lease.__enter__()
+        os.close(lease.descriptors[0])  # Closed behind the lease's back: its own close of it fails.
+        with self.assertRaises(OSError):
+            lease.__exit__()
+        self.assertEqual((list(lease.descriptors), lease.acquisition, self.contend(1)), ([], None, True))
 
     def test_one_guard_per_acquisition_even_nested_or_after_the_first_ends(self):
         nested = []

@@ -19,11 +19,16 @@ The rules:
   ends it too. These checks only detect the lease ending or the files being replaced; the lease's contract, not
   them, is what says the locks are held. They cannot see a descriptor closed outside the lease and its number reused
   for the same file: nothing in this process may close the lease's descriptors but its own exit.
-- One owner per acquisition. The lease's acquisition (engineer_reapplier.Lease.acquisition, a new object for each
-  grant, None once its block ends) can be claimed by one guard only, once: a second or nested guard over the same
-  acquisition, even after the first ends, never has a token, so it runs no section, effect or receipt. A genuinely
-  new acquisition of the lease can be claimed again. The guard serves only the thread that created it (calls from
-  any other are refused without ending it), and one section at a time.
+- One owner per acquisition. The lease's grant (engineer_reapplier.Lease: acquisition, claim, pinned) is claimed by
+  one guard only, once, and only while it is current: a second or nested guard over the same grant, even after the
+  first ends, or a guard that read a grant since released, never has a token, so it runs no section, effect or
+  receipt. Only a guard that passes every check claims it. A genuinely new grant can be claimed again. The guard
+  serves only the thread that created it (calls from any other are refused without ending it), and one section at
+  a time.
+- Each section pins the grant: a lease exit asked for during work ends the token at once, so nothing new starts,
+  but the locks stay held until the section, its observation, journal writes, receipt settlement and pause hold
+  included, has ended; the exit waits for it from another thread, and from work itself is completed as the section
+  unwinds. The lease takes no new grant meanwhile.
 - guarded(lease, generation, work) runs work() only for this guard's current token, only while no other section runs
   in it, and only outside a transaction, since no SQLite transaction may span an external effect: each journal write
   in work is its own. With None, the recovery path, the lease alone is enough and the pause is not consulted, so a
@@ -56,13 +61,11 @@ import secrets
 import stat
 import threading
 from typing import ContextManager, Protocol
-import weakref
 
 from engineer_model import INSTALL_LOCK, SETUP_LOCK
 from engineer_reapplier import Lease, LockState
 
 LOCK_PATHS = (SETUP_LOCK, INSTALL_LOCK)  # in the broker's order (engineer_reapply_unit.installer_locks)
-_CLAIMS, _CLAIMING = weakref.WeakKeyDictionary(), threading.Lock()  # lease: the acquisition a guard claimed
 
 
 class Pause(Protocol):
@@ -91,15 +94,6 @@ def identity(descriptor):
     return info.st_dev, info.st_ino
 
 
-def claimed(lease, acquisition):
-    """Claim lease's acquisition for one guard: True the first time only."""
-    with _CLAIMING:
-        if acquisition is None or _CLAIMS.get(lease) is acquisition:
-            return False
-        _CLAIMS[lease] = acquisition
-        return True
-
-
 class InstallationGuard:
     """engineer_deploy_apply.Guard over one entered installation lease (the module docstring)."""
 
@@ -115,12 +109,16 @@ class InstallationGuard:
         except (OSError, ValueError, TypeError):
             return
         if (len(descriptors) == len(self._paths) == 2 and len(set(descriptors)) == 2 and len(set(files)) == 2
-                and all(type(descriptor) is int for descriptor in descriptors) and claimed(lease, acquisition)):
+                and all(type(descriptor) is int for descriptor in descriptors)):
             self._held = acquisition, descriptors, files
-            self._token = secrets.token_hex(16) if self.holding() else None
+            # Only a lease that passes every check is claimed, so a refused guard never uses up its grant.
+            if self.holding() and lease.claim(acquisition):
+                self._token = secrets.token_hex(16)
+            else:
+                self._held = None
 
     def close(self):
-        self._token = None
+        self._held = self._token = None
 
     def holding(self):
         """The read-only check (the module docstring): False, and the token ended for good, on its first failure."""
@@ -128,7 +126,7 @@ class InstallationGuard:
             return False
         acquisition, descriptors, files = self._held
         try:
-            held = (self._lease.acquisition is acquisition and self._lease.lock is LockState.FREE
+            held = (self._lease.current(acquisition) and self._lease.lock is LockState.FREE
                     and tuple(self._lease.descriptors) == descriptors
                     and tuple(identity(descriptor) for descriptor in descriptors) == files
                     and tuple((named.st_dev, named.st_ino) for named in
@@ -154,9 +152,15 @@ class InstallationGuard:
         if not self._section.acquire(blocking=False):
             return False  # Another section runs in this guard: one owner at a time.
         try:
-            if generation is None:
-                return work() if self.ready(lease) else False  # Recovery: the lease alone, no pause consulted.
-            with ExitStack() as stack:
+            held = self._held
+            if held is None:
+                return False
+            # The pin keeps this grant's locks from being released until the section, pause hold included, ends.
+            with self._lease.pinned(held[0]) as pinned, ExitStack() as stack:
+                if not pinned or not self.ready(lease):
+                    return False
+                if generation is None:
+                    return work()  # Recovery: the lease alone, no pause consulted.
                 try:
                     hold = stack.enter_context(self._pause.hold(generation))
                 except Exception:  # noqa: BLE001 - an injected port: a hold that cannot be entered is no hold
