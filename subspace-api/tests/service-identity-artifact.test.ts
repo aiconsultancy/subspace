@@ -221,7 +221,7 @@ describe("service activation remains inaccessible to routes (a tripwire)", () =>
     ).toEqual({
       "src/stores/service-agents/postgres.ts": [
         ".update(serviceAgents) .set({ assigneeId }) .where( and(eq(serviceAgents.organisationId, organisationId), eq(serviceAgents.userId, userId)), ), ),",
-        ".insert(serviceAgents).values(row), ),",
+        ".insert(serviceAgents).values(row),",
       ],
       "src/stores/service-agents/sqlite.ts": [
         ".update(sqlite.serviceAgents) .set({ assigneeId: canonical(assigneeId) }) .where( and( eq(sqlite.serviceAgents.organisationId, canonical(organisationId)), eq(sqlite.serviceAgents.userId, canonical(userId)), ), ), ),",
@@ -230,40 +230,28 @@ describe("service activation remains inaccessible to routes (a tripwire)", () =>
     });
   });
 
-  test("the guarded enrolment policy has no shipped caller", () => {
-    expect(
-      shipped()
-        .filter(({ text }) => /\benrolServiceAgentWith\b/u.test(text))
-        .map(({ path }) => path),
-    ).toEqual(["src/stores/service-agents/policy.ts"]);
-  });
-
-  test("only the two guarded adapters implement restoration and nothing calls it", () => {
+  test("only the two guarded adapters implement enrolment and restoration without shipped callers", () => {
     const references = (pattern: RegExp) =>
       shipped()
         .flatMap(({ path, text }) => [...text.matchAll(pattern)].map(() => path))
         .sort();
-    expect(references(/\brestoreServiceAgent\b/gu)).toEqual([
-      "src/stores/service-agents/contract.ts",
-      "src/stores/service-agents/postgres.ts",
-      "src/stores/service-agents/sqlite.ts",
-    ]);
-    expect(references(/\brestoreLocked\b/gu)).toEqual([
-      "src/stores/service-agents/contract.ts",
-      "src/stores/service-agents/policy.ts",
-      "src/stores/service-agents/postgres.ts",
-      "src/stores/service-agents/postgres.ts",
-      "src/stores/service-agents/sqlite.ts",
-      "src/stores/service-agents/sqlite.ts",
-    ]);
-  });
-
-  test("only the enrolment policy calls the guarded store", () => {
-    expect(
-      shipped()
-        .filter(({ text }) => /\bstore\.enrol\(/u.test(text))
-        .map(({ path }) => path),
-    ).toEqual(["src/stores/service-agents/policy.ts"]);
+    for (const operation of [/\benrolServiceAgent\b/gu, /\brestoreServiceAgent\b/gu]) {
+      expect(references(operation)).toEqual([
+        "src/stores/service-agents/contract.ts",
+        "src/stores/service-agents/postgres.ts",
+        "src/stores/service-agents/sqlite.ts",
+      ]);
+    }
+    for (const locked of [/\benrolLocked\b/gu, /\brestoreLocked\b/gu]) {
+      expect(references(locked)).toEqual([
+        "src/stores/service-agents/contract.ts",
+        "src/stores/service-agents/policy.ts",
+        "src/stores/service-agents/postgres.ts",
+        "src/stores/service-agents/postgres.ts",
+        "src/stores/service-agents/sqlite.ts",
+        "src/stores/service-agents/sqlite.ts",
+      ]);
+    }
   });
 
   test("only the two credential stores insert into agent_credentials", () => {

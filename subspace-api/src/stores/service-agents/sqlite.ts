@@ -1,4 +1,4 @@
-import { restoreLocked } from "./policy";
+import { enrolLocked, restoreLocked } from "./policy";
 import { initialServiceCredential } from "../credential-management/policy";
 import { guardedServiceWriteSqlite } from "../service-switch/guard";
 import { credentialEditsSqlite, serviceReissueSqlite } from "../credential-management/sqlite";
@@ -77,31 +77,30 @@ export function serviceAgentStoreSqlite(activity: SqliteIssueActivity): ServiceA
         restoreLocked(
           {
             ...serviceAgentEditsSqlite(tx, activity.publishAccessChanged, member),
-            reissue: serviceReissueSqlite(tx, lease, member),
+            reissue: serviceReissueSqlite(tx, lease),
           },
           member,
           payload,
         ),
       ),
-    enrol: (member, work) =>
+    enrolServiceAgent: (member, payload) =>
       guardedServiceWriteSqlite(activity.db, member.organisationId, (tx, lease) =>
-        work({
-          ...serviceAgentEditsSqlite(tx, activity.publishAccessChanged, member),
-          confineAndIssue: initialServiceCredential(
-            tx,
-            lease,
-            member,
-            credentialEditsSqlite,
-            (transaction, row) =>
-              transaction.insert(sqlite.serviceAgents).values({
+        enrolLocked(
+          {
+            ...serviceAgentEditsSqlite(tx, activity.publishAccessChanged, member),
+            confine: (row) =>
+              tx.insert(sqlite.serviceAgents).values({
                 organisationId: canonical(row.organisationId),
                 userId: canonical(row.userId),
                 projectId: canonical(row.projectId),
                 assigneeId: canonical(row.assigneeId),
                 createdById: canonical(row.createdById),
               }),
-          ),
-        }),
+            issue: initialServiceCredential(tx, lease, credentialEditsSqlite(tx)),
+          },
+          member,
+          payload,
+        ),
       ),
     transaction: (member, work) =>
       activity.db.transaction((tx) =>

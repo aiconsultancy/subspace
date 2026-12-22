@@ -1,4 +1,4 @@
-import { restoreLocked } from "./policy";
+import { enrolLocked, restoreLocked } from "./policy";
 import { initialServiceCredential } from "../credential-management/policy";
 import { guardedServiceWrite } from "../service-switch/guard";
 import { credentialEditsPostgres, serviceReissuePostgres } from "../credential-management/postgres";
@@ -55,24 +55,23 @@ export function serviceAgentStorePostgres(db: EffectPgDatabase): ServiceAgentSto
         restoreLocked(
           {
             ...serviceAgentEditsPostgres(tx, member),
-            reissue: serviceReissuePostgres(tx, lease, member),
+            reissue: serviceReissuePostgres(tx, lease),
           },
           member,
           payload,
         ),
       ),
-    enrol: (member, work) =>
+    enrolServiceAgent: (member, payload) =>
       guardedServiceWrite(db, member.organisationId, (tx, lease) =>
-        work({
-          ...serviceAgentEditsPostgres(tx, member),
-          confineAndIssue: initialServiceCredential(
-            tx,
-            lease,
-            member,
-            credentialEditsPostgres,
-            (transaction, row) => transaction.insert(serviceAgents).values(row),
-          ),
-        }),
+        enrolLocked(
+          {
+            ...serviceAgentEditsPostgres(tx, member),
+            confine: (row) => tx.insert(serviceAgents).values(row),
+            issue: initialServiceCredential(tx, lease, credentialEditsPostgres(tx)),
+          },
+          member,
+          payload,
+        ),
       ),
     transaction: (member, work) =>
       organisationTransaction(db, member.organisationId, (tx) =>

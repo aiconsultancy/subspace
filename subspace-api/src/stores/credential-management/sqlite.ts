@@ -1,4 +1,3 @@
-import type { Member } from "../../identity";
 import type { ServiceWrite } from "../service-switch/guard";
 import { reissueServiceCredential } from "./policy";
 import { and, asc, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
@@ -74,8 +73,8 @@ export function credentialEditsSqlite(tx: SqliteTransaction): CredentialEdits {
   return edits(tx, false);
 }
 
-export function serviceReissueSqlite(tx: SqliteTransaction, lease: ServiceWrite, member: Member) {
-  return reissueServiceCredential(tx, lease, member, (locked) => edits(locked, true));
+export function serviceReissueSqlite(tx: SqliteTransaction, lease: ServiceWrite) {
+  return reissueServiceCredential(tx, lease, edits(tx, true));
 }
 
 function edits(tx: SqliteTransaction, restoreService: boolean): CredentialEdits {

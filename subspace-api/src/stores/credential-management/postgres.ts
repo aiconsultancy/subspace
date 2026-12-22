@@ -1,4 +1,3 @@
-import type { Member } from "../../identity";
 import type { ServiceWrite } from "../service-switch/guard";
 import { reissueServiceCredential } from "./policy";
 import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
@@ -82,8 +81,8 @@ export function credentialEditsPostgres(tx: EffectPgDatabase): CredentialEdits {
   return edits(tx, false);
 }
 
-export function serviceReissuePostgres(tx: EffectPgDatabase, lease: ServiceWrite, member: Member) {
-  return reissueServiceCredential(tx, lease, member, (locked) => edits(locked, true));
+export function serviceReissuePostgres(tx: EffectPgDatabase, lease: ServiceWrite) {
+  return reissueServiceCredential(tx, lease, edits(tx, true));
 }
 
 function edits(tx: EffectPgDatabase, restoreService: boolean): CredentialEdits {

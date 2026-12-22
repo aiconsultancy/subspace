@@ -13,7 +13,7 @@ import {
   profileFields,
 } from "../agent-catalogue/policy";
 import { validateAssignee } from "../decision-writes/proposal-routing";
-import type { ServiceAgentStore, Restoration, RestorationEdits } from "./contract";
+import type { ServiceAgentStore, EnrolmentEdits, Restoration, RestorationEdits } from "./contract";
 
 const adminOnly = () =>
   problem(403, "Only an organisation administrator may replace a service identity's assignee.");
@@ -111,11 +111,7 @@ export interface ServiceEnrolled {
  * as decision creation requires. The agent, its confinement, its credential and the audit rows
  * commit together or not at all.
  */
-export function enrolServiceAgentWith(
-  store: ServiceAgentStore,
-  member: Caller,
-  payload: ServiceEnrolment,
-) {
+export function enrolLocked(tx: EnrolmentEdits, member: Caller, payload: ServiceEnrolment) {
   return Effect.gen(function* () {
     if (!isAdministrator(member)) return yield* Effect.fail(enrolAdminOnly());
     if (!isUuid(payload.projectId))
@@ -124,63 +120,56 @@ export function enrolServiceAgentWith(
       return yield* Effect.fail(validationProblem("assigneeId", "Expected a UUID."));
     const certificate = yield* readCertificate(payload.certificate);
     const organisationId = member.organisationId;
-    return yield* store.enrol(member, (tx) =>
-      Effect.gen(function* () {
-        const caller = yield* confirmCallerWith(tx.recheck, member);
-        if (!isAdministrator(caller)) return yield* Effect.fail(enrolAdminOnly());
-        const fleet = yield* tx.agents.lockFleet(
-          organisationId,
-          isUuid(payload.fleet) ? { id: payload.fleet } : { slug: payload.fleet },
-        );
-        if (!fleet) return yield* Effect.fail(problem(404, "Fleet not found."));
-        const project = yield* tx.project(organisationId, payload.projectId);
-        if (!project) return yield* Effect.fail(problem(404, "Project not found."));
-        if (project.archived) return yield* Effect.fail(problem(409, "The project is archived."));
-        const assigneeId = (payload.assigneeId ?? caller.id).toLowerCase();
-        yield* validateAssignee(tx.assignees, caller, project, assigneeId);
-
-        const id = randomUUID();
-        const registration = {
-          ...profileFields({ name: payload.name, model: payload.model, ircNick: null }, undefined),
-          ...assignmentFields("crew", fleet),
-          subject: keyOnlySubject(id),
-        };
-        yield* checkAgentNames(tx.agents, organisationId, registration);
-        const agent = yield* insertRegistration(tx.agents, {
-          ...registration,
-          id,
-          organisationId,
-          registeredById: caller.id,
-        });
-        const credential = yield* tx.confineAndIssue(
-          {
-            organisationId,
-            userId: agent.id,
-            projectId: project.id,
-            assigneeId,
-            createdById: caller.id,
-          },
-          certificate,
-          payload.label ?? null,
-        );
-        yield* tx.agents.audit(caller, {
-          action: "serviceAgentEnrolled",
-          entityType: "Agent",
-          entityId: agent.id,
-          projectId: project.id,
-          summary: "Enrolled a service identity confined to one project's decisions.",
-          changes: { fleetId: fleet.id, projectId: project.id, assigneeId, rank: "crew" },
-        });
-        const enrolled: ServiceEnrolled = {
-          agentId: agent.id,
-          credentialId: credential.id,
-          fingerprint: credential.fingerprint,
-          projectId: project.id,
-          assigneeId,
-        };
-        return enrolled;
-      }),
+    const caller = yield* confirmCallerWith(tx.recheck, member);
+    if (!isAdministrator(caller)) return yield* Effect.fail(enrolAdminOnly());
+    const fleet = yield* tx.agents.lockFleet(
+      organisationId,
+      isUuid(payload.fleet) ? { id: payload.fleet.toLowerCase() } : { slug: payload.fleet },
     );
+    if (!fleet) return yield* Effect.fail(problem(404, "Fleet not found."));
+    const project = yield* tx.project(organisationId, payload.projectId.toLowerCase());
+    if (!project) return yield* Effect.fail(problem(404, "Project not found."));
+    if (project.archived) return yield* Effect.fail(problem(409, "The project is archived."));
+    const assigneeId = (payload.assigneeId ?? caller.id).toLowerCase();
+    yield* validateAssignee(tx.assignees, caller, project, assigneeId);
+
+    const id = randomUUID();
+    const registration = {
+      ...profileFields({ name: payload.name, model: payload.model, ircNick: null }, undefined),
+      ...assignmentFields("crew", fleet),
+      subject: keyOnlySubject(id),
+    };
+    yield* checkAgentNames(tx.agents, organisationId, registration);
+    const agent = yield* insertRegistration(tx.agents, {
+      ...registration,
+      id,
+      organisationId,
+      registeredById: caller.id,
+    });
+    yield* tx.confine({
+      organisationId,
+      userId: agent.id,
+      projectId: project.id,
+      assigneeId,
+      createdById: caller.id,
+    });
+    const credential = yield* tx.issue(agent.id, certificate, payload.label ?? null, caller);
+    yield* tx.agents.audit(caller, {
+      action: "serviceAgentEnrolled",
+      entityType: "Agent",
+      entityId: agent.id,
+      projectId: project.id,
+      summary: "Enrolled a service identity confined to one project's decisions.",
+      changes: { fleetId: fleet.id, projectId: project.id, assigneeId, rank: "crew" },
+    });
+    const enrolled: ServiceEnrolled = {
+      agentId: agent.id,
+      credentialId: credential.id,
+      fingerprint: credential.fingerprint,
+      projectId: project.id,
+      assigneeId,
+    };
+    return enrolled;
   });
 }
 
@@ -205,7 +194,7 @@ export function restoreLocked(tx: RestorationEdits, member: Caller, payload: Res
     if (!project || project.archived)
       return yield* Effect.fail(problem(409, "Service project unavailable."));
     yield* validateAssignee(tx.assignees, caller, project, grant.assigneeId);
-    const credential = yield* tx.reissue(id, certificate, payload.label ?? null);
+    const credential = yield* tx.reissue(id, certificate, payload.label ?? null, caller);
     yield* tx.agents.audit(caller, {
       action: "agentReactivated",
       entityType: "Agent",
