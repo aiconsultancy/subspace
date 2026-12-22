@@ -301,6 +301,27 @@ class PublicationTest(Rollout):
         a.rollouts.coordinate()
         self.assertEqual(a.local().plan, replacement.id)
 
+    def test_withdrawal_during_coordinator_claim_allows_immediate_replacement(self):
+        a = self.fleets()["fleet-a"]
+        a.rollouts.coordinate()
+        self.time += LEASE
+        write = self.exchange.write_rollout
+
+        def withdraw(*args):
+            self.exchange.write_rollout = write
+            plans = a.rollouts.plans
+            self.assertTrue(plans.withdraw_ready(a.plan, "reverted"))
+            plan = plans.create(SCOPE, {"revision": "new"}, {})
+            plans.transition(plan, PlanState.READY, selected={**SELECTED, "settings": {"changed": True}})
+            return write(*args)
+
+        self.exchange.write_rollout = withdraw
+        a.rollouts.coordinate()
+        before = self.document()
+        self.assertTrue(before["lease"]["adopting"])
+        a.rollouts.coordinate()
+        self.assertNotEqual(before["key"], self.document()["key"])
+
     def test_a_lease_claim_keeps_its_original_plan_through_withdrawal(self):
         fleet = self.fleets()
         b = fleet["fleet-b"]

@@ -53,6 +53,9 @@ class FakeDeploy:
                    verification={"at": self.clock(), "healthy": healthy, "revisions": dict(self.running),
                                  "checks": [{"name": "api", "ok": healthy}]})
 
+    def matches_scope(self, fleet, selected, local):
+        return fleet == self.fleet  # No separate executor configuration in this fake.
+
     def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False, *, authorised=None):
         try:
             deploys = self.admitted(db, plan, components)

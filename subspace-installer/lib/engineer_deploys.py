@@ -406,9 +406,10 @@ def admitted(db, plan, target_digest, components, rollout, retry, now, authorise
         if digest(selected) != target_digest:
             raise DeployRefused("The target digest does not match the plan's selected inputs")
         scope = derive_scope(components, fleet, shared, selected)
-        if not isinstance(selected, dict) or not isinstance(selected.get("components"), dict):
-            raise DeployRefused("A deploy requires selected components")
-        key = deploy_key(fleet, scope, target_digest, excluded=shared.keys() & selected["components"].keys())
+        # Invalid selections are journalled and refused by the executor before effects.
+        pins = selected.get("components") if isinstance(selected, dict) else None
+        excluded = shared.keys() & pins.keys() if isinstance(pins, dict) else ()
+        key = deploy_key(fleet, scope, target_digest, excluded=excluded)
         if authorised is not None and not authorised():  # Once, before any write; an exception rolls back too.
             raise Revoked
         expire(journal)

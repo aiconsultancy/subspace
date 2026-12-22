@@ -30,6 +30,11 @@ class DeployRecord:
         self._snapshot = snapshot or (lambda db: status.snapshot(db, config, clock=clock))
         self._check_result = check_result
 
+    def matches_scope(self, fleet, selected, local):
+        """The executor must exclude exactly the same selected components as the receipt."""
+        configured, shared = engineer_deploys.settings(self.config)
+        return configured == fleet and selected.difference(shared) == local
+
     def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False, *,
                authorised=None):
         try:

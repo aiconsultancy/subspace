@@ -165,6 +165,17 @@ class Harness(unittest.TestCase):
 
 
 class KeyTest(Harness):
+    def test_selected_pipeline_cannot_be_applied_as_a_local_component(self):
+        pipeline = ({"component": "irc", "kind": "pipeline"},)
+        fleet = self.fleets(shared=pipeline)
+        self.round()
+        self.assertIsNone(self.document())
+        self.assertFalse(self.all_rows("fleet-a"))
+        for member in fleet.values():
+            member.config["shared"] = {"irc": "pipeline"}
+        self.round()
+        self.assertEqual(self.state(), S.CANARY.value)
+
     def test_a_shared_component_becoming_local_needs_a_new_fleet_deploy(self):
         irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=irc)

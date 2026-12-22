@@ -71,6 +71,7 @@ class DeployPort(Protocol):
         """Call authorised inside the admission transaction before enqueue. Return None if revoked.
         The final successful exchange check admits the turn. A later halt cannot retract work already admitted."""
 
+    def matches_scope(self, fleet, selected, local): ...
     def get(self, db, key=None, id=None): ...
     def check_now(self, db): ...  # (run id, result id): admitted; the run's verification is the result
     def snapshot(self, db): ...
@@ -282,7 +283,11 @@ class Rollouts:
                 return None
         else:
             plan = self.ready_plan(document["targetDigest"])
-        return None if plan is None else (waves, shared, plan)
+        return (waves, shared, plan) if plan is not None and self.matches_scope(plan, shared) else None
+
+    def matches_scope(self, plan, shared):
+        local = fleet_local(plan.selected, self.bound(shared))["components"]
+        return self.deploy.matches_scope(self.settings.fleet, selected_names(plan), frozenset(local))
 
     def fresh(self, fleet, rollout):
         """fleet's own status for rollout, published within stale_seconds, else None."""
@@ -528,6 +533,11 @@ class Rollouts:
         # A crash can separate a successful lease write from the local import.
         # Repeat that import before acting until publication clears the marker.
         adopting = lease.get("adopting") is True
+        if adopting and self.settings.fleet == self.settings.coordinator:
+            bound = self.bound_plan(document["key"])
+            if bound is not None and self.plans.get(bound).state is PlanState.SUPERSEDED:
+                self.rollout_for(document, version=read.version)
+                return
         rollout = self.rollout_for(document, adopt=adopting, version=read.version)
         if rollout is None or not self.still_ready(rollout.plan, rollout.target_digest):
             return
@@ -592,6 +602,8 @@ class Rollouts:
             if self.store.intended(key) not in (None, plan.id) or self.store.find(key) is not None:
                 continue
             if document and key == document["key"]:
+                break
+            if not self.matches_scope(plan, shared):
                 break
             if fleet_local(plan.selected, shared)["components"]:
                 return plan, key, waves, shared
