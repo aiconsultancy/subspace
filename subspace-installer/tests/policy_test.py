@@ -2362,14 +2362,16 @@ class CaptainPolicyTests(unittest.TestCase):
             "and cannot inspect processes.",
             "If a record is missing from text status, check `fleet-job status --json --since HOURS` with a wider "
             "window before concluding there is no record.",
-            "**One gate.** Clearance means that every pending launcher and supervisor can no longer start work, and "
-            "that every workload process, including every descendant whatever its process group or session, has "
-            "stopped.",
+            "**One gate.** Clearance for a ship's earlier work means that every pending launcher and supervisor can no "
+            "longer start work, and that every workload process, including every descendant whatever its process "
+            "group or session, has stopped.",
             "It is needed before the next job or a retry under a grant, before the release, before any reassignment "
             "and at rollout, with or without a record and after any ending, normal or not.",
-            "If clearance cannot be established from the ledger, the operator, before the release, either accounts "
-            "for every pending launcher and process of that ship, or isolates the ship's worker capacity and "
-            "verifies that no workload can return.",
+            "Until the keeper sweep lands, the ledger alone does not prove clearance, even after a normal ending: it "
+            "shows no launcher before its first record and no descendant outside the job's process group.",
+            "The named captain establishes clearance by positive checks; if the captain cannot, the operator does, by "
+            "stopping every pending launcher and process of the ship, or the ship's engine so that every process in "
+            "it ends, and by verifying that everything has stopped and none can restart.",
             "The named captain or the operator posts the clearance in the grant thread; at rollout, each ship's "
             "captain or the operator posts it in fleet command.",
             "The release names the granted job's ID, or the grant if no ID was issued, never an empty Running list.",
@@ -2380,7 +2382,7 @@ class CaptainPolicyTests(unittest.TestCase):
             "that rollout is complete, no ship submits a heavy job before the rear admiral's first grant.",
             "Each ship first passes the one gate for all its work, including waiting jobs and any launcher still "
             "pending before the ledger records it, such as a dispatched crew task that has not run `fleet-job` yet.",
-            "Running jobs finish, or are accounted for until they pass it.",
+            "Running jobs must pass it too before the ship posts.",
             "A waiting job's supervisor is the process `/proc/locks` lists as holding that job's `<job>.lock` in the "
             "ledger; the captain, its crew or the operator may stop it.",
             "The rear admiral makes the first grant only after every ship has posted clearance, then posts that "
@@ -2411,9 +2413,12 @@ class CaptainPolicyTests(unittest.TestCase):
                    "Pass the one gate above before the next job or the release.",
                    # One invariant replaces the earlier gate clauses and the rollout mechanics.
                    "uncertain ending", "detached (`setsid`) descendant", "no launcher or supervisor can still start it",
-                   "the workload has stopped", "no workload is running", "even after a normal ending",
+                   "the workload has stopped", "no workload is running",
                    "the full one gate is passed", "end is confirmed", "SIGTERM", "_supervise",
-                   "Pass the one gate above and post clearance")
+                   "Pass the one gate above and post clearance",
+                   # The captain's summary is a pointer to the gate; the ledger alone proves nothing.
+                   "release the slot when the job ends", "If clearance cannot be established from the ledger",
+                   "isolates the ship's worker capacity", "Running jobs finish, or are accounted for")
         # The command examples and each role's own actions, outside the block.
         steps = (
             "Light checks take no fleet lock and do not go through `fleet-job`. Light means known to be cheap end "
@@ -2432,7 +2437,9 @@ class CaptainPolicyTests(unittest.TestCase):
             "`fleet-job push --no-wait --label push:project-1a2b3c4 --remote REMOTE --repo KEY --branch BRANCH "
             "--head SHA`.",
             "From the URL and ref check until the push ends, the pusher must have exclusive control of the checkout "
-            "and of the repository's shared Git configuration, including that of linked worktrees.",
+            "and of the Git configuration the push reads: the repository's common config, which every linked "
+            "worktree shares, and the user-level config, which the captain and its crew share.",
+            "The captain keeps other tasks from changing remotes or `url.*` settings until the push ends.",
             "Leave that checkout alone until the push ends: a checkout that differs between snapshots taken before "
             "and after the push is recorded as failed, so a change undone in between is not detected.",
             "`skipped (already-landed)` proves only the remote SHA, not that the checks passed.",
@@ -2475,8 +2482,9 @@ class CaptainPolicyTests(unittest.TestCase):
         # The gate's conditions, stated once: in a document that renders the block, exactly once; elsewhere, never.
         gate_conditions = ("every pending launcher and supervisor can no longer start work", "every workload process",
                            "whatever its process group or session", "with or without a record",
-                           "after any ending, normal or not", "isolates the ship's worker capacity",
-                           "every pending launcher and process of that ship")
+                           "after any ending, normal or not", "the ledger alone does not prove clearance",
+                           "the ship's engine so that every process in it ends",
+                           "verifying that everything has stopped and none can restart")
 
         def leaves(value):
             if isinstance(value, str):
@@ -2551,6 +2559,9 @@ class CaptainPolicyTests(unittest.TestCase):
                 solo_docs = roles.role_documents(cfg, solo, None, Path("/h"))
                 rear_docs = roles.role_documents(cfg, rear, None, Path("/h"))
                 self.assertIn(missing_start, flat(docs["skills"]["fleet-captain"]))
+                for document in (docs["instructions"], solo_docs["instructions"]):  # The captain's AGENTS.md.
+                    self.assertIn("release the slot only on posted clearance for the one gate in "
+                                  "**Shared build capacity**.", flat(document))
                 for person in cfg["members"]:
                     documents = roles.role_documents(cfg, person, None, Path("/h"))
                     rendered = flat(json.dumps(documents))

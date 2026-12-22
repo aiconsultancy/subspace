@@ -374,7 +374,8 @@ ISSUE_EVIDENCE = {
 
 # The admission and recovery rules and each role's own actions: the single source for both policies.
 COORDINATED_BUILD_CAPACITY = {
-    "build_captain": "Coordinate with the rear\nadmiral before dispatch and release the slot when the job ends.",
+    "build_captain": "Coordinate with the rear\nadmiral before dispatch, and release the slot only on posted clearance "
+                     "for\nthe one gate in **Shared build capacity**.",
     "build_missing_start": "and follow the one gate in\n"
                            "   **Shared build capacity**.",
     # The admission and recovery rules, rendered once into the captain and crew guide and once into the rear
@@ -402,18 +403,21 @@ operator provides independent capacity.
   from the captain's turn, and cannot inspect processes. If a record is
   missing from text status, check `fleet-job status --json --since HOURS`
   with a wider window before concluding there is no record.
-- **One gate.** Clearance means that every pending launcher and supervisor
-  can no longer start work, and that every workload process, including
-  every descendant whatever its process group or session, has stopped. It
-  is needed before the next job or a retry under a grant, before the
-  release, before any reassignment and at rollout, with or without a
-  record and after any ending, normal or not. If clearance cannot be
-  established from the ledger, the operator, before the release, either
-  accounts for every pending launcher and process of that ship, or
-  isolates the ship's worker capacity and verifies that no workload can
-  return. The named captain or the operator posts the clearance in the
-  grant thread; at rollout, each ship's captain or the operator posts it
-  in fleet command.
+- **One gate.** Clearance for a ship's earlier work means that every
+  pending launcher and supervisor can no longer start work, and that every
+  workload process, including every descendant whatever its process group
+  or session, has stopped. It is needed before the next job or a retry
+  under a grant, before the release, before any reassignment and at
+  rollout, with or without a record and after any ending, normal or not.
+  Until the keeper sweep lands, the ledger alone does not prove clearance,
+  even after a normal ending: it shows no launcher before its first record
+  and no descendant outside the job's process group. The named captain
+  establishes clearance by positive checks; if the captain cannot, the
+  operator does, by stopping every pending launcher and process of the
+  ship, or the ship's engine so that every process in it ends, and by
+  verifying that everything has stopped and none can restart. The named
+  captain or the operator posts the clearance in the grant thread; at
+  rollout, each ship's captain or the operator posts it in fleet command.
 - The release names the granted job's ID, or the grant if no ID was
   issued, never an empty Running list. Account for every job covered by
   the grant before the next waitlisted ship is promoted.
@@ -426,7 +430,7 @@ operator provides independent capacity.
   passes the one gate for all its work, including waiting jobs and any
   launcher still pending before the ledger records it, such as a
   dispatched crew task that has not run `fleet-job` yet. Running jobs
-  finish, or are accounted for until they pass it. A waiting job's
+  must pass it too before the ship posts. A waiting job's
   supervisor is the process `/proc/locks` lists as holding that job's
   `<job>.lock` in the ledger; the captain, its crew or the operator may
   stop it. The rear admiral makes the first grant only after every ship

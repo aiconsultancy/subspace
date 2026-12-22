@@ -101,21 +101,23 @@ $build_protocol
    checkout of the pinned branch at that head, run
    `fleet-job push --no-wait --label push:project-1a2b3c4 --remote REMOTE --repo KEY --branch BRANCH --head SHA`.
    From the URL and ref check until the push ends, the pusher must have
-   exclusive control of the checkout and of the repository's shared Git
-   configuration, including that of linked worktrees. Leave that checkout
-   alone until the push ends: a checkout that differs between snapshots
-   taken before and after the push is recorded as failed, so a change
-   undone in between is not detected. `skipped (already-landed)`
-   proves only the remote SHA, not that the checks passed. After
-   `checkout-changed-during-push`, verify the remote SHA for the pushed ref.
-   Rerun the required checks for the pinned head in a clean checkout, using
-   `fleet-job run` if they are heavy. A captain that delegates coding has its
-   crew run the push. Heavy publication goes only through `fleet-job push`
-   at the pinned SHA. If it cannot be used, because the URL or ref check
-   fails, that exclusive control cannot be guaranteed or the repository
-   needs another publication route, do not push: crew tell their captain,
-   who asks in fleet command. `--signed` is refused for now, as it publishes
-   the checkout's HEAD, not a checked SHA.
+   exclusive control of the checkout and of the Git configuration the push
+   reads: the repository's common config, which every linked worktree
+   shares, and the user-level config, which the captain and its crew share.
+   The captain keeps other tasks from changing remotes or `url.*` settings
+   until the push ends. Leave that checkout alone until the push ends: a
+   checkout that differs between snapshots taken before and after the push
+   is recorded as failed, so a change undone in between is not detected.
+   `skipped (already-landed)` proves only the remote SHA, not that the checks
+   passed. After `checkout-changed-during-push`, verify the remote SHA for
+   the pushed ref. Rerun the required checks for the pinned head in a clean
+   checkout, using `fleet-job run` if they are heavy. A captain that
+   delegates coding has its crew run the push. Heavy publication goes only
+   through `fleet-job push` at the pinned SHA. If it cannot be used, because
+   the URL or ref check fails, that exclusive control cannot be guaranteed or
+   the repository needs another publication route, do not push: crew tell
+   their captain, who asks in fleet command. `--signed` is refused for now,
+   as it publishes the checkout's HEAD, not a checked SHA.
    Keep normal hooks and all checks, and never use `--no-verify`. The fleet
    lock only coordinates participants on the same filesystem.
    $build_lock
