@@ -21,7 +21,7 @@ from engineer_checks import run_check
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
 from engineer_deploy_repo import DeploymentStore
-from engineer_forge import CredentialUnavailable, ForgeError, PublicationScopeError, branch_ref
+from engineer_forge import CredentialUnavailable, ForgeError, PublicationScopeError, ReconciliationUnavailable, branch_ref
 from engineer_git import GroupUncertain
 from engineer_integrate import Fork, Integrator, RepairNotConfirmed
 from engineer_inventory import COMPONENTS, host_for
@@ -38,7 +38,8 @@ from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
-from engineer_update_deploy import REFRESH_HEAD, Checkpoint, DeployRepoStep, default_tip
+from engineer_update_deploy import (REFRESH_HEAD, Checkpoint, DeployRepoStep, PublicationReview, PublicationState,
+                                    begin_observation, default_tip, reconcile_publication)
 from engineer_update_policy import Reason
 from engineer_updates import (Baseline, Decisions, Outcome, Steps, UnprovedBaseline, check, compared, forge_outcome, kept_defaults,
                               release_target, show)
@@ -386,18 +387,49 @@ class Production:
                                 self.scratch.path, self.deployment_repair)
         # The step names the repository as its forge does (owner/name); the plan keeps the proved remote.
         bound = replace(plan, base={**plan.base, "deployment": {**deployment, "repository": forge.repository}})
+        if context is not None:
+            context = replace(context, history=partial(self.deployment_history, repository))
         return remote_selection(step(bound, selected, context), forge.repository, repository)
 
     def steps(self):
         return Steps(self.resolve, compared(self.cache, partial(save_detail, self.state)), self.effective, self.pair,
                      integrate=self.integrate, deploy_repo=self.deploy,
                      deployment_head=self.snapshot.deployment_head if self.snapshot else None,
-                     adopt_deployment=self.adopt_deployment,
                      confirm_deployment=self.confirm_deployment if self.snapshot else None)
 
-    def adopt_deployment(self, plan, intent: Checkpoint):
-        forge = self._publication_inputs(plan.base["deployment"]["repository"], "deployment")
-        return None if isinstance(forge, Outcome) else intent.identify(forge)
+    @contextmanager
+    def deployment_history(self, repository):
+        """Currentness needs the complete deployment history, not work stores for the component pair."""
+        with self.cache.persistent_work_store(repository, self.state / UPDATE_STORE, recover_locks=True) as store:
+            yield store.objects
+
+    def reconcile_deployment(self, deployment, plan, context):
+        repository = plan.base["deployment"]["repository"]
+        checkpoint = Checkpoint.load(context.previous.external)
+        now = context.store.now()
+        if remote_key(deployment) != remote_key(repository) or not self.publication_matches(deployment, plan.base):
+            return Outcome.blocked({"action": "Verify the recorded deployment publication repository scope"}, operator=True), None
+        try:
+            reserved = begin_observation(checkpoint, now)
+        except ReconciliationUnavailable:
+            previous = (context.previous.result or {}).get("action")
+            review = PublicationReview(PublicationState.UNVERIFIED, checkpoint, action=previous)
+            return review.outcome(now), review
+        if not context.save(reserved.wire()):
+            raise RuntimeError("The deploy-repo step no longer holds its reconciliation claim")
+        forge = self._publication_inputs(repository, "deployment")
+        if isinstance(forge, Outcome):
+            if forge.block == "operator":
+                return replace(forge, external=checkpoint.wire()), None
+            action = (forge.result or {}).get("error", "Verify access to the deployment pull request")
+            review = PublicationReview(PublicationState.UNVERIFIED, reserved, action=action)
+        else:
+            surveyed = self.snapshot.deployment_head if self.snapshot else None
+            review = reconcile_publication(forge, reserved, partial(self.deployment_history, repository), surveyed)
+            if review.state is PublicationState.USABLE and review.pull is not None and review.checkpoint.pending:
+                review = PublicationReview(PublicationState.UNVERIFIED, reserved, review.pull,
+                                           "Verify the in-flight delivery of the deployment pull request")
+        return review.outcome(now), review
 
     def confirm_deployment(self, selected):
         """The pair check can be long; don't mark READY from a deployment survey the forge no longer confirms."""
@@ -430,7 +462,10 @@ class Production:
         if self.publication is not None:
             self.forges = dict.fromkeys(self.publication.repositories)
         baseline = Baseline(partial(self.fresh_base, deployment), partial(self.proves_base, deployment))
-        return check(db, self.steps(), scope=self.scope, baseline=baseline, state_dir=self.state,
+        steps = self.steps()
+        if deployment is not None:
+            steps = replace(steps, reconcile_deployment=partial(self.reconcile_deployment, deployment))
+        return check(db, steps, scope=self.scope, baseline=baseline, state_dir=self.state,
                      decisions=self.decisions, clock=clock)
 
 

@@ -47,7 +47,7 @@ from engineer_update_policy import Reason, preserve_defaults
 from fleet_validate import COMMIT_SHA
 
 if TYPE_CHECKING:
-    from engineer_update_deploy import Checkpoint, DeploymentContext, PublicationDecision
+    from engineer_update_deploy import DeploymentContext, PublicationDecision, PublicationReview
 
 LOCK = "updates.lock"
 BACKOFF = (3600, 6 * 3600)  # after a failed step; then it waits until what it reads changes
@@ -185,7 +185,7 @@ class Steps:
     integrate: Callable[[object, str, StepContext], Outcome] | None = None
     deploy_repo: Callable[[object, dict, "DeploymentContext"], Outcome] | None = None
     deployment_head: str | None = None  # freshly surveyed, never taken from the plan's baseline
-    adopt_deployment: Callable[[object, "Checkpoint"], "Checkpoint | None"] | None = None
+    reconcile_deployment: Callable[[object, StepContext], "tuple[Outcome, PublicationReview | None]"] | None = None
     confirm_deployment: Callable[[dict], str | None] | None = None  # last read before selecting a deployment
 
 
@@ -264,11 +264,11 @@ class Planner:
         active = self.store.active(scope)
         obsolete = self.obsolete_publication(active)
         publication = None if obsolete else self.recorded_publication(active, baseline)
+        unproved = None
         try:
             fresh = baseline.fresh()
-        except UnprovedBaseline:
-            if publication is None and not obsolete:
-                raise
+        except UnprovedBaseline as error:
+            unproved = error
             fresh = None  # No scope-level discovery, invalidation or new work without fresh inputs.
 
         installed = self.discover(scope, fresh) if fresh is not None else None
@@ -276,17 +276,30 @@ class Planner:
         if plan is None and fresh is not None:
             plan = self.store.promote(scope)
         if plan is None:
+            if unproved is not None:
+                raise unproved
             return {"plan": None, "state": None}
         bound = publication if publication is not None and plan.id == publication.plan_id else None
         base = plan.base if bound is not None else fresh
         if installed is not None and all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
             return self.supersede(plan)
-        if obsolete and not self.store.queued(scope):
+        held = self.held_publication(plan)
+        if not (obsolete or held or bound) and (fresh is not None or self.proves_installation(plan, baseline)):
+            review, stopped = self.review_publication(plan)
+            plan = self.store.get(plan.id)
+            if stopped is not None and not self.obsolete_publication(plan):
+                return self.finish(plan, stopped)
+            obsolete = self.obsolete_publication(plan)
+            if review is not None and not obsolete:
+                bound = self.bind_review(plan, baseline, review)
+                if bound is not None:
+                    base = plan.base
+        if (obsolete or held) and not self.store.queued(scope):
             if plan.state is not PlanState.BLOCKED:
                 self.store.transition(plan, PlanState.BLOCKED,
                                       report=lambda run_id: self.report(run_id, plan, PlanState.BLOCKED))
             return {"plan": plan.id, "state": PlanState.BLOCKED.value}
-        if self.store.queued(scope) and (obsolete or (plan.base == base and self.replaceable(plan))):
+        if self.store.queued(scope) and (obsolete or held or (plan.base == base and self.replaceable(plan))):
             ended = self.supersede(plan)
             if fresh is None:
                 return ended  # Leave the replacement queued until its own installation can be proved.
@@ -295,6 +308,8 @@ class Planner:
                 return self.supersede(plan)
             bound, base = None, fresh
         if base is None:
+            if unproved is not None:
+                raise unproved
             raise UnprovedBaseline("A fresh installation baseline is required to advance this plan")
         if plan.base != base:
             self.store.refresh_base(plan, base)
@@ -306,12 +321,64 @@ class Planner:
             action = self.steps.confirm_deployment(selected["deployment"])
             if action is not None:
                 state, selected = PlanState.WAITING, None
+        result = self.finish(plan, state, selected, action)
+        if fresh is not None and state in PLAN_FINAL:
+            self.store.promote(scope)
+        return result
+
+    def finish(self, plan, state, selected=None, action=None):
         if state is not plan.state:
             self.store.transition(plan, state, selected, report=lambda run_id: self.report(run_id, plan, state))
             plan = self.store.get(plan.id)
-        if fresh is not None and plan.state in PLAN_FINAL:
-            self.store.promote(scope)
         return {"plan": plan.id, "state": plan.state.value, **({"action": action} if action else {})}
+
+    @staticmethod
+    def proves_installation(plan, baseline):
+        return bool(plan.base.get("deployment") and baseline.proves(plan.base))
+
+    def review_publication(self, plan):
+        from engineer_update_deploy import STEP, Checkpoint, PublicationState
+
+        step = self.store.step(plan.id, STEP)
+        reconcile = self.steps.reconcile_deployment
+        if reconcile is None or step is None or not step.external:
+            return None, None
+        if not (Checkpoint.published(step.external) or Checkpoint.intent(step.external)):
+            return None, None
+        self.store.recover_running(plan.id)
+        if step.state is StepState.DONE:
+            # A fresh-base fallback must recheck even a deployment that was previously ready for pair testing.
+            self.store.evaluate(plan.id, {STEP: digest(["reconcile-before-refresh", step.input_digest])})
+        step = self.store.step(plan.id, STEP)
+        review = None
+
+        def perform(plan, context, _):
+            nonlocal review
+            outcome, review = reconcile(plan, context)
+            return outcome
+
+        outcome = self.run(plan, STEP, step.input_digest, {STEP: step}, perform)
+        if outcome is None or review is None or review.state is not PublicationState.USABLE:
+            return review, self.waiting(STEP, outcome.state if outcome else step.state)
+        return review, None
+
+    def bind_review(self, plan, baseline, review):
+        from engineer_update_deploy import STEP, PublicationDecision, legacy_generation, publication_generation
+
+        if review.pull is None or not self.proves_installation(plan, baseline):
+            return None
+        steps = {step.name: step for step in self.store.steps(plan.id)}
+        if STEP not in self.wanted(plan, steps):
+            return None  # A refresh invalidates the earlier proofs before a new publication can bind.
+        selected = self.deployment_inputs(plan, steps)
+        generation = publication_generation(plan, selected)
+        checkpoint = review.checkpoint
+        if checkpoint.inputs == generation:
+            return PublicationDecision(plan.id, checkpoint, review.pull)
+        if (review.pull.state == "merged"
+                and checkpoint.inputs == legacy_generation(plan, selected, checkpoint.repository)):
+            return PublicationDecision(plan.id, checkpoint, review.pull, upgrade=generation)
+        return None
 
     def recorded_publication(self, plan, baseline) -> "PublicationDecision | None":
         from engineer_update_deploy import STEP, Checkpoint, PublicationDecision, publication_generation
@@ -324,18 +391,19 @@ class Planner:
             return None  # A refresh invalidates the earlier input proofs before a new publication can bind.
         generation = publication_generation(plan, self.deployment_inputs(plan, steps))
         checkpoint = Checkpoint.for_generation(deploy.external, generation)
-        if checkpoint is None or not baseline.proves(plan.base):
+        if checkpoint is None or checkpoint.pull is None or not baseline.proves(plan.base):
             return None
-        if checkpoint.pull is None and self.steps.adopt_deployment:
-            checkpoint = self.steps.adopt_deployment(plan, checkpoint)
-        return (PublicationDecision(plan.id, checkpoint) if checkpoint is not None and checkpoint.pull is not None
-                and checkpoint.inputs == generation else None)
+        return PublicationDecision(plan.id, checkpoint) if checkpoint.inputs == generation else None
 
     def obsolete_publication(self, plan):
         from engineer_update_deploy import STEP, Checkpoint
 
         deploy = self.store.step(plan.id, STEP) if plan and plan.base.get("deployment") else None
         return deploy is not None and Checkpoint.obsolete(deploy.external, deploy.result)
+
+    def held_publication(self, plan):
+        step = self.store.step(plan.id, "deploy-repo") if plan and plan.base.get("deployment") else None
+        return bool(step and step.due == HELD and (step.result or {}).get("reason") == "ReconciliationUnavailable")
 
     def discover(self, scope, base):
         """Discover and queue only against the fresh scope baseline."""
@@ -526,6 +594,8 @@ class Planner:
         if charged:
             failure = claim.failures + 1  # Polls of a waiting step and recovered claims are not failures.
             due = int(self.clock()) + BACKOFF[failure - 1] if failure <= len(BACKOFF) else HELD
+            if name == "deploy-repo" and (outcome.result or {}).get("reason") == "ReconciliationUnavailable":
+                due = HELD  # Batch D's saved time/pass limit already exhausted the observation budget.
         self.store.finish_step(plan.id, name, inputs, outcome.state, outcome.result, outcome.external, due,
                                claim=claim.token, selected=outcome.selected, charged=charged)
         return outcome
