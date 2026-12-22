@@ -329,7 +329,7 @@ class Gathered(unittest.TestCase):
         self.db = sqlite3.connect(self.path)
         self.addCleanup(self.db.close)
         self.time = NOW
-        self.config = {"fleet": "fleet-a", "shared": {"irc": "fleet-a"}, "stateDir": str(self.root)}
+        self.config = {"fleet": "fleet-a", "components": {"subspace": {}}, "shared": {"irc": "fleet-a"}, "stateDir": str(self.root)}
 
     def clock(self):
         return self.time

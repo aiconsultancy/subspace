@@ -40,7 +40,7 @@ class Snapshot(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.time = 1000
         Journal(self.db, self.clock)
-        self.config = {"fleet": "fleet-a", "shared": SHARED, "stateDir": str(self.root)}
+        self.config = {"fleet": "fleet-a", "components": {"subspace": {}}, "shared": SHARED, "stateDir": str(self.root)}
 
     def clock(self):
         return self.time

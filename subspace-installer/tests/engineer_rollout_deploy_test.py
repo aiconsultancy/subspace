@@ -51,7 +51,8 @@ class RealFleet:
         # A fleet runs a shared component it does not host only as the fixture says: absent, null or old.
         self.running, self.checks = dict(PREVIOUS if running is None else running), {}
         self.shared = {item["component"] for item in shared}
-        self.config = {"fleet": name, "shared": {item["component"]: item["host"] for item in shared
+        self.config = {"fleet": name, "components": dict.fromkeys(SELECTED["components"], {}),
+                       "shared": {item["component"]: item["host"] for item in shared
                                                  if item["kind"] == "vm"}}
         self.record = DeployRecord(self.config, check_now=self.check_now, check_result=self.check_result,
                                    snapshot=self.snapshot, clock=case.clock)

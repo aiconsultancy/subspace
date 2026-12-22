@@ -61,6 +61,7 @@ import json
 import re
 import sqlite3
 import time
+from typing import NamedTuple
 
 from engineer_config import COMPONENT_NAME, CONFIG_PATH, read_inventory_config
 from engineer_deploy_model import (EDGES, ENDING, ENDING_SQL, HOLD, HONOUR, RELEASE, REOPEN, REQUESTABLE, RETRY, STEP,
@@ -128,6 +129,23 @@ def valid_target(target):
             and ("deployment" not in target or pinned(target["deployment"]))
             and all(SETTING.fullmatch(name) and name.split(".")[0] not in GENERATED_ROOTS and not redacted(value)
                     for name, value in settings.items()))
+
+
+class WriteSet(NamedTuple):
+    components: tuple  # sorted component names this deploy writes
+    deployment: bool  # it writes the deployment repository
+    settings: tuple  # sorted setting paths it applies
+
+
+def fleet_writes(target, configured, shared):
+    """The local writes for a validated target, or None without a complete inventory."""
+    if not isinstance(configured, dict):
+        return None
+    local = target["components"].keys() - shared.keys()
+    if not local.issubset(configured):
+        return None
+    writes = WriteSet(tuple(sorted(local)), "deployment" in target, tuple(sorted(target.get("settings", {}))))
+    return writes if any(writes) else None
 
 
 def derive_scope(components, fleet, shared, selected):
@@ -441,11 +459,6 @@ def admitted(db, plan, target_digest, components, rollout, retry, now, authorise
         pins = selected["components"]
         scope = derive_scope(components, fleet, shared, selected)
         excluded = shared.keys() & pins.keys()
-        if configured is not None and scope == "fleet":
-            local = pins.keys() - excluded
-            if (not local.issubset(configured) or
-                    not (local or "deployment" in selected or selected.get("settings"))):
-                raise DeployRefused("The fleet cannot apply this selection")
         key = deploy_key(fleet, scope, target_digest, excluded=excluded)
         if authorised is not None and not authorised():  # Once, before any write; an exception rolls back too.
             raise Revoked
@@ -456,6 +469,8 @@ def admitted(db, plan, target_digest, components, rollout, retry, now, authorise
         if deploy is not None and not (kind == REOPEN or kind == RETRY and retry):
             db.execute(claim, (rollout, deploy["id"], rollout))
             return deploy["id"], key, True
+        if scope == "fleet" and fleet_writes(selected, configured, shared) is None:
+            raise DeployRefused("The fleet cannot apply this selection")
         state, due, control = starting(journal, {"now": bool(now)}, target_digest)
         refused = DeployRefused(f"Deploy {active(db)['id']} is active; a retry never supersedes it") if (
             retry and active(db)) else make_room(journal, scope)

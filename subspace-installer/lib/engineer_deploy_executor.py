@@ -60,7 +60,7 @@ import json
 import re
 import secrets
 import time
-from typing import NamedTuple, Protocol
+from typing import Protocol
 
 from engineer_config import CONFIG_PATH, check_inventory, read_inventory_config
 import engineer_deploys as deploys
@@ -112,10 +112,7 @@ class Prior(Enum):
     ABSENT = "absent"  # confirmed not installed before: unlike an unknown revision, which is no proof
 
 
-class WriteSet(NamedTuple):
-    components: tuple  # sorted component names this deploy writes
-    deployment: bool  # it writes the deployment repository
-    settings: tuple  # sorted setting paths it applies
+WriteSet = deploys.WriteSet
 
 
 @dataclass(frozen=True)
@@ -186,17 +183,12 @@ def write_set(deploy, config, target_digest):
         if scope != "fleet" or not deploys.valid_target(target):
             return None
         fleet, shared = deploys.settings(config)
-        components, settings = target["components"], target.get("settings", {})
+        components = target["components"]
         if deploys.deploy_key(fleet, scope, target_digest, excluded=shared.keys() & components.keys()) != deploy["key"]:
             return None
     except (deploys.DeployRefused, ValueError, TypeError):
         return None
-    configured = config["components"]
-    if any(name not in configured and name not in shared for name in components):
-        return None  # No known classification: never treated as writable.
-    writes = WriteSet(tuple(sorted(name for name in components if name in configured and name not in shared)),
-                      "deployment" in target, tuple(sorted(settings)))
-    return writes if writes.components or writes.deployment or writes.settings else None
+    return deploys.fleet_writes(target, config.get("components"), shared)
 
 
 def frozen(inputs):
