@@ -46,8 +46,10 @@ test("shows the parent of an assignee match and excludes other sub-issues", asyn
     page.getByRole("link", { name: new RegExp(sibling, "u") }),
   ).toBeVisible();
   await page.getByRole("button", { name: /^Filters/u }).click();
-  await page.getByRole("combobox", { name: "Assignee" }).selectOption("me");
-  await expect(page).toHaveURL(/assignee=me/u);
+  await page.getByRole("button", { name: /^Assignee/u }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Assigned to me" }).click();
+  await page.keyboard.press("Escape");
+  const filteredUrl = page.url();
 
   await expect(
     page.getByRole("link", { name: new RegExp(liveUpdates, "u") }),
@@ -61,7 +63,7 @@ test("shows the parent of an assignee match and excludes other sub-issues", asyn
   await page.getByRole("link", { name: new RegExp(child, "u") }).click();
   await expect(page).toHaveURL(/\/issues\/PLAT-4/u);
   await page.goBack();
-  await expect(page).toHaveURL(/assignee=me/u);
+  await expect(page).toHaveURL(filteredUrl);
   await expect(
     page.getByRole("link", { name: new RegExp(liveUpdates, "u") }),
   ).toBeVisible();

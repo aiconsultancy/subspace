@@ -85,9 +85,9 @@ describe("Issues address filters", () => {
     expect(
       screen.getByRole("combobox", { name: "Priority" }),
     ).toHaveDisplayValue("High");
-    expect(screen.getByRole("combobox", { name: "Owner" })).toHaveValue(
-      filters.owner,
-    );
+    await expect(
+      screen.findByRole("button", { name: "Owner Rui Barros" }),
+    ).resolves.toBeVisible();
     await within(screen.getByRole("combobox", { name: "Label" })).findByRole(
       "option",
       { name: "bug", selected: true },
@@ -97,6 +97,27 @@ describe("Issues address filters", () => {
       project: "PLAT",
       order: "priority",
       limit: "200",
+    });
+  });
+
+  it("canonicalises named people, sentinels and duplicate values in a shared link", async () => {
+    const assignee = [people.rui.id, people.perseus.id];
+    const owner = [people.ada.id, "none"];
+
+    const address = new URLSearchParams({
+      project: "PLAT",
+      assignee: JSON.stringify([...assignee, "invalid", people.rui.id]),
+    });
+
+    for (const value of [...owner, people.ada.id])
+      address.append("owner", value);
+
+    const { router } = await renderApp(`/issues?${address}`);
+
+    await loaded("Write the rate-limit guide");
+    expect(router.state.matches.at(-1)?.search).toMatchObject({
+      assignee,
+      owner,
     });
   });
 

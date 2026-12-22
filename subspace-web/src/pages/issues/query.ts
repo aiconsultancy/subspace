@@ -109,8 +109,8 @@ export function activeFilterCount(filters: IssueFilters) {
     [
       filters.type,
       filters.priority,
-      filters.assignee,
-      filters.owner,
+      filters.assignee?.length ? filters.assignee : undefined,
+      filters.owner?.length ? filters.owner : undefined,
       filters.label,
     ].filter((value) => value !== undefined).length +
     Number(filters.hasEvidence !== undefined)
@@ -136,9 +136,9 @@ function filterQuery(filters: IssueFilters) {
   if (filters.priority !== undefined)
     query.priority = [String(filters.priority)];
 
-  if (filters.assignee !== undefined) query.assignee = [filters.assignee];
+  if (filters.assignee?.length) query.assignee = [...filters.assignee];
 
-  if (filters.owner !== undefined) query.owner = [filters.owner];
+  if (filters.owner?.length) query.owner = [...filters.owner];
 
   if (filters.label !== undefined) query.label = [filters.label];
 

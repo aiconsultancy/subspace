@@ -57,7 +57,7 @@ describe("issue queries", () => {
   });
 
   it("asks for the owner on project issues and on every tab of My issues but I own", () => {
-    const filters = { ...noFilters, owner: "user-2" };
+    const filters = { ...noFilters, owner: ["user-2"] };
 
     expect(projectIssuesQuery("PLAT", "all", filters).owner).toStrictEqual([
       "user-2",
@@ -79,7 +79,7 @@ describe("issue queries", () => {
   });
 
   it("blanks the filters a list does not offer, so they neither count nor narrow", () => {
-    const filters = { ...noFilters, owner: "none", assignee: "me" as const };
+    const filters = { ...noFilters, owner: ["none"], assignee: ["me"] };
 
     const following = applicableFilters(
       filters,
