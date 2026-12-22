@@ -81,6 +81,9 @@ lib/engineer_inventory.py lib/engineer_inventory.py 0755
 lib/engineer_observe.py lib/engineer_observe.py 0644
 lib/engineer_repository_lease.py lib/engineer_repository_lease.py 0644
 lib/engineer_source_cache.py lib/engineer_source_cache.py 0644
+lib/engineer_status_export.py lib/engineer_status_export.py 0644
+lib/engineer_status_names.py lib/engineer_status_names.py 0644
+lib/engineer_status_publish.py lib/engineer_status_publish.py 0644
 lib/engineer_survey.py lib/engineer_survey.py 0644
 lib/git_source.py lib/git_source.py 0644
 lib/engineer_trust.py lib/engineer_trust.py 0644

@@ -3,6 +3,9 @@
 
 from contextlib import closing
 import json
+import os
+import stat
+from types import SimpleNamespace
 from pathlib import Path
 import sqlite3
 import sys
@@ -15,6 +18,7 @@ import engineer_deploy_status as status  # noqa: E402
 import engineer_deploys as deploys  # noqa: E402
 from engineer_journal import LAST_PASS, Journal  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
+import engineer_status_export as export  # noqa: E402
 import engineer_status_publish as publish  # noqa: E402
 
 NOW = 10_000
@@ -143,8 +147,8 @@ class Projected(unittest.TestCase):
                                          (state, {"ok": True, "failing": False}.get(state)))
 
     def test_hosts_addresses_and_ports_are_dropped_from_names_whole_or_by_part(self):
-        kept = ["fleet-a", "site:docs", "shared:irc", "D-00126-SUB", "api.v2"]
-        refused = ["db.example.test:5432", "203.0.113.7:5432", "203.0.113.7", "irc.example.com", "localhost:5432",
+        kept = ["fleet-a", "site:docs", "shared:irc", "D-00126-SUB"]
+        refused = ["api.v2", "db.example.test:5432", "203.0.113.7:5432", "203.0.113.7", "irc.example.com", "localhost:5432",
                    "fleet-a:5432", "shared:db.example.test", "LOCALHOST", "2001:db8:0:0:1:2:3:4"]
         document = project({**SNAPSHOT, "pendingDecisions": kept + refused})
         self.assertEqual(document["pendingDecisions"], kept)
@@ -297,10 +301,10 @@ class Projected(unittest.TestCase):
         self.assertEqual(document["rollout"]["key"], KEY, "only lists are cut")
         self.assertLessEqual(len(json.dumps(document).encode()), publish.DOCUMENT_LIMIT + 2048)
 
-    def test_safe_dotted_names_are_kept_and_host_like_ones_dropped_in_every_named_field(self):
+    def test_gateway_drops_dotted_aliases_and_host_like_names_in_every_named_field(self):
         report = SNAPSHOT["components"]["subspace"]
-        kept = ("api.v2", "shared:irc", "irc-signin", "a" * 64)
-        refused = ("db.example.com", "10.0.0.1", "2001:db8::7", "fe80::1", "localhost", "LOCALHOST:1", "api.v2:8080",
+        kept = ("shared:irc", "irc-signin", "a" * 64)
+        refused = ("api.v2", "db.example.com", "10.0.0.1", "2001:db8::7", "probe:abcd:ab:cd:ef:aa:bb:cc:dd", "fe80::1", "localhost", "LOCALHOST:1", "api.v2:8080",
                    "shared:203.0.113.7", "mirror.xn--bcher-kva", "XN--BCHER-KVA.XN--P1AI", "a" * 65, "é", "a..b")
         rollout = {**ROLLOUT, "targets": [{"target": name, "state": "pending"} for name in (*kept, *refused)]}
         document = project({**SNAPSHOT, "components": dict.fromkeys((*kept, *refused), report),
@@ -311,7 +315,7 @@ class Projected(unittest.TestCase):
         self.assertEqual(document["pendingDecisions"], list(kept))
         self.assertEqual([target["target"] for target in document["rollout"]["targets"]], list(kept))
         self.assertEqual(document["redacted"], 4 * len(refused), "each refused name counted once in each field")
-        self.assertEqual(project({**SNAPSHOT, "fleet": "api.v2"})["fleet"], "api.v2")
+        self.assertIsNone(project({**SNAPSHOT, "fleet": "api.v2"})["fleet"])
         self.assertIsNone(project({**SNAPSHOT, "fleet": "fleet.example.com"})["fleet"])
 
     def test_projection_is_pure(self):
@@ -336,6 +340,58 @@ class Gathered(unittest.TestCase):
 
     def gather(self, db=None, **extra):
         return publish.gathered(db or self.db, self.config, clock=self.clock, **extra)
+
+    @unittest.skipUnless(sys.platform == "linux" and os.getegid() != 0, "Linux gateway group")
+    def test_only_the_redacted_snapshot_crosses_the_group_boundary(self):
+        directory = self.root / "engineer-status"
+        directory.mkdir()
+        directory.chmod(0o2750)
+        gid = directory.stat().st_gid
+        target = directory / "status.json"
+        journal = Journal(self.db, self.clock)
+        journal.set_status(LAST_PASS, {"at": NOW, "checks": {"api": True}})
+        self.db.commit()
+        private = self.root / "secret"
+        private.write_text("fixture-secret")
+        target.symlink_to(private)
+        inputs = dict(directory=directory, config=self.config, clock=self.clock)
+        export.publish(self.path, gid, **inputs)
+        self.assertEqual(private.read_text(), "fixture-secret")
+        self.assertFalse(target.is_symlink())
+        self.assertEqual((stat.S_IMODE(target.stat().st_mode), target.stat().st_gid), (0o640, gid))
+        self.assertEqual(target.read_bytes(), publish.encoded(self.gather()))
+        self.assertEqual(set(directory.iterdir()), {target})
+        with target.open() as old:
+            journal.set_status(LAST_PASS, {"at": NOW, "checks": {"api.v2": False}, "deferred": True})
+            self.db.commit()
+            export.publish(self.path, gid, **inputs)
+            self.assertEqual(json.load(old)["health"]["state"], "ok")
+        updated = json.loads(target.read_text())
+        self.assertEqual(updated["health"]["state"], "failing")
+        self.assertNotIn("api.v2", target.read_text())
+        with self.assertRaises(ValueError):
+            export.publish(self.path, gid + 1, **inputs)
+        with patch.object(export.installer_io, "has_access_acl", return_value=True), self.assertRaises(ValueError):
+            export.publish(self.path, gid, **inputs)
+        with patch.object(export.installer_io, "has_access_acl", return_value=False), \
+                patch.object(os, "getxattr", return_value=b"acl"), self.assertRaises(ValueError):
+            export.publish(self.path, gid, **inputs)
+        with export.installer_io.status_lock(directory), self.assertRaises(BlockingIOError):
+            export.publish(self.path, gid, **inputs)
+        directory.chmod(0o755)
+        with self.assertRaises(ValueError):
+            export.publish(self.path, gid, **inputs)
+        self.assertEqual(json.loads(target.read_text()), updated)
+
+    def test_publication_is_optional_and_failure_does_not_stop_repair(self):
+        config = SimpleNamespace(status_group=None, database=self.path, state_dir=self.path.parent, status_fleet="alt")
+        with patch.object(export, "publish", side_effect=OSError("fixture-secret")) as send, patch("builtins.print") as log:
+            export.after_pass(config)
+            send.assert_not_called()
+            config.status_group = 42
+            export.after_pass(config)
+            send.assert_called_once_with(self.path, 42, config={"stateDir": str(self.path.parent), "fleet": "alt"})
+            self.assertNotIn("fixture-secret", str(log.call_args))
 
     def test_a_database_with_no_journal_is_reported_as_unavailable(self):
         document = self.gather()

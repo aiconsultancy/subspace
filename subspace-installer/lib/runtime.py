@@ -2758,6 +2758,7 @@ STARGATE_FEATURES = {
                                   "trustedRemoteAuthors: Schema.optionalKey", also=(
                                       ("plugins/opencode/github/local-app.ts", "policy.trustedRemoteAuthors ="),)),
     "fleet_api": Feature("src/**/api/v1/server.ts"),
+    "engineer_status": Feature("src/**/api/v1/config.ts", "engineer: Schema.optional(Schema.Boolean)"),
     "pull_request_repositories": Feature("src/**/api/v1/config.ts", "pullRequestRepositories"),
     "assignment_requests": Feature(COMPOSITION, ASSIGNMENT_REQUESTS_MARKER),
     "ready_offer_parent": Feature(COMPOSITION, "readyOfferParentId: Schema.optional"),
@@ -5139,7 +5140,7 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
-def engineer_units(cfg, service_passwords, others, checkout=None):
+def engineer_units(cfg, service_passwords, others, checkout=None, *, status_group=None):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay. Turned off,
     its settings stay until install.sh's start_engineer has retired the units that read them."""
     path = ETC / "engineer.json"
@@ -5159,6 +5160,8 @@ def engineer_units(cfg, service_passwords, others, checkout=None):
     gid = engineer_install.check_account(STATE)
     require(gid is not None, "The Chief Engineer's account is missing; its settings were not written.")
     uid = pwd.getpwnam(user).pw_uid
+    if status_group is not None:
+        settings["statusGroup"] = status_group
     check_gid = engineer_install.provision_check_group() if engineer_install.UPDATE_ENABLED else None
     files = engineer_install.unit_files(home, ETC, APP, owner=(uid, gid), memory_mib=memory.total_memory(),
                                         kernel=os.uname().release, update=engineer.get("update"), check_gid=check_gid)
@@ -5799,6 +5802,9 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     if first:
         write(roster, json_text(checks))
     checkout = source.path
+    shared = any(check.primary and check.user == GATEWAY for check in checks)
+    status_group = engineer_install.operator_status_group(STATE / "engineer-status", cfg, source,
+                                                         owners.gateway if shared else None)
     for (group, options), check in zip(groups.items(), checks, strict=True):
         user, home, environment = options["user"], options["home"], options["environment"]
         data = home / ("gateway" if user != GATEWAY else "data")
@@ -5843,6 +5849,8 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
                     "allowedNetworks": ["127.0.0.0/8", "::1/128"], "fleetName": cfg["name"],
                     "corsOrigins": cfg["stargate"]["api"]["corsOrigins"],
                 }
+                if status_group is not None:
+                    settings["api"]["engineer"] = True
                 if source.has("pull_request_repositories") and (
                         repositories := pull_request_repositories(cfg, homes)):
                     settings["api"]["pullRequestRepositories"] = repositories
@@ -5906,7 +5914,9 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-    units.extend(engineer_units(cfg, service_passwords, units, checkout))
+    units.extend(engineer_units(cfg, service_passwords, units, checkout, status_group=status_group))
+    if status_group is not None:
+        engineer_install.grant_status(STATE / "engineer-status", status_group)
     record_units(units, previous_units, replaced)
     publish_ready(pins)
 

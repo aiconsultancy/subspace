@@ -21,6 +21,7 @@ import engineer_jobs as jobs
 from engineer_launcher import check_model_settings
 import engineer_config
 import engineer_deploy_status as deploy_status
+import engineer_status_export as status_export
 import engineer_survey as survey
 import engineer_update_entry as updates
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
@@ -97,6 +98,8 @@ class EngineerConfig:
     units: tuple
     skipped_units: tuple
     pins: dict[str, str | None] | None = None
+    status_group: int | None = None
+    status_fleet: str | None = None
 
     @property
     def database(self):
@@ -725,6 +728,7 @@ class Engineer:
             result = self.observe_only(Fault(PASS_CHECK, "check failed", "unexpected error during the repair pass"),
                                        checked, uncounted(checked))
         self.record(result, previous)
+        status_export.after_pass(self.config)
 
     @staticmethod
     def held_since(result, previous, now):
@@ -870,8 +874,11 @@ def load_config(path):
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
+    group = data.get("statusGroup")
     return EngineerConfig(paths.state, paths.config, interval, irc_settings, targets(supported),
-                          skipped, {name: spec.get("ref") for name, spec in data["components"].items()})
+                          skipped, {name: spec.get("ref") for name, spec in data["components"].items()},
+                          status_group=group if type(group) is int and group > 0 else None,
+                          status_fleet=data.get("fleet") if isinstance(data.get("fleet"), str) else None)
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
