@@ -4,7 +4,6 @@ import { validateReturnUrl } from "@/app/guards.ts";
 import { takeReturnUrl } from "@/lib/auth/session.ts";
 import { safeReturnUrl } from "@/lib/auth/return-url.ts";
 import { titleHead } from "@/lib/page-title.ts";
-import { browserLabel, takeDesktopInvite } from "@/lib/pairing/invite.ts";
 import { PairBrowserPage } from "@/pages/auth/PairBrowserPage.tsx";
 
 /**
@@ -18,6 +17,9 @@ export const Route = createFileRoute("/pair")({
     const { auth } = context.services;
 
     await auth.initialise();
+
+    const { browserLabel, takeDesktopInvite } =
+      await import("@/lib/pairing/invite.ts");
 
     const invite = preload ? undefined : takeDesktopInvite();
 

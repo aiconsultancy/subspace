@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import type { Member } from "../../identity";
-import { byKey, page } from "../../paging";
+import { byKey, cursorAfter, cursorAnchor, page } from "../../paging";
 import type { ChangeReferences, ListQuery, NewDocument } from "../../project-documents/records";
 import { readTypeWith } from "../../project-documents/types";
 import { problem } from "../../problems";
@@ -9,6 +9,7 @@ import { requireProjectContributor } from "../initiative-access/policy";
 import type {
   DocumentSummary,
   ListedDocument,
+  RevisionMetadata,
   ProjectDocumentEdits,
   ProjectRow,
   ProjectDocumentStore,
@@ -91,19 +92,81 @@ export function listProjectDocumentsWith(
   );
 }
 
-export function readProjectDocumentWith(
+function revisionDetails(row: Omit<RevisionMetadata, "title">) {
+  return {
+    createdAt: dateTime(row.createdAt),
+    // Only the initial publication has a recorded author in legacy project documents.
+    authorUserId: row.number === 1 ? row.authorId : null,
+    latestRevisionNumber: row.latestRevisionNumber,
+  };
+}
+
+export function projectRevisionsWith(
   store: ProjectDocumentStore,
   member: Member,
   reference: string,
   document: string,
+  { limit = 50, cursor }: { limit?: number; cursor?: string },
 ) {
   return store.reads(member, (reads) =>
     Effect.gen(function* () {
       const { project } = yield* reads.project(reference);
       const policy = yield* reads.scope();
-      const row = yield* reads.read(project.id, document, policy);
+      const scope = {
+        org: member.organisationId,
+        project: project.id,
+        projectDocument: document.toLowerCase(),
+      };
+      const anchor = yield* cursorAnchor(scope, cursor);
+      const before = anchor === undefined ? undefined : Number(anchor);
+      if (
+        before !== undefined &&
+        (!Number.isInteger(before) ||
+          before < 1 ||
+          before > 2147483647 ||
+          String(before) !== anchor)
+      )
+        return yield* Effect.fail(problem(400, "Invalid revision cursor."));
+      const rows = yield* reads.revisions(project.id, document, policy, limit + 1, before);
+      if (!rows.length)
+        return yield* Effect.fail(problem(404, "Document not found on this project."));
+      const items = rows
+        .slice(0, limit)
+        .map((row) => ({ number: row.number, title: row.title, ...revisionDetails(row) }));
+      const last = items.at(-1);
+      return {
+        items,
+        nextCursor: last && rows.length > limit ? cursorAfter(scope, String(last.number)) : null,
+      };
+    }),
+  );
+}
+
+export function readProjectDocumentWith(
+  store: ProjectDocumentStore,
+  member: Member,
+  reference: string,
+  document: string,
+  revision?: number,
+) {
+  return store.reads(member, (reads) =>
+    Effect.gen(function* () {
+      const { project } = yield* reads.project(reference);
+      const policy = yield* reads.scope();
+      const row = yield* reads.read(project.id, document, policy, revision);
       if (!row) return yield* Effect.fail(problem(404, "Document not found on this project."));
-      return { ...summary(row), content: row.content };
+      const number = revision ?? row.document.revisionNumber;
+      return {
+        ...summary(row),
+        ...revisionDetails({
+          number,
+          createdAt: row.createdAt,
+          authorId: row.document.authorId,
+          latestRevisionNumber: row.document.revisionNumber,
+        }),
+        revisionNumber: number,
+        content: row.content,
+      };
     }),
   );
 }

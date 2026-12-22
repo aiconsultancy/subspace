@@ -15,6 +15,8 @@ const fieldNames: Readonly<Record<string, string>> = {
   supersedesId: "predecessor",
   supersededById: "successor",
   selectedOptionId: "answer",
+  customAnswer: "answer",
+  answerChange: "answer",
   answerNotes: "notes",
   madeBy: "maker",
   approvalProgress: "approvals",

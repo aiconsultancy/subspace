@@ -6,7 +6,7 @@
  * - only the inventoried files mention the switch table, each exactly as often as reviewed;
  * - every write of the switch, in Drizzle, an `sql` template or migration SQL, is one of the reviewed
  *   forms that set it off, with no upsert that could set it on;
- * - only the guarded stores insert service rows, no route enrols and no code writes a reactivation mark;
+ * - only the guarded stores insert service rows, no route enrols and only the guarded stores write reactivation marks;
  * - the command refuses `enable` before it reads a database.
  */
 import { describe, expect, test } from "bun:test";
@@ -49,6 +49,8 @@ const reference = /serviceIdentitySwitch|service_identity_switch/gu;
  * means a new reference to review: a read, or a write the checks below must classify.
  */
 const inventory: Record<string, number> = {
+  "drizzle/20261222135346_service_reactivation/migration.sql": 1,
+  "drizzle-sqlite/20261222135626_service_reactivation/migration.sql": 1,
   "src/schema.ts": 3,
   "src/db/sqlite-schema.ts": 4,
   "src/stores/sign-in-queries.ts": 3,
@@ -103,7 +105,8 @@ const switchWrites = (text: string) =>
   );
 const serviceWrites = (text: string) =>
   tableWrites(text, "serviceAgents", "service_agents", "update|insert|delete", allSql);
-const reactivationMark = /\b(?:subspace\.service_reactivation|service_lifecycle_marks)\b/u;
+const reactivationMark =
+  /\b(?:subspace\.service_reactivation|service_lifecycle_marks|restore_service|restoreService)\b/u;
 const credentialInserts = (files: ReturnType<typeof shipped>) =>
   Object.fromEntries(
     files
@@ -146,7 +149,7 @@ const reviewed = {
   ],
 };
 
-describe("the shipped API has no activation operation (a tripwire)", () => {
+describe("service activation remains inaccessible to routes (a tripwire)", () => {
   test("all stage-to-stage inputs are reviewed", () => {
     expect(image.split("\n").filter((line) => /^\s*(?:copy|add)\b.*--from/iu.test(line))).toEqual([
       "COPY --from=web package.json pnpm-lock.yaml pnpm-workspace.yam[l] .pnpmfile.cj[s] .npmr[c] ./",
@@ -181,12 +184,20 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
     expect(Object.fromEntries(writes)).toEqual(reviewed);
   });
 
-  test("only the reviewed stores insert service rows or change assignees and no reactivation mark is written", () => {
+  test("only the reviewed stores insert service rows or change assignees or write reactivation marks", () => {
     expect(
       shipped()
         .filter(({ text }) => reactivationMark.test(text))
-        .map(({ path }) => path),
-    ).toEqual([]);
+        .map(({ path }) => path)
+        .sort(),
+    ).toEqual([
+      "drizzle-sqlite/20261222135626_service_reactivation/migration.sql",
+      "drizzle/20261222135346_service_reactivation/migration.sql",
+      "src/db/sqlite-schema.ts",
+      "src/schema.ts",
+      "src/stores/credential-management/postgres.ts",
+      "src/stores/credential-management/sqlite.ts",
+    ]);
     expect(
       Object.fromEntries(
         shipped().flatMap(({ path, text }) => {
@@ -212,6 +223,26 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
         .filter(({ text }) => /\benrolServiceAgentWith\b/u.test(text))
         .map(({ path }) => path),
     ).toEqual(["src/stores/service-agents/policy.ts"]);
+  });
+
+  test("only the two guarded adapters implement restoration and nothing calls it", () => {
+    const references = (pattern: RegExp) =>
+      shipped()
+        .flatMap(({ path, text }) => [...text.matchAll(pattern)].map(() => path))
+        .sort();
+    expect(references(/\brestoreServiceAgent\b/gu)).toEqual([
+      "src/stores/service-agents/contract.ts",
+      "src/stores/service-agents/postgres.ts",
+      "src/stores/service-agents/sqlite.ts",
+    ]);
+    expect(references(/\brestoreLocked\b/gu)).toEqual([
+      "src/stores/service-agents/contract.ts",
+      "src/stores/service-agents/policy.ts",
+      "src/stores/service-agents/postgres.ts",
+      "src/stores/service-agents/postgres.ts",
+      "src/stores/service-agents/sqlite.ts",
+      "src/stores/service-agents/sqlite.ts",
+    ]);
   });
 
   test("only the enrolment policy calls the guarded store", () => {

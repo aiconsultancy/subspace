@@ -2,6 +2,7 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { notificationKeys } from "@/integrations/notifications/keys.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
   useLiveConnection,
@@ -14,12 +15,20 @@ import {
  * access changes, and leaves for the waiting page when the person waits.
  */
 export function useShellSync() {
-  const { queryClient } = useServices();
+  const { accessResets, queryClient } = useServices();
   const identity = useIdentity();
   const router = useRouter();
   const navigate = useNavigate();
 
   useLiveConnection();
+
+  useEffect(
+    () =>
+      accessResets.register(() => {
+        void queryClient.resetQueries({ queryKey: notificationKeys.all });
+      }),
+    [accessResets, queryClient],
+  );
 
   useOnAccessChange(() => {
     void queryClient.invalidateQueries();

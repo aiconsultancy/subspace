@@ -7,6 +7,19 @@ same origin, so a deployment needs no separate web server.
 Built with React 19, TanStack Router and Query, Tailwind CSS 4 and
 shadcn/ui, bundled by Vite.
 
+## Inbox
+
+**Inbox** in the main menu shows the total unread count. **Unread** is the
+default view. Switch to **All** to see read notifications as well. Filter by
+people, agents, important notifications or one or more notification types.
+The address keeps these filters so you can return to the same view.
+
+Open a notification to go to its issue or decision. If the linked comment is
+available in the discussion, the page moves focus to it. Use **Mark read** or
+**Mark unread** on a row to change its state. **Mark matching as read** applies
+the filters to every matching unread notification, including further pages.
+Use **Show more** to load the next page.
+
 ## Issue evidence
 
 On an issue, use **Add evidence** between To-dos and Attachments to record
@@ -214,6 +227,16 @@ switches; oldest first puts the box under the threads. Replies in a thread stay 
 saved in this browser under `localStorage` `subspace.comments.order`
 (`newest` or `oldest`; newest until one is chosen). Details:
 [the change record](docs/changes/comment-order/README.md).
+
+## Decision outcomes
+
+Open a decision to see its **Outcome**, including the selected option or
+custom answer and any comment. **Answer changes** shows each change, newest
+first, with the original and new answers, who made the change, when and why.
+This section stays visible if someone reopens the decision. **History**
+lists the revisions separately. Each change shows the option labels saved
+at the time. The app leaves out any withheld answers or comments.
+See the [decision outcomes change record](docs/changes/decision-outcomes/README.md).
 
 ## Decision discussion
 

@@ -7,6 +7,7 @@ import {
   createProjectDocumentWith,
   listProjectDocumentsWith,
   readProjectDocumentWith,
+  projectRevisionsWith,
   recentProjectDocumentsWith,
 } from "../stores/project-document-references/policy";
 import type { ProjectDocumentStore } from "../stores/project-document-references/contract";
@@ -24,6 +25,19 @@ const Summary = Schema.Struct({
   documentType: Schema.NullOr(TypeSummary),
 });
 export const ProjectDocument = Schema.Struct({ ...Summary.fields, content: Paragraph(65_536) });
+const revisionFields = {
+  createdAt: Timestamp,
+  authorUserId: Schema.NullOr(Uuid),
+  latestRevisionNumber: Version,
+};
+export const RevisionList = pageOf(
+  Schema.Struct({
+    number: Version,
+    title: Summary.fields.title,
+    ...revisionFields,
+  }),
+);
+export const ProjectRevision = Schema.Struct({ ...ProjectDocument.fields, ...revisionFields });
 const List = Schema.Struct({
   version: Version,
   canChangeReferences: Schema.Boolean,
@@ -71,8 +85,24 @@ export function listProjectDocuments(
   );
 }
 
-export function getProjectDocument(member: Member, reference: string, document: string) {
-  return withStore((store) => readProjectDocumentWith(store, member, reference, document));
+export function getProjectDocument(
+  member: Member,
+  reference: string,
+  document: string,
+  revision?: number,
+) {
+  return withStore((store) =>
+    readProjectDocumentWith(store, member, reference, document, revision),
+  );
+}
+
+export function projectRevisions(
+  member: Member,
+  reference: string,
+  document: string,
+  query: { limit?: number; cursor?: string },
+) {
+  return withStore((store) => projectRevisionsWith(store, member, reference, document, query));
 }
 
 export function recentProjectDocuments(member: Member, reference: string) {

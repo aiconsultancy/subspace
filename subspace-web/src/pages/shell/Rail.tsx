@@ -1,16 +1,22 @@
 import { useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
+import { Suspense, lazy } from "react";
 
-import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
 
 import { RailBrand } from "./RailBrand.tsx";
 import { RailFoot } from "./RailFoot.tsx";
 import { RailItem } from "./RailItem.tsx";
 import { activeRailItem, homePath } from "./rail-active.ts";
-import { useRailAdministration } from "./use-rail-administration.ts";
+import { useRailAccess } from "./use-rail-access.ts";
 
 import type { Ref } from "react";
+
+const InboxRailItem = lazy(async () => {
+  const { InboxRailItem: Item } = await import("./InboxRailItem.tsx");
+
+  return { default: Item };
+});
 
 export interface RailProps {
   /** Desktop: icons only. Ignored on phones. */
@@ -45,8 +51,7 @@ export function Rail({
   onSignOut,
   closeRef,
 }: RailProps) {
-  const identity = useIdentity();
-  const { admin, fleetAccess, pending } = useRailAdministration(identity);
+  const { identity, admin, fleetAccess, pending } = useRailAccess();
   const projectEvidence = useProjectEvidenceSupport();
   const location = useLocation();
   const active = activeRailItem(location.pathname, location.search);
@@ -93,6 +98,13 @@ export function Rail({
         Work
       </p>
       <ul aria-labelledby="rail-work" className="flex flex-col gap-0.5">
+        <Suspense fallback={null}>
+          <InboxRailItem
+            collapsed={collapsed}
+            active={active === "inbox"}
+            onNavigate={onNavigate}
+          />
+        </Suspense>
         <RailItem
           collapsed={collapsed}
           onNavigate={onNavigate}

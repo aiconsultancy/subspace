@@ -3,6 +3,7 @@
 preservation, with the steps of unmerged pull requests (integration, deployment repository) and the pair test faked.
 Local only: file:// remotes, a loopback Decisions API and a temporary journal."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 import fcntl
@@ -105,8 +106,8 @@ class PlannerTestCase(unittest.TestCase):
     def save(self, sha256, data):
         (self.state / sha256).write_bytes(data)
 
-    def check(self, steps=None, decisions=None):
-        return updates.check(self.db, steps or self.steps(), scope=SCOPE, baseline=Baseline.fixed(self.base),
+    def check(self, steps=None, decisions=None, *, db=None):
+        return updates.check(self.db if db is None else db, steps or self.steps(), scope=SCOPE, baseline=Baseline.fixed(self.base),
                              state_dir=self.state,
                              decisions=decisions, clock=self.clock)
 
@@ -444,6 +445,57 @@ class DecisionTests(PlannerTestCase):
                     self.check(decisions=decisions)
                     answer = PlanStore(self.db).decision(plan, QUESTION.key).answer
                     self.assertEqual(answer, "certificate" if actor == recorder else None)
+
+    def test_a_second_planner_during_the_create_request_cannot_propose_twice(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        entered, release = threading.Event(), threading.Event()
+
+        class Gate:
+            def wait(self, timeout):
+                entered.set()
+                return release.wait(timeout)
+
+        api.create_gate = Gate()
+
+        def run():
+            with closing(sqlite3.connect(self.state / "engineer.sqlite3")) as other:
+                return self.check(decisions=decisions, db=other)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            creating = pool.submit(run)
+            try:
+                self.assertTrue(entered.wait(10))
+                self.assertEqual(self.check(decisions=decisions), {"busy": True})
+            finally:
+                release.set()
+            first = creating.result()
+        self.assertEqual(api.creates_arrived, 1)
+        self.assertEqual(first["state"], "deciding")
+        self.assertEqual(self.check(decisions=decisions), first)
+        self.assertEqual(len(api.created()), 1)
+        self.assertEqual(PlanStore(self.db).decision(first["plan"], QUESTION.key).identifier, "D-1")
+
+    def closed_decision(self, status):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        plan = self.check(decisions=decisions)["plan"]
+        next(iter(api.decisions.values())).update(status=status, version=2, selectedOptionId="certificate")
+        for _ in range(2):
+            self.clock.now += 3600
+            self.assertEqual(self.check(decisions=decisions), {"plan": plan, "state": "blocked"})
+            self.assertIsNone(PlanStore(self.db).decision(plan, QUESTION.key).answer)
+            self.assertIn(f"{status}; ask again", self.step(plan, f"decide:{QUESTION.key}").result["action"])
+        self.assertEqual(len(api.created()), 1)
+
+    def test_rejected_decision_blocks_the_plan(self):
+        self.closed_decision("rejected")
+
+    def test_withdrawn_decision_blocks_the_plan(self):
+        self.closed_decision("withdrawn")
+
+    def test_superseded_decision_blocks_the_plan(self):
+        self.closed_decision("superseded")
 
     def test_a_decision_read_at_an_older_version_is_never_taken_as_an_answer(self):
         api = self.enterContext(FakeDecisionsAPI())

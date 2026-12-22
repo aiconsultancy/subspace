@@ -201,6 +201,24 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
     });
     expect(noop).toEqual(attached);
     expect(await json<Document>(200, `${targetPath}/${doc.id}`, ordinary)).toEqual(doc);
+    const history = `${targetPath}/${doc.id}/revisions`;
+    const revisions = await json<Page<{ number: number }>>(200, history, ordinary);
+    expect(revisions).toMatchObject({
+      items: [
+        { number: 1, title: doc.title, latestRevisionNumber: 1, createdAt: expect.any(String) },
+      ],
+      nextCursor: null,
+    });
+    expect(revisions.items[0]).not.toHaveProperty("content");
+    expect(await json<Document>(200, `${history}/1`, ordinary)).toMatchObject({
+      ...doc,
+      latestRevisionNumber: 1,
+      createdAt: expect.any(String),
+    });
+    await json(400, `${history}/0`, ordinary);
+    await json(404, `${history}/2`, ordinary);
+    await json(404, history, other);
+    await json(404, `${history}/1`, other);
 
     const retired = await json<Type>(200, `${types}/${type.id}`, admin, "PUT", {
       version: type.version,

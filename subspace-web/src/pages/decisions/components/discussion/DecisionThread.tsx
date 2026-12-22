@@ -20,6 +20,7 @@ type Editor = { readonly body: string } & (
 interface DecisionThreadProps {
   readonly project: string;
   readonly root: DecisionComment;
+  readonly linkedReply?: string | undefined;
   readonly user: string;
   readonly administrator: boolean;
   readonly writable: boolean;
@@ -30,13 +31,27 @@ interface DecisionThreadProps {
 export function DecisionThread({
   project,
   root,
+  linkedReply,
   user,
   administrator,
   writable,
   busy,
   write,
 }: DecisionThreadProps) {
-  const [expanded, setExpanded] = useState(false);
+  const [expansion, setExpansion] = useState<{
+    target: string | undefined;
+    shown: boolean;
+  }>();
+
+  const expanded =
+    expansion?.target === linkedReply && expansion?.shown !== undefined
+      ? expansion.shown
+      : linkedReply !== undefined;
+
+  const setExpanded = (shown: boolean) => {
+    setExpansion({ target: linkedReply, shown });
+  };
+
   const [editor, setEditor] = useState<Editor | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<DecisionComment | null>(null);

@@ -433,6 +433,7 @@ export const agentCredentials = pgTable(
     id: id(),
     organisationId: organisationId(),
     userId: uuid("user_id").notNull(),
+    restoreService: boolean("restore_service").notNull().default(false),
     /** The SHA-256 of the certificate's DER encoding in lower-case hex. */
     fingerprint: text().notNull(),
     /** The JWS algorithm the key signs with: EdDSA for Ed25519, ES256 for ECDSA P-256. */

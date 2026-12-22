@@ -13,6 +13,7 @@ import type {
   ApprovalProgress,
   ChatAnswerSource,
   DecisionChoices,
+  DecisionDetail,
   DecisionStatus,
   EvidenceKind,
 } from "@/integrations/decisions/types.ts";
@@ -50,6 +51,8 @@ export interface FixtureDecision {
   /** An approval's reviewer rule and votes, when the project sets one. */
   readonly approvalProgress: ApprovalProgress | null;
   readonly selectedOptionId: string | null;
+  readonly customAnswer?: string | null;
+  readonly answerChanges?: DecisionDetail["answerChanges"];
   readonly answerNotes: string | null;
   readonly chatAnswerSource: ChatAnswerSource | null;
   readonly answeredAt: string | null;
@@ -111,6 +114,11 @@ export const linkedIssues = {
   mob3: link("MOB-3"),
   mob7: link("MOB-7"),
 } as const;
+
+const paginationAnswer =
+  "Use cursors for live lists and offsets for frozen exports.";
+
+const paginationComment = "Keep the existing export links working.";
 
 const perseus = people.perseus.id;
 const lynx = people.lynx.id;
@@ -386,19 +394,48 @@ const current: readonly FixtureDecision[] = [
       ],
       recommendedOptionId: "cursor",
     },
-    selectedOptionId: "cursor",
-    chatAnswerSource: {
-      kind: "ircMessage",
-      reference: "#platform-launch 2026-11-18 14:02",
-    },
-    answeredAt: "2026-11-18T14:02:00Z",
-    answeredById: rui,
+    customAnswer: paginationAnswer,
+    answerNotes: paginationComment,
+    answerChanges: [
+      {
+        id: uuid(5, 35),
+        from: {
+          status: "accepted",
+          selectedOptionId: "cursor",
+          optionLabel: "Opaque cursors",
+          answerNotes: "Apply to all lists.",
+        },
+        to: {
+          status: "accepted",
+          selectedOptionId: null,
+          optionLabel: null,
+          customAnswer: paginationAnswer,
+          answerNotes: paginationComment,
+        },
+        reason: "Export readers need to jump to a specific page.",
+        changedBy: {
+          userId: ada,
+          displayName: people.ada.displayName,
+          available: true,
+          kind: "human",
+        },
+        changedAt: "2026-11-19T10:15:00Z",
+      },
+    ],
+    answeredAt: "2026-11-19T10:15:00Z",
+    answeredById: ada,
     revisions: [
       logged("2026-11-18T10:00:00Z", perseus),
       then(2, "2026-11-18T14:02:00Z", rui, [
         "status",
         "selectedOptionId",
-        "chatAnswerSource",
+        "answerNotes",
+      ]),
+      then(3, "2026-11-19T10:15:00Z", ada, [
+        "answerChange",
+        "selectedOptionId",
+        "customAnswer",
+        "answerNotes",
       ]),
     ],
   }),
