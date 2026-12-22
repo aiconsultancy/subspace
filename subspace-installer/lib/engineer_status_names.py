@@ -9,7 +9,7 @@ import re
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(?::[A-Za-z0-9_-]+)*")
 _NAME_BYTES = 64
 # Match the gateway's version-1 schema. It omits all dotted aliases.
-_ADDRESS = re.compile(r"[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){2,7}")
+_ADDRESS = re.compile(r"(?:^|:)[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){2,7}(?:$|:)")
 _PORT = re.compile(r"[0-9]+")
 _LOCAL_HOST = "localhost"
 
@@ -20,5 +20,5 @@ def disclosable(value):
     guarantee about every secret a name could hold."""
     # _NAME is ASCII, so checking that first also refuses a string that cannot be encoded (a lone surrogate).
     return bool(isinstance(value, str) and value.isascii() and len(value) <= _NAME_BYTES and _NAME.fullmatch(value)
-                and not _ADDRESS.fullmatch(value) and not any(_PORT.fullmatch(part) or part.lower() == _LOCAL_HOST
+                and not _ADDRESS.search(value) and not any(_PORT.fullmatch(part) or part.lower() == _LOCAL_HOST
                                                            for part in value.split(":")))

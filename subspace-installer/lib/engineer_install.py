@@ -31,20 +31,25 @@ def operator_status_group(path, cfg, source, gateway):
     """Grant the shared gateway read access only while both ends support publication."""
     enabled = (UPDATE_ENABLED and cfg["engineer"] and cfg["stargate"]["api"]
                and gateway is not None and source.has("engineer_status"))
+    if os.path.lexists(path):
+        require(stat.S_ISDIR(path.lstat().st_mode), "Expected an Engineer status directory")
+        path.chmod(0o700)
+        (path / "status.json").unlink(missing_ok=True)
     if not enabled:
-        if os.path.lexists(path):
-            require(stat.S_ISDIR(path.lstat().st_mode), "Expected an Engineer status directory")
-            path.chmod(0o700)
         return None
-    uid, gid = pwd.getpwnam(ENGINEER_USER).pw_uid, gateway.gid
-    require(type(gid) is int and gid > 0, "Invalid gateway group")
+    require(type(gateway.gid) is int and gateway.gid > 0, "Invalid gateway group")
+    return gateway.gid
+
+
+def grant_status(path, gid):
+    """Call only after both settings writes have succeeded."""
+    uid = pwd.getpwnam(ENGINEER_USER).pw_uid
     path.mkdir(mode=0o700, exist_ok=True)
     require(stat.S_ISDIR(path.lstat().st_mode), "Expected an Engineer status directory")
     installer_io.check_status_acl(path)
     os.chown(path, uid, gid, follow_symlinks=False)
     path.chmod(0o2750)
     installer_io.check_status_directory(path, uid, gid)
-    return gid
 
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.

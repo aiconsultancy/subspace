@@ -5915,6 +5915,8 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
     units.extend(engineer_units(cfg, service_passwords, units, checkout, status_group=status_group))
+    if status_group is not None:
+        engineer_install.grant_status(STATE / "engineer-status", status_group)
     record_units(units, previous_units, replaced)
     publish_ready(pins)
 

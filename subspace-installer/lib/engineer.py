@@ -874,9 +874,11 @@ def load_config(path):
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
+    group = data.get("statusGroup")
     return EngineerConfig(paths.state, paths.config, interval, irc_settings, targets(supported),
-                          skipped, {name: spec.get("ref") for name, spec in data["components"].items()}, data.get("statusGroup"),
-                          data.get("fleet"))
+                          skipped, {name: spec.get("ref") for name, spec in data["components"].items()},
+                          status_group=group if type(group) is int and group > 0 else None,
+                          status_fleet=data.get("fleet") if isinstance(data.get("fleet"), str) else None)
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):

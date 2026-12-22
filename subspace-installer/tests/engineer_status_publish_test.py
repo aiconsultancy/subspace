@@ -304,7 +304,7 @@ class Projected(unittest.TestCase):
     def test_gateway_drops_dotted_aliases_and_host_like_names_in_every_named_field(self):
         report = SNAPSHOT["components"]["subspace"]
         kept = ("shared:irc", "irc-signin", "a" * 64)
-        refused = ("api.v2", "db.example.com", "10.0.0.1", "2001:db8::7", "fe80::1", "localhost", "LOCALHOST:1", "api.v2:8080",
+        refused = ("api.v2", "db.example.com", "10.0.0.1", "2001:db8::7", "probe:abcd:ab:cd:ef:aa:bb:cc:dd", "fe80::1", "localhost", "LOCALHOST:1", "api.v2:8080",
                    "shared:203.0.113.7", "mirror.xn--bcher-kva", "XN--BCHER-KVA.XN--P1AI", "a" * 65, "é", "a..b")
         rollout = {**ROLLOUT, "targets": [{"target": name, "state": "pending"} for name in (*kept, *refused)]}
         document = project({**SNAPSHOT, "components": dict.fromkeys((*kept, *refused), report),

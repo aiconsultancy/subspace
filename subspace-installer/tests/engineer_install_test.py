@@ -645,15 +645,22 @@ class SettingsTests(unittest.TestCase):
             self.assertFalse(path.exists())
             acl.side_effect = ValueError
             with self.assertRaises(ValueError):
-                provision(path, cfg, source, gateway)
+                engineer_install.grant_status(path, provision(path, cfg, source, gateway))
             assign.assert_not_called()
             self.assertEqual(path.stat().st_mode & 0o777, 0o700)
             acl.side_effect = None
             self.assertEqual(provision(path, cfg, source, gateway), 42)
+            engineer_install.grant_status(path, 42)
             assign.assert_called_once_with(path, 40, 42, follow_symlinks=False)
             verify.assert_called_once_with(path, 40, 42)
+            previous = path / "status.json"
+            previous.write_text("stale")
             with patch.object(engineer_install, "UPDATE_ENABLED", False):
                 self.assertIsNone(provision(path, cfg, source, gateway))
+            self.assertFalse(previous.exists())
+            previous.write_text("stale")
+            self.assertEqual(provision(path, cfg, source, gateway), 42)
+            self.assertFalse(previous.exists())
             self.assertEqual(path.stat().st_mode & 0o7777, 0o700)
 
 
@@ -709,9 +716,15 @@ class SettingsTests(unittest.TestCase):
         own = engineer_install.unit_files(home, runtime.ETC, runtime.APP, **UNIT_FIXTURE)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "engineer.json"
+            path.write_text(json.dumps({**settings, "statusGroup": True}))
+            self.assertIsNone(engineer.load_config(path).status_group)
             path.write_text(json.dumps({**settings, "statusGroup": 42, "units": ["subspace-fleet-gateway.service", *own]}))
             loaded = engineer.load_config(path)
         self.assertEqual(loaded.status_group, 42)
+        with patch.object(engineer.status_export, "publish") as publish:
+            engineer.status_export.after_pass(loaded)
+            publish.assert_called_once_with(loaded.database, 42, config={"stateDir": str(loaded.state_dir),
+                                                                       "fleet": settings.get("fleet")})
         self.assertEqual(loaded.units, ("subspace-fleet-gateway.service", "subspace-fleet-engineer-model.service",
                                         "subspace-fleet-engineer-daily.timer"))
         self.assertIn("subspace-fleet-engineer-daily.service", own)
