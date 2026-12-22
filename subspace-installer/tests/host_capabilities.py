@@ -97,8 +97,11 @@ def namespace_loopback():
     if not BWRAP.is_file():
         return _granted(not required, f"{permission} ({BWRAP} is missing)")
     try:
+        # The C locale keeps bubblewrap's message (strerror) in English for NO_LOOPBACK; undecodable bytes are
+        # replaced, never an error.
         result = subprocess.run((str(BWRAP), "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "/bin/true"),
-                                capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+                                capture_output=True, encoding="utf-8", errors="replace", timeout=30,
+                                stdin=subprocess.DEVNULL, env={**os.environ, "LC_ALL": "C"})
     except (OSError, subprocess.TimeoutExpired) as error:
         return _granted(not required, f"{permission} (bubblewrap did not run: {type(error).__name__})")
     if required and result.returncode != 0:

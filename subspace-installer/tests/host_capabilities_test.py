@@ -97,6 +97,14 @@ class Probes(unittest.TestCase):
                 with self.assertRaisesRegex(h.HostCapabilityRefused, "the probe failed: OSError"):
                     h.setgid_directories()
 
+    def test_the_loopback_probe_reads_bubblewrap_in_the_c_locale_and_never_fails_to_decode(self):
+        self.required(None)
+        with patch.object(Path, "is_file", lambda path: True), \
+                patch.object(subprocess, "run", return_value=REFUSED_LOOPBACK) as run:
+            self.assertFalse(h.namespace_loopback())
+        options = run.call_args.kwargs
+        self.assertEqual((options["env"]["LC_ALL"], options["encoding"], options["errors"]), ("C", "utf-8", "replace"))
+
     def test_only_the_value_1_requires(self):
         self.required("0")
         with patch.object(Path, "chmod", chmod_raising(errno.EPERM)):
