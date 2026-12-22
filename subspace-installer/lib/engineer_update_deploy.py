@@ -503,9 +503,10 @@ class DeployRepoStep:
                 return publication_hold("PublicationIdentityUnproved",
                                         "The earlier READY merge was not confirmed; reconcile the pull request or reset the plan",
                                         review.checkpoint.wire())
-            return publication_hold("PublicationAlreadySelected",
+            hold = publication_hold("PublicationAlreadySelected",
                                     "The same target already has a deployment; review the earlier READY plan or reset the plan",
                                     review.checkpoint.wire())
+            return replace(hold, confirmed_merge=None if context.unchanged else commit)
         if not context.may_select:
             return publication_hold("PublicationGenerationUnproved",
                                     "The selected deployment's installation baseline is not proved; verify it or reset the plan",

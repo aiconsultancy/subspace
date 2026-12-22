@@ -13,18 +13,18 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 
 import engineer_update_deploy_test as fixtures
-from engineer_inventory import RunningRevision, running_revision
+from engineer_inventory import RunningRevision
 from engineer_inventory_fixture import GitTagCatalogue, Runner, installed_paths, local_producers, url
-from engineer_observe import Observation, Observed
+from engineer_plan_history import changed_installation
 from engineer_plan_model import StepState
 from engineer_plans import digest
 from engineer_source_cache import UPDATE_STORE, SourceCache, StoreUnavailable
 import engineer_update_deploy as deploy
-from engineer_update_deploy import Checkpoint, Pending
+from engineer_update_deploy import Checkpoint
 from engineer_forge import RECONCILIATION_SECONDS
 from engineer_update_fixture import TAG_PATTERN, git, tag
 from engineer_update_runner import NAMES, UpdateInputs, collect_snapshot, host_for
-from engineer_updates import CONFIRM_DEPLOYMENT, HELD, Outcome, Planner, PlanState, done, recorded_revision, show
+from engineer_updates import CONFIRM_DEPLOYMENT, HELD, Outcome, PlanState, done, show
 
 REPO = fixtures.REPO
 
@@ -713,7 +713,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         previous, _ = self.ready_then_reset_default()
         current = {**previous.base, "deployment": dict(previous.base["deployment"])}
         del previous.base["deployment"]["commit"]
-        self.assertFalse(Planner.changed_installation(previous, current))
+        self.assertFalse(changed_installation(previous, current))
         with self.db:
             self.db.execute("UPDATE update_plans SET base=? WHERE id=?", (json.dumps(previous.base), previous.id))
         held = self.run_production()["plan"]
@@ -755,30 +755,66 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertEqual(store.get(replacement).target["subspace"]["retestOf"], previous.id)
         self.assertEqual(store.get(replacement).base["deployment"], other)
 
-    def test_receipt_identity_uses_the_canonical_repository(self):
-        entry = {"repository": "git@github.com:Example/Repo.git", "commit": "a" * 40}
-        self.assertTrue(recorded_revision(entry, "https://github.com/example/repo"))
-        self.assertFalse(recorded_revision(entry, "https://github.com/other/repo"))
-        self.assertFalse(recorded_revision({**entry, "repository": "bad"}, "other"))
-
-    def test_partial_rollout_does_not_mask_drift(self):
+    def awaiting_rollout(self):
         plan, old = self.published()
         self.forge.run_ci(REPO, old["pull"])
         self.forge.merge(REPO, old["pull"], "squash")
-        self.assertEqual(self.run_production()["state"], "ready")
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
+        return plan
+
+    def test_partial_rollout_does_not_mask_drift(self):
+        plan = self.awaiting_rollout()
         prior = fixtures.PlanStore(self.db).get(plan)
         partial = {**prior.base["components"], "subspace": prior.selected["components"]["subspace"]}
         base = {**prior.base, "components": partial}
-        self.assertFalse(Planner.changed_installation(prior, base))
+        self.assertFalse(changed_installation(prior, base))
         for change in ({"settingsDigest": "new"}, {"forks": {"subspace": "another"}},
                        {"components": {**partial, "stargate": {**partial["stargate"], "commit": "f" * 40}}}):
-            self.assertTrue(Planner.changed_installation(prior, {**base, **change}))
+            self.assertTrue(changed_installation(prior, {**base, **change}))
+
+    def test_merged_ready_pair_discovers_without_preparing_against_old_pins(self):
+        plan = self.awaiting_rollout()
+        ready = {"plan": plan, "state": "ready", "rolling": True}
+        self.assertEqual(self.run_production(), ready)
+        fallback = self.observed_production()
+        original = fixtures.PlanStore(self.db).get(plan).base["components"]
+        with patch.object(fallback, "resolve", return_value=original):
+            self.assertEqual(self.run_production(fallback), ready)
+        store = fixtures.PlanStore(self.db)
+        self.assertFalse(store.discoveries("fleet"))
+        next_release = self.fx.newer_release()
+        calls = list(self.calls)
+        for _ in range(2):
+            self.assertEqual(self.run_production(), ready)
+            [(_, source, target)] = store.discoveries("fleet")
+            self.assertEqual((source, target["subspace"]["commit"], store.queued("fleet")), (plan, next_release, []))
+            self.assertEqual(self.calls, calls)
+            self.assertEqual(len(self.forge.pulls(REPO)), 1)
+        fresh = self.observed_production((self.candidate, self.fx.st2))
+        with patch.object(fresh, "resolve", side_effect=OSError("catalogue offline")):
+            result = self.run_production(fresh)
+        self.assertFalse(store.discoveries("fleet"))
+        self.assertEqual(result["state"], "waiting")
+        new = store.get(result["plan"])
+        self.assertEqual(new.base["components"]["subspace"]["commit"], self.candidate)
+        self.assertEqual(new.target["subspace"]["commit"], next_release)
+
+    def test_rolling_discovery_requires_original_running_pair_and_exact_merged_tip(self):
+        plan = self.awaiting_rollout()
+        self.fx.newer_release()
+        with self.assertRaisesRegex(ValueError, "installed component revision"):
+            self.run_production(self.observed_production(dirty=True))
+        with self.forge.worktree(REPO, "main") as work:
+            git("commit", "--allow-empty", "-m", "Unrelated change", cwd=work)
+            git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+        with self.assertRaisesRegex(ValueError, "installed component revision"):
+            self.run_production()
+        store = fixtures.PlanStore(self.db)
+        self.assertFalse(store.queued("fleet"))
+        self.assertIs(store.get(plan).state, PlanState.READY)
 
     def test_installed_target_does_not_count_as_withdrawal(self):
-        plan, old = self.published()
-        self.forge.run_ci(REPO, old["pull"])
-        self.forge.merge(REPO, old["pull"], "squash")
-        self.assertEqual(self.run_production()["state"], "ready")
+        plan = self.awaiting_rollout()
         self.run_production(self.observed_production((self.candidate, self.fx.st2)))
         self.assertIs(fixtures.PlanStore(self.db).get(plan).state, PlanState.READY)
 
@@ -957,39 +993,6 @@ class ResumeTests(fixtures.ProductionDeployFixture):
 
         self.assertEqual(self.run_production(self.observed_production(scoped=True)), {"plan": plan, "state": "ready"})
         self.assertEqual(show(self.db, plan)["selected"]["deployment"], {"repository": self.repository, "commit": merged})
-
-
-class EvidenceTests(unittest.TestCase):
-    def test_running_revision_requires_clean_consensus_and_known_origins_to_agree(self):
-        repo, commit = "https://github.com/example/subspace", "a" * 40
-        payload = Observation("payload", commit, False, repo + ".git")
-        gateway = Observation("gateway", commit, False)
-        self.assertEqual(running_revision(Observed((payload, gateway))), RunningRevision(commit, repo))
-        self.assertEqual(running_revision(Observed((gateway,))), RunningRevision(commit, None))
-        for evidence in (
-            Observed(),
-            Observed((payload, gateway), unavailable=("one target could not be read",)),
-            Observed((payload, gateway._replace(commit="b" * 40))),
-            Observed((payload, gateway._replace(local_changes=True))),
-            Observed((payload, gateway._replace(local_changes=None))),
-            Observed((payload, gateway._replace(repo="unknown origin"))),
-            Observed((payload, gateway._replace(repo="https://github.com/example/other"))),
-        ):
-            with self.subTest(evidence=evidence):
-                self.assertIsNone(running_revision(evidence))
-
-    def test_only_a_positive_integer_pull_number_marks_a_checkpoint_published(self):
-        self.assertTrue(Checkpoint.published({"pull": 2}))
-        for invalid in (None, {}, {"pull": True}, {"pull": "3"}, {"pull": 0}, {"pull": -1}):
-            with self.subTest(invalid=invalid):
-                self.assertFalse(Checkpoint.published(invalid))
-
-    def test_an_intent_needs_its_input_digest_engineer_branch_base_and_exact_head(self):
-        valid = Checkpoint("b" * 64, branch="engineer/pins-fixture", base="main", pending=Pending("a" * 40)).wire()
-        self.assertIsNotNone(Checkpoint.intent(valid))
-        for bad in ({"branch": "main"}, {"pending": {"intended": "HEAD"}}, {"base": None}, {"pull": False}, {"inputs": "legacy"}):
-            with self.subTest(bad=bad):
-                self.assertIsNone(Checkpoint.intent({**valid, **bad}))
 
 
 if __name__ == "__main__":

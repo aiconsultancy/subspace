@@ -71,8 +71,11 @@ PLAN_SCHEMA = ("""CREATE TABLE IF NOT EXISTS update_plans (
     PRIMARY KEY (scope, question, decision)
 )""", """CREATE TABLE IF NOT EXISTS publication_creates (
     repository_id INTEGER NOT NULL, branch TEXT NOT NULL, PRIMARY KEY (repository_id, branch)
+)""", """CREATE TABLE IF NOT EXISTS rollout_discoveries (
+    id INTEGER PRIMARY KEY, plan INTEGER NOT NULL REFERENCES update_plans(id), target TEXT NOT NULL,
+    UNIQUE (plan, target)
 )""")
 EXPECTED_OBJECTS = (("table", "update_plans"), ("index", "plan_target"), ("index", "active_plan"),
                     ("table", "plan_steps"), ("table", "plan_decisions"), ("table", "plan_step_claims"),
                     ("table", "plan_step_outcomes"), ("table", "plan_answer_order"), ("table", "publication_creates"),
-                    ("table", "plan_decision_answerers"), ("table", "decision_proposals"))
+                    ("table", "plan_decision_answerers"), ("table", "decision_proposals"), ("table", "rollout_discoveries"))
