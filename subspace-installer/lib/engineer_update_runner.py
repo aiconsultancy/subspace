@@ -33,7 +33,7 @@ from engineer_plans import PlanStore, digest
 from engineer_releases import (CatalogueError, GitHubReleases, RecommendedStargate, ReleaseCatalogue, Stream,
                                release_candidates, release_stream)
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation, check_stop
-from engineer_source_cache import StoreUnavailable, credential_config, source_cache
+from engineer_source_cache import UPDATE_STORE, StoreUnavailable, credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
@@ -318,7 +318,7 @@ class Production:
         state directory, unlike the run's source cache, so the Engineer branches it holds (refs/heads/engineer/*,
         repairs included) outlive a restart: a retry continues the same branch and pull request. Each run copies in
         the repository's default branch and base as the source cache fetches them now."""
-        path = self.state / "deployment.git"
+        path = self.state / UPDATE_STORE
 
         def plain(*args, **kwargs):
             check_stop(self.cache.signals)
@@ -330,8 +330,8 @@ class Production:
             check_stop(self.cache.signals)
             return result
 
-        with self.cache.persistent_work_store(repository, path, pins=[(repository, base)], recover_locks=True,
-                                              recover_legacy=True) as store, ExitStack() as stack:
+        with self.cache.persistent_work_store(repository, path, pins=[(repository, base)],
+                                              recover_locks=True) as store, ExitStack() as stack:
             sources = {name: stack.enter_context(self.cache.work_store(
                 entry["repository"], pins=[(entry["repository"], entry["commit"])])).path
                 for name, entry in selected["components"].items()}

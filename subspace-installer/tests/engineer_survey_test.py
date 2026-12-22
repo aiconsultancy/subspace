@@ -23,14 +23,11 @@ import engineer_install
 from engineer_git import Result
 from engineer_journal import Journal
 from engineer_repository_lease import intent_path, sync_directory
-from engineer_source_cache import SourceCache, Store, credential_config
+from engineer_source_cache import SURVEY_STORE, UPDATE_STORE, SourceCache, Store, credential_config
 import engineer_survey as survey
 from payload import PACKAGE, parse, read_payload
 from policy_test import example_config, officer_secrets
 import runtime
-
-
-SURVEY_STORE = "deployment-survey.git"
 
 
 class SurveyTests(InventoryTestCase):
@@ -68,8 +65,8 @@ class SurveyTests(InventoryTestCase):
             self.assertEqual((self.state / survey.STORE).stat().st_mode & 0o077, 0)
             self.assertFalse((self.state / SURVEY_STORE / "pins.json").exists())
 
-    def test_standalone_inventory_reads_the_survey_sibling_not_the_full_store(self):
-        legacy = self.state / "configured" / "deployment.git"
+    def test_custom_inventory_paths_do_not_make_separate_surveys_share_a_snapshot(self):
+        legacy = self.state / "configured" / UPDATE_STORE
         legacy.parent.mkdir(mode=0o700)
         git("clone", "--quiet", "--bare", str(self.remote), str(legacy))
         legacy.chmod(0o700)
@@ -77,8 +74,18 @@ class SurveyTests(InventoryTestCase):
         self.data["deploymentRepository"] = str(legacy)
         self.config.write_text(json.dumps(self.data))
         self.push_pins(self.fx.st1)
-        snapshot = legacy.with_name(SURVEY_STORE)
-        self.assertEqual(self.check()["deploymentRepository"]["path"], str(snapshot))
+        snapshot = self.state / SURVEY_STORE
+        first = self.check()
+
+        other = self.fx.remote("other-deployment.git")
+        self.fx.commit(other, "pins.json", json.dumps({"stargate": {"repository": "oss/stargate", "commit": self.fx.st2}}))
+        other_state = self.state.with_name("other-state")
+        other_state.mkdir(mode=0o700)
+        other_config = self.config.with_name("other.json")
+        other_config.write_text(json.dumps({**self.data, "stateDir": str(other_state), "deploymentRepositoryUrl": url(other),
+                                            "deploymentRepository": str(legacy.with_name("other.git"))}))
+        reported = survey.survey(other_config, Runner(), (), clock=lambda: 1700000000, schemes=("file",))
+        self.assertEqual(reported["components"]["stargate"]["desiredPin"]["commit"], self.fx.st2)
 
         host_for = engineer_inventory.host_for
         with patch.object(engineer_inventory, "host_for",
@@ -86,11 +93,14 @@ class SurveyTests(InventoryTestCase):
                 redirect_stdout(io.StringIO()) as output:
             engineer_inventory.main(["--config", str(self.config), "--no-fetch"])
         report = json.loads(output.getvalue())
-        self.assertEqual(report["deploymentRepository"]["path"], str(snapshot))
         self.assertEqual(report["components"]["stargate"]["desiredPin"]["commit"], self.fx.st1)
+        self.assertEqual(first["deploymentRepository"]["path"], str(snapshot))
+        self.assertEqual(reported["deploymentRepository"]["path"], str(other_state / SURVEY_STORE))
+        self.assertEqual(report["deploymentRepository"]["path"], str(snapshot))
         self.assertEqual(git("rev-parse", "HEAD", cwd=legacy), old)
         self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=legacy), "false")
         self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=snapshot), "true")
+        self.assertFalse(legacy.with_name(SURVEY_STORE).exists())
 
     def test_failed_or_rejected_fetch_never_reuses_old_pins_or_reports_transport_output(self):
         self.check()  # A warm store has a formerly verified ref and HEAD.

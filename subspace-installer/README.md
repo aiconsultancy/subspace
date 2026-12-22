@@ -3418,9 +3418,6 @@ metadata. Reconcile any unpublished changes and recorded plans or pull
 requests before rebuilding the store. Never delete or edit the `shallow` file
 to clear an error: that does not restore the missing history.
 
-An unrelated deployment URL no longer makes a full update store shallow. A
-separate update store for each URL is not needed to prevent that failure.
-
 ### Chief Engineer acceptance
 
 Prove the Engineer on a disposable fleet VM, never on one that does work.
