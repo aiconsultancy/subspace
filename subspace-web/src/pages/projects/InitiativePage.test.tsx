@@ -16,6 +16,30 @@ function failWith(status: number) {
 }
 
 describe("an initiative's page", () => {
+  it("retries a failed hierarchy read before offering settings", async () => {
+    const user = userEvent.setup();
+    server.use(
+      ...Array.from({ length: 3 }, () =>
+        http.get("*/api/v1/initiatives", failWith(503), {
+          once: true,
+        }),
+      ),
+    );
+    await renderApp(platform);
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(
+      screen.queryByRole("button", { name: "Initiative settings" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(retry);
+    await user.click(
+      await screen.findByRole("button", { name: "Initiative settings" }),
+    );
+    await expect(
+      screen.findByRole("combobox", { name: "Parent initiative" }),
+    ).resolves.toBeEnabled();
+  });
+
   it("lists the initiative's projects and sets the tab title", async () => {
     const { container } = await renderApp(platform);
 

@@ -50,7 +50,11 @@ export function useInitiativePage(initiativeId: string, tabTitle: string) {
 
   useTabTitle("/_shell/projects/", tabTitle, initiative?.name ?? "Projects");
 
-  const loaded = initiative !== undefined && directory.data !== undefined;
+  // The hierarchy determines which ancestors and parent choices are readable.
+  const loaded =
+    initiative !== undefined &&
+    directory.data !== undefined &&
+    initiatives.data !== undefined;
 
   return {
     initiative,
@@ -63,7 +67,9 @@ export function useInitiativePage(initiativeId: string, tabTitle: string) {
       ? null
       : (detail.error ?? directory.error ?? initiatives.error),
     refreshFailed:
-      detail.isRefetchError || directory.isRefetchError || initiatives.isError,
+      detail.isRefetchError ||
+      directory.isRefetchError ||
+      initiatives.isRefetchError,
     handleRetry: () => {
       void directory.refetch();
       void initiatives.refetch();
