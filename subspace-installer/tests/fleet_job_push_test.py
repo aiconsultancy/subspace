@@ -4,14 +4,17 @@ test overrides, which the installed command drops."""
 
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
+import uuid
 
-from fleet_job_support import (Fleet, SCRIPT, fleet_job, no_leftover_processes, stop_fleet_processes,
-                               wait_for)
+from fleet_job_support import (Fleet, SCRIPT, fleet_job, flock_holder, kill_marked, marked, no_leftover_processes,
+                               stop_fleet_processes, wait_for)
 
 tearDownModule = no_leftover_processes
 
@@ -194,6 +197,38 @@ echo ended >> "{self.base}/hook-runs"
         self.assertEqual(pusher.returncode, 0, output)
         record = self.fleet.record("alpha")
         self.assertEqual((record["state"], record["reason"], record["remoteSha"]), ("finished", None, head))
+
+    def test_a_killed_supervisors_keeper_holds_the_checkout_lock_until_its_sweep_ends(self):
+        """The push's hook leaves a SIGTERM-proof process in a session of its own; the supervisor is killed. The
+        keeper holds the checkout's lock, and the job's, until its sweep has reaped that process (after
+        KEEP_GRACE), so no other push from this checkout starts beside it."""
+        marker = f"fleet-job-push-test-{uuid.uuid4().hex}"
+        self.addCleanup(kill_marked, marker)
+        hooks, ready = self.base / "hooks", self.base / "left.ready"
+        hooks.mkdir()
+        left = ("import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "open(sys.argv[1], 'w').close(); time.sleep(300)")
+        (hooks / "pre-push").write_text(f"""#!/bin/sh
+setsid {sys.executable} -c "{left}" "{ready}" {marker} &
+while [ ! -e "{self.base}/release" ]; do sleep 0.05; done
+""")
+        (hooks / "pre-push").chmod(0o755)
+        self.git(self.work, "config", "core.hooksPath", str(hooks))
+        self.start_push(self.tracked())
+        wait_for(ready.exists, message="the hook's leftover process")
+        record = self.fleet.record("alpha", "started")
+        locks = (Path(self.git(self.work, "rev-parse", "--absolute-git-dir")) / "fleet-job-push.lock",
+                 self.fleet.root / "alpha" / f"{record['job']}.lock")
+        os.kill(flock_holder(locks[1]), signal.SIGKILL)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:  # Well inside KEEP_GRACE.
+            for lock in locks:
+                self.assertFalse(fleet_job.lock_free(lock), f"{lock} was released while the sweep went on")
+            time.sleep(0.2)
+        self.assertTrue(marked(marker))
+        wait_for(lambda: fleet_job.lock_free(locks[0]), timeout=60, message="the checkout lock")
+        self.assertEqual(marked(marker), [])
+        self.assertTrue(fleet_job.lock_free(locks[1]))
 
     def test_two_pushes_from_one_checkout_never_overlap(self):
         head = self.slow_hook()

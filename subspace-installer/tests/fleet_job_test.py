@@ -174,7 +174,9 @@ class FleetJobTests(unittest.TestCase):
         self.assertEqual(record["exitStatus"], 0)
         self.assertIn("secret-output-marker", Path(record["log"]).read_text())
 
-    def test_a_killed_supervisor_frees_the_lock_and_is_derived_interrupted_then_persisted_by_its_owner(self):
+    def test_a_killed_supervisors_keeper_stops_the_job_then_frees_the_lock_and_writes_the_ending(self):
+        """The supervisor is killed with SIGKILL: its keeper stops the job, then writes the ending down itself,
+        with what it stopped, before it releases the locks."""
         self.fleet.run("alpha", "run", "--label", "build:desktop", "--detach", *gate(self.base, "go"))
         record = wait_for(lambda: self.fleet.record("alpha", "started"), message="the job to start")
         wait_for(lambda: self.fleet.status()["running"] and self.fleet.status()["running"][0]["step"] == "build-a",
@@ -193,12 +195,13 @@ class FleetJobTests(unittest.TestCase):
         self.assertEqual((ended["job"], ended["state"], ended["step"], ended["reason"]),
                          (record["job"], "interrupted", "build-a", "supervisor-gone"))
         self.assertEqual(report["running"], [])
-        self.assertEqual(self.fleet.record("alpha")["state"], "started")
-        self.fleet.status("alpha")  # The owner's next call writes it down.
-        persisted = self.fleet.record("alpha")
-        self.assertEqual((persisted["state"], persisted["step"]), ("interrupted", "build-a"))
+        persisted = self.fleet.record("alpha")  # Written by the keeper, not derived by a reader.
+        self.assertEqual((persisted["state"], persisted["step"], persisted["reason"]),
+                         ("interrupted", "build-a", "supervisor-gone"))
         self.assertIn("endedAt", persisted)
         self.assertNotIn("derived", persisted)
+        self.assertGreaterEqual(persisted["swept"]["count"], 1)
+        self.assertIn("sh", persisted["swept"]["commands"])
 
     def test_a_killed_waiter_is_derived_as_having_left_the_queue(self):
         self.fleet.hold()
