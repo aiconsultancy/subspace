@@ -112,8 +112,8 @@ Assessment = namedtuple("Assessment", "status drift unknown")
 # The organisation's own remote, the source model, and why upstream cannot be checked, if it cannot.
 Provenance = namedtuple("Provenance", "organisation model why")
 # The report before network I/O, with explicit release-selection facts outside its wire format.
-LocalReport = namedtuple("LocalReport", "report upstream derived provenance installed incorporated observed_installation",
-                         defaults=(None, None, None))
+LocalReport = namedtuple("LocalReport", "report upstream derived provenance installed incorporated observed_installation payload_commit",
+                         defaults=(None, None, None, None))
 RunningRevision = namedtuple("RunningRevision", "commit repository")
 InventorySnapshot = namedtuple("InventorySnapshot", "report components deployment_head", defaults=(None,))
 
@@ -526,8 +526,10 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
             "findings": {"drift": list(assessed.drift), "unknown": list(assessed.unknown)}}
     upstream = (desired, oss) if source is not None and source.why is None else None
     running = running_revision(observed) if deployed is None or deployed.state is Presence.READ else None
-    return LocalReport(report, upstream, derived, source, proved_revision(desired, assessed.status, deployed, live),
-                       observed_installation=running)
+    installed = proved_revision(desired, assessed.status, deployed, live)
+    # Only the private snapshot can attest a payload without a process. Never label it as running.
+    payload = (installed.commit if deployed is not None and installed and running and revision is None else None)
+    return LocalReport(report, upstream, derived, source, installed, observed_installation=running, payload_commit=payload)
 
 
 def irc_parent(subspace):

@@ -12,7 +12,7 @@ import subprocess
 import time
 
 from engineer_config import COMPONENT_NAME
-from engineer_inventory import redact
+from engineer_inventory import InventorySnapshot, redact
 from engineer_model import API_CHECK, GATEWAY_CHECK
 
 OBSERVED = 140  # bytes of a check's observed text (engineer_report)
@@ -42,7 +42,11 @@ def check(name, ok, text, at):
 
 
 def revisions(inventory, target, at):
-    """Compare every surveyed component and every requested commit, including absent targets."""
+    """Compare a fresh survey with the target. Only a private snapshot assembled for this attempt
+    under the installation lock can supply installation evidence for a process-free component."""
+    snapshot = inventory if type(inventory) is InventorySnapshot else None
+    if snapshot is not None:
+        inventory = snapshot.report
     reports = inventory.get("components") if isinstance(inventory, dict) else None
     if (not isinstance(reports, dict) or not reports or inventory.get("deploymentRepositoryFetch")
             or any(not isinstance(name, str) or not COMPONENT_NAME.fullmatch(name) or not isinstance(report, dict)
@@ -51,6 +55,10 @@ def revisions(inventory, target, at):
     running = {name: commit for name, report in reports.items()
                if isinstance(record := report.get("runningRevision"), dict)
                and isinstance(commit := record.get("commit"), str) and COMMIT.fullmatch(commit)}
+    if snapshot is not None:
+        for name, local in snapshot.components.items():
+            if local.payload_commit and name in reports and reports[name].get("runningRevision") is None:
+                running[name] = local.payload_commit
     if target is not None and (not isinstance(target, dict) or not target or any(
             not isinstance(name, str) or not COMPONENT_NAME.fullmatch(name)
             or not isinstance(commit, str) or not COMMIT.fullmatch(commit) for name, commit in target.items())):
