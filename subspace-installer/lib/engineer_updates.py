@@ -35,7 +35,8 @@ from typing import Literal
 from engineer_compare import bounded_record, compare
 from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
                                 question_record)
-from engineer_forge import (CreateRejected, CredentialUnavailable, HTTPFailure, PublicationPrerequisite, PublicationScopeError, PushRejected,
+from engineer_forge import (RECONCILIATION_SECONDS, CreateRejected, CredentialUnavailable, HTTPFailure,
+                            PublicationPrerequisite, PublicationScopeError, PushRejected, ReconciliationUnavailable,
                             RetryableForgeError)
 from engineer_plan_model import PLAN_FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
@@ -97,6 +98,8 @@ def forge_outcome(error, noun="Engineer"):
         return scope_blocked(error)
     if isinstance(error, PublicationPrerequisite):
         return Outcome.blocked({"action": error.action(noun)}, operator=True)
+    if isinstance(error, ReconciliationUnavailable):
+        return Outcome.blocked({"action": error_text(error), "reason": "ReconciliationUnavailable"}, operator=False)
     if isinstance(error, (PushRejected, CreateRejected)):
         return Outcome.blocked({"action": error_text(error)}, operator=False)
     if isinstance(error, RetryableForgeError):
@@ -104,6 +107,30 @@ def forge_outcome(error, noun="Engineer"):
     if isinstance(error, HTTPFailure) and error.code >= 500:
         return Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
     return Outcome(StepState.FAILED, {"error": error_text(error), "reason": type(error).__name__})
+
+
+MAX_RECONCILIATION_PASSES = 60  # A wall-clock rollback cannot buy an unlimited number of calls.
+
+
+def reconciliation_left(started, now):
+    return RECONCILIATION_SECONDS - max(0, now - started)
+
+
+def start_reconciliation(started, passes, now):
+    """Reserve one attempt in a bounded window, before any forge I/O."""
+    if started is None and passes == 0:
+        started = now
+    if (type(started) is not int or started < 0 or type(passes) is not int
+            or not 0 <= passes < MAX_RECONCILIATION_PASSES or reconciliation_left(started, now) <= 0):
+        raise ReconciliationUnavailable()
+    return {"reconcile_started": started, "reconcile_passes": passes + 1}
+
+
+def bound_reconciliation(outcome, started, now):
+    """Wake at the durable deadline even if a transport retry asks for a longer delay."""
+    if started is not None and outcome.state is StepState.WAITING:
+        return replace(outcome, retry_after=min(outcome.retry_after or 60, max(1, reconciliation_left(started, now))))
+    return outcome
 
 
 def done(result=None, external=None, *, selected=None):

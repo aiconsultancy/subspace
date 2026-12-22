@@ -3,10 +3,12 @@
 from email.message import Message
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 import engineer_update_deploy_test as fixture
-from engineer_forge import CREATE_POLLS
+from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS
 from engineer_git import Result
+from engineer_inventory_fixture import git
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
 from engineer_update_deploy import DELIVERY_POLLS, MAX_REDELIVERIES, REDELIVERY_POLLS, Checkpoint
@@ -84,6 +86,35 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         self.plan()
         self.assertEqual((self.github.list_reads, self.github.posts), (reads, 1))
 
+    def test_deployment_adopts_lost_create_after_automatic_base_refresh(self):
+        self.forge.lose_next_create = True
+        plan = self.plan()["plan"]
+        [pull] = self.forge.pulls(fixture.REPO)
+        self.forge.update(fixture.REPO, pull["number"], state="closed")
+        self.github.omit_list = True
+        for _ in range(CREATE_POLLS):
+            self.clock.now = self.deploy(plan).due
+            self.plan()
+        self.assertEqual((self.deploy(plan).state, self.deploy(plan).failures), (StepState.BLOCKED, 1))
+
+        self.base["settingsDigest"] = "unrelated refresh with a stale listing"
+        self.assertEqual(self.plan()["state"], "waiting")
+        pending = self.deploy(plan).external["pending"]
+        self.assertTrue(pending["create_attempted"])
+        self.assertEqual(pending["create_polls"], 1)
+        for _ in range(CREATE_POLLS - 1):
+            self.clock.now = self.deploy(plan).due
+            self.plan()
+        self.assertEqual(self.deploy(plan).state, StepState.BLOCKED)
+
+        self.base["settingsDigest"] = "unrelated refresh with a visible listing"
+        self.github.omit_list = False
+        before = len(self.github.requests)
+        self.assertEqual(self.plan()["state"], "blocked")  # The found PR is closed, not a new create.
+        self.assertEqual(self.github.requests[before], ("GET", "/pulls"))
+        self.assertEqual(self.deploy(plan).external["pull"], pull["number"])
+        self.assertEqual((self.push_count, self.github.posts, len(self.forge.pulls(fixture.REPO))), (1, 1, 1))
+
     def test_422_no_commits_refuses_without_a_second_lookup(self):
         self.github.post_error = (422, Message(), b'{"errors":[{"message":"No commits between base and head: fixture"}]}')
         plan = self.plan()["plan"]
@@ -123,6 +154,12 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         row = self.deploy(plan)
         self.assertEqual((row.state, self.push_count), (StepState.BLOCKED, MAX_REDELIVERIES + 1))
         self.assertIn("guarded retries", row.result["action"])
+        self.assertEqual(row.external["pending"]["refused"], row.result["action"])
+        requests = self.github.requests.copy()
+        self.clock.now = row.due
+        self.plan()
+        self.assertEqual(self.deploy(plan).failures, 2)
+        self.assertEqual((self.github.requests, self.push_count), (requests, MAX_REDELIVERIES + 1))
 
     def test_persistently_missing_acknowledged_first_branch_can_be_held(self):
         self.github.missing_ref = True
@@ -136,6 +173,74 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         self.assertIn("Restore the tested branch", row.result["action"])
         self.assertEqual((self.push_count, self.github.posts, self.checks_run), (1, 0, checked))
 
+    def moved_first_ref(self):
+        launch = self.transport
+        remote = self.forge.repositories[fixture.REPO]
+        base = self.base["deployment"]["commit"]
+
+        def move(argv, env, **kwargs):
+            result = launch(argv, env, **kwargs)
+            if "--porcelain" in argv:
+                self.assertTrue(result.ok)
+                git("update-ref", argv[-1].split(":", 1)[1], base, cwd=remote)
+            return result
+
+        with patch.object(self, "transport", side_effect=move):
+            plan = self.plan()["plan"]
+        self.assertEqual(self.deploy(plan).external["pending"]["visibility_polls"], 1)
+        return plan
+
+    def test_persistently_moved_acknowledged_first_branch_can_be_held(self):
+        plan = self.moved_first_ref()
+        checked = list(self.checks_run)
+        for _ in range(DELIVERY_POLLS + 1):
+            self.clock.now = self.deploy(plan).due
+            self.plan()
+        row = self.deploy(plan)
+        self.assertEqual((row.state, row.failures, row.due), (StepState.BLOCKED, 3, HELD))
+        self.assertIn("Restore the tested branch", row.result["action"])
+        self.assertEqual((self.push_count, self.github.posts, self.checks_run), (1, 0, checked))
+
+    def test_moved_deployment_ref_and_failed_reads_reach_reconciliation_deadline(self):
+        started = self.clock.now
+        plan = self.moved_first_ref()
+        with patch.object(self.github, "open", side_effect=URLError("fixture timeout")) as opener:
+            for now in (self.deploy(plan).due, started + RECONCILIATION_SECONDS - 1):
+                self.clock.now = now
+                self.assertEqual(self.plan()["state"], "waiting")
+                self.assertEqual(self.deploy(plan).external["pending"]["visibility_polls"], 1)
+            self.clock.now = self.deploy(plan).due
+            self.assertEqual(self.clock.now, started + RECONCILIATION_SECONDS)
+            opener.reset_mock()
+            self.assertEqual(self.plan()["state"], "blocked")
+            opener.assert_not_called()
+        row = self.deploy(plan)
+        self.assertEqual((row.result["reason"], row.failures), ("ReconciliationUnavailable", 1))
+        self.assertEqual((self.push_count, self.github.posts), (1, 0))
+
+    def test_deployment_ref_recovers_from_a_short_burst_of_failed_reads(self):
+        plan = self.moved_first_ref()
+        failures = iter(range(DELIVERY_POLLS))
+        headers = Message()
+        headers["Retry-After"] = "90"
+
+        def temporarily_unavailable(request, *, timeout):
+            if next(failures) % 2:
+                raise HTTPError(request.full_url, 429, "fixture throttle", headers, None)
+            raise URLError("fixture timeout")
+
+        with patch.object(self.github, "open", side_effect=temporarily_unavailable):
+            for _ in range(DELIVERY_POLLS):
+                self.clock.now = self.deploy(plan).due
+                self.assertEqual(self.plan()["state"], "waiting")
+        row = self.deploy(plan)
+        self.assertEqual((row.external["pending"]["visibility_polls"], row.failures), (1, 0))
+        git("update-ref", f"refs/heads/{row.external['branch']}", row.external["pending"]["intended"],
+            cwd=self.forge.repositories[fixture.REPO])
+        self.clock.now = row.due
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertEqual((self.push_count, self.github.posts, self.deploy(plan).external["pull"]), (1, 1, 1))
+
 
 class PendingMigrationTest(unittest.TestCase):
     def test_flat_pending_is_read_and_written_nested_without_pr_text(self):
@@ -144,7 +249,8 @@ class PendingMigrationTest(unittest.TestCase):
         wire = Checkpoint.resume(old, "digest").wire()
         self.assertEqual(wire["pending"], {"intended": "a" * 40, "delivered": True, "observations": 0,
                                            "visibility_polls": 2, "redeliveries": 0, "attempted": True,
-                                           "create_attempted": False, "create_polls": 0, "refused": None})
+                                           "create_attempted": False, "create_polls": 0, "refused": None,
+                                           "reconcile_started": None, "reconcile_passes": 0})
         self.assertNotIn("create_pull", wire)
         self.assertNotIn("intended", wire)
         self.assertEqual(Checkpoint.resume(wire, "digest").wire(), wire)

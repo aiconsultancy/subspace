@@ -9,10 +9,10 @@ import sqlite3
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from engineer_update_runner_test import ProductionFixture, runner
-from engineer_forge import CredentialUnavailable
+from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS, CredentialUnavailable
 from engineer_git import GroupUncertain, run
 from engineer_integrate import Integrator
 from engineer_inventory_fixture import git
@@ -124,6 +124,42 @@ class ForkPublicationTests(ProductionFixture):
         self.assertEqual(len(fx.local.pulls()), 1)
         self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
         self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], merged)
+
+    def test_lost_create_reservation_survives_automatic_settings_refresh(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        fx.local.lose_next_create = True
+        self.assertEqual(fx.run(101)["state"], "waiting")
+        [pull] = fx.local.pulls()
+        fx.local.update(fx.remote, pull["number"], state="closed")
+        reply = fx.transport.reply
+
+        def stale_list(method, path, **kwargs):
+            return [] if (method, path) == ("GET", "/pulls") else reply(method, path, **kwargs)
+
+        def step():
+            return runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+
+        with patch.object(fx.transport, "reply", side_effect=stale_list):
+            for _ in range(CREATE_POLLS):
+                fx.run(step().due)
+            self.assertEqual((step().state, step().failures), (StepState.BLOCKED, 1))
+            self.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "fixtureRevision": 1})
+            self.assertEqual(fx.run(700)["state"], "waiting")
+            self.assertTrue(step().external["integration"]["create_attempted"])
+            self.assertEqual(step().external["integration"]["create_polls"], 1)
+            for _ in range(CREATE_POLLS - 1):
+                fx.run(step().due)
+            self.assertEqual(step().state, StepState.BLOCKED)
+
+        self.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "fixtureRevision": 2})
+        before = len(fx.transport.requests)
+        self.assertEqual(fx.run(1000)["state"], "waiting")
+        self.assertEqual(fx.transport.requests[before], ("GET", "/pulls"))
+        self.assertEqual(step().external["integration"]["number"], pull["number"])
+        self.assertEqual((len(fx.pushes), len(fx.local.pulls()), fx.transport.requests.count(("POST", "/pulls"))),
+                         (1, 1, 1))
 
     def test_non_default_fork_base_blocks_before_push(self):
         self.fixture.clean_release()
@@ -330,6 +366,72 @@ class ForkPublicationTests(ProductionFixture):
         self.assertEqual(len(moved), 1)
         self.assertEqual(len(fx.pushes), 1)
         self.assertNotIn(("POST", "/pulls"), fx.transport.requests)
+
+    def moved_ref(self, start=100):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        prepared = fx.run(start)
+        self.assertEqual(prepared["state"], "waiting", fx.read(prepared["plan"]))
+        plan = prepared["plan"]
+        reply = fx.transport.reply
+
+        def move(method, path, **kwargs):
+            if (method, path) == ("GET", "/pulls") and fx.pushes:
+                branch = kwargs["query"]["head"].split(":", 1)[1]
+                git("update-ref", f"refs/heads/{branch}", self.fixture.private, cwd=self.fixture.fork)
+            return reply(method, path, **kwargs)
+
+        with patch.object(fx.transport, "reply", side_effect=move):
+            self.assertEqual(fx.run(start + 1)["state"], "waiting")
+        return fx, lambda: runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+
+    def test_permanently_moved_fork_ref_and_failed_reads_reach_reconciliation_deadline(self):
+        fx, step = self.moved_ref()
+        deadline = 101 + RECONCILIATION_SECONDS
+        self.assertEqual(step().external["integration"]["ref_polls"], 1)
+        with patch.object(fx.transport, "reply", side_effect=URLError("fixture timeout")), \
+                closing(sqlite3.connect(self.db_path)) as resumed:
+            self.assertEqual(fx.run(step().due)["state"], "waiting")
+            fresh_cache = self.root / "deadline-restarted-sources"
+            fresh_cache.mkdir(mode=0o700)
+            self.assertEqual(fx.run(deadline - 1, db=resumed, cache=fresh_cache)["state"], "waiting")
+            self.assertEqual(step().external["integration"]["ref_polls"], 1)
+            self.assertEqual(step().external["integration"]["reconcile_started"], 101)
+            self.assertEqual(step().due, deadline)
+            requests = list(fx.transport.requests)
+            self.assertEqual(fx.run(deadline, db=resumed, cache=fresh_cache)["state"], "blocked")
+            self.assertEqual((step().result["reason"], step().failures), ("ReconciliationUnavailable", 1))
+            self.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "fixtureRevision": 1})
+            self.assertEqual(fx.run(deadline + 1)["state"], "blocked")
+            self.assertEqual(fx.transport.requests, requests)
+        self.assertEqual((len(fx.pushes), len(fx.local.pulls())), (1, 0))
+
+    def test_backward_clock_cannot_extend_fork_reconciliation_beyond_pass_cap(self):
+        fx, step = self.moved_ref(start=1000)
+        self.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "fixtureRevision": 1})
+        with patch("engineer_updates.MAX_RECONCILIATION_PASSES", 3), \
+                patch.object(fx.transport, "reply", side_effect=URLError("fixture timeout")):
+            self.assertEqual(fx.run(100)["state"], "waiting")  # The refresh makes it due despite the clock rollback.
+            self.assertEqual(fx.run(step().due)["state"], "waiting")
+            saved = step().external["integration"]
+            self.assertEqual((saved["reconcile_started"], saved["reconcile_passes"], saved["ref_polls"]), (1001, 3, 1))
+            self.assertLess(step().due, saved["reconcile_started"])
+            requests = list(fx.transport.requests)
+            self.assertEqual(fx.run(step().due)["state"], "blocked")
+            self.assertEqual((step().result["reason"], step().failures), ("ReconciliationUnavailable", 1))
+            self.assertEqual(fx.transport.requests, requests)
+
+    def test_fork_ref_recovers_from_a_short_burst_of_failed_reads(self):
+        fx, step = self.moved_ref()
+        with patch.object(fx.transport, "reply", side_effect=URLError("fixture timeout")):
+            for _ in range(5):
+                self.assertEqual(fx.run(step().due)["state"], "waiting")
+            self.assertEqual((step().external["integration"]["ref_polls"], step().failures), (1, 0))
+        saved = step().external["integration"]
+        git("update-ref", f"refs/heads/{saved['branch']}", saved["tested_head"], cwd=self.fixture.fork)
+        self.assertEqual(fx.run(step().due)["state"], "waiting")
+        self.assertEqual(step().external["integration"]["phase"], "follow")
+        self.assertEqual((len(fx.pushes), len(fx.local.pulls())), (1, 1))
 
     def prepare_publication(self, fixture):
         first = fixture.run(100)

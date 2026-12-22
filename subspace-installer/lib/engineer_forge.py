@@ -95,6 +95,14 @@ class CreateRejected(ForgeError):
     """GitHub refused creation or never confirmed the bounded read-only reconciliation."""
 
 
+RECONCILIATION_SECONDS = 3600
+
+
+class ReconciliationUnavailable(ForgeError):
+    def __init__(self):
+        super().__init__("Verify the recorded Engineer branch and pull request on GitHub; publication could not be reconciled in time")
+
+
 class VisibilityLag(Unconfirmed):
     """A successful read did not yet report a tested ref or an identified PR."""
 
@@ -615,7 +623,11 @@ class Publication:
 
     def bind(self, commit, message, *, delivered=False, remember=None, observing_create=False,
              before_create=None, retry_create=None):
-        """A deterministic head owns one PR, even after it closes or merges. Never blindly retry a POST."""
+        """Both consumers must use the all-state branch lookup before any POST, regardless of their checkpoint flags.
+
+        An ambiguous POST can outlive a temporarily empty listing: the reservation forbids another create until
+        read-only reconciliation finds it. A known pull number is followed without entering this create path.
+        """
         pull = self.find(commit, delivered=delivered, remember=remember)
         if pull is None:
             if observing_create:

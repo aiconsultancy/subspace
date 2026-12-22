@@ -26,16 +26,19 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+import time
 
 from engineer_checks import CheckReceipt
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
-from engineer_forge import (CREATE_POLLS, BranchMissing, CreateLag, CreateRejected, Forge, ForgeError, PushRejected,
-                            RetryableForgeError, Unconfirmed, VisibilityLag, require_commit)
+from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag, CreateRejected,
+                            Forge, ForgeError, PushRejected, ReconciliationUnavailable, RetryableForgeError,
+                            Unconfirmed, VisibilityLag, require_commit)
 from engineer_plan_model import StepState
 from engineer_plans import digest
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation
-from engineer_updates import Outcome, done, error_text, forge_outcome
+from engineer_updates import (Outcome, bound_reconciliation, done, error_text, forge_outcome, reconciliation_left,
+                              start_reconciliation)
 from fleet_validate import COMMIT_SHA
 
 STEP = "deploy-repo"
@@ -65,6 +68,8 @@ class Pending:
     create_attempted: bool = False
     create_polls: int = 0
     refused: str | None = None
+    reconcile_started: int | None = None
+    reconcile_passes: int = 0
 
 
 @dataclass(frozen=True)
@@ -203,7 +208,9 @@ class DeployRepoStep:
         inputs = digest([repository, base, [list(pin) for pin in move], sorted([list(path), value]
                                                                             for path, value in settings.items())])
         stored = context.previous.external if context.previous is not None else None
-        run = Run(self, repository, base, move, settings, Checkpoint.resume(stored, inputs), context.save)
+        plans = getattr(context, "store", None)
+        clock = plans.now if plans is not None else time.time
+        run = Run(self, repository, base, move, settings, Checkpoint.resume(stored, inputs), context.save, clock)
         try:
             if context.previous is not None and context.previous.attempts == 0:
                 run.reset_refusal()
@@ -224,6 +231,8 @@ class DeployRepoStep:
                                                  **({"receipt": brief(receipt)} if receipt else {})})
         # The checkpoint as far as this run got, even when it stopped part way: a push it recorded is reconciled.
         checkpoint = run.checkpoint
+        if checkpoint.pending is not None:
+            outcome = bound_reconciliation(outcome, checkpoint.pending.reconcile_started, int(clock()))
         result = {**(outcome.result or {}), **({"superseded": list(checkpoint.superseded)}
                                                if checkpoint.superseded else {})}
         return replace(outcome, result=result, external=checkpoint.wire())
@@ -239,6 +248,7 @@ class Run:
     settings: dict
     checkpoint: Checkpoint
     save: Callable[[dict], bool] | None = None
+    clock: Callable[[], float] = time.time
 
     def record(self, checkpoint):
         """Keep checkpoint, saved to the journal under the step's claim before anything is pushed for it."""
@@ -253,8 +263,19 @@ class Run:
     def reset_refusal(self):
         pending = self.checkpoint.pending
         if pending is not None and pending.refused is not None:
+            # A planner refresh can reopen polling, but it does not prove a POST failed.
+            renewed_push = not (pending.delivered or pending.create_attempted or self.checkpoint.pull)
             self.update_pending(refused=None, attempted=False, observations=0, redeliveries=0,
-                                create_attempted=False, create_polls=0)
+                                create_polls=0, visibility_polls=0,
+                                **({"reconcile_started": None, "reconcile_passes": 0} if renewed_push else {}))
+
+    def start_reconciliation(self):
+        pending = self.checkpoint.pending
+        self.update_pending(**start_reconciliation(pending.reconcile_started, pending.reconcile_passes, int(self.clock())))
+
+    def within_budget(self):
+        if reconciliation_left(self.checkpoint.pending.reconcile_started, int(self.clock())) <= 0:
+            raise ReconciliationUnavailable()
 
     @contextmanager
     def deployment(self):
@@ -365,6 +386,7 @@ class Run:
             base = checkpoint.base or step.forge.default_branch()
             self.record(replace(checkpoint, branch=prepared.branch, base=base, repairing=None,
                                 pending=Pending(prepared.commit)))
+            self.start_reconciliation()
             publication = self.publication()
             existing = self.push_pending(store, publication)
             return existing if existing is not None else self.bind_pending(publication, store)
@@ -377,6 +399,7 @@ class Run:
         pending = checkpoint.pending
         previous = checkpoint.head if checkpoint.head != pending.intended else None
         def reserve_write():
+            self.within_budget()
             self.update_pending(attempted=True, redeliveries=pending.redeliveries + int(pending.attempted), observations=0)
 
         try:
@@ -401,9 +424,9 @@ class Run:
         self.record(replace(checkpoint, pending=replace(pending, visibility_polls=polls)))
         if pending.delivered and polls == DELIVERY_POLLS:
             name = f"pull request #{checkpoint.pull}" if checkpoint.pull is not None else f"branch {checkpoint.branch}"
-            if checkpoint.pull is None and isinstance(error, BranchMissing):
-                return Outcome.blocked({"action": f"Restore the tested {name} or reset the plan: {error_text(error)}"},
-                                       operator=False)
+            if checkpoint.pull is None and isinstance(error, (BranchMissing, BranchMoved)):
+                action = f"Restore the tested {name} or reset the plan: {error_text(error)}"
+                return self.refuse_publication(PushRejected(action))
             return Outcome.blocked({"action": f"Verify {name} on GitHub: {error_text(error)}"}, operator=True)
         return forge_outcome(error)
 
@@ -432,10 +455,14 @@ class Run:
                 return self.bind_pending(publication, store)
         try:
             if checkpoint.pull is None:
+                def reserve_create():
+                    self.within_budget()
+                    self.update_pending(create_attempted=True)
+
                 pull = publication.bind(pending.intended, lambda: self.create_message(pending.intended, store),
                                         delivered=pending.delivered, remember=self.remember_pull,
                                         observing_create=pending.create_attempted,
-                                        before_create=lambda: self.update_pending(create_attempted=True),
+                                        before_create=reserve_create,
                                         retry_create=lambda: self.update_pending(create_attempted=False))
             else:
                 return self.observe_delivered_pull(publication, publication.pending_status(checkpoint.pull))
@@ -443,21 +470,24 @@ class Run:
             polls = self.checkpoint.pending.create_polls + 1
             self.update_pending(create_polls=polls)
             if polls >= CREATE_POLLS:
-                return self.refuse_create(CreateRejected("Verify or restore the pull request before resetting the plan; GitHub did not confirm creation"))
+                return self.refuse_publication(CreateRejected("Verify or restore the pull request before resetting the plan; GitHub did not confirm creation"))
             return forge_outcome(error)
         except CreateRejected as error:
-            return self.refuse_create(error)
+            return self.refuse_publication(error)
         except VisibilityLag as error:
             return self.wait_delivery(error)
         self.confirm(pull)
         return pull
 
-    def refuse_create(self, error):
+    def refuse_publication(self, error):
         self.update_pending(refused=error_text(error))
         return forge_outcome(error)
 
     def closed_pending(self, pull):
         if pull is not None and pull.commit != self.checkpoint.pending.intended and pull.state != "open":
+            if pull.state == "closed":
+                # This is a confirmed operator prerequisite, not unavailable reconciliation.
+                self.update_pending(reconcile_started=None, reconcile_passes=0)
             return Outcome.blocked({"action": f"Review pull request #{pull.number}: it closed without the tested update"},
                                    operator=pull.state == "closed")
 
@@ -476,6 +506,7 @@ class Run:
         pending = checkpoint.pending
         if pending.refused is not None:
             return Outcome.blocked({"action": pending.refused}, operator=False)
+        self.start_reconciliation()
         publication = self.publication()
         try:
             pull = publication.pending_status(checkpoint.pull) if checkpoint.pull is not None else None
@@ -497,7 +528,7 @@ class Run:
             self.record(replace(checkpoint, pending=replace(pending, observations=pending.observations + 1)))
             return forge_outcome(Unconfirmed("The Engineer branch has not confirmed the attempted push"))
         if pending.redeliveries >= MAX_REDELIVERIES:
-            return forge_outcome(PushRejected("Git did not confirm delivery after guarded retries; verify the Engineer branch"))
+            return self.refuse_publication(PushRejected("Git did not confirm delivery after guarded retries; verify the Engineer branch"))
         # Two read-only polls did not confirm delivery. Try the recorded commit under the original lease, no checks.
         with self.deployment() as store:
             existing = self.push_pending(store, publication)

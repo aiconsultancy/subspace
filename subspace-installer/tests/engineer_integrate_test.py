@@ -371,8 +371,12 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual((row.state, row.failures, len(attempts)), (StepState.BLOCKED, 1, 3 if ambiguous else 1))
             action = row.result["action"]
             self.assertIn("guarded retries" if ambiguous else "missing workflows permission", action)
+            self.assertEqual(row.external["integration"]["refused"], action)
+            transport = self.publication(fork, integration).forge
+            requests = list(transport.requests)
             with patch.object(integration, "runner", side_effect=self.fail), patch.object(self.plans, "clock", return_value=row.due):
                 self.assertEqual(self.phase(integration, plan)["action"], action)
+            self.assertEqual(transport.requests, requests)
 
     def test_create_number_is_saved_before_a_delayed_numbered_read(self):
         fork = self.fork(self.fixture.newer_release())
@@ -391,6 +395,53 @@ class IntegrationTests(unittest.TestCase):
                 self.phase(integration, plan)
             self.assertEqual(publication.forge.requests, [("GET", "/pulls/1")])
             self.assertEqual(self.plans.step(plan.id, STEP).external["integration"]["phase"], "follow")
+
+    def test_create_number_is_retained_when_the_numbered_view_stays_wrong(self):
+        fork = self.fork(self.fixture.newer_release())
+        with self.integration(fork, self.fail) as integration:
+            plan = self.plan(fork)
+            self.phase(integration, plan)
+            publication = self.publication(fork, integration)
+            publication.forge.numbered_missing = True
+            self.phase(integration, plan)
+            publication.forge.numbered_missing = False
+            reply = publication.forge.reply
+
+            def wrong_head(method, path, **kwargs):
+                result = reply(method, path, **kwargs)
+                if path == "/pulls/1":
+                    result["head"]["sha"] = fork.head
+                return result
+
+            with patch.object(publication.forge, "reply", side_effect=wrong_head):
+                for observation in range(5):
+                    row = self.plans.step(plan.id, STEP)
+                    self.assertEqual((row.state, row.failures, row.external["integration"]["number_polls"]),
+                                     (StepState.WAITING, 0, observation))
+                    with patch.object(self.plans, "clock", return_value=row.due):
+                        self.phase(integration, plan)
+            row = self.plans.step(plan.id, STEP)
+            self.assertEqual((row.state, row.failures, row.external["integration"]["number"]), (StepState.BLOCKED, 1, 1))
+            self.assertIn("Verify pull request #1", row.result["action"])
+            self.assertEqual(row.external["integration"]["refused"], row.result["action"])
+            self.assertEqual(publication.forge.requests.count(("POST", "/pulls")), 1)
+
+    def test_numbered_wrong_head_and_moved_ref_refuse_without_waiting(self):
+        fork = self.fork(self.fixture.newer_release())
+        with self.integration(fork, self.fail) as integration:
+            plan = self.plan(fork)
+            self.phase(integration, plan)
+            publication = self.publication(fork, integration)
+            publication.forge.numbered_missing = True
+            self.phase(integration, plan)
+            publication.forge.numbered_missing = False
+            git("update-ref", f"refs/heads/{fork.integration_branch}", fork.head, cwd=self.forge.repositories[fork.repository])
+            with patch.object(self.plans, "clock", return_value=self.plans.step(plan.id, STEP).due):
+                self.phase(integration, plan)
+            row = self.plans.step(plan.id, STEP)
+            self.assertEqual((row.state, row.failures, row.external["integration"]["number"]), (StepState.BLOCKED, 1, 1))
+            self.assertIn("the head changed", row.result["action"])
+            self.assertEqual(row.external["integration"]["refused"], row.result["action"])
 
     def test_final_push_allowance_is_durable_and_a_lost_last_reply_is_reconciled(self):
         fork = self.fork(self.fixture.newer_release())
