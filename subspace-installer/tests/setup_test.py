@@ -3754,6 +3754,24 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         with self.assertRaisesRegex(fleet_setup.SetupError, "literal NODE_ENV"):
             fleet_setup.api_mode({**answers, "agentListener": True})
 
+    def test_retry_replacement_stays_after_fallback_and_listener_off_is_explicit(self):
+        answers, _ = self.answers()
+        setting = fleet_setup.MIGRATION_RETRY_SETTING
+        fallback = "WORKOS_AUDIENCE=${" + setting + "-fallback}\n"
+        self.private("api.env", fallback + f"{setting}='420'# seconds\nAGENT_PORT=99\nAGENT_PORT\n")
+        with patch.dict(os.environ):
+            os.environ.pop("AGENT_PORT", None)
+            os.environ.pop(setting, None)
+            self.up({**answers, "agentListener": False})
+        written = (fleet_setup.INPUTS / "api.env").read_text()
+        self.assertIn(fallback + f"{setting}=420\n", written)
+        self.assertEqual([line for line in written.splitlines() if line.startswith("AGENT_PORT")], ["AGENT_PORT="])
+
+    def test_signed_marker_is_only_a_top_level_comment(self):
+        marker = fleet_setup.SIGNED_LOCAL_API
+        self.assertTrue(fleet_setup.signed_api_header(f"# heading\n{marker}\n"))
+        self.assertFalse(fleet_setup.signed_api_header(f"TEXT='first\n{marker}\nlast'\n"))
+
     def test_external_postgres_uses_short_health_grace(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
         self.up(answers)

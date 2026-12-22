@@ -3266,11 +3266,13 @@ def api_quote_end(quote):
     return re.compile(rf"(?:[^\\{quote}]|\\.)*{quote}")
 
 
-def api_env_assignments(text):
+def api_env_assignments(text, *, comments=False):
     """Keep raw Compose dotenv values, including whole quoted multiline assignments."""
     lines = iter(enumerate(text.removeprefix("\ufeff").replace("\r\n", "\n").split("\n"), 1))
     for number, line in lines:
         if not line.strip() or line.lstrip().startswith("#"):
+            if comments and line.startswith("#"):
+                yield None, line
             continue
         match = API_ENV_ASSIGNMENT.fullmatch(line)
         require(match is not None, f"Invalid api.env assignment at line {number}. The API was not stopped.")
@@ -3301,7 +3303,14 @@ def api_env_assignments(text):
 
 def api_settings(assignments):
     """Interpret only literal settings used in setup decisions. Leave other Compose expressions untouched."""
-    settings = {key: value if value is not None else os.environ.get(key, "") for key, value in assignments}
+    settings = {}
+    for key, raw in assignments:
+        if raw is not None:
+            settings[key] = raw
+        elif key in os.environ:
+            settings[key] = os.environ[key]
+        else:
+            settings.setdefault(key, "")
     for key in DEV_AUTH.keys() | {"AGENT_PORT", "AGENT_ORGANISATION", "AGENT_TOKEN_AUDIENCE"}:
         if key not in settings:
             continue
@@ -3322,9 +3331,18 @@ def api_settings(assignments):
 def render_api_env(environment, *, signed, original, owned):
     """Preserve operator assignment order, including duplicates referenced by later interpolation."""
     previous = api_settings(original)
-    keep = {key for key, value in previous.items() if key not in owned and environment.get(key) == value}
-    pairs = [(key, str(value)) for key, value in environment.items() if key not in keep]
-    pairs.extend((key, raw) for key, raw in original if key in keep)
+    # Replace managed settings at their last occurrence. Adding a setting
+    # before an existing expression can change its interpolation fallback.
+    last = {key: index for index, (key, _) in enumerate(original)}
+    pairs = []
+    for index, (key, raw) in enumerate(original):
+        if key not in environment:
+            continue
+        if key not in owned and previous[key] == environment[key]:
+            pairs.append((key, raw))
+        elif index == last[key]:
+            pairs.append((key, str(environment[key])))
+    pairs.extend((key, str(value)) for key, value in environment.items() if key not in last)
     rendered = (SIGNED_LOCAL_API + "\n" if signed else "") + "".join(
         f"{key}\n" if value is None else f"{key}={value}\n" for key, value in pairs)
     require(list(api_env_assignments(rendered)) == pairs, "Could not render api.env as complete assignments.")
@@ -3332,8 +3350,8 @@ def render_api_env(environment, *, signed, original, owned):
 
 
 def signed_api_header(dotenv):
-    # Setup writes its marker as the first line, never inside a dotenv value.
-    return dotenv.removeprefix("\ufeff").partition("\n")[0].removesuffix("\r") == SIGNED_LOCAL_API
+    return (None, SIGNED_LOCAL_API) in api_env_assignments(dotenv, comments=True)
+
 
 
 def api_assignments():
@@ -3485,9 +3503,13 @@ def api_migration_retry_seconds(environment):
         value = os.environ[MIGRATION_RETRY_SETTING]
     else:
         raw = environment.get(MIGRATION_RETRY_SETTING, "")
-        # Literal decimal seconds, optionally quoted and followed by a comment.
-        match = re.fullmatch(r"""(['"]?)([0-9]*)\1(?:[ \t]+#.*)?[ \t]*""", raw)
-        value = match[2] if match else raw
+        if raw.startswith(("'", '"')):
+            end = api_quote_end(raw[0]).match(raw, 1)
+            require(end is not None, f"Unterminated {MIGRATION_RETRY_SETTING} in api.env.")
+            raw = raw[1:end.end() - 1]
+        # Literal decimal seconds, optionally followed by a comment.
+        match = re.fullmatch(r"([0-9]*)(?:[ \t]+#.*)?[ \t]*", raw)
+        value = match[1] if match else raw
     value = value or str(DEFAULT_MIGRATION_RETRY_SECONDS)
     require(re.fullmatch(r"[1-9][0-9]{0,3}", value) and int(value) <= 1800,
             f"Invalid PostgreSQL migration configuration: {MIGRATION_RETRY_SETTING} must be an integer from 1 to 1800. The API was not stopped.")
@@ -3528,7 +3550,7 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
     merged.update(hook)
     irc_volumes = irc_hook_files(hook, secret_store)
     # Unchanged operator hooks can reference earlier values in the file.
-    owned = set(connection) | {MIGRATION_RETRY_SETTING}
+    owned = set(connection) | {MIGRATION_RETRY_SETTING, "AGENT_PORT"}
     write_private(INPUTS / "api.env", render_api_env(merged, signed=mode.signed, original=mode.original, owned=owned))
     if external:
         ca = ""
