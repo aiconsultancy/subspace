@@ -371,7 +371,7 @@ class Run:
             StepState.WAITING, {"pull": repaired.number, "testedHead": repaired.commit})
 
     def publication(self):
-        return self.step.forge.publication(self.checkpoint.branch, self.checkpoint.base)
+        return self.step.forge.publication(self.checkpoint.branch, self.checkpoint.base, plans=self.plans)
 
     def reserve_repair(self, parent):
         checkpoint = self.checkpoint

@@ -236,7 +236,7 @@ class ForgePublication:
         if remote_key(fork.repository) != remote_key(f"https://github.com/{forge.repository}.git"):
             raise IntegrationError("The forge does not belong to the recorded fork repository")
         self.forge, self.mirror, self.runner = forge, mirror, runner
-        self.pull = forge.publication(fork.integration_branch, fork.branch, new_policy=self.require_new_base)
+        self.pull = forge.publication(fork.integration_branch, fork.branch, new_policy=self.require_new_base, plans=plans)
 
     @staticmethod
     def require_new_base(publication, default):
@@ -318,7 +318,7 @@ class ForgePublication:
             if polls < CREATE_POLLS:
                 record(create_polls=polls)
                 raise
-            action = "Verify or restore the pull request before resetting the plan; GitHub did not confirm creation"
+            action = "Verify or restore the pull request before resetting the plan; if absent, open it at the tested head for adoption"
             record(create_polls=polls, refused=action)
             raise CreateRejected(action) from None
         except CreateRejected as error:

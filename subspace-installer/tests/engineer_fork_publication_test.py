@@ -125,6 +125,21 @@ class ForkPublicationTests(ProductionFixture):
         self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
         self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], merged)
 
+    def test_legacy_handoff_can_adopt_an_operator_pull_on_the_same_plan(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        with self.db:
+            self.db.execute("UPDATE plan_steps SET external=json_remove(external, '$.integration.create_attempted') "
+                            "WHERE plan=? AND step='integrate:subspace'", (plan,))
+        self.assertEqual(fx.run(101)["state"], "waiting")
+        row = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        branch = row.external["integration"]["branch"]
+        fx.local.create(fx.remote, branch, "main", "Recover integration", "Already tested")
+        self.assertEqual(fx.run(row.due), {"plan": plan, "state": "waiting"})
+        self.assertEqual(fx.read(plan)["external"]["integration"]["number"], 1)
+        self.assertNotIn(("POST", "/pulls"), fx.transport.requests)
+
     def test_lost_create_reservation_survives_automatic_settings_refresh(self):
         self.fixture.clean_release()
         fx = self.fork_publication()

@@ -193,6 +193,18 @@ class ForgeTests(unittest.TestCase):
         with self.assertRaises(HeadNotVisible):
             self.create()
 
+    def test_adopted_pull_excludes_a_create_when_a_later_listing_is_empty(self):
+        pull = self.create()
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        store = PlanStore(db)
+        publication = self.forge.publication(BRANCH, "main", plans=store)
+        self.assertEqual(publication.find(SHA), pull)
+        self.fake.row = None
+        with self.assertRaises(CreateLag):
+            publication.bind(SHA, lambda: ("title", "body"), creation=CreateReservation(store, False, lambda _: None))
+        self.assertEqual(self.fake.calls.count(("POST", "/pulls")), 1)
+
     def test_replacement_plan_cannot_create_again_even_after_repository_rename(self):
         for successor in (REPO, "example-org/renamed"):
             with self.subTest(repository=successor), tempfile.TemporaryDirectory() as root:

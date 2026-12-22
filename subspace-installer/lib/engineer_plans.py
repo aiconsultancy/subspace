@@ -262,6 +262,11 @@ class PlanStore:
             self.db.execute("BEGIN IMMEDIATE")
             yield self.db
 
+    def adopt_create(self, repository_id, branch):
+        """Keep confirmed external evidence independently of the current attempt's claim."""
+        with self.write() as db:
+            db.execute("INSERT OR IGNORE INTO publication_creates VALUES (?, ?)", (repository_id, branch))
+
     def change_create(self, repository_id, branch, attempted, checkpoint):
         """Commit the reservation and claim-checked checkpoint together, before network I/O."""
         with self.write() as db:

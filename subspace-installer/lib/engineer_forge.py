@@ -410,8 +410,8 @@ class Forge:
         return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{self.push_url}.extraHeader",
                 "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
 
-    def publication(self, branch, base, *, new_policy: Callable[["Publication", str], None] | None = None):
-        return Publication(self, branch, base, new_policy)
+    def publication(self, branch, base, *, new_policy: Callable[["Publication", str], None] | None = None, plans=None):
+        return Publication(self, branch, base, new_policy, plans)
 
     def _check_pages(self, commit, listing):
         """Fetch every page of a listing, each the size its count calls for, then check the whole listing once."""
@@ -452,6 +452,8 @@ class Publication:
     branch: str
     base: str
     new_policy: Callable[["Publication", str], None] | None = None
+
+    plans: object = None
 
     def __post_init__(self):
         engineer_branch(self.branch)
@@ -513,7 +515,15 @@ class Publication:
                                    require_unpaginated=True)
         if not isinstance(rows, list) or len(rows) >= PAGE_SIZE or any(not isinstance(row, dict) for row in rows):
             raise ForgeError("GitHub did not return a complete pull request lookup")
-        return [(self._identity(row), commit_sha(field(row, "head", "sha"))) for row in rows]
+        bound = [(self._identity(row), commit_sha(field(row, "head", "sha"))) for row in rows]
+        if bound and self.plans is not None:
+            # Adopted PRs also exclude a later create, even if a stale
+            # all-state listing hides them from a replacement plan.
+            identity = field(rows[0], "head", "repo").get("id")
+            if type(identity) is not int or not 0 < identity < 2**63:
+                identity = 0  # As for migrated receipts without a repository ID.
+            self.plans.adopt_create(identity, self.branch)
+        return bound
 
     @contextmanager
     def _scratch(self, store, runner):
@@ -680,16 +690,21 @@ class Publication:
             self._admit_new(default)
             if (existing := self.find(commit, delivered=delivered, remember=remember)) is not None:
                 return existing
-            # The create API takes a branch name; read the ref after the final lookup.
-            visible = self.forge.remote_head(self.branch)
-            if visible is None:
-                raise BranchMissing("The Engineer branch is not visible; it may be missing or the ref read may lag")
-            if visible != commit:
-                raise BranchMoved("The Engineer branch does not yet report the tested commit")
             title, body = message()
             if not creation.reserve(identity, self.branch):
                 raise CreateLag("A previous plan attempted this pull request. Waiting for GitHub to show it.")
 
+            # GitHub takes a branch name. Do all preparation and durable
+            # writes before the last ref read. No POST on a failed read.
+            try:
+                visible = self.forge.remote_head(self.branch)
+                if visible is None:
+                    raise BranchMissing("The Engineer branch is not visible; it may be missing or the ref read may lag")
+                if visible != commit:
+                    raise BranchMoved("The Engineer branch does not yet report the tested commit")
+            except Exception:
+                creation.refused(identity, self.branch)
+                raise
             try:
                 number = self._create(title, body)
             except (RateLimited, CreateRejected, HeadNotVisible):
