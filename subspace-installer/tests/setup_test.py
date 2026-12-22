@@ -3690,6 +3690,39 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(calls[-1][-1], "--require-idle")
         self.assertFalse(any(args[0] == "up" for args in calls))
 
+    def test_retry_budget_checked_in_mode_selection_without_compose(self):
+        answers, _ = self.answers()
+        setting = fleet_setup.MIGRATION_RETRY_SETTING
+        with patch.dict(os.environ), patch.object(fleet_setup, "compose", side_effect=AssertionError):
+            os.environ.pop(setting, None)
+            for raw in ("0", "1801", "invalid", "12.5", "'42\n0'", "'unterminated"):
+                before = f"{setting}={raw}\n"
+                self.private("api.env", before)
+                with self.subTest(raw=raw), self.assertRaises(fleet_setup.SetupError):
+                    fleet_setup.api_mode(answers)
+                self.assertEqual((fleet_setup.INPUTS / "api.env").read_text(), before)
+            self.private("api.env", f"export {setting} = '420' # seconds\n")
+            self.assertEqual(fleet_setup.api_mode(answers).environment[setting], "420")
+
+    def test_retry_override_replaces_whole_assignment_and_preserves_neighbour(self):
+        answers, _ = self.answers()
+        setting = fleet_setup.MIGRATION_RETRY_SETTING
+        kept = "TEXT='line one\nAGENT_PORT=99\nline three' # preserved\n"
+        self.private("api.env", f"{setting}='outside\ncontinued'\n{kept}")
+        with patch.dict(os.environ, {setting: "420"}):
+            self.up(answers)
+        written = (fleet_setup.INPUTS / "api.env").read_text()
+        self.assertEqual(written.count(f"{setting}=420\n"), 1)
+        self.assertNotIn("continued", written)
+        self.assertIn(kept, written)
+        self.assertFalse(fleet_setup.agent_listener_enabled())
+
+    def test_external_postgres_uses_short_health_grace(self):
+        answers, _ = self.answers("--database-url-file", self.url_file)
+        self.up(answers)
+        self.assertIn("    healthcheck:\n      start_period: 10s\n",
+                      (fleet_setup.INPUTS / "api.override.yaml").read_text())
+
     def test_invalid_migration_budget_does_not_stop_the_api(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
         calls = []

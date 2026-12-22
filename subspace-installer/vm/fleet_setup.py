@@ -159,6 +159,7 @@ MIGRATIONS_PENDING = 3
 MIGRATIONS_LOCK_BUSY = 4
 MIGRATIONS_INVALID_CONFIGURATION = 5
 MIGRATIONS_CLIENTS_PRESENT = 6
+API_ENV_ASSIGNMENT = re.compile(r"[ \t]*(?:export[ \t]+)?([\w.\[\]-]+)[ \t]*(?:[=:][ \t]*(.*))?\Z")
 MIGRATION_RETRY_SETTING = "SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS"
 DEFAULT_MIGRATION_RETRY_SECONDS = 300  # Matches the API's default and Compose environment.
 # The fleet's toolchains as the person confirmed them, each with where it came from, beside answers.json: what
@@ -2751,7 +2752,7 @@ def fleet_api_choice(setting, stargate, features):
 
 def compose(*args, capture=False, check=True, env=None, input_text=None):
     api_env = INPUTS / "api.env"
-    if api_env.is_file() and SIGNED_LOCAL_API in api_env.read_text().splitlines():
+    if api_env.is_file() and signed_api_header(api_env.read_text()):
         # Compose gives the caller's environment precedence over --env-file.
         env = {**(os.environ if env is None else env), "AGENT_TOKEN_AUDIENCE": local_api_origin()}
     # Docker Compose passes its standard input to 'exec' and 'run' commands, which would otherwise read on from
@@ -3261,6 +3262,46 @@ def dev_sign_in(environment):
     return environment.get("ENABLE_DEV_AUTH") == "true" and "dev" in providers
 
 
+def api_env_assignments(text):
+    """Keep raw Compose dotenv values, including whole quoted multiline assignments."""
+    lines = iter(enumerate(text.removeprefix("\ufeff").split("\n"), 1))
+    for number, line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = API_ENV_ASSIGNMENT.fullmatch(line)
+        require(match is not None, f"Invalid api.env assignment at line {number}. The API was not stopped.")
+        key, value = match.groups()
+        value = value or ""
+        if value.startswith(("'", '"')):
+            quote = value[0]
+            # Keep escapes, interpolation and comments raw. A delimiter preceded
+            # by an escape does not finish the assignment.
+            closing = re.compile(rf"(?:[^\\{quote}]|\\.)*{quote}")
+            parts = [value]
+            segment = value[1:]
+            while (end := closing.match(segment)) is None:
+                continuation = next(lines, None)
+                require(continuation is not None,
+                        f"Unterminated api.env value at line {number}. The API was not stopped.")
+                # The physical newline consumes any escape at the end of the prior segment.
+                segment = continuation[1]
+                parts.append(segment)
+            trailer = segment[end.end():].lstrip()
+            require(not trailer or trailer.startswith("#"),
+                    f"Invalid api.env quoted value at line {number}. The API was not stopped.")
+            value = "\n".join(parts)
+        yield key, value
+
+
+def render_api_env(environment, *, signed=False):
+    return (SIGNED_LOCAL_API + "\n" if signed else "") + "".join(f"{key}={value}\n" for key, value in environment.items())
+
+
+def signed_api_header(dotenv):
+    # Setup writes its marker as the first line, never inside a dotenv value.
+    return dotenv.removeprefix("\ufeff").partition("\n")[0].removesuffix("\r") == SIGNED_LOCAL_API
+
+
 def api_environment(answers, environment, external=False):
     """api.env as api_up writes it: environment (setup's own settings) over what an earlier run wrote there and
     the operator kept or changed. Returns the settings and whether the agent listener is on.
@@ -3271,9 +3312,8 @@ def api_environment(answers, environment, external=False):
     kept = {}
     if previous.exists():
         # Keep what the operator set, such as WorkOS or Entra and turning development sign-in off.
-        for line in previous.read_text().splitlines():
-            key, _, value = line.partition("=")
-            if key and not key.startswith("#") and key not in environment:
+        for key, value in api_env_assignments(previous.read_text()):
+            if key not in environment:
                 kept[key] = value
     if not external:
         # The API's own PostgreSQL: never a URL an earlier run, or anyone, left in api.env, which Compose would
@@ -3338,7 +3378,7 @@ def signed_local_access(answers, environment, listener):
         return False
     previous = INPUTS / "api.env"
     return (answers.get("agentListener") is False or not previous.is_file()
-            or SIGNED_LOCAL_API in previous.read_text().splitlines()
+            or signed_api_header(previous.read_text())
             or local_signed_api(read_json(INPUTS / "fleet.json", {})))
 
 
@@ -3357,8 +3397,10 @@ def api_mode(answers):
     if not answers.get("api"):
         return None
     environment, listener = api_environment(answers, {}, external=external_database(answers))
-    return ApiMode(dev_sign_in(environment), listener, signed_local_access(answers, environment, listener),
-                   environment)
+    environment[MIGRATION_RETRY_SETTING] = str(api_migration_retry_seconds(environment))
+    signed = signed_local_access(answers, environment, listener)
+    validate_api_env(environment, signed=signed)
+    return ApiMode(dev_sign_in(environment), listener, signed, environment)
 
 
 def planned_api_block(answers, mode):
@@ -3397,17 +3439,31 @@ def replace_tree(source, target, *ignored):
 def api_migration_retry_seconds(environment):
     # Compose gives the process environment precedence over api.env. A blank
     # value uses the Compose default; write the validated decimal to api.env.
-    value = os.environ.get(MIGRATION_RETRY_SETTING, environment.get(MIGRATION_RETRY_SETTING, ""))
+    if MIGRATION_RETRY_SETTING in os.environ:
+        value = os.environ[MIGRATION_RETRY_SETTING]
+    else:
+        raw = environment.get(MIGRATION_RETRY_SETTING, "")
+        # Literal decimal seconds, optionally quoted and followed by a comment.
+        match = re.fullmatch(r"""(['"]?)([0-9]*)\1(?:[ \t]+#.*)?[ \t]*""", raw)
+        value = match[2] if match else raw
     value = value or str(DEFAULT_MIGRATION_RETRY_SECONDS)
     require(re.fullmatch(r"[1-9][0-9]{0,3}", value) and int(value) <= 1800,
             f"Invalid PostgreSQL migration configuration: {MIGRATION_RETRY_SETTING} must be an integer from 1 to 1800. The API was not stopped.")
     return int(value)
 
 
+def validate_api_env(environment, *, signed):
+    """Check the generated operator settings while ingress and the old API still run."""
+    rendered = render_api_env(environment, signed=signed)
+    require(list(api_env_assignments(rendered)) == [(key, str(value)) for key, value in environment.items()],
+            "Could not render the planned api.env as complete assignments. The API was not stopped.")
+    return rendered
+
+
 def api_up(answers, secret_store, hook, mode, migrate=False):
     """Start the API on this VM with the api.env of the run's ApiMode (mode, select's), never api.env reread now,
     overlaid with only setup's connection values and secrets, and its IRC hook."""
-    retry_seconds = api_migration_retry_seconds(mode.environment)
+    retry_seconds = int(mode.environment[MIGRATION_RETRY_SETTING])
     source = PAYLOAD / "subspace-api"
     require((source / "compose.yaml").is_file(), "The payload has no subspace-api/compose.yaml.")
     web = PAYLOAD / "subspace-web"
@@ -3437,9 +3493,7 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
         merged.pop(key, None)
     merged.update(hook)
     irc_volumes = irc_hook_files(hook, secret_store)
-    signing_marker = SIGNED_LOCAL_API + "\n" if mode.signed else ""
-    write_private(INPUTS / "api.env", signing_marker + "".join(
-        f"{key}={value}\n" for key, value in merged.items()))
+    write_private(INPUTS / "api.env", validate_api_env(merged, signed=mode.signed))
     if external:
         ca = ""
         if answers.get("databaseCaFile"):
@@ -3550,6 +3604,9 @@ def external_override(listener, ca, irc_volumes=()):
         "    restart: unless-stopped",
         "    depends_on: !reset {}",
         '    command: ["bun", "src/main.ts"]',
+        # External migrations run separately before this container starts.
+        "    healthcheck:",
+        "      start_period: 10s",
         "    ports: !override",
         f'      - "{LOOPBACK}:{API_PORT}:3000"',
         *([f'      - "{LOOPBACK}:{AGENT_API_PORT}:{AGENT_API_PORT}"'] if listener else []),
@@ -3628,16 +3685,13 @@ def api_healthy():
 
 def dev_auth_enabled():
     """Whether the API still offers development sign-in, which setup uses to act as the admin."""
-    environment = {}
-    for line in (INPUTS / "api.env").read_text().splitlines():
-        key, _, value = line.partition("=")
-        environment[key] = value
+    environment = dict(api_env_assignments((INPUTS / "api.env").read_text()))
     return dev_sign_in(environment)
 
 
 def agent_listener_enabled():
     """Whether api.env turns the API's agent listener on, on the port the fleet's agents are given."""
-    environment = dict(line.partition("=")[::2] for line in (INPUTS / "api.env").read_text().splitlines())
+    environment = dict(api_env_assignments((INPUTS / "api.env").read_text()))
     return environment.get("AGENT_PORT") == str(AGENT_API_PORT)
 
 
