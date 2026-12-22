@@ -27,6 +27,17 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         self.fx.clean_release()
         self.deployment_remote()
 
+    def test_expired_push_after_delivery_gets_only_one_fresh_first_create_window(self):
+        with patch("engineer_forge.Publication.bind", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.plan()
+            self.clock.now += 7200
+            with self.assertRaises(SystemExit):
+                self.plan()
+        self.clock.now += 7200
+        self.assertEqual(self.plan()["state"], "blocked")
+        self.assertEqual((self.push_count, self.github.posts), (1, 0))
+
     def test_throttled_create_stops_requests_and_does_not_count_a_visibility_poll(self):
         headers = Message()
         headers["Retry-After"] = "900"
@@ -301,6 +312,12 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
 
 
 class PendingMigrationTest(unittest.TestCase):
+    def test_nested_legacy_pending_and_consumed_recovery_survive_round_trip(self):
+        wire = {"inputs": "digest", "pending": {"intended": "a" * 40}}
+        self.assertFalse(Checkpoint.load(wire).pending.create_recovered)
+        wire["pending"]["create_recovered"] = True
+        self.assertTrue(Checkpoint.load(Checkpoint.load(wire).wire()).pending.create_recovered)
+
     def test_flat_pending_is_read_and_written_nested_without_pr_text(self):
         old = {"inputs": "digest", "intended": "a" * 40, "delivered": True, "delivery_polls": 2,
                "create_pull": {"title": "legacy text", "body": "legacy body"}}
@@ -308,7 +325,7 @@ class PendingMigrationTest(unittest.TestCase):
         self.assertEqual(wire["pending"], {"intended": "a" * 40, "delivered": True, "observations": 0,
                                            "visibility_polls": 2, "redeliveries": 0, "attempted": True,
                                            "create_attempted": True, "create_polls": 0, "refused": None,
-                                           "reconcile_started": None, "reconcile_passes": 0})
+                                           "reconcile_started": None, "reconcile_passes": 0, "create_recovered": False})
         self.assertNotIn("create_pull", wire)
         self.assertNotIn("intended", wire)
         self.assertEqual(Checkpoint.resume(wire, "digest").wire(), wire)

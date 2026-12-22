@@ -328,12 +328,13 @@ STATUSES = Listing("status", "statuses", {}, {"context": (str,), "state": (str,)
 class Forge:
     """A single validated repository and a narrowly scoped, in-memory credential."""
 
-    def __init__(self, repository, token, *, opener=None):
+    def __init__(self, repository, token, *, opener=None, writer=True):
         if not is_pins_repository(repository):
             raise ForgeError("expected a GitHub owner/repository name")
         if not callable(token):
             self._checked_token(token)
         self.repository = repository
+        self._writer = writer
         self._token = token
         self._open = opener or direct_opener()
 
@@ -405,6 +406,14 @@ class Forge:
     @property
     def push_url(self):
         return f"https://github.com/{self.repository}.git"
+
+    @property
+    def observing(self):
+        return self._writer is not True
+
+    def require_writer(self):
+        if self.observing:
+            raise RetryableForgeError("Waiting for the designated fleet to publish the tested branch and pull request")
 
     def push_environment(self):
         """Git configuration for the child's environment only. No token in the URL, command, file or diagnostics."""
@@ -589,6 +598,9 @@ class Publication:
         previous = commit_sha(previous) if previous is not None else None
         if previous is None and (existing := self.find(commit, remember=remember)) is not None:
             return existing
+        # A peer must not record a delivered push just because the branch exists.
+        # Its first evidence is the writer's matching pull, even after a crash between push and POST.
+        self.forge.require_writer()
         with self._checked_push(store, runner, commit, previous) as objects:
             remote = self.forge.remote_head(self.branch)
             if remote == commit:
@@ -633,8 +645,31 @@ class Publication:
     def find(self, commit, *, delivered=False, remember=None):
         """Find the PR bound to this head and base, refusing any untested head (or waiting while it lags)."""
         commit_sha(commit)
-        pull = self._find(remember)
-        return self.require_head(pull, commit, delivered=delivered) if pull is not None else None
+        # A writer records an uncertain POST's number immediately. A peer has no write
+        # to reconcile and must only bind a number after verifying the tested head.
+        observing = self.forge.observing
+        pull = self._find(None if observing else remember)
+        if pull is None:
+            return None
+        self.require_head(pull, commit, delivered=delivered)
+        if observing and remember is not None:
+            remember(pull.number)
+        return pull
+
+    def first_create_window(self, commit, now, *, pushed, prior, recovered):
+        """One transition after a lost push reply or crash before POST. Never renew a create intent.
+
+        Persist the returned fields together. The normal all-state search, reservation and
+        final branch check still run before writing. A peer can only observe.
+        """
+        if not pushed or prior or recovered or self.forge.observing:
+            return None
+        try:
+            if self.forge.remote_head(self.branch) != commit_sha(commit):
+                return None
+        except RetryableForgeError:
+            return None  # The existing PR may still be readable through recover().
+        return dict(delivered=True, create_recovered=True, reconcile_started=now, reconcile_passes=1)
 
     def recover(self, number, commit):
         """After the write window, only an existing PR at the tested commit can resume the step."""
@@ -688,6 +723,7 @@ class Publication:
         if pull is None:
             if creation.attempted:
                 raise CreateLag("The pull request is not yet visible after an unconfirmed create")
+            self.forge.require_writer()
             identity, default = self.forge.publication_repository()
             self._admit_new(default)
             if (existing := self.find(commit, delivered=delivered, remember=remember)) is not None:

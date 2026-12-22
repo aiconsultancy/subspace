@@ -58,7 +58,7 @@ class PublicationCredentials:
     """Mint at most once per configured installation, and refuse every other repository."""
 
     def __init__(self, mode, repositories, directory=None, *, mint=partial(installation_token, read=service_credential_read),
-                 inspect=partial(app_material, read=service_credential_read), opener=None):
+                 inspect=partial(app_material, read=service_credential_read), opener=None, writer=True):
         if (mode not in {"app", "token"} or not isinstance(repositories, list) or not 1 <= len(repositories) <= 3
                 or not all(is_pins_repository(repo) for repo in repositories)):
             raise ForgeError("Invalid Engineer publication scope")
@@ -67,6 +67,7 @@ class PublicationCredentials:
             raise ForgeError("A static publication token can cover only one repository owner")
         self.mode = mode
         self.directory = directory if directory is not None else os.environ.get("CREDENTIALS_DIRECTORY")
+        self.writer = writer
         self.opener = opener
         self.mint, self.inspect, self.tokens = mint, inspect, {}
 
@@ -83,8 +84,8 @@ class PublicationCredentials:
     def forge(self, repository):
         owner = self.owner(repository)
         if self.mode == "token":
-            return Forge(repository, self._static_token, opener=self.opener)
-        return Forge(repository, partial(self._token_for, owner), opener=self.opener)
+            return Forge(repository, self._static_token, opener=self.opener, writer=self.writer)
+        return Forge(repository, partial(self._token_for, owner), opener=self.opener, writer=self.writer)
 
     def _static_token(self):
         return Forge.systemd_token(str(self.credentials_path()))
@@ -104,7 +105,8 @@ class PublicationCredentials:
         if owner not in self.tokens:
             names = sorted(repo.split("/")[1] for repo in self.repositories if repo.split("/")[0] == owner)
             try:
-                self.tokens[owner] = self.mint(self.credentials_path(), dict(PUBLICATION_PERMISSIONS), names,
+                scope = {name: level if self.writer is True else "read" for name, level in PUBLICATION_PERMISSIONS.items()}
+                self.tokens[owner] = self.mint(self.credentials_path(), scope, names,
                                                filenames=app_credentials(owner), repository_owner=owner)
             except GitHubAppUnavailable as error:
                 raise NoAnswer(str(error), retry_after=error.retry_after) from None

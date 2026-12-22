@@ -21,7 +21,7 @@ from engineer_trust import DIRECTORY, walk
 from engineer_update_entry import UPDATE_ENABLED, planner
 from engineer_update_credentials import app_credentials
 from engineer_systemd import SYSTEMCTL, UPDATE_SLICE, UPDATE_WRITER
-from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, UUID, Invalid, boolean, checked_name, fields, host, ip, mapping, require, string, url
+from fleet_validate import COMMIT_SHA, SLUG, HTTPS_GIT_URL, UUID, Invalid, boolean, checked_name, fields, host, ip, mapping, require, string, url
 from github_policy import is_pins_repository
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
@@ -349,7 +349,7 @@ def pair_mount(owner, memory_mib, kernel, *, scratch=UPDATE_SCRATCH):
 
 def update_options(raw):
     label = "engineer.update"
-    raw = fields(raw, label, "networkNamespace dnsResolvers httpsEndpoints loadForgeApp loadForgeToken forgeRepositories loadDecisionsKey")
+    raw = fields(raw, label, "networkNamespace dnsResolvers httpsEndpoints loadForgeApp loadForgeToken forgeRepositories publicationFleet loadDecisionsKey")
     namespace = raw.get("networkNamespace")
     if namespace is not None:
         namespace = checked_name(namespace, r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}", f"{label}.networkNamespace")
@@ -379,7 +379,11 @@ def update_options(raw):
     require(not (app or token) or repos, f"{label} needs explicit publication repositories.")
     require(not token or len({repo.split('/')[0] for repo in repos}) == 1,
             f"{label} needs an App for publication under different owners.")
-    return {"networkNamespace": namespace, "dnsResolvers": addresses, "httpsEndpoints": endpoints, "loadForgeApp": app,
+    publisher = {}
+    if "publicationFleet" in raw:
+        require(app or token, f"{label}.publicationFleet requires forge credentials for observation.")
+        publisher["publicationFleet"] = checked_name(raw["publicationFleet"], SLUG, f"{label}.publicationFleet")
+    return {**publisher, "networkNamespace": namespace, "dnsResolvers": addresses, "httpsEndpoints": endpoints, "loadForgeApp": app,
             "loadForgeToken": token, "forgeRepositories": repos,
             "loadDecisionsKey": boolean(raw.get("loadDecisionsKey", False))}
 
@@ -618,7 +622,8 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, s
         "requestAccounts": engineer["requestAccounts"],
         **({"decisions": engineer["decisions"]} if engineer.get("decisions") else {}),
         **({"publication": {"mode": "app" if update["loadForgeApp"] else "token",
-                            "repositories": update["forgeRepositories"]}}
+                            "repositories": update["forgeRepositories"],
+                            **({"fleet": update["publicationFleet"]} if "publicationFleet" in update else {})}}
            if (update := engineer.get("update")) and (update["loadForgeApp"] or update["loadForgeToken"]) else {}),
     }
 

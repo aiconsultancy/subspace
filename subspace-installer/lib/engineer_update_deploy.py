@@ -71,6 +71,7 @@ class Pending:
     refused: str | None = None
     reconcile_started: int | None = None
     reconcile_passes: int = 0
+    create_recovered: bool = False
 
 
 @dataclass(frozen=True)
@@ -891,7 +892,15 @@ class Run:
                 self.suspend_reconciliation()
                 pending = self.checkpoint.pending
             if recovery_due(pending.reconcile_started, int(self.clock())):
-                pull = self.publication().recover(checkpoint.pull, pending.intended)
+                publication = self.publication()
+                window = publication.first_create_window(
+                    pending.intended, int(self.clock()), pushed=pending.attempted,
+                    prior=(checkpoint.pull or checkpoint.head or pending.create_attempted
+                           or pending.create_polls or pending.visibility_polls), recovered=pending.create_recovered)
+                if window:
+                    self.update_pending(**window)
+                    return self.bind_pending(publication)
+                pull = publication.recover(checkpoint.pull, pending.intended)
                 self.confirm(pull)
                 return pull
             self.start_reconciliation()
@@ -907,6 +916,13 @@ class Run:
             return closed
         if pending.delivered:
             return self.observe_delivered_pull(publication, pull) if pull is not None else self.bind_pending(publication)
+        if self.step.forge.observing and not (checkpoint.pull or pending.attempted or pending.create_attempted):
+            pull = publication.find(pending.intended, remember=self.remember_pull)
+            if pull is None:
+                self.suspend_reconciliation()
+                return Outcome(StepState.WAITING, {"action": "Waiting for the publishing fleet"}, retry_after=60)
+            self.confirm(pull)
+            return pull
         seen = self.step.forge.remote_head(checkpoint.branch)
         if seen == pending.intended:
             self.mark_delivered()

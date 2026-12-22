@@ -135,6 +135,7 @@ class Checkpoint:
     number_polls: int = 0
     reconcile_started: int | None = None
     reconcile_passes: int = 0
+    create_recovered: bool = False
     refused: str | None = None
 
     @classmethod
@@ -488,14 +489,14 @@ class Integrator:
         with self._projection(commit) as checkout:
             return _check_batch(run_check_group(required, checkout, self.scratch, self.check_workspace, self.check_runner))
 
-    def _git(self, worktree, *args, binary=False, config=()):
+    def _git(self, worktree, *args, binary=False, config=(), stamp=None):
         # Commands such as git apply resolve paths from the process directory,
         # even when Git is given an explicit work tree.
         def in_worktree(argv, *args, **kwargs):
             return self.runner([argv[0], "-C", str(worktree), *argv[1:]], *args, **kwargs)
 
         return git(in_worktree, worktree / ".git", *args, work_tree=worktree, config=(*OFFLINE_GIT, *config),
-                   env={**OFFLINE_ENV, "GIT_LITERAL_PATHSPECS": "1"},
+                   env={**OFFLINE_ENV, "GIT_LITERAL_PATHSPECS": "1", **(stamp or {})},
                    grouped=True, binary=binary)
 
     def _checkout_path(self, component, checkpoint):
@@ -645,10 +646,10 @@ class Integrator:
                 return
         raise IntegrationError("A non-ancestor upstream base needs a verified merge proof")
 
-    def _merge_commit(self, worktree, fork, message):
+    def _merge_commit(self, worktree, fork, message, stamp):
         tree = _checked(self._git(worktree, "write-tree"), "the resolved merge tree")
         merged = _checked(self._git(worktree, "commit-tree", tree, "-p", fork.head, "-p", fork.upstream,
-                                   "-m", message), "the explicit-base merge commit")
+                                   "-m", message, stamp=stamp), "the explicit-base merge commit")
         _checked(self._git(worktree, "update-ref", f"refs/heads/{fork.integration_branch}",
                            commit_sha(merged), fork.head), "advancing the integration branch")
 
@@ -669,9 +670,9 @@ class Integrator:
                          "removal of the integration checkout")
 
     def _prepare_checkout(self, preparation) -> Outcome:
-        plan, fork, worktree = preparation.plan, preparation.fork, preparation.worktree
+        fork, worktree = preparation.fork, preparation.worktree
         message = (f"Integrate upstream {fork.component}\n\nUpstream-Base: {fork.upstream_base}\n"
-                   f"Upstream-Commit: {fork.upstream}\nEngineer-Plan: {plan.id}")
+                   f"Upstream-Commit: {fork.upstream}\nEngineer-Pins: {fork.pins}")
         try:
             # The explicit-base plumbing leaves a repairable index on both older Git and current Git.
             merge = self._git(worktree, "merge-recursive", fork.upstream_base, "--", fork.head, fork.upstream)
@@ -683,7 +684,11 @@ class Integrator:
                 if len(paths) > MAX_PROMPT_PATHS:
                     raise IntegrationError("Too many unresolved paths for a single repair")
                 preparation.repair("conflict", paths)
-            self._merge_commit(worktree, fork, message)
+            # The branch is shared by pin digest. A local plan ID or wall clock would
+            # give identical integrations different heads on two independent fleets.
+            when = _checked(self._git(worktree, "log", "-1", "--format=%cI", fork.upstream), "upstream date")
+            stamp = {"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
+            self._merge_commit(worktree, fork, message, stamp)
             for remaining in (1, 0):
                 head = commit_sha(_checked(self._git(worktree, "rev-parse", "HEAD"), "the candidate head"))
                 batch = self._check_commit(head, preparation.required)
@@ -695,7 +700,8 @@ class Integrator:
                 if not remaining:
                     return preparation.result(StepState.FAILED, reason="repair budget exhausted")
                 preparation.repair("check", diagnostics=batch.tails)
-                _checked(self._git(worktree, "commit", "-m", "fix: preserve fork behaviour after integrating upstream"),
+                _checked(self._git(worktree, "commit", "-m", "fix: preserve fork behaviour after integrating upstream",
+                                   stamp=stamp),
                          "the check repair commit")
         except INTEGRATION_FAILURES as error:
             outcome = failure(error)
@@ -793,7 +799,15 @@ class Integrator:
 
                     now = context.store.now()
                     if recovery_due(checkpoint.reconcile_started, now):
-                        pull = publication.pull.recover(checkpoint.number, checkpoint.tested_head)
+                        window = publication.pull.first_create_window(
+                            checkpoint.tested_head, now, pushed=checkpoint.push_attempts,
+                            prior=(checkpoint.number or checkpoint.create_attempted or checkpoint.create_polls
+                                   or checkpoint.ref_polls), recovered=checkpoint.create_recovered)
+                        if window:
+                            record(**window)
+                            pull = self._publish(plan, fork, publication, checkpoint, record, within_budget)
+                        else:
+                            pull = publication.pull.recover(checkpoint.number, checkpoint.tested_head)
                     else:
                         record(**start_reconciliation(checkpoint.reconcile_started, checkpoint.reconcile_passes, now))
                         pull = self._publish(plan, fork, publication, checkpoint, record, within_budget)

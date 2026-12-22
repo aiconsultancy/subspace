@@ -4,7 +4,7 @@ a LocalForge behind a loopback GitHub API, and pushes that reach LocalForge's ba
 AC1b (the deployment pin's pull request, followed to its squash merge), AC3a (a preserved default made explicit in
 the deployment's inputs) and AC3c (a failed check, failed or repaired forward). Local only."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from email.message import Message
 from io import BytesIO
@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -703,6 +704,43 @@ class ProductionDeployTests(ProductionDeployFixture):
         self.assertEqual(result["state"], "blocked")
         self.assertIn(str(marker), self.deploy(result["plan"]).result["action"])
         self.assertEqual(self.github.calls, [])
+
+    def test_two_independent_planners_follow_one_deployment_pull_request(self):
+        self.fx.clean_release()
+        self.remote()
+        def peer(_repository):
+            return Forge(REPO, TOKEN, opener=self.github.open, writer=False)
+
+        first = self.plan_with(self.production(peer))
+        self.assertEqual(first["state"], "waiting", self.deploy(first["plan"]).result)
+        self.assertEqual(self.push_count, 0)
+        self.assertFalse(self.forge.pulls(REPO))
+        state = self.root / "writer"
+        state.mkdir(mode=0o700)
+        def write():
+            with closing(sqlite3.connect(state / "engineer.sqlite3")) as db, patch.object(self, "state", state), \
+                    patch.object(self, "db", db):
+                return self.plan_with(self.production(self.deployment_forge, cache="writer-cache"))
+        self.clock.now += 120
+        self.die_after_push = True
+        with self.assertRaises(SystemExit):
+            write()
+        for _ in range(engineer_update_deploy.DELIVERY_POLLS + 2):
+            self.clock.now += 61
+            self.assertEqual(self.plan_with(self.production(peer))["state"], "waiting")
+            self.assertFalse(self.forge.pulls(REPO))
+        self.clock.now += 7200  # The writer lost its push reply and its original write window expired.
+        self.assertEqual(write()["state"], "waiting")
+        pull, = self.forge.pulls(REPO)
+        self.clock.now += 3600
+        self.assertEqual(self.plan_with(self.production(peer))["state"], "waiting")
+        self.forge.run_ci(REPO, pull["number"])
+        merged = self.forge.merge(REPO, pull["number"], "squash")
+        self.clock.now += 3600
+        self.assertEqual(self.plan_with(self.production(peer)), {"plan": first["plan"], "state": "ready"})
+        self.assertEqual(updates.show(self.db, first["plan"])["selected"]["deployment"]["commit"], merged)
+        self.assertEqual(self.push_count, 1)
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
 
     def test_ac1b_through_production_publishes_once_and_selects_the_merged_deployment_commit(self):
         v110 = self.fx.clean_release()

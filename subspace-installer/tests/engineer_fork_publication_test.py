@@ -26,6 +26,33 @@ from git_source import remote_key
 
 
 class ForkPublicationTests(ProductionFixture):
+    def test_peer_integrates_the_same_fork_with_a_different_plan_id_and_follows_the_writer(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        state = self.root / "peer-state"
+        cache = self.root / "peer-cache"
+        for directory in (state, cache):
+            directory.mkdir(mode=0o700)
+        with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
+            runner.PlanStore(db).create("different-scope", {"unrelated": True}, {})
+            def peer(now):
+                with patch.object(self, "state", state):
+                    return fx.run(now, db=db, cache=cache, writer=False)
+            first = peer(100)
+            self.assertEqual(peer(101)["state"], "waiting")
+            self.assertEqual(fx.pushes, [])
+            plan = self.prepare_publication(fx)
+            self.assertNotEqual(first["plan"], plan)
+            self.assertEqual(fx.run(101)["state"], "waiting")
+            pull, = fx.local.pulls()
+            self.assertEqual(peer(500)["state"], "waiting")
+            merged = fx.local.merge(fx.remote, pull["number"], method="squash")
+            self.assertEqual(peer(600), {"plan": first["plan"], "state": "ready"})
+            self.assertEqual(runner.read_plan(state / "engineer.sqlite3", first["plan"])["selected"]["components"]
+                             ["subspace"]["commit"], merged)
+            self.assertEqual(len(fx.pushes), 1)
+            self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
+
     def test_ac1_real_fork_step_resolves_token_only_on_publication_and_resumes(self):
         candidate = self.fixture.clean_release()
         fx = self.fork_publication()
@@ -336,6 +363,18 @@ class ForkPublicationTests(ProductionFixture):
                 self.assertFalse(intent_path(mirror).exists())
         self.assertEqual(fx.pushes, [])
 
+    def test_expired_fork_push_after_delivery_proves_the_ref_before_first_create(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        with patch("engineer_forge.Publication.bind", side_effect=SystemExit), self.assertRaises(SystemExit):
+            fx.run(101)
+        self.assertTrue(fx.read(plan)["external"]["integration"]["delivered"])
+        self.assertFalse(fx.local.pulls())
+        self.assertEqual(fx.run(7500)["state"], "waiting")
+        self.assertEqual(len(fx.local.pulls()), 1)
+        self.assertEqual(len(fx.pushes), 1)
+
     def test_throttled_fork_create_retries_without_pushing_again(self):
         self.fixture.clean_release()
         fx = self.fork_publication()
@@ -544,10 +583,10 @@ class ForkPublicationTests(ProductionFixture):
         def step(*args, **kwargs):
             return Integrator(*args, **kwargs, verify_scratch=lambda path, _: self.scratch)
 
-        def production(cache):
+        def production(cache, writer=True):
             self.cache = SourceCache(cache, launch, schemes=("file",), temporary=True)
             publication = PublicationCredentials("app", [transport.repository], "/fixture", mint=token,
-                                                 opener=transport.open)
+                                                 opener=transport.open, writer=writer)
             return self.production(snapshot=snapshot, integrate_step=step, publication=publication,
                                    check_group=os.getgid(), check_runner=checks)
 
@@ -558,8 +597,8 @@ class ForkPublicationTests(ProductionFixture):
         self.enterContext(patch.object(runner, "remote_key", side_effect=publication_key))
         self.enterContext(patch("engineer_integrate.installer_checks", return_value=()))
 
-        def advance(now, *, db=self.db, cache=self.root / "sources"):
-            return production(cache).run(db, clock=lambda: now)
+        def advance(now, *, db=self.db, cache=self.root / "sources", writer=True):
+            return production(cache, writer).run(db, clock=lambda: now)
 
         return SimpleNamespace(run=advance, read=read, local=local, transport=transport, remote=fork_repo,
                                mint=mint, pushes=pushes)

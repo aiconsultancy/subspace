@@ -747,6 +747,21 @@ class InputTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "disabled"):
                 runner.check_installation(runner.ENGINEER_CONFIG)
 
+    def test_publication_follows_the_configured_fleet_for_both_credential_modes(self):
+        for mode in ("app", "token"):
+            settings = {"mode": mode, "repositories": ["example/repo"]}
+            def selected():
+                return runner.configured_publication({"fleet": "alpha", "publication": settings}).forge("example/repo")
+            selected().require_writer()
+            settings["fleet"] = "alpha"
+            selected().require_writer()
+            settings["fleet"] = "beta"
+            with self.assertRaisesRegex(ForgeError, "designated fleet"):
+                selected().require_writer()
+            settings["fleet"] = None
+            with self.assertRaises(ValueError):
+                selected()
+
     def test_decisions_use_only_the_separate_service_credential(self):
         self.assertIsNone(runner.configured_decisions({}))
         with FakeDecisionsAPI() as api, TemporaryDirectory() as directory:
@@ -836,6 +851,9 @@ class InputTests(unittest.TestCase):
             forge.push_environment()
         self.assertEqual(calls, [(path, PUBLICATION_PERMISSIONS, ["fork", "gateway"], app_credentials("example-org"), "example-org"),
                                  (path, PUBLICATION_PERMISSIONS, ["deployment"], app_credentials("example-other"), "example-other")])
+        peer = PublicationCredentials("app", ["example-org/gateway"], path, mint=mint, writer=False)
+        peer.forge("example-org/gateway").push_environment()
+        self.assertEqual(calls[-1][1], dict.fromkeys(PUBLICATION_PERMISSIONS, "read"))
         with self.assertRaisesRegex(ForgeError, "outside"):
             publication.forge("example-org/other")
         with self.assertRaisesRegex(ForgeError, "only one"):
