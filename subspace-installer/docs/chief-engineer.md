@@ -407,7 +407,11 @@ Pair phases require Bubblewrap (`/usr/bin/bwrap`) and user namespaces.
 On hosts that restrict unprivileged user namespaces, such as Ubuntu 24.04,
 an administrator can install and load a local AppArmor profile named
 `subspace-engineer-pair` in `/etc/apparmor.d/subspace-engineer-pair`.
-It must allow the launcher to create the sandbox's user namespace. Keep
+The profile applies to the whole unit, including its shell launcher,
+Bubblewrap and the staged commands. It must allow the launcher to run
+and Bubblewrap to create the sandbox's user namespace. A file without
+a loaded profile can cause unit startup to fail. Check the systemd
+journal and load the profile before starting the supervisor. Keep
 the host restriction enabled. The Engineer requests this profile from
 systemd only for its transient Bubblewrap phases when the file exists.
 It does not retry failed phases without the profile. The sandbox disables

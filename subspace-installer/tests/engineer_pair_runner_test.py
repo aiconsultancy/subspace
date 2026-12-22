@@ -20,7 +20,6 @@ import engineer_pair as pair  # noqa: E402
 import engineer_pair_stage as stage  # noqa: E402
 import engineer_scratch as scratch_module  # noqa: E402
 from engineer_checks import TOOLS, Check, CheckReceipt  # noqa: E402
-import engineer_systemd  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 import engineer_update_runner as runner  # noqa: E402
 from systemd_fake import Units, client, unit_command  # noqa: E402
@@ -161,6 +160,9 @@ class PairTests(unittest.TestCase):
         self.mount_root = "/"
         self.mount_options = "rw,noswap"
         self.switched_prefix = None
+        profile = patch.object(pair, "PAIR_PROFILE", self.root / "missing")
+        profile.start()
+        self.addCleanup(profile.stop)
         self.inputs = pair.PlanInputs({"stargate": {"ref": "old"}}, {"proxyKey": "fictional-plan-only"})
         for name in ("subspace.git", "stargate.git", "cache"):
             (self.root / name).mkdir()
@@ -309,7 +311,7 @@ class PairTests(unittest.TestCase):
     def test_site_profile_applies_to_every_pair_phase_when_installed(self):
         profile = self.root / "subspace-engineer-pair"
         profile.touch()
-        with patch.object(engineer_systemd, "PAIR_PROFILE", profile):
+        with patch.object(pair, "PAIR_PROFILE", profile):
             self.run_pair()
         self.assertEqual(len(self.vm.launches), 3)
         for argv, _ in self.vm.launches:
@@ -317,8 +319,7 @@ class PairTests(unittest.TestCase):
             self.assertIn("--disable-userns", argv)
 
     def test_pins_plan_isolation_check_order_and_disposal(self):
-        with (patch.object(pair.shutil, "which", return_value="/usr/bin/shellcheck"),
-              patch.object(engineer_systemd, "PAIR_PROFILE", self.root / "missing")):
+        with patch.object(pair.shutil, "which", return_value="/usr/bin/shellcheck"):
             results = self.run_pair()
         for argv, _ in self.vm.launches:
             self.assertFalse(any(arg.startswith("--property=AppArmorProfile=") for arg in argv))
