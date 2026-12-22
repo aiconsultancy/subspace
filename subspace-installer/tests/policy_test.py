@@ -2374,6 +2374,12 @@ class CaptainPolicyTests(unittest.TestCase):
             "Account for every job covered by the grant before the next waitlisted ship is promoted.",
             "The captain posts one result in the grant thread: the outcome, the failed step if any and the pushed "
             "head. If the job has no record, say whether it never started or has stopped.",
+            "**Rollout.** When this guidance first takes effect, no ship submits a heavy job until the rear "
+            "admiral's first grant.",
+            "Each captain stops its ship's waiting `fleet-job` jobs by sending SIGTERM to each one's supervisor (the "
+            "`fleet_job.py _supervise` process), which records the job `left-queue` (`stopped`), accounts for its "
+            "running jobs and their descendants, and posts in fleet command that the ship is clear.",
+            "The rear admiral makes the first grant only after every ship has posted.",
         )
         interim = (
             "Until SUB-181 to-do 82dcef20 lands, heavy jobs on a flock fleet are admitted exactly as under the "
@@ -2393,7 +2399,10 @@ class CaptainPolicyTests(unittest.TestCase):
                    "exported to cap build workers", "do not add `--wait`",
                    # No short summary of the release or reassignment condition: posted clearance for the gate only.
                    "ended record, or", "released on the job's ended record", "follows its ended record",
-                   "If the job has no record, the release", "reassign only after the one gate above:")
+                   "If the job has no record, the release", "reassign only after the one gate above:",
+                   # The rollout rule lives in the block; the captain's hand-off posts clearance.
+                   "ask each ship once for its active heavy jobs",
+                   "Pass the one gate above before the next job or the release.")
         # The command examples and each role's own actions, outside the block.
         steps = (
             "Light checks take no fleet lock and do not go through `fleet-job`. Light means known to be cheap end "
@@ -2433,13 +2442,12 @@ class CaptainPolicyTests(unittest.TestCase):
             "A busy lock under a grant means the slot is not free: keep `--no-wait`; never wait for the lock.",
             "Crew report the holder to their captain, who posts it from `fleet-job status` in the grant thread "
             "and waits for the rear admiral. Without a grant, keep to light work.",
-            "Pass the one gate above before the next job or the release. Crew report the result to their captain, "
-            "who posts it in the grant thread.",
+            "Pass the one gate above and post clearance for it in the grant thread before the next job or the "
+            "release. Crew report the clearance and the result to their captain, who posts them in the grant "
+            "thread.",
         )
         rear_steps = (
             "Never grant a ship waiting for a review, quota or worker.",
-            "When this guidance first takes effect, ask each ship once for its active heavy jobs, as jobs started "
-            "earlier may be outside the ledger.",
             "Release or reassign a slot, including after a missed check-in, only on posted clearance for the one "
             "gate in the grant thread, even if status shows `interrupted`.",
         )
@@ -2449,7 +2457,8 @@ class CaptainPolicyTests(unittest.TestCase):
         )
         # Each rule lives in the block only: its key phrases appear in no role's own text.
         block_only = ("**One gate.**", "never an empty Running list", "no launcher or supervisor can still start it",
-                      "descendant of the previous job survives", "uncertain ending")
+                      "descendant of the previous job survives", "uncertain ending", "**Rollout.**",
+                      "no ship submits a heavy job until", "the first grant only after every ship has posted")
         # The gate's conditions, stated once: in a document that renders the block, exactly once; elsewhere, never.
         gate_conditions = ("uncertain ending", "detached (`setsid`) descendant",
                            "no launcher or supervisor can still start it")
@@ -2560,6 +2569,7 @@ class CaptainPolicyTests(unittest.TestCase):
                     guide = flat(outside)
                     for phrase in block_only:
                         self.assertNotIn(phrase, guide)
+                    self.assertEqual(flat(body).count("**Rollout.**"), 1)
                     self.assertIn("memory.pressure", guide)
                     self.assertIn("$HOME/.local/state/subspace/handoffs", text)
                     for sentence in (*steps, *captain_steps):
@@ -2574,6 +2584,7 @@ class CaptainPolicyTests(unittest.TestCase):
                     guide = flat(body.replace(block, ""))
                     for phrase in block_only:
                         self.assertNotIn(phrase, guide)
+                    self.assertEqual(flat(body).count("**Rollout.**"), 1)
                     for sentence in (*rear_shared, *rear_steps):
                         self.assertIn(sentence, guide)
         # The README points to the block rather than repeating it, and says flock admits by grant for now.

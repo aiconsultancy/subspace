@@ -415,7 +415,14 @@ operator provides independent capacity.
   by the grant before the next waitlisted ship is promoted.
 - The captain posts one result in the grant thread: the outcome, the failed
   step if any and the pushed head. If the job has no record, say whether it
-  never started or has stopped.""",
+  never started or has stopped.
+- **Rollout.** When this guidance first takes effect, no ship submits a
+  heavy job until the rear admiral's first grant. Each captain stops its
+  ship's waiting `fleet-job` jobs by sending SIGTERM to each one's
+  supervisor (the `fleet_job.py _supervise` process), which records the
+  job `left-queue` (`stopped`), accounts for its running jobs and their
+  descendants, and posts in fleet command that the ship is clear. The rear
+  admiral makes the first grant only after every ship has posted.""",
     "build_admission": "The captain requests a slot in fleet command and waits for the grant,\n"
                        "   by the admission rules above. Never occupy a slot while waiting for a\n"
                        "   worker, quota, review or dependency.",
@@ -425,18 +432,17 @@ operator provides independent capacity.
                   "   never wait for the lock. Crew report the holder to their captain, who\n"
                   "   posts it from `fleet-job status` in the grant thread and waits for the\n"
                   "   rear admiral. Without a grant, keep to light work.",
-    "build_handoff": "Pass the one gate above before the next job or the release. Crew report\n"
-                     "   the result to their captain, who posts it in the grant thread.",
+    "build_handoff": "Pass the one gate above and post clearance for it in the grant thread\n"
+                     "   before the next job or the release. Crew report the clearance and the\n"
+                     "   result to their captain, who posts them in the grant thread.",
     "build_rear": """Sequence heavy builds, full suites, database runs and expensive hooked
 pushes on a shared VM by these rules. Use request order among ready ships.
 Never grant a ship waiting for a review, quota or worker. Read
 `fleet-job status`; `--json` gives the full report within the
 `--since HOURS` window. If status says the fleet lock is held by a job
-outside the ledger, ask each ship which job holds it. When this guidance
-first takes effect, ask each ship once for its active heavy jobs, as jobs
-started earlier may be outside the ledger. Release or reassign a slot,
-including after a missed check-in, only on posted clearance for the one
-gate in the grant thread, even if status shows `interrupted`.
+outside the ledger, ask each ship which job holds it. Release or reassign
+a slot, including after a missed check-in, only on posted clearance for
+the one gate in the grant thread, even if status shows `interrupted`.
 Arrange an approved runner for recurring pressure and report the failed
 step.""",
 }
