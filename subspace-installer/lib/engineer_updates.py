@@ -451,8 +451,16 @@ class Planner:
     def changed_installation(prior, base):
         if not base:
             return False
-        if base.get("deployment") and not recorded_revision(prior.base.get("deployment"), base["deployment"]["repository"]):
-            return True
+        previous = prior.base.get("deployment")
+        if base.get("deployment"):
+            if not isinstance(previous, dict) or not recorded_revision(previous, previous.get("repository")):
+                return False
+            old_key = remote_key(previous["repository"])
+            new_key = remote_key(base["deployment"]["repository"])
+            if old_key is None or new_key is None:
+                return False
+            if old_key != new_key:
+                return True
         if any(prior.base.get(key) != base.get(key) for key in ("settingsDigest", "forks")):
             return True
         old = prior.base.get("components")

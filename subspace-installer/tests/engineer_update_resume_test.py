@@ -711,7 +711,9 @@ class ResumeTests(fixtures.ProductionDeployFixture):
 
     def test_missing_deployment_base_commit_does_not_block_discovery(self):
         previous, _ = self.ready_then_reset_default()
+        current = {**previous.base, "deployment": dict(previous.base["deployment"])}
         del previous.base["deployment"]["commit"]
+        self.assertFalse(Planner.changed_installation(previous, current))
         with self.db:
             self.db.execute("UPDATE update_plans SET base=? WHERE id=?", (json.dumps(previous.base), previous.id))
         newer = self.fx.newer_release()
