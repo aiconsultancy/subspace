@@ -3,7 +3,8 @@
  * sends after one. Field limits follow the API: a title of at most 200
  * characters and a summary of at most 300, both on one line.
  */
-import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
+import { workflows } from "./project-store.ts";
+import { issueLabels } from "@/mocks/fixtures/issues.ts";
 import { problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 import { emitLive } from "@/mocks/state.ts";

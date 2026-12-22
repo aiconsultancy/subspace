@@ -4,7 +4,7 @@
  */
 import { initiatives } from "./fixtures/initiatives.ts";
 import { personaPeople } from "./fixtures/people.ts";
-import { projects } from "./fixtures/projects.ts";
+import { projects } from "./handlers/project-store.ts";
 import { mockState } from "./state.ts";
 
 import type {
@@ -159,4 +159,15 @@ export function canEditProject(project: Project) {
     return accessMode() === "organisation" || signedInPerson().isAdmin;
 
   return initiativeAccess(project.initiativeId)?.canEditWork === true;
+}
+
+/** The human project lead with write access, or an administrator. */
+export function canManageProject(project: Project) {
+  const person = signedInPerson();
+
+  return (
+    person.kind === "human" &&
+    canEditProject(project) &&
+    (person.isAdmin || person.id === project.leadId)
+  );
 }

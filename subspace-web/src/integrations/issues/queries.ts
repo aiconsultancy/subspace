@@ -216,14 +216,14 @@ export function useThreads(key: string, enabled: boolean) {
   });
 }
 
-export function useWorkflow(projectKey: string | null) {
+export function useWorkflow(projectKey: string | null, staleTime?: number) {
   const { api } = useServices();
 
   return useQuery({
     queryKey: issueKeys.workflow(projectKey ?? ""),
     queryFn: async () => fetchWorkflow(api, projectKey ?? ""),
     enabled: projectKey !== null,
-    staleTime: 5 * 60_000,
+    staleTime: staleTime ?? 5 * 60_000,
   });
 }
 

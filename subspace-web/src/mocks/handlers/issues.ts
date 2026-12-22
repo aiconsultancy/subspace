@@ -6,7 +6,8 @@
 import { HttpResponse, http } from "msw";
 
 import { issuePullRequests } from "@/mocks/fixtures/issues-pull-requests.ts";
-import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
+import { workflows } from "./project-store.ts";
+import { issueLabels } from "@/mocks/fixtures/issues.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProjects, signedInPerson } from "@/mocks/scope.ts";
 
