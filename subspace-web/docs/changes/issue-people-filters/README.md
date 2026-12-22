@@ -9,8 +9,9 @@ Assignee offers people and agents. Owner offers people because the API
 requires a human owner. Each menu also offers the signed-in person and
 issues where that role is empty. The filters keep selections across
 project changes. The address holds the selected IDs and accepts the
-earlier single-value form. Sub-issues show their parent context while
-other sub-issues continue to follow the same filters.
+earlier single-value form. It stores each selection set in a fixed order,
+so selecting the same people produces the same link. Sub-issues show
+their parent context while other sub-issues follow the same filters.
 
 In **My issues**, the **Owner** filter supports multiple selections on
 **Assigned to me** and **Following**. The **I own** tab uses the

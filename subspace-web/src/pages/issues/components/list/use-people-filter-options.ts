@@ -1,18 +1,42 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
+import { useServices } from "@/app/services-context.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { useOnAccessChange } from "@/integrations/live/hooks.ts";
 import { useProjectUsers } from "@/integrations/people/queries.ts";
 
+import type { Option } from "./FilterSelect.tsx";
 import type { UserChoice } from "@/integrations/people/types.ts";
 
-function optionFor(person: UserChoice) {
-  const { id, kind, displayName } = person;
+function displayName(person: UserChoice) {
+  return person.kind === "human"
+    ? person.displayName
+    : `${person.displayName} (agent)`;
+}
 
-  return {
-    value: id,
-    label: kind === "agent" ? `${displayName} (agent)` : displayName,
-  };
+function optionsWithSelection(
+  offered: readonly UserChoice[],
+  selected: readonly string[] | undefined,
+  names: ReadonlyMap<string, string>,
+): readonly Option[] {
+  const named = offered.map((person) => ({
+    value: person.id,
+    label: displayName(person),
+  }));
+
+  const present = new Set(["me", "none", ...offered.map(({ id }) => id)]);
+  const missing = selected?.filter((id) => !present.has(id)) ?? [];
+
+  return [
+    ...named,
+    ...missing.map((value, index) => ({
+      value,
+      label:
+        names.get(value) ??
+        (missing.length === 1
+          ? "Selected person"
+          : `Selected person ${index + 1}`),
+    })),
+  ];
 }
 
 /** Keep selected names across project switches while the current access holds. */
@@ -22,58 +46,51 @@ export function usePeopleFilterOptions(
   assignee: readonly string[] | undefined,
   owner: readonly string[] | undefined,
 ) {
+  const { accessResets } = useServices();
   const { me } = useIdentity();
   const users = useProjectUsers(projectKeys, enabled);
 
-  const [remembered, setRemembered] = useState<ReadonlyMap<string, UserChoice>>(
+  const [remembered, setRemembered] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
   );
 
-  useOnAccessChange(() => {
-    setRemembered(new Map());
-  });
-
-  const selected = new Set([...(assignee ?? []), ...(owner ?? [])]);
-
-  const next = new Map(
-    users
-      .filter(({ id }) => selected.has(id))
-      .map((person) => [person.id, person]),
+  const names = new Map(
+    users.map((person) => [person.id, displayName(person)]),
   );
 
-  for (const [id, person] of remembered)
-    if (selected.has(id) && !next.has(id)) next.set(id, person);
+  useEffect(
+    () =>
+      accessResets.register(() => {
+        setRemembered(new Map());
+      }),
+    [accessResets],
+  );
 
+  const selectedNames = new Map<string, string>();
+
+  for (const id of [...(assignee ?? []), ...(owner ?? [])]) {
+    const name = names.get(id) ?? remembered.get(id);
+
+    if (name !== undefined) selectedNames.set(id, name);
+  }
+
+  // Only an actual selection or label change needs to update the cache.
   if (
-    next.size !== remembered.size ||
-    [...next].some(([id, person]) => remembered.get(id) !== person)
+    selectedNames.size !== remembered.size ||
+    [...selectedNames].some(([id, name]) => remembered.get(id) !== name)
   )
-    setRemembered(next);
+    setRemembered(selectedNames);
 
   const available = users
-    .filter(({ id }) => id !== me.userId || selected.has(id))
+    .filter(({ id }) => id !== me.userId)
     .toSorted((a, b) => a.displayName.localeCompare(b.displayName));
 
-  const options = (values: readonly string[] = [], humansOnly = false) => {
-    const offered = (
-      humansOnly ? available.filter(({ kind }) => kind === "human") : available
-    ).map((person) => optionFor(person));
-
-    const ids = new Set(["me", "none", ...offered.map(({ value }) => value)]);
-
-    for (const value of values) {
-      if (ids.has(value)) continue;
-
-      const person = next.get(value);
-      offered.push(
-        person
-          ? optionFor(person)
-          : { value, label: `Selected person (${value})` },
-      );
-    }
-
-    return offered;
+  return {
+    assignees: optionsWithSelection(available, assignee, selectedNames),
+    owners: optionsWithSelection(
+      available.filter(({ kind }) => kind === "human"),
+      owner,
+      selectedNames,
+    ),
   };
-
-  return { assignees: options(assignee), owners: options(owner, true) };
 }

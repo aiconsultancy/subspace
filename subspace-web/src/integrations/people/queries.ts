@@ -83,6 +83,7 @@ export function useDecisionMakers(enabled: boolean) {
 export function useProjectUsers(
   projectKeys: readonly string[],
   enabled: boolean,
+  kind?: UserChoice["kind"],
 ) {
   const { api } = useServices();
   const { me } = useIdentity();
@@ -102,7 +103,8 @@ export function useProjectUsers(
       const people = new Map<string, UserChoice>();
 
       for (const person of results.flatMap((result) => result.data ?? []))
-        people.set(person.id, person);
+        if (kind === undefined || person.kind === kind)
+          people.set(person.id, person);
 
       return [...people.values()];
     },
@@ -114,7 +116,7 @@ export function useProjectPeople(
   projectKeys: readonly string[],
   enabled: boolean,
 ) {
-  return humans(useProjectUsers(projectKeys, enabled));
+  return useProjectUsers(projectKeys, enabled, "human");
 }
 
 /**
