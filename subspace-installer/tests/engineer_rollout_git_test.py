@@ -996,6 +996,9 @@ class GitAcceptanceTest(GitRollout):
                      (original["id"], target.deploy_key, a.plan.id, selected, fixture.encoded({"done": done}),
                       fixture.encoded(fixture.inputs(sorted(TARGET))), done, done))
         a.db.commit()
+        # The exact SQLite done row: the fake receipt's equality alone would miss an in-place change to it.
+        row = self.deploy_row(a.db, original["id"])
+        self.assertIsNotNone(row)
         self.round()
         self.assertFalse(self.submits("fleet-b"))
         identity = self.rollout_identity()
@@ -1027,6 +1030,7 @@ class GitAcceptanceTest(GitRollout):
                          (original["id"], target.deploy_key, a.plan.id, DIGEST, *request))
         self.assertGreater(proof.requested, max(done, target.verification["driftAt"]))
         self.assertEqual(dict(proof.pins), TARGET, "the proof covers every fleet-local pin")
+        self.assertEqual(self.deploy_row(a.db, original["id"]), row, "settling leaves the done row as inserted")
         for _ in range(3):  # a committed proof is not yet in the deploy record the coordinator reads
             self.round()
         self.assertEqual((self.state(), self.rollout_identity()), (S.HALTED.value, identity))
@@ -1046,7 +1050,15 @@ class GitAcceptanceTest(GitRollout):
         self.assertEqual(self.rollout_identity(), identity)
         self.assertEqual(self.submits("fleet-a"), submissions["fleet-a"], "the canary is never deployed again")
         self.assertEqual(get(a.db, key=proof.key), original)
+        self.assertEqual(self.deploy_row(a.db, original["id"]), row, "the takeover leaves the done row as inserted")
         self.assertEqual(a.db.execute("SELECT count(*) FROM deploys").fetchone()[0], deploys)
+
+    @staticmethod
+    def deploy_row(db, deploy):
+        """Every column of the deploys row, as SQLite holds it."""
+        cursor = db.execute("SELECT * FROM deploys WHERE id=?", (deploy,))
+        found = cursor.fetchone()
+        return found and dict(zip((column for column, *_ in cursor.description), found))
 
     def rollout_identity(self):
         document = self.document()
