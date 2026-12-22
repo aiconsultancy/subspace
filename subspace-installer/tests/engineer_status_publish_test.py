@@ -3,6 +3,9 @@
 
 from contextlib import closing
 import json
+import os
+import stat
+from types import SimpleNamespace
 from pathlib import Path
 import sqlite3
 import sys
@@ -336,6 +339,51 @@ class Gathered(unittest.TestCase):
 
     def gather(self, db=None, **extra):
         return publish.gathered(db or self.db, self.config, clock=self.clock, **extra)
+
+    @unittest.skipUnless(sys.platform == "linux" and os.getegid() != 0, "Linux gateway group")
+    def test_only_the_redacted_snapshot_crosses_the_group_boundary(self):
+        directory = self.root / "engineer-status"
+        directory.mkdir()
+        directory.chmod(0o2750)
+        gid = directory.stat().st_gid
+        target = directory / "status.json"
+        journal = Journal(self.db, self.clock)
+        journal.set_status(LAST_PASS, {"at": NOW, "checks": {"api": True}})
+        self.db.commit()
+        private = self.root / "secret"
+        private.write_text("fixture-secret")
+        target.symlink_to(private)
+        inputs = dict(directory=directory, config=self.config, clock=self.clock)
+        publish.publish(self.path, gid, **inputs)
+        self.assertEqual(private.read_text(), "fixture-secret")
+        self.assertFalse(target.is_symlink())
+        self.assertEqual((stat.S_IMODE(target.stat().st_mode), target.stat().st_gid), (0o640, gid))
+        self.assertEqual(target.read_bytes(), publish.encoded(self.gather()))
+        self.assertEqual(set(directory.iterdir()), {target})
+        with target.open() as old:
+            journal.set_status(LAST_PASS, {"at": NOW, "checks": {"api.v2": False}})
+            self.db.commit()
+            publish.publish(self.path, gid, **inputs)
+            self.assertEqual(json.load(old)["health"]["state"], "ok")
+        updated = json.loads(target.read_text())
+        self.assertEqual(updated["health"]["state"], "failing")
+        self.assertNotIn("api.v2", target.read_text())
+        with self.assertRaises(ValueError):
+            publish.publish(self.path, gid + 1, **inputs)
+        directory.chmod(0o755)
+        with self.assertRaises(ValueError):
+            publish.publish(self.path, gid, **inputs)
+        self.assertEqual(json.loads(target.read_text()), updated)
+
+    def test_publication_is_optional_and_failure_does_not_stop_repair(self):
+        config = SimpleNamespace(status_group=None, database=self.path)
+        with patch.object(publish, "publish", side_effect=OSError("fixture-secret")) as send, patch("builtins.print") as log:
+            publish.after_pass(config)
+            send.assert_not_called()
+            config.status_group = 42
+            publish.after_pass(config)
+            send.assert_called_once_with(self.path, 42)
+            self.assertNotIn("fixture-secret", str(log.call_args))
 
     def test_a_database_with_no_journal_is_reported_as_unavailable(self):
         document = self.gather()

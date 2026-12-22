@@ -1,6 +1,5 @@
 """Which names the Fleet Console status may show (engineer_status_publish): a fleet, component, check, rollout target
-or decision, never a URL, address or hostname. Standard library only. It is not installed yet: a module in the
-installer payload that adopts it adds it to lib/payload.list then.
+or decision, never a URL, address or hostname. Standard library only.
 
     disclosable(value) -> bool
 """
