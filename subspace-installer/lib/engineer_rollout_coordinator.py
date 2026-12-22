@@ -452,14 +452,14 @@ class Rollouts:
     @staticmethod
     def drift_at(target, canary, observed, verified=None):
         """The drift time to report for a fresh observation of other pins: observed, except for a canary already
-        failed on a drift with no healthy evidence since (a recovery noted or a proof), which keeps that drift's
-        time so that a persistent drift changes nothing."""
+        failed on a drift with no healthy evidence between that drift and this observation (a recovery noted or a
+        proof), which keeps that drift's time: a persistent drift, or a delayed observation, changes nothing."""
         seen = target.verification or {}
         drift = seen.get("driftAt")
         if not canary or target.state is not TargetState.FAILED or type(drift) is not int:
             return observed
         evidence = [at for at in (seen.get("recovered"), verified) if type(at) is int]
-        return observed if any(at > drift for at in evidence) else drift
+        return observed if type(observed) is int and any(drift < at < observed for at in evidence) else drift
 
     def withheld_drift(self, target, plan, local, snapshot, canary):
         """For a drift-marked target whose done receipt the port withholds: a newer fresh observation of other pins

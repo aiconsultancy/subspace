@@ -998,6 +998,20 @@ class GateTest(unittest.TestCase):
     def target(self, state, attempt=None, key="k"):
         return Target("fleet-a", state, key, None if attempt is None else {"attempt": attempt}, None, 0)
 
+    def test_only_healthy_evidence_between_the_drift_and_an_observation_reports_a_new_drift(self):
+        failed = Target("fleet-a", TargetState.FAILED, "k", {"attempt": 1, "driftAt": 100, "recovered": 150}, None, 0)
+        drift_at = Rollouts.drift_at
+        self.assertEqual(drift_at(failed, True, 200), 200, "drift, recovery, drift again")
+        self.assertEqual(drift_at(failed, True, 140), 100, "an observation older than the recovery is no new drift")
+        self.assertEqual(drift_at(failed, True, 150), 100)
+        self.assertEqual(drift_at(failed, True, 200, verified=250), 200, "the recovery alone still counts")
+        quiet = replace(failed, verification={"attempt": 1, "driftAt": 100})
+        self.assertEqual(drift_at(quiet, True, 200), 100, "no healthy evidence: the same drift")
+        self.assertEqual(drift_at(quiet, True, 200, verified=180), 200, "a proof after the drift")
+        self.assertEqual(drift_at(quiet, True, 170, verified=180), 100, "a proof after this observation")
+        self.assertEqual(drift_at(quiet, True, 200, verified=90), 100, "a receipt before the drift")
+        self.assertEqual(drift_at(quiet, False, 200), 200, "a later wave keeps its observed time")
+
     def test_the_gate(self):
         self.assertIs(gate({"state": "done", "verification": {"healthy": True}}), TargetState.HEALTHY)
         for run in ({"state": "done", "verification": {"healthy": False}}, {"state": "restored"}, {"state": "failed"},

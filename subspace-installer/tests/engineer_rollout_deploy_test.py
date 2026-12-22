@@ -477,6 +477,42 @@ class ProofTest(Harness):
         self.assertEqual(self.shown(a, target.deploy_key, consumer=(other.id, other.key)), settled.verdict.at)
         self.assertEqual(self.shown(a, target.deploy_key, consumer=own), settled.verdict.at)
 
+    def test_another_scope_ticking_on_the_same_deploy_record_never_relays_or_releases_on_the_proof(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        receipt = deploys.get(a.db, key=target.deploy_key)["verification"]["at"]
+        # The old receipt is too old to pass a canary gate; only the proof (still within its age) is fresh.
+        self.time = receipt + 301
+        self.assertLess(self.time - context.request.requested, a.record.proofs.max_age)
+        # A second scope, active beside the first, with its own ready plan of the same selection on every fleet:
+        # normal ticks over the same journals and the same DeployRecord ports, and its own exchange and pins.
+        other, exchange, pins = "subspace+other", MemoryExchange(), FakePins()
+        ticking = {}
+        for name, member in self.fleet.items():
+            plans = PlanStore(member.db, self.clock)
+            plan = plans.create(other, SELECTED, {"subspace": {"commit": "0" * 40}})
+            plans.transition(plan, PlanState.READY, selected=SELECTED)
+            settings = Settings(name, other, WAVES, (), "fleet-a", "fleet-b", "#fixture-engineer", 600, 300)
+            ticking[name] = Rollouts(member.db, settings, member.record, exchange, pins, self.clock)
+        for _ in range(12):
+            for name, rollouts in ticking.items():
+                rollouts.tick()
+                self.fleet[name].execute()
+            self.time += 10
+            status = exchange.read_status("fleet-a").document or {}
+            run = ((status.get("targets") or {}).get("fleet-a") or {}).get("run") or {}
+            self.assertNotEqual((run.get("verification") or {}).get("at"), settled.verdict.at,
+                                "the other scope never relays the proof")
+            self.assertNotIn((exchange.read_rollout(other).document or {}).get("state"),
+                             (S.ROLLING.value, S.SHARED.value, S.COMPAT.value, S.DONE.value))
+        second = ticking["fleet-a"].store.rollouts("WHERE scope=? ORDER BY id DESC LIMIT 1", other)[0]
+        self.assertEqual(ticking["fleet-a"].store.target(second.id, "fleet-a").deploy_key, target.deploy_key,
+                         "the other scope reads the same fleet deploy")
+        self.assertEqual([len(self.all_rows(name)) for name in ("fleet-b", "fleet-c")], [0, 0], "nobody released")
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=(context.rollout, context.rollout_key)),
+                         settled.verdict.at, "the proof stays with the rollout it was taken for")
+
     def test_an_open_caller_transaction_is_never_read_and_never_ended(self):
         a, target = self.drifted()
         settled, context = self.request(a, target, commit=False)
