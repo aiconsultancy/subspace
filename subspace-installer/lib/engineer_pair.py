@@ -36,6 +36,7 @@ RUNTIME = "subspace-installer/lib/runtime.py"
 INSTALLED = "effective-config --installed"
 OFFLINE = "plan --offline"
 PLAN_INSTALLED = "plan --installed"
+FIXTURE_HOST = "plan --fixture-host"
 PLAN_NOT_OFFLINE = ("The pinned installer predates plan --offline: its plan ran without the network, and fails here "
                     "wherever it needs it, such as to check a public repository.")
 PLAN_NOT_UPGRADE = ("The pinned installer cannot plan the upgrade from the installed fleet (it predates plan "
@@ -263,12 +264,13 @@ def projection_check(check, worktree, *, tools=None, etc=None, spawn=subprocess.
                   memory=f"{check.memory_mib}M", search_path=search_path)
 
 
-def _plan_command(offline=True, installed=False):
+def _plan_command(offline=True, installed=False, fixture_host=False):
     """The staged installer's dry plan. offline, when that installer declares it (interface), makes it leave what
     needs the network to the real run; an older one is run without it, still with no network. installed: the plan
     is the upgrade from the synthetic installed fleet.json (inputs/installed.json)."""
     return ("/usr/bin/python3", "-B", BOOTSTRAP / "subspace-installer/lib/runtime.py", "plan",
             "--no-systemd", *(("--offline",) if offline else ()),
+            *(("--fixture-host",) if fixture_host else ()),
             *(("--installed", APP / "inputs/installed.json") if installed else ()), "--stage", APP / "plan",
             "--stargate-checkout", STARGATE_INPUT,
             "--bootstrap-preview", BOOTSTRAP, "--payload-manifest", APP / PAYLOAD_MANIFEST,
@@ -361,7 +363,8 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         shutil.copyfile(app / PAYLOAD_MANIFEST, plan_app / PAYLOAD_MANIFEST)
         accounts = root / "plan-etc"
         users = linux_users(inputs.config.get("engineer", {}).get("requestUsers", []), "engineer.requestUsers")
-        _synthetic_etc(accounts, users)
+        operators = linux_users(inputs.config.get("operatorUsers", []), "operatorUsers")
+        _synthetic_etc(accounts, users + operators)
         _no_sudo_grants(accounts)
         plan_mounts = ((subspace, BOOTSTRAP), (stargate, STARGATE_INPUT), (accounts, "/etc"))
         declared = interface(subspace)
@@ -369,8 +372,8 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         if upgrade and PLAN_INSTALLED not in declared:
             plan = CheckReceipt.not_run("installer-plan", PLAN_NOT_UPGRADE)
         else:
-            plan = _phase("installer-plan", plan_app, plan_mounts, _plan_command(offline, upgrade), PLAN_TIMEOUT,
-                          spawn, run)
+            command = _plan_command(offline, upgrade, offline and FIXTURE_HOST in declared)
+            plan = _phase("installer-plan", plan_app, plan_mounts, command, PLAN_TIMEOUT, spawn, run)
         if not offline and plan.outcome == "exited" and plan.exit_code != 0:
             # Never retried with network: the receipt says why a plan that needed it could not pass here.
             plan = replace(plan, reason=PLAN_NOT_OFFLINE)
