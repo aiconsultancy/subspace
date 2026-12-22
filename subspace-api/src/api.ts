@@ -1087,11 +1087,12 @@ export function agentRoutes(
   listener: AgentListener,
   resources: Resources,
   rearAdmiralDocumentWrites: boolean,
+  entraAdminRole: string | null,
   directory: Layer.Layer<AgentDirectory, unknown> = agentDirectory(listener).pipe(
     Layer.provide(resources),
   ),
 ) {
-  const auth = agentAuth(rearAdmiralDocumentWrites).pipe(Layer.provide(directory));
+  const auth = agentAuth(rearAdmiralDocumentWrites, entraAdminRole).pipe(Layer.provide(directory));
   return Layer.mergeAll(
     HttpApiBuilder.layer(agentApi).pipe(
       Layer.provide(agentHandlerLayers()),
@@ -1134,7 +1135,13 @@ export function server(
   );
   if (!options.agent) return main.pipe(Layer.provide(resources));
   const agent = HttpRouter.serve(
-    agentRoutes(options.agent, resources, options.rearAdmiralDocumentWrites, overrides.directory),
+    agentRoutes(
+      options.agent,
+      resources,
+      options.rearAdmiralDocumentWrites,
+      options.entra?.adminRole ?? null,
+      overrides.directory,
+    ),
     {
       disableLogger: true,
     },

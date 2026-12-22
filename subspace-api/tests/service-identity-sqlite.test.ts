@@ -276,3 +276,38 @@ test("only an administrator replaces a service identity's assignee, on SQLite", 
     await close();
   }
 });
+
+test("an administrator can reassign while off, but a stale token role grants no scoped access", async () => {
+  const stack = await sqliteServiceStack();
+  try {
+    await enableServiceIdentitiesForTest(stack.env);
+    const { agentId } = await seedServiceIdentityForTest(stack.env, {
+      name: "Engineer",
+      fleet: "example",
+      projectId: stack.own,
+      createdById: stack.owner.id,
+      key: stack.key,
+    });
+    const former = stack.member("elin");
+    const file = new SqliteFile(stack.fixture.path);
+    try {
+      file.run("UPDATE service_identity_switch SET enabled = 0");
+      file.run("UPDATE users SET token_role = 'admin' WHERE id = ?", [former]);
+    } finally {
+      file.close();
+    }
+    const assign = (assigneeId: string) =>
+      stack.putAsOwner(`/service-identities/${agentId}/assignee`, { assigneeId });
+    expect((await assign(former)).status).toBe(200);
+    const scoped = new SqliteFile(stack.fixture.path);
+    try {
+      scoped.run("UPDATE organisations SET initiative_access_mode = 'scoped'");
+    } finally {
+      scoped.close();
+    }
+    expect((await assign(stack.owner.id)).status).toBe(200);
+    expect((await assign(former)).status).toBe(400);
+  } finally {
+    await stack.close();
+  }
+});

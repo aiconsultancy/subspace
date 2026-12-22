@@ -422,6 +422,31 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     expect(row).toEqual({ version: version + 2, active: false, assignee_id: next });
   });
 
+  test("while off, an administrator can reassign but loses that right on demotion under lock", async () => {
+    const { agentId } = await enrolled("Engineer-demotion");
+    const next = await person("Elowen");
+    const local = await signedInPerson(tenant, api, "Morwen", [adminRole]);
+    await finished(spawnDisable());
+    const assign = (assigneeId: string) =>
+      api.call(`/api/v1/service-identities/${agentId}/assignee`, local.token, "PUT", {
+        assigneeId,
+      });
+    expect((await assign(next)).status).toBe(200);
+    await hold("update");
+    const pending = assign(local.id);
+    try {
+      await waitingOnLocks(1, 0);
+      await holder.query("UPDATE users SET token_role = 'member' WHERE id = $1", [local.id]);
+    } finally {
+      await release();
+    }
+    expect((await pending).status).toBe(403);
+    const { rows } = await sql("SELECT assignee_id FROM service_agents WHERE user_id = $1", [
+      agentId,
+    ]);
+    expect(rows[0].assignee_id).toBe(next);
+  }, 30000);
+
   test("an assignee change never reads the switch", async () => {
     const { agentId } = await enrolled("Engineer-switchless");
     const next = await person("Lowena");

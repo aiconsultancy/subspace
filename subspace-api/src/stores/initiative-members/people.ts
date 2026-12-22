@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { type Member } from "../../identity";
+import { type Member, usesTokenRoles } from "../../identity";
 import { cursorAfter, cursorAnchor } from "../../paging";
 import { dateTimeOrNull } from "../../validation";
 import type { RosterStore } from "./contract";
@@ -25,8 +25,7 @@ export function listPeopleWith(store: RosterStore, member: Member, query: People
         const filter = { organisationId, view: "initiativeAccess", membership: query.membership };
         const after = yield* cursorAnchor(filter, query.cursor);
         const limit = query.limit ?? 50;
-        // Both token-backed sign-in sources are selected only with ENTRA_ADMIN_ROLE configured.
-        const useTokenRole = member.roleSource === "token" || member.roleSource === "lowerOfBoth";
+        const useTokenRole = usesTokenRoles(member);
         const people = yield* edits.people(
           organisationId,
           { withoutAccess: query.membership === "none", useTokenRole },
