@@ -1,18 +1,25 @@
 /**
  * A tripwire, not a proof: what the API image ships has no reviewed way to turn service identities
  * on, which needs proof this release cannot validate (the README's "Enabling service identities, and
- * rolling back"). It inventories application sources and pins the stage copies, but does not
- * inspect generated assets or dependencies. It checks:
- * - only the inventoried files mention the switch table, each exactly as often as reviewed;
- * - every write of the switch, in Drizzle, an `sql` template or migration SQL, is one of the reviewed
- *   forms that set it off, with no upsert that could set it on;
- * - the only shipped writes of `service_agents` are the two service identity stores' insert of a new
- *   row (enrolment, behind the guarded transaction) and update of its assignee (reassignment); no
- *   other code updates or deletes one;
- * - no route calls the enrolment policy, and only it opens the guarded enrolment store;
- * - restoration is implemented by the two service identity stores and nothing calls it;
- * - only the two credential stores insert into `agent_credentials` or write reactivation marks,
- *   which only the schemas and their migrations otherwise name;
+ * rolling back"). It reads the application sources the image's `api` stage copies and pins its
+ * stage-to-stage copies, but does not inspect generated assets or dependencies. It is an inventory
+ * of the write forms it recognises: Drizzle `.update(`, `.insert(` and `.delete(` calls on the
+ * table's symbol, and `update`, `insert`, `replace`, `merge`, `delete`, `truncate` and `copy ...
+ * from` statements in `sql` templates and migration SQL. It does not show that no other write
+ * exists. A Drizzle match runs only to the end of its chain or the next object-property line, so
+ * one whose values span lines stops at the opening of `.values({` and cannot see a later
+ * `onConflictDoUpdate`. It checks:
+ * - only the inventoried files name the switch table, each exactly as often as reviewed;
+ * - each recognised write of the switch is one of the pinned statements, all of which set it off;
+ *   twelve activating forms, upserts among them, are recognised and match none of them;
+ * - the recognised writes of `service_agents` are exactly the two service identity stores' insert
+ *   of a new row and update of its assignee;
+ * - no shipped code outside its own module names the enrolment policy, and only that module calls
+ *   `store.enrol(`;
+ * - the restoration names appear only in the two service identity stores, their contract and the
+ *   policy;
+ * - the reactivation mark names appear only in the two credential stores, the schemas and their
+ *   migrations, and only the two credential stores contain a recognised `agent_credentials` insert;
  * - the command refuses `enable` before it reads a database.
  */
 import { describe, expect, test } from "bun:test";
