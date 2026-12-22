@@ -102,26 +102,15 @@ def stage_stargate(repo, ref, directory, release=None):
 
 
 def installer_copy(root, etc):
+    """A copy of this installer whose whole run reads and writes only under root, with etc as its settings: no
+    host installation, Engineer grant or Stargate fetch (setup_stubs.hostless_installer)."""
     copied = root / "installer"
     shutil.copytree(Path(__file__).resolve().parents[1], copied, ignore=shutil.ignore_patterns("__pycache__"))
-    entry = copied / "lib/runtime.py"
-    entry.rename(entry.with_name("runtime_impl.py"))
-    listing = copied / "lib/payload.list"
-    with listing.open("a") as stream:
-        stream.write("lib/runtime_impl.py lib/runtime_impl.py 0644\n")
-    entry.write_text(f'''import sys
-from pathlib import Path
-import runtime_impl as runtime
-runtime.ETC = Path({str(etc)!r})
-runtime.STATE = Path({str(root / "state")!r})
-runtime.SESSIONS = runtime.ETC / "sessions"
-runtime.unreadable_repositories = lambda cfg: []
+    setup_stubs.hostless_installer(copied, root, etc=etc, wrapped="""runtime.unreadable_repositories = lambda cfg: []
 runtime.proxy_accounts = lambda: []
 def unexpected_fetch(*args):
     raise AssertionError("installer tried to fetch instead of using the handoff")
-runtime.stargate_source_tools.stage_stargate = unexpected_fetch
-runtime.main(sys.argv[1:])
-''')
+runtime.stargate_source_tools.stage_stargate = unexpected_fetch""")
     return copied
 
 
@@ -197,7 +186,8 @@ class SourcePreflightCase(unittest.TestCase):
         self.git(self.repo, "tag", "-a", "fixture", "-m", "Fixture tag")
         self.tag = self.git(self.repo, "rev-parse", "fixture")
         self.enterContext(patch.object(runtime, "APP", self.root / "app"))
-        self.enterContext(patch.object(runtime, "ETC", self.etc))
+        # The host's installed fleet, Engineer grant included, as an empty one under root, with self.etc its settings.
+        self.enterContext(setup_stubs.empty_host(self.root))
         # The primary gateway as systemd and /proc show it (runtime.installed_stargate, through engineer_observe):
         # once apply() starts it, its InvocationID and the generation its main process runs; samples, in order, what
         # each systemctl show answers differently (a property None is missing), then nothing. Its launch records

@@ -1,9 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """Chief Engineer acceptance on a disposable fleet VM (installer README, "Chief Engineer acceptance").
 
-Run as root on the VM. Installed-fleet scenarios use the Engineer's installed modules and open its journal read-only.
-The standalone prepare-update fixture uses a repository checkout and does not touch the installed Engineer.
-Shareable evidence goes to /root/engineer-acceptance/. Raw diagnostics are kept separately.
+Run as root on the VM. These installed-fleet scenarios use the Engineer's installed modules and open its journal
+read-only; prepare-update has its own entry point, engineer_prepare_update.py. Shareable evidence goes to
+/root/engineer-acceptance/. Raw diagnostics are kept separately.
 
   engineer_acceptance.py break-gateway --yes [--minutes N]
   engineer_acceptance.py boot-baseline
@@ -11,9 +11,10 @@ Shareable evidence goes to /root/engineer-acceptance/. Raw diagnostics are kept 
   engineer_acceptance.py reinstall     --yes
   engineer_acceptance.py queued-report --yes [--minutes N]
   engineer_acceptance.py inventory
-  engineer_acceptance.py prepare-update --yes  (from a checked-out repository on a disposable VM)
 
-Scenarios that change the VM need --yes and the marker file /etc/subspace-disposable.
+Scenarios that change the VM need --yes and the marker file /etc/subspace-disposable. Run the script itself: its first
+line starts /usr/bin/python3 isolated (-I), so no inherited PYTHONPATH, startup customisation or user site, and not
+its own directory, reaches the interpreter before this script does.
 """
 
 import argparse
@@ -29,7 +30,6 @@ import os
 from pathlib import Path
 import pwd
 import re
-import signal
 import stat
 import subprocess
 import sys
@@ -37,9 +37,7 @@ import time
 from uuid import uuid4
 
 try:
-    lib = Path(__file__).resolve().parents[1] / "lib"
-    if __name__ == "__main__" and sys.argv[1:2] != ["prepare-update"]:
-        lib = Path("/opt/subspace-fleet/lib")
+    lib = Path("/opt/subspace-fleet/lib") if __name__ == "__main__" else Path(__file__).resolve().parents[1] / "lib"
     sys.path.insert(0, str(lib))
     import engineer_model as model
     # Installed libraries older than this harness lack these, and the harness asks for a reinstall instead.
@@ -53,7 +51,8 @@ try:
     from fleet_validate import (COMMIT_SHA, GATEWAY_ACCOUNT, HTTPS_GIT_URL, STARGATE_REPO, SUBSPACE_REPO, fleet_member_id,
                                 same_repository)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from engineer_evidence import Evidence, Failure, PassObservation, Skipped, defer_interrupts, known, run_evidence
+    from engineer_evidence import (Evidence, Failure, PassObservation, Skipped, defer_interrupts,
+                                   interrupt_on_termination, known, run_evidence)
     from engineer_acceptance_reapply import OwnedReapply, flags
 except (ImportError, AttributeError, KeyError):
     if __name__ != "__main__":
@@ -783,22 +782,12 @@ class Harness:
 class Scenario:
     run: Callable
     changes_vm: bool = True
-    standalone: bool = False
-
-
-def prepare_update_fixture(evidence, marker, run):
-    from engineer_acceptance_update import exercise
-
-    summary = exercise(marker, run)
-    evidence.write("update-status.json", summary)
-    print(json.dumps(summary, sort_keys=True))
 
 
 SCENARIOS = {"break-gateway": Scenario(Harness.break_gateway), "after-reboot": Scenario(Harness.after_reboot),
              "boot-baseline": Scenario(Harness.boot_baseline, changes_vm=False),
              "reinstall": Scenario(Harness.reinstall), "queued-report": Scenario(Harness.queued_report),
-             "inventory": Scenario(Harness.inventory, changes_vm=False),
-             "prepare-update": Scenario(prepare_update_fixture, standalone=True)}
+             "inventory": Scenario(Harness.inventory, changes_vm=False)}
 
 
 def command(*args, timeout=8, capture=False, input=None, text=True):
@@ -831,42 +820,32 @@ def main(argv=None, paths=Paths(), require_root=True, run=command, clock=time.mo
         if not args.yes:
             sys.exit(f"engineer-acceptance: {args.scenario} changes the VM: pass --yes")
 
-    def interrupt(*_):
-        raise KeyboardInterrupt
-
-    previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        if SCENARIOS[args.scenario].standalone:
-            from engineer_acceptance_update import require_disposable
-
-            require_disposable(paths.marker)
-            with acceptance_lock(paths.lock), Evidence(paths.out, args.scenario, run, clock) as evidence:
-                SCENARIOS[args.scenario].run(evidence, paths.marker, run)
-            return int(bool(evidence.failures))
-        settings = json.loads(model.ENGINEER_CONFIG.read_text())
-        config = engineer.load_config(model.ENGINEER_CONFIG)
-        locked = SCENARIOS[args.scenario].changes_vm or args.scenario == "boot-baseline"
-        lock = acceptance_lock(paths.lock) if locked else nullcontext()
-        with lock, Evidence(paths.out, args.scenario, run, clock) as evidence:
-            evidence.log(f"scenario {args.scenario}")
-            harness = Harness(evidence, config, args.minutes, paths, clock=clock, sleep=sleep, poll=poll)
-            try:
+        with interrupt_on_termination():
+            settings = json.loads(model.ENGINEER_CONFIG.read_text())
+            config = engineer.load_config(model.ENGINEER_CONFIG)
+            locked = SCENARIOS[args.scenario].changes_vm or args.scenario == "boot-baseline"
+            lock = acceptance_lock(paths.lock) if locked else nullcontext()
+            with lock, Evidence(paths.out, args.scenario, run, clock) as evidence:
+                evidence.log(f"scenario {args.scenario}")
+                harness = Harness(evidence, config, args.minutes, paths, clock=clock, sleep=sleep, poll=poll)
                 try:
-                    tree = model.reapply_paths(settings).checkout or model.BOOTSTRAP_CHECKOUT
-                    payload = current_payload(tree, evidence.run)
-                except (OSError, ValueError):
-                    payload = None
-                derived = settings["components"].get("irc", {}).get("derivedFrom") == "subspace"
-                source = source_evidence(settings, harness.deployment_pins(settings), payload=payload,
-                                         private_fixture=args.fixture_cell == "private-pin",
-                                         inventory=survey_inventory(evidence.run, settings)
-                                         if derived and payload
-                                         else None)
-                evidence.write("source.json", source)
-                SCENARIOS[args.scenario].run(harness)
-            finally:
-                with defer_interrupts():
-                    record_engineer(evidence, config, harness.checkpoint)
+                    try:
+                        tree = model.reapply_paths(settings).checkout or model.BOOTSTRAP_CHECKOUT
+                        payload = current_payload(tree, evidence.run)
+                    except (OSError, ValueError):
+                        payload = None
+                    derived = settings["components"].get("irc", {}).get("derivedFrom") == "subspace"
+                    source = source_evidence(settings, harness.deployment_pins(settings), payload=payload,
+                                             private_fixture=args.fixture_cell == "private-pin",
+                                             inventory=survey_inventory(evidence.run, settings)
+                                             if derived and payload
+                                             else None)
+                    evidence.write("source.json", source)
+                    SCENARIOS[args.scenario].run(harness)
+                finally:
+                    with defer_interrupts():
+                        record_engineer(evidence, config, harness.checkpoint)
         return int(bool(evidence.failures))
     except Failure as error:
         print(f"engineer-acceptance: {error}", file=sys.stderr)
@@ -878,9 +857,6 @@ def main(argv=None, paths=Paths(), require_root=True, run=command, clock=time.mo
     except KeyboardInterrupt:
         print("engineer-acceptance: interrupted", file=sys.stderr)
         return 1
-    finally:
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
 
 
 if __name__ == "__main__":

@@ -7367,10 +7367,15 @@ def run_command(verb, tail):
         raise Invalid("Unknown runtime action.")
 
 
-if __name__ == "__main__":
+def cli(argv):
+    """main as the installer runs it: an error is one line on stderr and a failed exit, never a traceback."""
     try:
-        main(sys.argv[1:])
+        main(argv)
     except (Invalid, sessions.SessionError) as exc:
         sys.exit(f"subspace-fleet: {exc}")
     except (OSError, ValueError, subprocess.CalledProcessError):
         sys.exit("subspace-fleet: runtime command or configuration failed.")
+
+
+if __name__ == "__main__":
+    cli(sys.argv[1:])

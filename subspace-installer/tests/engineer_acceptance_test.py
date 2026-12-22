@@ -7,10 +7,11 @@ import io
 import json
 import os
 from pathlib import Path
-import pwd
+import runpy
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,8 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import engineer_acceptance as acceptance  # noqa: E402
+import engineer_acceptance_update as update_acceptance  # noqa: E402
+import engineer_prepare_update as prepare  # noqa: E402
 import engineer_git  # noqa: E402
 import engineer_install  # noqa: E402
 import engineer_journal  # noqa: E402
@@ -131,22 +134,74 @@ class AcceptanceDryRun(unittest.TestCase):
         self.config_path.unlink()
         with patch("engineer_acceptance_update.require_disposable") as marker, \
                 patch("engineer_acceptance_update.exercise", return_value={"sharedDevice": True}) as fixture, \
-                patch.object(acceptance, "survey_inventory", side_effect=AssertionError("started a live survey")):
-            code, outcome, text = self.run_scenario("prepare-update", "--yes")
+                patch.object(acceptance, "survey_inventory", side_effect=AssertionError("started a live survey")), \
+                contextlib.redirect_stdout(io.StringIO()) as printed:
+            code = update_acceptance.run_prepare_update(yes=True, paths=self.paths, run=self.runner, clock=self.clock)
         self.assertEqual(code, 0)
-        self.assertEqual(outcome, "passed")
-        self.assertIn('"sharedDevice"', text)
+        self.assertIn('"sharedDevice"', printed.getvalue())
         marker.assert_called_once_with(self.marker)
         fixture.assert_called_once_with(self.marker, self.runner)
+        self.assertNotIn("prepare-update", acceptance.SCENARIOS, "its own entry point, not a scenario here")
 
     def test_prepare_update_requires_both_disposable_marker_and_yes(self):
         with patch("engineer_acceptance_update.exercise") as fixture:
             with self.assertRaisesRegex(SystemExit, "pass --yes"):
-                acceptance.main(["prepare-update"], self.paths, require_root=False, run=self.runner)
+                update_acceptance.run_prepare_update(yes=False, paths=self.paths, run=self.runner, clock=self.clock)
             self.marker.unlink()
-            with self.assertRaisesRegex(SystemExit, "not marked disposable"):
-                acceptance.main(["prepare-update", "--yes"], self.paths, require_root=False, run=self.runner)
+            with contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(update_acceptance.run_prepare_update(yes=True, paths=self.paths,
+                                                                      run=self.runner, clock=self.clock), 1)
+            self.assertIn("disposable VM marker is missing", error.getvalue())
             fixture.assert_not_called()
+
+    def test_prepare_update_retires_fixtures_before_releasing_lock_on_term_and_hup(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=sig.name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / "fixture"
+                units = [Path(directory) / "fixture.mount", Path(directory) / "fixture.service"]
+                root.mkdir()
+                handler = signal.getsignal(sig)
+                created, retired, stopped = [], [], []
+
+                def run(*argv, **_):
+                    with self.paths.lock.open("r+") as held:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    tool = Path(argv[0]).name
+                    if tool in {"useradd", "groupadd"}:
+                        created.append(argv[-1])
+                    elif tool in {"userdel", "groupdel"}:
+                        retired.append(argv[-1])
+                    elif argv[1] == "stop":
+                        stopped.append(argv[-1])
+                    return done()
+
+                def interrupt(_marker, runner):
+                    with update_acceptance.fixture_host(runner) as (workspace, _accounts, active, *_):
+                        (workspace / "pairs").mkdir()
+                        for unit in units:
+                            unit.touch()
+                            active.append(unit)
+                        signal.raise_signal(sig)
+                        self.fail("termination did not unwind the fixture")
+
+                with patch.object(update_acceptance, "require_disposable"), \
+                        patch.object(update_acceptance, "mkdtemp", return_value=str(root)), \
+                        patch.object(update_acceptance.grp, "getgrnam", side_effect=KeyError), \
+                        patch.object(update_acceptance, "provision_check_group", return_value=os.getgid()), \
+                        patch.object(update_acceptance, "exercise", side_effect=interrupt), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(update_acceptance.run_prepare_update(yes=True, paths=self.paths,
+                                                                          run=run, clock=self.clock), 1)
+                self.assertIn("failed: interrupted", output.getvalue())
+                self.assertFalse(root.exists())
+                self.assertTrue(all(not unit.exists() for unit in units))
+                self.assertEqual(stopped, [unit.name for unit in reversed(units)])
+                self.assertEqual(retired, list(reversed(created)))
+                self.assertEqual(len(retired), 4)
+                self.assertIs(signal.getsignal(sig), handler)
+                with acceptance.acceptance_lock(self.paths.lock):
+                    pass
 
     def baseline_then_reboot(self):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1103,73 +1158,156 @@ class SourceEvidenceTest(unittest.TestCase):
 
 
 class InstalledLibraryTests(unittest.TestCase):
-    def test_checkout_reads_committed_bytes_despite_index_flags_and_ignores_local_fsmonitor(self):
-        from engineer_acceptance_update import checkout_inputs
+    def test_callable_prepare_update_refuses_checkout_before_adding_import_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, harness = self.planted_harness(Path(directory), checkout=True)
+            entry = runpy.run_path(str(harness))["main"]
+            before = list(sys.path)
+            # Stand in for an isolated interpreter only; the callable must do its own archive check.
+            with patch.dict(entry.__globals__, unisolated_start=lambda _path: None), \
+                    self.assertRaisesRegex(SystemExit, "it is a Git checkout"):
+                entry(["--yes"])
+            self.assertEqual(sys.path, before)
+            self.assertFalse(list(repo.glob("planted-*")))
+
+    def test_prepare_update_imports_only_from_a_protected_archive(self):
+        # Root imports the installer's own source: a checkout, a link, or anything another account owns or can write,
+        # in the installer's tree or above the archive, fails, each with its own reason. The rest of the archive is
+        # only read as fixture inputs, each checked as it is opened (archive_input).
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            repo = base / "archive" / "source"
+            for source in ("subspace-installer/lib", "subspace-installer/tests", "deployment-repo/template/scripts",
+                           "subspace-desktop/src"):
+                (repo / source).mkdir(parents=True)
+                (repo / source / "module.py").write_text("\n")
+            for path in (base / "archive", *(base / "archive").rglob("*")):
+                path.chmod(0o755 if path.is_dir() else 0o644)
+            # The test's own user stands in for root, from the test directory down; above it is the host's.
+            owner = os.getuid()
+            check = lambda: prepare.untrusted_source(str(repo), owner, root=str(base / "archive"))  # noqa: E731
+            self.assertIsNone(check())
+            for path, mode, why in ((repo / "subspace-installer/lib/module.py", 0o664,
+                                     "lib/module.py is writable by others than its owner"),
+                                    (repo / "subspace-installer", 0o775, "subspace-installer is writable by others"),
+                                    (repo, 0o757, "source is writable by others"),
+                                    (base / "archive", 0o775, "archive is writable by others")):
+                with self.subTest(why=why):
+                    previous = stat.S_IMODE(path.stat().st_mode)
+                    path.chmod(mode)
+                    self.assertRegex(check(), why)
+                    path.chmod(previous)
+            for outside in (repo / "deployment-repo/template", repo / "subspace-desktop/src/module.py"):
+                with self.subTest(outside=outside.name):
+                    outside.chmod(0o777)
+                    self.assertIsNone(check(), "outside the installer's tree: checked when staged, if ever")
+                    outside.chmod(0o755 if outside.is_dir() else 0o644)
+            (repo / "subspace-desktop/linked").symlink_to(repo / "subspace-desktop/src")
+            self.assertIsNone(check(), "a link outside the installer's tree is not walked")
+            lib = repo / "subspace-installer/lib"
+            (lib / "linked.py").symlink_to(lib / "module.py")
+            self.assertRegex(check(), "linked.py is not a regular file")
+            (lib / "linked.py").unlink()
+            self.assertRegex(prepare.untrusted_source(str(repo), owner + 1, root=str(base / "archive")),
+                             "archive is not root-owned")
+            (repo / ".git").mkdir()
+            self.assertEqual(check(), "it is a Git checkout")
+
+    def test_prepare_update_stops_before_importing_anything_from_its_tree(self):
+        # A copy of the entry point, beside the real libraries, with planted names in the copied lib/ and tests/ and
+        # a startup customisation on an inherited PYTHONPATH: started as documented (the script itself, whose first
+        # line is /usr/bin/python3 -IS), none of them runs before the archive is refused, as a checkout or as a tree
+        # another account can write. -I keeps tests/ off sys.path; what proves the order is the planted lib/ module.
+        for checkout, why in ((True, "it is a Git checkout"), (False, "is writable by others than its owner")):
+            with self.subTest(checkout=checkout), tempfile.TemporaryDirectory() as directory:
+                repo, harness = self.planted_harness(Path(directory), checkout)
+                if not checkout:
+                    (repo / "subspace-installer/tests").chmod(0o777)  # explicitly writable, on any runner
+                result = subprocess.run([str(harness), "--yes"], capture_output=True, text=True,
+                                        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(repo / "startup")})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertRegex(result.stderr.splitlines()[-1], "engineer-prepare-update: run only from a trusted, "
+                                 f"root-owned clean source archive: .*{why}")
+                self.assertEqual(sorted(path.name for path in repo.glob("planted-*")), [])
+        self.assertEqual(Path(prepare.__file__).read_text().splitlines()[0], "#!/usr/bin/python3 -IS")
+
+    def test_prepare_update_starts_without_site_and_refuses_any_other_start(self):
+        # Sol P2: -S, so no system site directory's .pth runs as root; and only /usr/bin/python3, started -IS, by a
+        # path with no link and no .., gets past the guard.
+        with tempfile.TemporaryDirectory() as directory:
+            repo, harness = self.planted_harness(Path(directory), checkout=False)
+            # The copy records whether site ran before its guard: as its first line starts it, it did not.
+            text = harness.read_text().replace("\nimport os\n", "\nimport sys as _probe\nopen("
+                                               f"{str(repo / 'site-ran')!r}, 'w').write(str('site' in "
+                                               "_probe.modules))\nimport os\n", 1)
+            harness.write_text(text)
+            subprocess.run([str(harness), "--yes"], capture_output=True, env={"PATH": "/usr/bin:/bin"})
+            self.assertEqual((repo / "site-ran").read_text(), "False")
+            copied = Path(directory) / "python3"
+            shutil.copy2(os.path.realpath("/usr/bin/python3"), copied)
+            links = Path(directory) / "links"
+            links.mkdir()
+            (links / "tests").symlink_to(repo / "subspace-installer/tests")
+            for argv, why in (((sys.executable, "-B", str(harness)), "not started isolated and without site"),
+                              (("/usr/bin/python3", "-I", str(harness)), "not started isolated and without site"),
+                              ((str(copied), "-IS", str(harness)), "Python is not /usr/bin/python3"),
+                              (("/usr/bin/python3", "-IS", str(repo / "subspace-installer/tests/../tests"
+                                                                / harness.name)), "goes back up"),
+                              (("/usr/bin/python3", "-IS", str(links / "tests" / harness.name)), "through a link")):
+                with self.subTest(why=why):
+                    result = subprocess.run([*argv, "--yes"], capture_output=True, text=True,
+                                            env={"PATH": "/usr/bin:/bin"})
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(why, result.stderr)
+                    self.assertEqual(sorted(path.name for path in repo.glob("planted-*")), [])
+
+    @staticmethod
+    def planted_harness(repo, checkout):
+        """A copy of the entry point in repo (resolved), executable, beside the real libraries, with modules planted
+        in the copied lib/ and tests/ and a sitecustomize in repo/startup, each of which leaves a planted- file if
+        it runs."""
+        repo = repo.resolve()
+        if checkout:
+            (repo / ".git").mkdir()
+        tests = repo / "subspace-installer/tests"
+        tests.mkdir(parents=True)
+        shutil.copytree(Path(prepare.__file__).parents[1] / "lib", repo / "subspace-installer/lib")
+        harness = tests / "engineer_prepare_update.py"
+        shutil.copyfile(prepare.__file__, harness)
+        harness.chmod(0o755)
+        (repo / "startup").mkdir()
+        for folder, name in ((tests, "argparse"), (tests, "json"), (repo / "subspace-installer/lib", "engineer_model"),
+                             (tests, "engineer_acceptance"), (repo / "startup", "sitecustomize")):
+            (folder / f"{name}.py").write_text(f"open({str(repo / ('planted-' + name))!r}, 'w').close()\n")
+        return repo, harness
+
+    def test_a_fixture_input_is_read_only_as_a_bounded_regular_file(self):
+        from engineer_acceptance_update import MAX_INPUT_BYTES, Failure, archive_input
 
         with tempfile.TemporaryDirectory() as directory:
-            repo = Path(directory)
-            prefix = ()
-            owner = None
-            if os.geteuid() == 0:
-                owner = pwd.getpwnam("nobody")
-                os.chown(repo, owner.pw_uid, owner.pw_gid)
-                prefix = ("/usr/bin/setpriv", f"--reuid={owner.pw_uid}", f"--regid={owner.pw_gid}", "--clear-groups", "--")
-
-            def setup_git(*args):
-                subprocess.run((*prefix, "/usr/bin/git", *args), cwd=repo, check=True, capture_output=True,
-                               env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1",
-                                    "GIT_CONFIG_GLOBAL": "/dev/null"})
-
-            setup_git("init", "--quiet")
-            table = repo / "subspace-installer/lib/payload.list"
-            library = table.with_name("fixture.py")
-            table.parent.mkdir(parents=True, mode=0o755)
-            for path in (table, library):
-                path.write_text("# fixture\n")
-                path.chmod(0o644)
-            setup_git("add", "--", table.relative_to(repo), library.relative_to(repo))
-            setup_git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture")
-            setup_git("update-index", "--assume-unchanged", table.relative_to(repo))
-            setup_git("update-index", "--skip-worktree", library.relative_to(repo))
-            monitor = repo / "fixture-monitor"
-            monitor.write_text("#!/bin/sh\nprintf 'monitor ran\\n' > fixture-monitor-called\n")
-            monitor.chmod(0o755)
-            setup_git("config", "--local", "core.fsmonitor", str(monitor))
-            for path in (table, library):
-                path.write_text("# changed fixture\n")
-            read = checkout_inputs(repo)
-            self.assertEqual(read(table.relative_to(repo)), b"# fixture\n")
-            self.assertEqual(read(library.relative_to(repo)), b"# fixture\n")
-            self.assertFalse((repo / "fixture-monitor-called").exists())
-
-    def test_root_checkout_verification_drops_privileges_for_every_git_read(self):
-        from engineer_acceptance_update import Failure, checkout_inputs
-
-        repo = Path("/fixture-checkout")
-        with (patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=2201)) as metadata,
-              patch("engineer_acceptance_update.os.geteuid", return_value=0),
-              patch("engineer_acceptance_update.pwd.getpwuid", return_value=SimpleNamespace(pw_gid=2301)),
-              patch("engineer_acceptance_update.subprocess.run", return_value=SimpleNamespace(returncode=0)) as run):
-            run.side_effect = [SimpleNamespace(returncode=0, stdout=b"a" * 40 + b"\n"),
-                               SimpleNamespace(returncode=0, stdout=b"100644 blob " + b"b" * 40 + b"\tsubspace-installer/lib/fixture.py\0"),
-                               SimpleNamespace(returncode=0, stdout=b"fixture")]
-            self.assertEqual(checkout_inputs(repo)(Path("subspace-installer/lib/fixture.py")), b"fixture")
-            for call, operation in zip(run.call_args_list, ("rev-parse", "ls-tree", "cat-file"), strict=True):
-                argv, = call.args
-                self.assertEqual(argv[:5], ("/usr/bin/setpriv", "--reuid=2201", "--regid=2301", "--clear-groups",
-                                             "--no-new-privs"))
-                self.assertLess(argv.index("--"), argv.index("/usr/bin/git"))
-                self.assertIn(operation, argv)
-                self.assertEqual(call.kwargs["cwd"], repo)
-                self.assertEqual(call.kwargs["env"]["GIT_CONFIG_NOSYSTEM"], "1")
-                self.assertEqual(call.kwargs["env"]["GIT_CONFIG_GLOBAL"], "/dev/null")
-                self.assertTrue({"core.fsmonitor=false", "core.hooksPath=/dev/null"} <= set(argv))
-                self.assertFalse(any(str(arg).startswith("safe.directory") for arg in argv))
-            metadata.return_value = SimpleNamespace(st_uid=0)
-            run.reset_mock()
-            with self.assertRaisesRegex(Failure, "unprivileged-owned checkout"):
-                checkout_inputs(repo)
-            run.assert_not_called()
+            repo = Path(directory).resolve()
+            (repo / "lib").mkdir()
+            (repo / "lib/fixture.py").write_bytes(b"fixture")
+            (repo / "lib/fixture.py").chmod(0o644)  # whatever the runner's umask
+            self.assertEqual(archive_input(repo, Path("lib/fixture.py"), os.getuid()), b"fixture")
+            with self.assertRaisesRegex(Failure, "lib/fixture.py is not root-owned"):
+                archive_input(repo, Path("lib/fixture.py"), os.getuid() + 1)
+            (repo / "lib/fixture.py").chmod(0o666)
+            with self.assertRaisesRegex(Failure, "lib/fixture.py is writable by others than its owner"):
+                archive_input(repo, Path("lib/fixture.py"), os.getuid())
+            (repo / "lib/fixture.py").chmod(0o644)
+            (repo / "lib/large.py").write_bytes(b"#" * (MAX_INPUT_BYTES + 1))
+            (repo / "lib/large.py").chmod(0o644)
+            with self.assertRaisesRegex(Failure, f"lib/large.py is larger than {MAX_INPUT_BYTES} bytes"):
+                archive_input(repo, Path("lib/large.py"))
+            (repo / "lib/linked.py").symlink_to(repo / "lib/fixture.py")
+            (repo / "linked").symlink_to(repo / "lib", target_is_directory=True)
+            for source in ("lib/linked.py", "linked/fixture.py", "lib/missing.py"):
+                with self.subTest(source=source), self.assertRaisesRegex(Failure, "not a regular archive file"):
+                    archive_input(repo, Path(source))
+            os.mkfifo(repo / "lib/fifo.py")
+            with self.assertRaisesRegex(Failure, "lib/fifo.py is missing or not a regular archive file"):
+                archive_input(repo, Path("lib/fifo.py"))
 
     def test_fixture_unit_replacement_keeps_the_registered_path_on_error(self):
         from engineer_acceptance_update import emit_unit
@@ -1190,7 +1328,7 @@ class InstalledLibraryTests(unittest.TestCase):
         from engineer_acceptance_update import fixture_sources
 
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             library = root / "subspace-installer/lib"
             library.mkdir(parents=True)
             (library / "required.py").touch()
@@ -1198,7 +1336,9 @@ class InstalledLibraryTests(unittest.TestCase):
             (library / "payload.list").write_text("lib/required.py lib/required.py 0644\n"
                                                    "lib/optional.py lib/optional.py 0644 optional\n"
                                                    "lib/not-code lib/not-code 0644\n")
-            sources = fixture_sources(root)
+            for path in library.iterdir():
+                path.chmod(0o644)  # whatever the runner's umask
+            sources = fixture_sources(root, os.getuid())
         self.assertIn(Path("subspace-installer/lib/required.py"), sources)
         self.assertEqual([path.name for path in sources if path.parent.name == "lib"], ["required.py"])
 

@@ -26,6 +26,22 @@ class Skipped(Exception):
 
 
 @contextmanager
+def interrupt_on_termination():
+    """Unwind the scenario's cleanup on a job stop or SSH disconnect."""
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    previous = {}
+    try:
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            previous[sig] = signal.signal(sig, interrupt)
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+@contextmanager
 def defer_interrupts():
     """Defer handled signals while arming cleanup; SIGKILL cannot be deferred."""
     old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})

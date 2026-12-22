@@ -3037,7 +3037,7 @@ class TrackerOwnershipTests(unittest.TestCase):
                 said.clear()
                 with patch.object(fleet_setup.subprocess, "run", side_effect=run):
                     fleet_setup.ownership_check(hosted, members, config)
-            self.assertEqual(commands[0], [fleet_setup.FLEET_APP / "bin/bun", source / "src/main.ts", "subspace",
+            self.assertEqual(commands[0], [runtime.APP / "bin/bun", source / "src/main.ts", "subspace",
                                            "request", "--socket", sockets / "atlas/api.sock", "/api/v1/me"])
             self.assertEqual(said, ["no tracker project lists this fleet's GitHub repositories, so setup cannot tell "
                                     "which fleet owns its work"])
@@ -7273,12 +7273,21 @@ class PublishedTreeTests(unittest.TestCase):
             source = payload / "subspace-api"
             (source / "writable").write_text("\n")
             (source / "writable").chmod(0o666)
-            (source / "entrypoint.sh").chmod(0o6750)
+            (source / "entrypoint.sh").chmod(0o750)
+            # A sandboxed check user (systemd's RestrictSUIDSGID) cannot set setuid or setgid bits at all.
+            with contextlib.suppress(PermissionError):
+                (source / "entrypoint.sh").chmod(0o6750)
             self.assertEqual(stat.S_IMODE((source / "package.json").stat().st_mode), 0o640)
             target = root / "api"
-            fleet_setup.replace_tree(source, target, "node_modules")
+            with patch.object(fleet_setup, "run", wraps=fleet_setup.run) as ran:
+                fleet_setup.replace_tree(source, target, "node_modules")
+            # The publication clears setuid and setgid bits however the runner was able to set them.
+            modes = [call.args[2] for call in ran.call_args_list if call.args[:2] == ("chmod", "-R")]
+            self.assertIn("a-s,a+rX,go-w", modes)
             modes = {str(path.relative_to(target)): stat.S_IMODE(path.stat().st_mode)
                      for path in (target, *target.rglob("*"))}
+            # entrypoint.sh is 0o755 whether or not the runner could set its setuid and setgid bits: where it could,
+            # this proves they are cleared; where it could not, the chmod above is checked instead.
             self.assertEqual(modes, {".": 0o755, "src": 0o755, "package.json": 0o644, "src/index.ts": 0o644,
                                      "entrypoint.sh": 0o755, "writable": 0o644})
             # A symbolic link is refused, never followed into a private file it would publish world-readable.

@@ -18,7 +18,8 @@ import engineer_install  # noqa: E402
 from engineer_install_test import LOCAL_IRC  # noqa: E402
 from engineer_source_test import as_root, copy_payload  # noqa: E402
 from payload import snapshot  # noqa: E402
-from policy_test import engineer_grant_under, example_config, officer_secrets  # noqa: E402
+from policy_test import example_config, officer_secrets  # noqa: E402
+import setup_stubs  # noqa: E402
 import runtime  # noqa: E402
 from runtime import Invalid  # noqa: E402
 from engineer_sudo_test import RULE  # noqa: E402
@@ -49,16 +50,22 @@ class PrepareTests(unittest.TestCase):
         bootstrap = patch.object(runtime, "require_bootstrap", return_value=None)
         bootstrap.start()
         self.addCleanup(bootstrap.stop)
-        self.enterContext(patch.object(runtime.stargate_source_tools, "stage_pin"))
+        self.stage_pin = self.enterContext(patch.object(runtime.stargate_source_tools, "stage_pin"))
+        self.enterContext(patch.object(runtime, "installed_stargate", return_value=None))
+        self.enterContext(patch.object(runtime.engineer_observe, "systemctl_show",
+                                       side_effect=AssertionError("installer preparation observed live systemd")))
         self.enterContext(patch.object(runtime, "stargate_features"))
         self.enterContext(patch.object(runtime, "require_stargate_capabilities"))
         self.enterContext(patch.object(runtime.stargate_source_tools, "acquire_bun"))
         self.enterContext(patch.object(runtime, "prepare_stargate_install"))
         self.enterContext(patch.object(runtime, "unserved_models", return_value=[]))
-        # The host's Engineer, if installed, is not this test's: its account and its admission grant and lock.
-        host = tempfile.TemporaryDirectory()
-        self.addCleanup(host.cleanup)
-        self.enterContext(engineer_grant_under(Path(host.name)))
+        # The host's Engineer, if installed, is not this test's: its account, its admission grant and lock, and the
+        # host's installed fleet (setup_stubs.empty_host).
+        root = self.enterContext(setup_stubs.empty_host())
+        self.app, self.bootstrap = root / "app", root / "bootstrap"
+        self.bootstrap.mkdir()
+        self.enterContext(patch.object(runtime, "APP", self.app))
+        self.enterContext(patch.multiple(runtime.installer_io, APP=self.app, BOOTSTRAP_CHECKOUT=self.bootstrap))
         for module, name in ((engineer_install.pwd, "getpwnam"), (engineer_install.grp, "getgrnam")):
             self.enterContext(patch.object(module, name, without_engineer_account(getattr(module, name))))
 
@@ -159,6 +166,7 @@ class PrepareTests(unittest.TestCase):
                 inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
                 directory = str(work / "secrets") if on else ""
                 sudoers = work / "sudoers"
+                self.stage_pin.reset_mock()
                 with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                     patch.multiple(engineer_install.installer_io, ROOT_DIRECTORY=work, ROOT_UID=os.getuid()), \
                         patch.object(runtime, "readable_without_credentials", return_value=True), \
@@ -166,6 +174,7 @@ class PrepareTests(unittest.TestCase):
                         patch.object(engineer_install, "SUDOERS", sudoers), \
                         patch.object(engineer_install, "SUDOERS_D", work / "sudoers.d"), \
                         patch.object(engineer_install, "SUDO", (str(work / "absent-sudo"),)), \
+                        patch.object(runtime, "bootstrap_readable", wraps=runtime.bootstrap_readable) as bootstrap, \
                         contextlib.redirect_stdout(io.StringIO()) as output:
                     (work / "sudoers.d").mkdir()
                     prepare = command("prepare", work, inputs, directory)
@@ -175,6 +184,13 @@ class PrepareTests(unittest.TestCase):
                     output.truncate(0)
                     output.seek(0)
                     runtime.main(plan)
+                    # The installed-gateway argument is evaluated before stage_pin.
+                    self.assertGreaterEqual(self.stage_pin.call_count, 2)
+                    for call in self.stage_pin.call_args_list:
+                        self.assertEqual(call.args[0], self.app)
+                        self.assertIsNone(call.args[-1])
+                    if on:
+                        bootstrap.assert_called_once_with(self.bootstrap)
                     self.assertIn(f"Chief Engineer: {'on' if on else 'off'}", output.getvalue())
                     self.assertEqual("stock %sudo/%admin rules" in output.getvalue(), on)
                     if on:

@@ -3449,7 +3449,28 @@ exit
 | `reinstall` | Reruns the installer the Engineer would use and compares accounts, unit enablement, groups, observed sudo policy (`sudo -n -l -U`), the sudoers rule, and journal run and report IDs and delivery-state transitions. A failed policy query is not a denial. |
 | `queued-report` | After logout, blocks IRC and stops the gateway. It waits for the restored run's report to queue before unblocking, then follows that exact report and all reports in scope at unblock to their terminal states, with no new report left uncertain. |
 | `inventory` | Captures `engineer_inventory.py`'s output privately, or records `skipped` when it is not installed. It needs neither the marker nor `--yes`. |
-| `prepare-update --yes` | Run only from a trusted, root-owned clean source archive on a marked disposable VM. The acceptance harness imports Python from its source directory as root. Never run it from a tree writable by another account. The fixture reader can also read committed blobs as a checkout owner, but that does not isolate the harness itself. Checks the release gate, stale executable refusal, requester grant, shared scratch, transient writer retirement and interruption recovery for a fixture plan. Allow at least 21 minutes for the rendered startup timeout exercise. It does not prove live credentials or integrations. |
+| `engineer_prepare_update.py --yes` | Its own entry point, not a scenario of `engineer_acceptance.py`. Run it only from a trusted, root-owned clean source archive on a marked disposable VM. Run the script directly as shown below, or with `/usr/bin/python3 -IS`; do not use `..` or a link in its path. The required interpreter flags exclude inherited `PYTHONPATH`, startup customisation and site directories (`.pth` files). Before importing archive helpers, the entry checks the archive's ancestors and its `subspace-installer/` tree and refuses checkouts, links, non-root ownership or writes by other accounts. It checks staged fixture inputs as bounded regular files (at most 4 MiB). Checks the release gate, stale executable refusal, requester grant, shared scratch, transient writer retirement and interruption recovery for a fixture plan. Allow at least 21 minutes for the rendered startup timeout exercise. It does not prove live credentials or integrations. |
+
+Make the archive with closed modes, so the guard accepts it, then run the
+entry point from it:
+
+```sh
+sudo install -d -m 0700 /root/subspace-archive
+(
+  set -e
+  source_dir=$(sudo mktemp -d /root/subspace-archive/source.XXXXXXXX)
+  archive=$(mktemp)
+  trap 'rm -f "$archive"' EXIT
+  git -c tar.umask=0022 archive HEAD > "$archive"
+  sudo tar -x --no-same-permissions -C "$source_dir" < "$archive"
+  sudo "$source_dir/subspace-installer/tests/engineer_prepare_update.py" --yes
+)
+```
+
+For offline tests, `tests/no_host.py` is a diagnostic, not a sandbox. It
+rejects selected Python audit events on absolute fleet paths, including in
+Python children that inherit its startup hook. It does not check all path
+or account lookups, metadata probes, shell reads, or isolated Python children.
 
 For the focused check-group receipt on a **fresh disposable Debian 12 or
 Ubuntu 24.04 systemd guest**, extract a trusted, exact-head source archive
