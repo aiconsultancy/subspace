@@ -447,6 +447,19 @@ class ForgeCheckTests(DeployStepTestCase):
         self.assertEqual((checkpoint["head"], checkpoint["pending"], checkpoint["repairs"]), (repaired, None, 1))
         self.assertEqual(len(self.forge.commits(REPO, number)), 2)
 
+    def test_existing_pull_does_not_start_a_repair_write_window(self):
+        from engineer_forge import NoAnswer, Publication
+
+        plan, number, first = self.published()
+        with patch.object(Publication, "push", side_effect=NoAnswer()):
+            self.assertEqual(self.plan()["state"], "waiting")
+        intended = self.deploy(plan).external["pending"]["intended"]
+        self.assertNotEqual(first, intended)
+        self.clock.now += RECONCILIATION_SECONDS + 100
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertEqual(self.deploy(plan).external["head"], intended)
+        self.assertEqual((self.github.posts, len(self.forge.commits(REPO, number))), (1, 2))
+
     def test_a_push_that_never_landed_is_pushed_again_without_a_second_repair(self):
         plan, number, first = self.published()
         self.drop_push = True

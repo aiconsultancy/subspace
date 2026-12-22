@@ -317,7 +317,7 @@ class Run:
         pending = self.checkpoint.pending
         if pending is not None and pending.refused is not None:
             # A planner refresh can reopen polling, but it does not prove a POST failed.
-            renewed_window = not (pending.create_attempted or self.checkpoint.pull)
+            renewed_window = not pending.create_attempted
             self.update_pending(refused=None, attempted=False, observations=0, redeliveries=0,
                                 create_polls=0, visibility_polls=0,
                                 **({"reconcile_started": None, "reconcile_passes": 0} if renewed_window else {}))
@@ -492,7 +492,7 @@ class Run:
         if pending.delivered and polls == DELIVERY_POLLS:
             name = f"pull request #{checkpoint.pull}" if checkpoint.pull is not None else f"branch {checkpoint.branch}"
             if checkpoint.pull is None and isinstance(error, (BranchMissing, BranchMoved)):
-                action = f"Restore the tested {name} or reset the plan: {error_text(error)}"
+                action = f"Restore the tested {name} before resetting the plan: {error_text(error)}"
                 return self.refuse_publication(PushRejected(action))
             self.suspend_reconciliation()
             return Outcome.blocked({"action": f"Verify {name} on GitHub: {error_text(error)}"}, operator=True)
@@ -576,7 +576,9 @@ class Run:
         pending = checkpoint.pending
         if pending.refused is not None:
             return Outcome.blocked({"action": pending.refused}, operator=False)
-        if not (pending.attempted or pending.delivered or pending.create_attempted or checkpoint.pull):
+        # A PR number can belong to the previous head. Only evidence
+        # recorded for this pending commit starts its recovery window.
+        if not (pending.attempted or pending.delivered or pending.create_attempted):
             self.suspend_reconciliation()
             pending = self.checkpoint.pending
         if recovery_due(pending.reconcile_started, int(self.clock())):
