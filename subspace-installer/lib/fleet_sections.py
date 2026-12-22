@@ -246,6 +246,16 @@ def stargate_repo(repo, label):
     return source_repo(repo, label)
 
 
+def reports_stargate_repo(source, reported):
+    """An older runtime may echo the input. Current runtimes report the installer's canonical spelling."""
+    if reported == source:
+        return True
+    try:
+        return reported == stargate_repo(source, "Stargate source")
+    except Invalid:
+        return False
+
+
 def stargate_source(value, label):
     """The Stargate source value names: its repository, the public one by default, and its ref, None when it names
     none, for the caller to decide."""

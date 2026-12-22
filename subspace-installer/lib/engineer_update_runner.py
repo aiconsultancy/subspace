@@ -287,11 +287,7 @@ class Production:
             expected = inputs.config["stargate"]
             if settings.pop("ref", expected["ref"]) != expected["ref"]:
                 return None
-            # The installer canonicalises the public remote, including its .git suffix. Keep fork paths exact.
-            source = expected["repo"]
-            reported = settings.pop("repo", source)
-            if reported != source and not (fleet_sections.is_public_stargate(source)
-                                           and reported == fleet_sections.STARGATE_REPO):
+            if "repo" in settings and not fleet_sections.reports_stargate_repo(expected["repo"], settings.pop("repo")):
                 return None
             return report._replace(settings={**report.settings, "stargate": settings})
 

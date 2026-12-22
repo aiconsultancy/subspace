@@ -449,12 +449,15 @@ def validate(config, *args, **kwargs):
                     "stargate": {"repository": self.fixture.stargate_oss.as_uri(), "commit": self.fixture.st1}}
         return production.effective({"components": components(base)}, components(candidate), {})
 
-    def test_effective_accepts_the_installers_public_stargate_spelling_only_for_that_source(self):
+    def test_effective_accepts_the_installers_canonical_stargate_spelling_only_for_that_source(self):
         public = "https://example.com/team/stargate.git"
         fork = "https://example.com/site/stargate"
         ref = self.fixture.st1
         for repo, reported, commit, expected in (
                 (public.removesuffix(".git"), public, ref, StepState.DONE),
+                ("HTTPS://EXAMPLE.COM/team/stargate", public, ref, StepState.DONE),
+                ("https://EXAMPLE.COM/site/stargate", fork, ref, StepState.DONE),
+                (fork, None, ref, StepState.DONE),
                 (fork, public, ref, StepState.BLOCKED),
                 (public, fork, ref, StepState.BLOCKED),
                 (fork, fork + ".git", ref, StepState.BLOCKED),
@@ -463,8 +466,12 @@ def validate(config, *args, **kwargs):
                 components = {"subspace": {"repository": self.fixture.subspace_oss.as_uri(), "commit": self.fixture.base},
                               "stargate": {"repository": repo, "commit": ref}}
                 production = self.production()
-                production.effective_runner = lambda *_a, **_kw: Effective(
-                    {"stargate": {"repo": reported, "ref": commit}}, {}, True)
+                settings = {"ref": commit}
+                if reported is not None:
+                    settings["repo"] = reported
+                reports = iter([Effective({"stargate": {"repo": repo, "ref": ref}}, {}, True),
+                                Effective({"stargate": settings}, {}, True)])
+                production.effective_runner = lambda *_a, **_kw: next(reports)
                 outcome = production.effective({"components": components}, components, {})
                 self.assertIs(outcome.state, expected, outcome)
 
