@@ -4,7 +4,7 @@
  * revision kept, the required reviews of each revision and the approval
  * decision of the latest one.
  */
-import { designImages } from "./files.ts";
+import { designScreenshots } from "./files.ts";
 import { issueIdOf } from "./issues.ts";
 import { people } from "./people.ts";
 
@@ -150,9 +150,9 @@ function designRevision(number: number): RevisionSeed {
       "# Revision",
       "",
       `This is revision ${number}.`,
-      ...designImages
-        .filter((_, index) => number === (index === 0 ? 4 : 5))
-        .map((image) => `![${image.fileName}](subspace-media:${image.id})`),
+      ...designScreenshots
+        .filter(({ revision }) => number === revision)
+        .map(({ image }) => `![${image.fileName}](subspace-media:${image.id})`),
     ].join("\n"),
   };
 }

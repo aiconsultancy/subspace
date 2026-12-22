@@ -82,6 +82,25 @@ describe("Design decisions", { timeout: 30_000 }, () => {
     expect(gallery().queryByRole("list")).toBeNull();
   });
 
+  it("clears the pinned gallery when the design list is refused", async () => {
+    const { body } = await call<IssueDesign>("/documents/PLAT-DOC-4");
+    const { services } = await renderApp(decision);
+
+    await screen.findByRole("button", { name: /^sessions\.png,/u });
+    server.use(
+      http.get(designs, () => new HttpResponse(null, { status: 403 })),
+    );
+    await act(async () =>
+      services.queryClient.invalidateQueries({
+        queryKey: issueKeys.designs(body.issueId),
+      }),
+    );
+    await expect(
+      gallery().findByText("The design for revision 5 is unavailable."),
+    ).resolves.toBeVisible();
+    expect(gallery().queryByRole("list")).toBeNull();
+  });
+
   it("does not substitute a different document with the same reference", async () => {
     const { body } = await call<IssueDesign>("/documents/PLAT-DOC-4");
 

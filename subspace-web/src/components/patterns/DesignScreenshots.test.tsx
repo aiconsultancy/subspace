@@ -10,7 +10,14 @@ import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 const revision = "*/api/v1/documents/:document/revisions/:number";
-const [draft, , detail] = designImages;
+
+const draft = designImages.find(
+  (image) => image.fileName === "sessions-draft.png",
+);
+
+const detail = designImages.find(
+  (image) => image.fileName === "session-detail.png",
+);
 
 if (!draft || !detail) throw new Error("Missing fixtures");
 

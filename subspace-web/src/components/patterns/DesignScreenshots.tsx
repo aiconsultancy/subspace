@@ -17,6 +17,23 @@ interface DesignScreenshotsProps {
   readonly target?: ApprovalTarget;
 }
 
+/** Never substitute the first result for a pinned or previously selected design. */
+function resolveDesign<T extends { readonly id: string }>(
+  choices: readonly T[],
+  target: ApprovalTarget | undefined,
+  picked: string | null,
+) {
+  const wanted = target?.documentId ?? picked;
+
+  const design =
+    wanted === null ? choices[0] : choices.find((item) => item.id === wanted);
+
+  return {
+    design,
+    showPicker: !target && choices.some((item) => item.id !== design?.id),
+  };
+}
+
 /** A decision pins the document by ID. An issue starts on the most recently updated active design. */
 export function DesignScreenshots({
   issueId,
@@ -40,10 +57,7 @@ export function DesignScreenshots({
   if (!target && !picked && data && !data.more && choices.length === 0)
     return null;
 
-  const wanted = target?.documentId ?? picked;
-
-  const design =
-    wanted === null ? choices[0] : choices.find((item) => item.id === wanted);
+  const { design, showPicker } = resolveDesign(choices, target, picked);
 
   return (
     <Panel title="Design screenshots">
@@ -51,7 +65,7 @@ export function DesignScreenshots({
       {data?.more ? (
         <Callout tone="warning">Only some designs could be listed.</Callout>
       ) : null}
-      {!target && (choices.length > 1 || (!design && choices.length > 0)) ? (
+      {showPicker ? (
         <NativeSelect
           aria-label="Design document"
           value={design?.id ?? ""}

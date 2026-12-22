@@ -7,6 +7,7 @@ import {
 } from "@/integrations/live/hooks.ts";
 
 import type {
+  IssueDesign,
   IssueDetail,
   IssueRelation,
 } from "@/integrations/issues/types.ts";
@@ -73,11 +74,20 @@ export function useIssueLive(
 
     void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
 
-    // A design may have gained revisions since its history was opened.
-    if (change === null || change.issueId === issue?.id)
-      void queryClient.invalidateQueries({
-        queryKey: documentKeys.issueDocuments,
-      });
+    // Only the history grows. The gallery reads a new snapshot by its
+    // own number when the refreshed design list names a later revision.
+    if (issue && (change === null || change.issueId === issue.id)) {
+      const designs = queryClient.getQueryData<
+        CollectedPages<Page<IssueDesign>>
+      >(issueKeys.designs(issue.id));
+
+      for (const design of designs?.items ?? []) {
+        const queryKey = documentKeys.revisions(design.id);
+
+        if (queryClient.getQueryState(queryKey))
+          void queryClient.invalidateQueries({ queryKey });
+      }
+    }
 
     // Evidence and activity are keyed by the issue's UUID.
     if (issue && issue.id !== key)
