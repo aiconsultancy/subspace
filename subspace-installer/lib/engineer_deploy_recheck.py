@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Callable, Iterable, NamedTuple
 
 from engineer_checks import CheckReceipt
-from engineer_inventory import Host, inventory_snapshot
+from engineer_inventory import Host, installed_snapshot
 from engineer_model import ScanResult
 
 from engineer_deploy_check import Outcome, Settlement, checked, transact
@@ -44,9 +44,11 @@ class FreshChecks:
         # Conservatively age the entire batch from before the first read, even on a slow fetch.
         started = int(clock())
         entries = {name: (origins[name], commit) for name, commit in pins.items()}
-        scoped = inventory_snapshot(config, self.host, admitted_entries=entries)
+        scoped = installed_snapshot(config, self.host, entries)
         result = verify(pins, inventory=scoped, scan=run_probe(self.scan), migrations=self.migrations,
                         sites=self.sites, signin=self.signin, round_trip=self.round_trip, clock=clock)
+        # The check stamps mark batch admission to verify. The result dates completion.
+        result["at"] = int(clock())
         # A sampled component with an unknown revision is still evidence, even if the result was clipped.
         return Collected(result, {entry["name"]: started for entry in result["checks"]},
                          dict.fromkeys(scoped.report["components"], started))

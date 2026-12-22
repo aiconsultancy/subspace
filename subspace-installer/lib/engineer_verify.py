@@ -119,22 +119,21 @@ def verify(target=None, *, scan, inventory, migrations=None, sites=None, signin=
     revision, running = revisions(inventory, target, at)
     checks.append(revision)
     ok, text = run_probe(migrations, (None, "no migration check"))
-    checks.append(check("migrations", ok, text, int(clock())))
+    checks.append(check("migrations", ok, text, at))
     for name, probe in (("api", API_CHECK), ("stargate", GATEWAY_CHECK)):
         result = None if scan is None else scan.endpoints.get(probe)
         checks.append(check(name, result, probe, at))
     for name, callback in (("irc-signin", signin), ("officer-round-trip", round_trip)):
         verdict = run_probe(callback)
-        checks.append(check(name, verdict, "probe unavailable" if verdict is None else "probe completed", int(clock())))
+        checks.append(check(name, verdict, "probe unavailable" if verdict is None else "probe completed", at))
     receipts = run_probe(lambda: list(sites())) if sites else None
     if receipts is None:
-        checks.append(check("site:*", None, "no post-deploy check runner", int(clock())))
+        checks.append(check("site:*", None, "no post-deploy check runner", at))
     else:
-        sampled = int(clock())
-        checks.extend(site(receipt, sampled) for receipt in receipts)
+        checks.extend(site(receipt, at) for receipt in receipts)
     oks = [entry["ok"] for entry in checks]
     healthy = False if False in oks else True if all(oks) else None
-    result = {"at": int(clock()), "healthy": healthy, "revisions": running, "checks": checks}
+    result = {"at": at, "healthy": healthy, "revisions": running, "checks": checks}
     if len(json.dumps(result).encode()) > RESULT_LIMIT:
         # Keep negative evidence ahead of successful checks. Never omit revisions and still report success.
         checks.sort(key=lambda entry: (entry["ok"] is True, entry["ok"] is None))

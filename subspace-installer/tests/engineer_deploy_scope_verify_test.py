@@ -178,7 +178,7 @@ class Prove(unittest.TestCase):
             self.assertEqual(batch.pins, dict.fromkeys(pins, GATHERED))
             return batch
 
-        with mock.patch.object(rechecks, "inventory_snapshot", return_value=sample):
+        with mock.patch.object(rechecks, "installed_snapshot", return_value=sample):
             result = self.recheck(receipt, collect, clock=clock)
         self.assertIsInstance(result.verdict, Proof)
 
@@ -191,12 +191,12 @@ class Prove(unittest.TestCase):
                 sample = InventorySnapshot(report, {"subspace": SimpleNamespace(payload_commit=commit)})
                 scan = mock.Mock(return_value=SCAN)
                 collect = self.collector(scan)
-                with mock.patch.object(rechecks, "inventory_snapshot", side_effect=[OSError(), sample]) as survey:
+                with mock.patch.object(rechecks, "installed_snapshot", side_effect=[OSError(), sample]) as survey:
                     self.assertIs(self.recheck(receipt, collect).outcome, Outcome.UNAVAILABLE)
                     scan.assert_not_called()
                     self.assertIsNone(self.snapshot().check.verification)
                     result = self.recheck(receipt, collect)
-                    survey.assert_called_with(self.config, collect.host, admitted_entries=receipt.components)
+                    survey.assert_called_with(self.config, collect.host, receipt.components)
                     scan.assert_called_once_with()
                 if verdict is Proof:
                     self.assertIsInstance(result.verdict, Proof)
@@ -207,7 +207,7 @@ class Prove(unittest.TestCase):
     def test_sibling_mismatch_does_not_spend_a_deployment_check(self):
         receipt = self.pending_batch()
         sample = InventorySnapshot(inventory({"subspace": A, "stargate": B}), {})
-        with mock.patch.object(rechecks, "inventory_snapshot", return_value=sample):
+        with mock.patch.object(rechecks, "installed_snapshot", return_value=sample):
             result = self.recheck(receipt, self.collector(lambda: SCAN))
         self.assertIs(result.outcome, Reason.PIN_MISMATCH)
         self.assertIsNone(self.snapshot().check.verification)

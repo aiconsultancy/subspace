@@ -42,7 +42,7 @@ It proves (Proof) only when all of these hold, else it names the first failure a
 - SCOPE: the admission rules give the deploy a write set under config (an unclassified component gives none), and
   the one frozen in its phase_inputs, with its entry, is exactly that. Shared classification is the admission's own
   (engineer_deploys.settings, write_set): a shared component is never in the fleet scope, even on the fleet that
-  hosts it, so it needs no pin here. The pins are the target's commits of the write set's components.
+  hosts it. A deployment write additionally requires both local revisions from its materialised receipt.
 - REQUEST: the check row was read (none: REQUEST) and its id, run and requested time are exactly request.
 - REUSED: requested is not strictly after the deploy's done time and after drift: a check asked before the deploy
   completed, or before the drift, cannot answer it, settled or still pending (check_now coalesces onto a pending
@@ -71,7 +71,7 @@ deploy is not proved now. It is no evidence of a fault and no authority for a re
 For a deployment write, gathered.pins and Proof.pins cover the entire installed pair, even
 when only one or neither component is in the local write set. Both revisions are installed
 locally. Checking them does not grant authority to update a shared service. Component-only
-checks use the local write set. FreshChecks ages all samples from the start of the batch.
+checks use the local write set. The collector ages all samples from the start of the batch.
 The result is stamped after collection. A clock reversal can invalidate a batch.
 
 Still needed for live operation:

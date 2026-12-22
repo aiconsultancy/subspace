@@ -115,8 +115,6 @@ Provenance = namedtuple("Provenance", "organisation model why")
 LocalReport = namedtuple("LocalReport", "report upstream derived provenance installed incorporated observed_installation payload_commit",
                          defaults=(None, None, None, None))
 RunningRevision = namedtuple("RunningRevision", "commit repository")
-
-
 InventorySnapshot = namedtuple("InventorySnapshot", "report components deployment_head", defaults=(None,))
 
 
@@ -576,21 +574,34 @@ def inventory(config, host, *, deployment_failure=None, plans=None):
     return inventory_snapshot(config, host, deployment_failure=deployment_failure, plans=plans).report
 
 
-def inventory_snapshot(config, host, *, deployment_failure=None, plans=None, admitted_entries=None):
+def installed_snapshot(config, host, admitted):
+    """Observe exactly the admitted origins and commits under the installation lock.
+
+    No survey mirror, upstream history or desired refs from setup or fleet settings. The
+    deployment collector separately checks installed origins against the local receipt.
+    """
+    entries = inventory_components(config["components"])
+    repositories = Repositories(host)
+    gateways = gateway_roster(host, [])
+    observed = {}
+    for name, (repo, commit) in admitted.items():
+        spec = entries.get(name, InventoryEntry({})).spec
+        component = COMPONENTS.get(name, CUSTOM)
+        oss = spec.get("oss") if spec.get("oss") is not None else component.remote()
+        pin = Declaration(source="admitted deployment", kind="deployment", state=State.PIN, repo=repo, commit=commit)
+        decision = decide(name, (pin,), required=True)
+        observed[name] = component_report(name, component, spec, oss, (pin,), decision, gateways, host, repositories)
+    return InventorySnapshot({"components": {name: local.report for name, local in observed.items()}}, observed)
+
+
+def inventory_snapshot(config, host, *, deployment_failure=None, plans=None):
     """The inventory of every component a validated configuration and the installed files name."""
     entries = inventory_components(config["components"])
-    # A recheck judges installed pins. Never let a newer survey mirror replace the admitted target.
-    if admitted_entries is not None:
-        host = host._replace(cache=None)
-    deployment_path = deployment_inventory_path(config) if admitted_entries is None else None
+    deployment_path = deployment_inventory_path(config)
     repositories = Repositories(host, {deployment_path: (PINS,)} if deployment_path else {})
     evidence = list(host.notes)
     pinned, named, deployment, deployment_head = NOTHING, (), None, None
-    if admitted_entries is not None:
-        if deployment_failure is not None:
-            raise ValueError("Cannot combine survey failure with admitted pins")
-        named = tuple(admitted_entries)
-    elif deployment_failure:
+    if deployment_failure:
         pinned = Input(Presence.UNAVAILABLE, why=deployment_failure)
     elif deployment_path:
         pinned, head, named = deployment_pins(deployment_path, repositories, evidence)
@@ -607,20 +618,13 @@ def inventory_snapshot(config, host, *, deployment_failure=None, plans=None, adm
     gateways = gateway_roster(host, evidence)
     reports, fetches, locals_by_name = {}, {}, {}
     derived_irc = False
-    names = component_names(entries, named, evidence) if admitted_entries is None else named
-    for name in names:
+    for name in component_names(entries, named, evidence):
         component = COMPONENTS.get(name, CUSTOM)
         entry = entries.get(name, InventoryEntry({}))
         spec = entry.spec
         builtin_remote = component.remote()
         oss = builtin_remote if spec.get("oss") is None else spec["oss"]
         declared = declarations(name, component, entry, sources, builtin_remote)
-        if admitted_entries is not None:
-            # Desired refs in setup inputs and survey settings can move independently of the rollout.
-            # Retain the installed fleet declaration, including conflicts and unavailable evidence.
-            repo, commit = admitted_entries[name]
-            wanted = Declaration("admitted deployment", "deployment", State.PIN, repo, commit)
-            declared = (wanted, *(d for d in declared if d.kind == "installed"))
         # An unreadable installed fleet may have deployed any component it can declare.
         required = not component.optional or name in entries or name in named or (
             component.fleet is not None and sources.fleet.state is Presence.UNAVAILABLE)
