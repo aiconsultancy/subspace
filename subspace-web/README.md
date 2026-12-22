@@ -208,7 +208,8 @@ Open a decision to see its **Outcome**, including the selected option or
 custom answer and any comment. **Answer changes** shows each change, newest
 first, with the original and new answers, who made the change, when and why.
 This section stays visible if someone reopens the decision. **History**
-lists the revisions separately. The app shows only values the API returns.
+lists the revisions separately. Each change shows the option labels saved
+at the time. The app leaves out any withheld answers or comments.
 See the [decision outcomes change record](docs/changes/decision-outcomes/README.md).
 
 ## Decision discussion

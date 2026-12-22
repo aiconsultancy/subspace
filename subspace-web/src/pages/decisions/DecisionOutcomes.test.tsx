@@ -32,6 +32,40 @@ describe("decision outcomes", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
+  it("omits the byline if there is no answer stamp or revision", async () => {
+    const { record } = fixture();
+    saveRecord({
+      ...record,
+      answeredById: null,
+      answeredAt: null,
+      answerChanges: [],
+      revisions: [],
+    });
+    await renderApp(path);
+
+    const outcome = await screen.findByRole("region", { name: "Outcome" });
+    await expect(
+      screen.findByText("No revisions recorded."),
+    ).resolves.toBeVisible();
+    expect(outcome).not.toHaveTextContent(/by |undefined/u);
+    expect(within(outcome).queryByRole("time")).toBeNull();
+  });
+
+  it("does not credit a revision author when the answerer ID differs", async () => {
+    const { record } = fixture();
+    saveRecord({
+      ...record,
+      answeredById: "00000000-0000-4000-8000-000000005099",
+    });
+    await renderApp(path);
+
+    const outcome = await screen.findByRole("region", { name: "Outcome" });
+    await expect(
+      screen.findByText("Changed answer and notes"),
+    ).resolves.toBeVisible();
+    expect(outcome).not.toHaveTextContent(/by |undefined/u);
+  });
+
   it("shows who changed the answer, when and why, separately from revisions", async () => {
     await renderApp(path);
 

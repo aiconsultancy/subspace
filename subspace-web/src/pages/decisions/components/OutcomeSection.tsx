@@ -58,20 +58,19 @@ function answeredBy(
 
   const stamp = statusStamp(decision);
 
-  // Older responses may lack the answer log.
-  const editor = Array.isArray(decision.answerChanges)
-    ? decision.answerChanges[0]?.changedBy
-    : null;
-
-  const known = [
-    editor,
-    decision.madeBy,
-    decision.recordedBy,
-    latest?.savedBy,
-  ].find((person) => person?.userId === stamp.by);
+  // A revision can be saved by someone other than the recorded answerer.
+  // Only fall back to its author when there is no recorded user ID.
+  const person = stamp.by
+    ? [
+        decision.answerChanges[0]?.changedBy,
+        decision.madeBy,
+        decision.recordedBy,
+        latest?.savedBy,
+      ].find((candidate) => candidate?.userId === stamp.by)
+    : latest?.savedBy;
 
   return {
-    who: known?.displayName ?? (stamp.by ? null : latest?.savedBy.displayName),
+    who: person?.displayName ?? null,
     at: stamp.at ?? latest?.savedAt ?? null,
   };
 }
