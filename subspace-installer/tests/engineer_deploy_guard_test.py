@@ -294,7 +294,8 @@ class Guarded(unittest.TestCase):
         ran, before = [], self.journal()
         self.assertFalse(guard.guarded(token, None, lambda: ran.append(1)))
         self.assertFalse(guard.guarded(token, GENERATION, lambda: ran.append(1)))
-        self.assertIsNone(guard.retain(self.handoff(deploys.get(self.db, id=self.deploy), True)))
+        handoff = self.handoff(deploys.get(self.db, id=self.deploy), True)
+        self.assertEqual((guard.retain(handoff), guard.fenced(handoff), guard.handoff(None, True)), (None, None, None))
         self.assertIs(tick(self.db, self.deploy, Ports(guard, self.installation, Identities()), clock=self.clock),
                       Outcome.DENIED)
         self.assertEqual((ran, self.journal(), self.installation.applied, self.store.pinned), ([], before, [], []))
