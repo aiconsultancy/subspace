@@ -635,8 +635,8 @@ class SettingsTests(unittest.TestCase):
         unit = engineer_model.ENGINEER_PAIR_MOUNT
         self.assertEqual(runtime.fleet_sections.decode_unit_list(f"{unit}\nother.mount\n"), ((unit,), 1))
 
-    @unittest.skipUnless(host_capabilities.setgid_directories(), host_capabilities.refused("setgid directories"))
     def test_status_needs_an_enabled_build_and_a_capable_shared_operator_gateway(self):
+        host_capabilities.require_setgid_directories(self)
         cfg = {"engineer": {"account": "example"}, "stargate": {"api": {"port": 8000}}}
         gateway = SimpleNamespace(gid=42)
         source = SimpleNamespace(has=lambda name: name == "engineer_status")

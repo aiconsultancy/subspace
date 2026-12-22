@@ -807,9 +807,8 @@ class PairTests(unittest.TestCase):
         self.assertEqual(list((etc / "sudoers.d").iterdir()), [])
 
     @unittest.skipUnless(BWRAP.is_file(), "needs bubblewrap and user namespaces on a disposable VM")
-    @unittest.skipUnless(host_capabilities.namespace_loopback(),
-                         host_capabilities.refused("loopback in a new network namespace"))
     def test_real_engineer_enabled_plan_in_namespace(self):
+        host_capabilities.require_namespace_loopback(self)
         bootstrap = copy_payload(self.root / "bootstrap")
         app = self.root / "app"
         (app / "plan").mkdir(parents=True, mode=0o700)

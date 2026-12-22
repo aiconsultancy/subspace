@@ -471,9 +471,9 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(web.migrate(etc, systemd), [])
         self.assertEqual(sorted(path.name for path in demo.iterdir()), ["headscale.yaml"])
 
-    # RestrictSUIDSGID denies the directory mode this migration must set.
-    @unittest.skipUnless(host_capabilities.setgid_directories(), host_capabilities.refused("setgid directories"))
     def test_activation_shares_earlier_previews_once(self):
+        # RestrictSUIDSGID denies the directory mode this migration must set.
+        host_capabilities.require_setgid_directories(self)
         etc, previews, systemd, _, published = self.migration_files()
         group = SimpleNamespace(gr_gid=os.getgid())
         self.start(patch.object(web.grp, "getgrnam", return_value=group))

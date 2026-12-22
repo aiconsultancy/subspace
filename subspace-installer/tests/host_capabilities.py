@@ -8,6 +8,7 @@ run fails rather than skips.
 """
 
 import errno
+from functools import cache
 import os
 from pathlib import Path
 import stat
@@ -34,6 +35,25 @@ NO_LOOPBACK = "RTM_NEWADDR: Operation not permitted"
 def refused(permission):
     """The skip reason for a permission this host refuses."""
     return f"{SKIP_PREFIX}this host refuses {permission}; the test runs only on a host that grants it"
+
+
+def require_setgid_directories(test):
+    """Skip test (a unittest.TestCase) where this host refuses setgid directories: call it in the test, after its
+    platform guards, so importing the module probes nothing."""
+    if not _once("setgid_directories"):
+        test.skipTest(refused("setgid directories"))
+
+
+def require_namespace_loopback(test):
+    """Skip test where bubblewrap cannot bring up loopback in a new network namespace; called as above."""
+    if not _once("namespace_loopback"):
+        test.skipTest(refused("loopback in a new network namespace"))
+
+
+@cache
+def _once(probe):
+    """The named probe's result, probed at most once per process however many tests need it."""
+    return globals()[probe]()
 
 
 def setgid_directories():

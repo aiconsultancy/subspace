@@ -343,8 +343,8 @@ class Gathered(unittest.TestCase):
         return publish.gathered(db or self.db, self.config, clock=self.clock, **extra)
 
     @unittest.skipUnless(sys.platform == "linux" and os.getegid() != 0, "Linux gateway group")
-    @unittest.skipUnless(host_capabilities.setgid_directories(), host_capabilities.refused("setgid directories"))
     def test_only_the_redacted_snapshot_crosses_the_group_boundary(self):
+        host_capabilities.require_setgid_directories(self)
         directory = self.root / "engineer-status"
         directory.mkdir()
         directory.chmod(0o2750)
