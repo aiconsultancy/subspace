@@ -2354,7 +2354,7 @@ class CaptainPolicyTests(unittest.TestCase):
                 "A grant may cover several of the holder's jobs, but submit each only after the previous job's end is "
                 "confirmed.",
                 "Automatic queueing returns with the SUB-181 reliability work (to-do 82dcef20), once losing the "
-                "supervisor stops the workload.",
+                "supervisor stops the workload. Until then, launch without `--wait`.",
                 "The holder runs each job through `fleet-job` with a label naming the job and head.",
                 "Crew send the job ID to their captain as soon as it is known, and the captain posts it in the grant "
                 "thread.",
@@ -2378,8 +2378,8 @@ class CaptainPolicyTests(unittest.TestCase):
                 "`--no-wait` and keep pending work out of the tool's queue: if a job exits 75 on contention, continue "
                 "light work and retry at your next check-in.",
                 "After an abnormal ending, such as `interrupted (supervisor-gone)`, confirm the workload has stopped "
-                "before retrying. If there is no record, confirm both that no workload is running and that no "
-                "launcher or supervisor can still start it.",
+                "before your ship starts another heavy job, whether or not it is a retry. If there is no record, "
+                "confirm both that no workload is running and that no launcher or supervisor can still start it.",
                 "Crew send the job ID to their captain as soon as it is known.",
             ),
         }
@@ -2392,7 +2392,8 @@ class CaptainPolicyTests(unittest.TestCase):
             "checks for that exact update and no other expensive hook runs.",
             "A branch that merged `main` is heavy. If unsure, treat it as heavy and use `fleet-job`.",
             "Never wrap anything in a raw flock on `/opt/subspace-fleet`, and keep every hook and check either way.",
-            "`fleet-job run --label check:desktop -- env CARGO_BUILD_JOBS=2 make check`.",
+            "`fleet-job run --label check:desktop-1a2b3c4 -- make check`, with `CARGO_BUILD_JOBS=2` exported to cap "
+            "build workers.",
             "Crew add `--crew ID`. `--ship-lock NAME` takes a lock local to your ship.",
             "`git remote get-url --push --all REMOTE` and require exactly one URL, which must be the approved push "
             "URL.",
@@ -2418,10 +2419,11 @@ class CaptainPolicyTests(unittest.TestCase):
             "coordinated": (
                 "The captain requests a slot in fleet command and waits for the grant, by the admission rules above.",
                 "Launch only under the active grant, with a label naming the job and head",
-                "A busy lock refuses a non-waiting job with exit 75, recording the holder, if known. Without a grant, "
-                "keep to light work.",
-                "Pass the one gate above before the next job or the release, then post the result in the grant "
-                "thread.",
+                "A busy lock under a grant means the slot is not free: do not add `--wait`.",
+                "Crew report the holder to their captain, who posts it from `fleet-job status` in the grant thread "
+                "and waits for the rear admiral. Without a grant, keep to light work.",
+                "Pass the one gate above before the next job or the release. Crew report the result to their captain, "
+                "who posts it in the grant thread.",
             ),
             "flock": (
                 "Acquiring the shared lock authorises the run without a chat grant.",
@@ -2445,7 +2447,8 @@ class CaptainPolicyTests(unittest.TestCase):
             "If status says the fleet lock is held by a job outside the ledger, ask each ship which job holds it.",
         )
         missing_start = {"coordinated": "pass the one gate in **Shared build capacity** before retrying or releasing",
-                         "flock": "follow the abnormal-ending rule in **Shared build capacity** before retrying"}
+                         "flock": "follow the abnormal-ending rule in **Shared build capacity** before retrying or "
+                                  "starting another heavy job."}
 
         def section(text, level, title="Shared build capacity"):
             heading = f"{'#' * level} {title}\n"

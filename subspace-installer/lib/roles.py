@@ -393,7 +393,7 @@ operator provides independent capacity.
 - A grant may cover several of the holder's jobs, but submit each only
   after the previous job's end is confirmed. Automatic queueing returns
   with the SUB-181 reliability work (to-do 82dcef20), once losing the
-  supervisor stops the workload.
+  supervisor stops the workload. Until then, launch without `--wait`.
 - The holder runs each job through `fleet-job` with a label naming the job
   and head. Crew send the job ID to their captain as soon as it is known,
   and the captain posts it in the grant thread.
@@ -419,10 +419,12 @@ operator provides independent capacity.
                            "   worker, quota, review or dependency.",
         "build_lock": "Launch only under the active grant, with a label naming the job and\n"
                       "   head, such as `check:desktop-1a2b3c4`.",
-        "build_busy": "A busy lock refuses a non-waiting job with exit 75, recording the holder,\n"
-                      "   if known. Without a grant, keep to light work.",
-        "build_handoff": "Pass the one gate above before the next job or the release, then post\n"
-                         "   the result in the grant thread.",
+        "build_busy": "A busy lock under a grant means the slot is not free: do not add\n"
+                      "   `--wait`. Crew report the holder to their captain, who posts it from\n"
+                      "   `fleet-job status` in the grant thread and waits for the rear admiral.\n"
+                      "   Without a grant, keep to light work.",
+        "build_handoff": "Pass the one gate above before the next job or the release. Crew report\n"
+                         "   the result to their captain, who posts it in the grant thread.",
         "build_rear": """Sequence heavy builds, full suites, database runs and expensive hooked
 pushes on a shared VM by these rules. Use request order among ready ships.
 Never grant a ship waiting for a review, quota or worker. Read
@@ -436,7 +438,7 @@ pressure and report the failed step.""",
     "flock": {
         "build_captain": "Run routine heavy jobs through `fleet-job`, under the shared host lock.",
         "build_missing_start": "and follow the abnormal-ending rule in\n"
-                               "   **Shared build capacity** before retrying.",
+                               "   **Shared build capacity** before retrying or starting another heavy job.",
         "build_protocol": """**Admission and recovery under the flock policy.** There are no chat
 grants: acquiring the shared lock authorises a routine heavy run.
 
@@ -445,9 +447,10 @@ grants: acquiring the shared lock authorises a routine heavy run.
   queue: if a job exits 75 on contention, continue light work and retry at
   your next check-in.
 - After an abnormal ending, such as `interrupted (supervisor-gone)`,
-  confirm the workload has stopped before retrying. If there is no record,
-  confirm both that no workload is running and that no launcher or
-  supervisor can still start it.
+  confirm the workload has stopped before your ship starts another heavy
+  job, whether or not it is a retry. If there is no record, confirm both
+  that no workload is running and that no launcher or supervisor can still
+  start it.
 - Crew send the job ID to their captain as soon as it is known.""",
         "build_admission": "Acquiring the shared lock authorises the run without a chat grant.\n"
                            "   Attempt the lock only when ready to start.",

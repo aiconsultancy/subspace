@@ -92,7 +92,8 @@ $build_protocol
    stop limits. Defer extra reviews and cap build workers at the source.
 3. Run each heavy check, build or suite through `fleet-job`, so the fleet
    sees it in the job ledger. For example,
-   `fleet-job run --label check:desktop -- env CARGO_BUILD_JOBS=2 make check`.
+   `fleet-job run --label check:desktop-1a2b3c4 -- make check`, with
+   `CARGO_BUILD_JOBS=2` exported to cap build workers.
    Put options before `--` and substitute the approved command. Crew add
    `--crew ID`. `--ship-lock NAME` takes a lock local to your ship.
    For an ordinary heavy Git push, run `git remote get-url --push --all REMOTE`
