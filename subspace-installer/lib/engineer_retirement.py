@@ -47,7 +47,7 @@ class Identities(Protocol):
     def observe(self, handoff) -> IdentityState: ...
 
     def disable(self, retire: Retire) -> None:
-        """Check lease, pause, binding and prior receipt atomically with retirement and its receipt."""
+        """Check the admission lock, lease, pause, binding and prior receipt atomically with retirement and its receipt."""
         ...
 
 
@@ -77,7 +77,7 @@ def began(db, deploy, entry):
     return row is not None and tuple(row) != ("pending", None, None)
 
 
-def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, restore=False, started=False):
+def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, check, restore=False, started=False):
     """Run inside the caller's guarded section. A recorded effect can only consume existing proof."""
     key = "service-identities-off:" + ("restore:" if restore else "") + handoff.entry
     pins = MappingProxyType(dict(revisions))
@@ -137,6 +137,11 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, r
     retire = Retire(digest(operation)[:32], lease, None if restore else handoff.generation, seen.binding, previous)
     active = {**operation, "retire": retire.id}
     terminal = StepState.DONE if needed else StepState.SKIPPED
+    # The caller holds admission stable from this check through the first write. An observation
+    # may have raced a withdrawal, so check only after all external reads.
+    admission = check()
+    if admission is not Result.READY:
+        return admission
     if pending:
         deploys.step(db, deploy, key, clock=clock)
         if not needed or seen.off:

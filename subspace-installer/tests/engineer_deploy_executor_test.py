@@ -303,6 +303,31 @@ class Driver(unittest.TestCase):
                 self.assertEqual(len(ports.identities.calls), int(during))
                 self.assertFalse(ports.apply.applied)
 
+    def test_withdrawal_during_identity_observation_prevents_disable(self):
+        deploy_id, ports = self.through_apply()
+        ports.identities.required = True
+        plan = self.plans.get(self.get(deploy_id)["plan"])
+
+        def withdrawing(_handoff):
+            self.plans.invalidate_ready(plan.scope, {"moved": True})
+            return ports.identities.state
+
+        ports.identities.observe = withdrawing
+        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.RECOVERING)
+        self.assertEqual(self.get(deploy_id)["failure"], "outside")
+        self.assertFalse(ports.identities.calls or ports.apply.applied)
+
+    def test_outage_after_retirement_leaves_no_apply_intent_and_retries_once(self):
+        deploy_id, ports = self.through_apply()
+        ports.identities.required = True
+        ports.identities.after = lambda: setattr(self.capture, "reply", object())
+        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.BLOCKED)
+        self.assertNotIn(f"apply:{self.entry(deploy_id)}", self.steps(deploy_id))
+        self.assertFalse(ports.apply.applied)
+        self.capture.reply = None
+        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.MIGRATING)
+        self.assertEqual((len(ports.identities.calls), len(ports.apply.applied)), (1, 1))
+
     def test_revalidate_rechecks_both_steps_and_the_capture_receipt_after_observation(self):
         for step, column, value in (("capture", "receipt", "rp-elsewhere-0001"),
                                     ("capture", "evidence", "{}"), ("quiesce", "evidence", "{}")):

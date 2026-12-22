@@ -10,7 +10,8 @@ The ports (Ports) are injected; their production adapters are not defined yet:
   it, nothing happens.
 - guard.guarded(lease, generation, work) runs work() and returns its result only while that exact lease is held,
   and, when generation is given, while that generation owns the pause; it holds both for the whole of work, refusing
-  any other owner meanwhile; otherwise it runs nothing and returns False. Every journal write and the effect go
+  any other owner meanwhile. It serialises plan withdrawal and inventory edits with the admission check and first
+  mutation of each effect. Otherwise it runs nothing and returns False. Every journal write and the effect go
   through it: recording the intent, the effect, its observation and the durable receipt with the move to migrating
   are one section, so no new owner can take over before the receipt. An earlier lease check is not a fence.
   Recovery needs the lease only, never the pause, so a lost pause cannot block it.
@@ -24,7 +25,8 @@ The ports (Ports) are injected; their production adapters are not defined yet:
 - apply.observe(components) gives Installed: the current revision of each component (a commit, or ABSENT) and the
   intent ID of the last apply it completed, if any.
 - apply.apply(intent) must, atomically with its first effect, check together that intent.lease is still the current
-  lease, that intent.generation still owns the pause and that every component is still at intent.baseline; if any
+  lease, that intent.generation still owns the pause, that the admission lock remains held and that every
+  component is still at intent.baseline; if any
   has changed it does nothing. It applies the intent's pins and records intent.id as its receipt when it completes.
 A port that raises, or answers anything else, is unknown.
 
@@ -33,7 +35,8 @@ A port that raises, or answers anything else, is unknown.
   The adapter checks the prior receipt, binding and ownership in the retirement transaction.
 
 The rules:
-- Read both the retirement and apply intents by quiesce entry. Without either, a denied lease, a missing or invalid handoff or a pause not
+- A confirmed executor refusal moves to recovery, even before an intent, to unwind the pause. An unreadable
+  observation blocks. For other guards, read both the retirement and apply intents by quiesce entry. Without either, a denied lease, a missing or invalid handoff or a pause not
   held moves nothing and writes nothing (DENIED, STALE). With one, an invalid or missing handoff, one that no longer
   matches the intent, or a confirmed lost pause has the current lease holder record recovery (failure "apply"),
   without applying again and without touching the pause; an unknown handoff or pause moves nothing (BLOCKED).
@@ -285,7 +288,8 @@ class Driver:
         kind, evidence, saved = self.intent(entry) if entry else ("none", None, None)
         raw = self.ask(self.ports.guard.handoff, deploy, kind == "none")
         if isinstance(raw, executor.Refusal):
-            return self.recover(entry, attempts, Failure.APPLY)
+            begun = kind != "none" or retirement.began(self.db, self.id, entry)
+            return self.recover(entry, attempts, Failure.APPLY if begun else Failure.OUTSIDE)
         if raw is UNKNOWN and kind != "foreign":
             return Outcome.BLOCKED
         handoff = checked(raw, deploy)
@@ -313,15 +317,22 @@ class Driver:
         return self.section(lambda: self.reconcile(handoff, attempts, record, intent, kind, saved),
                             handoff.generation)
 
-    def recheck(self, handoff, attempts, *, admit):
-        """Inside the guarded section, defer on outage and unwind confirmed loss through recovery."""
+    def recheck(self, handoff, *, admit):
+        """Under the admission lock, classify loss before either retirement or replacement."""
         deploy = deploys.get(self.db, id=self.id, clock=self.clock)
         current = self.ask(self.ports.guard.handoff, deploy, admit)
         if current is UNKNOWN:
-            return Outcome.BLOCKED
+            return retirement.Result.UNKNOWN
         if checked(current, deploy) != handoff:
-            return self.recovering(handoff.entry, attempts, Failure.APPLY)
-        return None
+            begun = not admit or retirement.began(self.db, self.id, handoff.entry)
+            return retirement.Result.CONTRADICTION if begun else retirement.Result.OUTSIDE
+        return retirement.Result.READY
+
+    def refused(self, status, entry, attempts):
+        if status is retirement.Result.UNKNOWN:
+            return Outcome.BLOCKED
+        failure = Failure.OUTSIDE if status is retirement.Result.OUTSIDE else Failure.APPLY
+        return self.recovering(entry, attempts, failure)
 
     def reconcile(self, handoff, attempts, record, intent, kind, saved):
         """Observe and use the evidence under the same lease and pause generation."""
@@ -337,16 +348,13 @@ class Driver:
             return self.recovering(entry, attempts, failure)
         if kind != "none" and (seen != (dict(intent.pins), intent.id) or kind == "done" and saved != intent.id):
             return self.recovering(entry, attempts, Failure.APPLY)
-        refused = self.recheck(handoff, attempts, admit=kind == "none")
-        if refused is not None:
-            return refused
+        def admitted():
+            return self.recheck(handoff, admit=kind == "none")
+
         status = retirement.retire_once(self.db, self.id, self.ports.identities, handoff, intent.id, intent.pins,
-                                        self.lease, self.clock, started=kind != "none")
-        if status is retirement.Result.UNKNOWN:
-            return Outcome.BLOCKED
+                                        self.lease, self.clock, started=kind != "none", check=admitted)
         if status is not retirement.Result.READY:
-            failure = Failure.OUTSIDE if status is retirement.Result.OUTSIDE else Failure.APPLY
-            return self.recovering(entry, attempts, failure)
+            return self.refused(status, entry, attempts)
         if kind != "none":
             return self.settle(handoff, attempts, record, intent, revisions)
         return self.apply_once(handoff, attempts, record, intent)
@@ -357,14 +365,14 @@ class Driver:
         entry = handoff.entry
         if not self.consistent(entry, attempts) or self.intent(entry)[0] != "none":
             return False
+        # Retirement may have changed admission. Do all fallible reads before RUNNING.
+        status = self.recheck(handoff, admit=True)
+        if status is not retirement.Result.READY:
+            return self.refused(status, entry, attempts)
         deploys.step(self.db, self.id, f"apply:{entry}", clock=self.clock)
         if deploys.mark_step(self.db, self.id, f"apply:{entry}", StepState.RUNNING, evidence=record,
                              clock=self.clock) is not True or self.intent(entry) != ("running", record, None):
             return False  # Not proved committed: no effect.
-        # Retirement can run external work. Recheck after its receipt and the durable apply intent.
-        refused = self.recheck(handoff, attempts, admit=True)
-        if refused is not None:
-            return refused
         self.ask(self.ports.apply.apply, intent)
         seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff.components)
         if seen is None:

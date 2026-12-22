@@ -162,6 +162,10 @@ class Unknown(Exception):
     """The step cannot be shown safe: unwind, then fail. Its argument is a fixed reason code."""
 
 
+class CorruptStep(Unknown):
+    """The journal contains an undecodable step."""
+
+
 class Contradiction(Unknown):
     """The port returned readable evidence inconsistent with the frozen capture."""
 
@@ -232,13 +236,15 @@ def proof(seen, entry, generation, writes):
 
 def projected(seen, entry, generation, writes):
     footprint = seen.footprint if type(seen) is Recovery else None
-    if (type(seen) is not Recovery or not plain(seen.entry, ENTRY) or seen.entry != entry
-            or not plain(seen.pause, GENERATION) or seen.pause != generation or seen.verified is not True
-            or type(footprint) is not WriteSet or type(footprint.components) is not tuple
-            or type(footprint.settings) is not tuple or type(footprint.deployment) is not bool
+    if (type(seen) is not Recovery or not plain(seen.entry, ENTRY) or not plain(seen.pause, GENERATION)
+            or type(seen.verified) is not bool or type(footprint) is not WriteSet
+            or type(footprint.components) is not tuple or type(footprint.settings) is not tuple
+            or type(footprint.deployment) is not bool
             or not all(type(item) is str for item in (*footprint.components, *footprint.settings))
-            or tuple(footprint) != tuple(writes) or not isinstance(seen.revisions, Mapping)
-            or not all(type(name) is str for name in seen.revisions) or set(seen.revisions) != set(writes.components)):
+            or not isinstance(seen.revisions, Mapping) or not all(type(name) is str for name in seen.revisions)):
+        raise Unknown("capture-unproved")
+    if (seen.entry != entry or seen.pause != generation or not seen.verified or tuple(footprint) != tuple(writes)
+            or set(seen.revisions) != set(writes.components)):
         raise Contradiction("capture-unproved")
     revisions = {name: prior(seen.revisions[name]) for name in writes.components}
     if writes.deployment:
@@ -251,11 +257,11 @@ def projected(seen, entry, generation, writes):
     if (not plain(seen.handle, STORE_ID) or not plain(seen.data_point, STORE_ID)
             or not plain(seen.config_digest, DIGEST) or not 0 < len(artefacts) <= ARTEFACTS
             or not all(plain(item, STORE_ID) for item in artefacts)):
-        raise Contradiction("capture-unproved")
+        raise Unknown("capture-unproved")
     record = {"handle": seen.handle, "revisions": revisions, **deployment, "artefacts": artefacts,
               "configDigest": seen.config_digest, "dataPoint": seen.data_point}
     if len(json.dumps(record).encode()) > deploys.EVIDENCE_LIMIT:
-        raise Contradiction("capture-unproved")  # A deterministic refusal, never a truncated proof.
+        raise Unknown("capture-unproved")  # A deterministic refusal, never a truncated proof.
     return record
 
 
@@ -265,7 +271,7 @@ def prior(value):
         return None
     if plain(value, COMMIT_SHA):
         return value
-    raise Contradiction("capture-unproved")
+    raise Unknown("capture-unproved")
 
 
 def handover(record):
@@ -334,7 +340,7 @@ class Driver:
         try:
             return StepState(found[0]), EMPTY if found[1] is None else json.loads(found[1]), found[2]
         except (ValueError, TypeError, RecursionError):  # RecursionError: nested too deeply to decode
-            raise Unknown("step-unreadable") from None
+            raise CorruptStep("step-unreadable") from None
 
     def forward_step(self, name, entry):
         """A forward step's (state, evidence), created pending when absent; Unknown if another hand failed or
@@ -609,7 +615,10 @@ class Driver:
 
 def verified_capture(db, deploy, ports, *, admit, config=None, clock=time.time):
     """The apply guard's read-only check, with the caller holding the driver lease."""
-    return Driver(db, deploy["id"], ports, config, clock).verified_capture(deploy, admit=admit)
+    try:
+        return Driver(db, deploy["id"], ports, config, clock).verified_capture(deploy, admit=admit)
+    except CorruptStep:
+        return Refusal.LOST
 
 
 def advance(db, deploy_id, ports, *, config=None, clock=time.time):

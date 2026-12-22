@@ -296,7 +296,7 @@ class Tick(unittest.TestCase):
 
         def restore(previous):
             return retirement.retire_once(self.db, deploy_id, self.identities, handoff, "d" * 32,
-                                          previous, self.guard.token, self.clock, restore=True)
+                                          previous, self.guard.token, self.clock, restore=True, check=lambda: retirement.Result.READY)
 
         self.assertIs(restore(PREVIOUS), retirement.Result.READY)
         self.assertIsNone(self.identities.calls[0].generation)
