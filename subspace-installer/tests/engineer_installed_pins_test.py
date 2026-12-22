@@ -6,9 +6,10 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_installed_pins import LocalPins, install, read  # noqa: E402
+from engineer_installed_pins import LocalPins, capture, install, read, restore  # noqa: E402
 
 REPO = "https://github.com/example/fleet"
 INPUT = {name: {"repository": f"example/{name}", "commit": char * 40, "release": ""}
@@ -56,6 +57,53 @@ class InstalledPins(unittest.TestCase):
                      valid.replace("c" * 40, "main"), valid.replace("example/subspace", "nonexistent")):
             self.path.write_text(data)
             self.assertIsNone(self.read())
+
+    @unittest.skipUnless(hasattr(os, "O_PATH"), "Linux descriptor-based trust checks")
+    def test_restore_only_the_expected_revision_or_absence(self):
+        params = dict(path=self.path, owners={0, os.getuid()})
+        self.assertIsNone(capture(**params))
+        install(REPO, "a" * 40, json.dumps(INPUT), OBSERVED, path=self.path)
+        before = capture(**params)
+        new = {**INPUT, "subspace": {**INPUT["subspace"], "commit": "f" * 40}}
+        observed = {**OBSERVED, "subspace": (OBSERVED["subspace"][0], "f" * 40)}
+        install(REPO, "b" * 40, json.dumps(new), observed, path=self.path)
+        applied = capture(**params)
+        for previous, target, actual in (
+                (before, applied, observed),
+                (before._replace(repository=REPO + "2"), applied, OBSERVED),
+                (None, applied._replace(commit="d" * 40), OBSERVED),
+                (None, applied._replace(repository=REPO + "2"), OBSERVED)):
+            with self.assertRaises(ValueError):
+                restore(REPO, previous, target, actual, **params)
+            self.assertEqual(self.read(), applied)
+        for _ in range(2):
+            restore(REPO + ".git", before, applied, OBSERVED, **params)
+            self.assertEqual(self.read(), before)
+        with patch("engineer_installed_pins.sync_directory", side_effect=OSError), self.assertRaises(OSError):
+            restore(REPO, None, before, OBSERVED, **params)
+        self.assertFalse(self.path.exists())
+        with patch("engineer_installed_pins.sync_directory") as sync:
+            restore(REPO, None, before, OBSERVED, **params)
+            sync.assert_called_once_with(self.path.parent)
+        with self.assertRaises(ValueError):
+            restore(REPO, before, applied, OBSERVED, **params)
+
+    @unittest.skipUnless(hasattr(os, "O_PATH"), "Linux descriptor-based trust checks")
+    def test_never_capture_a_broken_receipt_as_absent(self):
+        owners = {0, os.getuid()}
+        with self.assertRaises(ValueError):
+            capture(path=self.path / "missing", owners=owners)
+        self.path.parent.chmod(0o1777)
+        with self.assertRaises(ValueError):
+            capture(path=self.path, owners=owners)
+        self.path.parent.chmod(0o700)
+        self.path.write_text("invalid")
+        with self.assertRaises(ValueError):
+            capture(path=self.path, owners=owners)
+        self.path.unlink()
+        self.path.symlink_to("missing")
+        with self.assertRaises(ValueError):
+            capture(path=self.path, owners=owners)
 
     def test_wrong_input_never_writes(self):
         for repo, commit in (("https://example.com/a/b", "c" * 40), ("bad", "c" * 40), (REPO, "main")):
