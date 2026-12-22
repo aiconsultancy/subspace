@@ -452,6 +452,14 @@ fleet. If `fleet.json` already stands for the fleet as installed, set
 fixture directory with neither, or both. Refresh `installed.json` whenever the
 installed fleet's settings change, such as after an upgrade.
 
+In the isolated pair sandbox, a staged installer that declares
+`plan --fixture-host` can validate a hosted configuration without the VM's
+private keys, site bindings or service credentials. This checks the
+configuration, the upgrade from the installed settings and the pinned
+Stargate checkout. The installer still verifies files, credentials and
+listeners on the fleet VM before applying the upgrade. A successful pair
+check alone cannot establish that the VM is ready to deploy.
+
 Before scheduling updates, install a baseline that includes the isolated
 installer checks and their simulated systemd retirement test. An older
 checkout can require a root-owned host executable inside a user namespace

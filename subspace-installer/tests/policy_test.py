@@ -4149,6 +4149,49 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
         self.assertIn("--offline", map(str, engineer_pair._plan_command()))
         self.assertNotIn("--offline", map(str, engineer_pair._plan_command(offline=False)))
 
+    def test_pair_fixture_defers_host_credentials_only_inside_an_isolated_offline_plan(self):
+        import engineer_pair_stage
+        checkout = self.work / "stargate-checkout"
+        checkout.mkdir()
+        config = json.loads((self.work / "fleet.json").read_text())
+        config["sites"] = [{"name": "sessions", "hosts": ["sessions.example.com"], "address": "10.1.2.3",
+                            "upstream": "agentsview", "certificate": "fleet.crt", "key": "fleet.key",
+                            "allow": ["10.1.2.4/32"]}]
+        (self.work / "fleet.json").write_text(json.dumps(config))
+        args = ["--no-systemd", "--stargate-checkout", str(checkout)]
+        marker = self.work / "pair"
+
+        def imported(repo, ref, source, target):
+            return setup_stubs.staged_files(runtime)(repo, ref, target)
+
+        with patch.object(engineer_pair_stage, "PAIR_MARKER", marker), \
+                patch.object(runtime.stargate_source_tools, "import_checkout", side_effect=imported), \
+                patch.object(runtime, "host_inputs", side_effect=AssertionError("read host credentials")):
+            with self.assertRaisesRegex(Invalid, "--fixture-host"):
+                self.main("plan", None, *args, "--offline", "--fixture-host")
+            marker.mkdir()
+            with self.assertRaisesRegex(Invalid, "--fixture-host"):
+                self.main("plan", None, *args, "--fixture-host")
+            with self.assertRaisesRegex(Invalid, "--fixture-host"):
+                self.main("plan", None, *args[1:], "--offline", "--fixture-host")
+            with self.assertRaisesRegex(Invalid, "--fixture-host"):
+                self.main("plan", None, *args, "--offline", "--fixture-host", "--secrets-dir", str(self.work))
+            with patch.object(runtime.web, "check_listeners") as listeners, \
+                    patch.object(runtime, "snapshot_file_inputs") as snapshot:
+                with self.assertRaisesRegex(AssertionError, "read host credentials"):
+                    self.main("plan", None, *args, "--offline")
+                listeners.assert_called_once()
+                snapshot.assert_called_once()
+            text, probed = self.main("plan", None, *args, "--offline", "--fixture-host",
+                                     "--installed", str(self.work / "fleet.json"))
+            self.assertIn("Not verified in the pair sandbox", text)
+            self.assertIn("sessions.example.com", text)
+            self.assertEqual(probed, [])
+            config["sites"][0]["address"] = "0.0.0.0"
+            (self.work / "fleet.json").write_text(json.dumps(config))
+            with self.assertRaisesRegex(Invalid, "every address"):
+                self.main("plan", None, *args, "--offline", "--fixture-host")
+
     def test_a_plan_given_an_installed_fleet_validates_as_the_upgrade_from_it(self):
         # Sol P1: the Engineer's pair plan is the upgrade from the synthetic installed fleet it passes, never the
         # host's, so its validation sees the defaults the comparison saw.

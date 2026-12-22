@@ -6164,8 +6164,7 @@ class InstallInputs:
     site_files: dict
 
 
-def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, preparing, defer_demo_overlay_user,
-                           offline):
+def host_inputs(cfg, directory, saved_config, prune, *, preparing):
     cache = ETC / "extra-secrets.json"
     previous = read_or_defer("prepare" if preparing else "plan", read_protected_cache, cache)
     deferred = previous is DEFERRED
@@ -6187,13 +6186,55 @@ def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, prepar
     # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
     site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
     web.check_files(cfg["sites"], site_files)
+    return InstallInputs(keys, extra, bundles, site_files)
+
+
+class HostPreflight:
+    check_files = True
+
+    @staticmethod
+    def snapshot(stage, config):
+        snapshot_file_inputs(stage, config)
+
+    @staticmethod
+    def listeners(sites):
+        web.check_listeners(sites)
+
+    @staticmethod
+    def credentials(cfg, options, saved, preparing):
+        return host_inputs(cfg, options.secrets_dir, saved, options.prune == "true", preparing=preparing)
+
+
+class PairPreflight:
+    """The offline compatibility fixture has no host credentials or site addresses."""
+    check_files = False
+
+    def __init__(self, options):
+        from engineer_pair_stage import PAIR_MARKER
+        require(options.offline and options.no_systemd and options.secrets_dir is None and PAIR_MARKER.is_dir(),
+                "--fixture-host is only for the Engineer's isolated offline plan without a secrets directory.")
+
+    def snapshot(self, stage, config):
+        print("Not verified in the pair sandbox: host files, certificates, site listeners and service credentials. "
+              "The installer checks them on the fleet VM.")
+
+    def listeners(self, sites):
+        pass
+
+    def credentials(self, cfg, options, saved, preparing):
+        return None
+
+
+def collect_install_inputs(cfg, options, saved, host, *, preparing):
+    inputs = host.credentials(cfg, options, saved, preparing)
+    offline = options.offline
     # An offline plan reaches nothing: what needs the network is named as left to the real run.
     unverified = []
     if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
         if offline:
             unverified.append(f"Fleet Audit's channel modes on {cfg['irc']['host']}")
         else:
-            check_remote_audit(cfg, audit_signer(cfg, bundles, installed=audit == "installed"))
+            check_remote_audit(cfg, audit_signer(cfg, inputs.bundles, installed=options.audit_identity == "installed"))
     for person in cfg["members"]:
         check_sign_in(irc_agent(cfg, person, {})[0], cfg["irc"])
     # The real run would stop before it clones anything, so the dry run stops too, saying how to go on. An offline
@@ -6210,7 +6251,7 @@ def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, prepar
     unserved = unserved_models(cfg, accounts)
     if unserved:
         raise Invalid(unserved_message(unserved, accounts))
-    return InstallInputs(keys, extra, bundles, site_files)
+    return inputs
 
 
 def write_prepare_stage(stage, cfg, config, private, inputs):
@@ -6915,8 +6956,7 @@ def prune_prepared(directory):
     stargate_source_tools.prune(APP, handoff.source.repo, handoff.source.ref)
 
 
-def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit, preparing, defer_demo_overlay_user,
-                    offline):
+def stage_and_check(cfg, checkout, *, stage):
     repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
     target = stage / "stargate"
     stargate_source_tools.require_git()
@@ -6927,10 +6967,7 @@ def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit, pre
         source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
     features = stargate_features(source.path)
     require_stargate_capabilities(cfg, features)
-    inputs = collect_install_inputs(cfg, directory, saved, prune, audit, preparing=preparing,
-                                    defer_demo_overlay_user=defer_demo_overlay_user,
-                                    offline=offline)
-    return source, features, inputs
+    return source, features
 
 
 def check_fleet_slug(cfg):
@@ -6969,7 +7006,7 @@ class CheckedInstall(NamedTuple):
     saved: dict | None
     source: stargate_source_tools.StagedStargate
     features: StargateFeatures
-    inputs: InstallInputs
+    inputs: InstallInputs | None  # Only an isolated fixture plan defers host inputs.
     checkout_rows: list
     baseline: dict | None
 
@@ -6990,6 +7027,7 @@ def checked_install(options, *, preparing=False):
             "An offline plan cannot write --plan-result.")
     require(not options.offline or options.stargate_checkout,
             "An offline plan needs --stargate-checkout: it cannot fetch Stargate.")
+    host = PairPreflight(options) if not preparing and options.fixture_host else HostPreflight()
     baseline = prepare_baseline(options.installed_baseline) if preparing else None
     config = read_json(options.config)
     staged_json_text("fleet.json", config)
@@ -7005,8 +7043,9 @@ def checked_install(options, *, preparing=False):
         prior = read_or_defer(verb, installed_fleet_config, installed)
     saved = None if prior is DEFERRED else prior
     checkout_rows = checkout_registry(allow_unreadable=not preparing)
-    snapshot_file_inputs(options.stage, config)
-    cfg = validate(config, private, installed={} if prior is DEFERRED else prior, checkout_rows=checkout_rows)
+    host.snapshot(options.stage, config)
+    cfg = validate(config, private, check_files=host.check_files, installed={} if prior is DEFERRED else prior,
+                   checkout_rows=checkout_rows)
     policy = engineer_preflight(cfg, verb, options.bootstrap_preview or installer_io.BOOTSTRAP_CHECKOUT,
                                 options.payload_manifest)
     accounts = people.Accounts()
@@ -7023,22 +7062,19 @@ def checked_install(options, *, preparing=False):
                                          if key != "overlayUser" or value != DEMO_OVERLAY_USER}
                                         for site in cfg["sites"]]}
     resolve_hosts(host_config, accounts=accounts, strict=preparing, admit=admit)
-    web.check_listeners(cfg["sites"])
+    host.listeners(cfg["sites"])
     checked_fleet_inputs(cfg, saved, installed)
     check_repository_reservations(cfg["repositories"])
-    source, features, inputs = stage_and_check(cfg, options.stargate_checkout, stage=options.stage,
-                                               directory=options.secrets_dir, saved=saved,
-                                               prune=options.prune == "true", audit=options.audit_identity,
-                                               preparing=preparing,
-                                               defer_demo_overlay_user=options.defer_demo_overlay_user,
-                                               offline=options.offline)
+    source, features = stage_and_check(cfg, options.stargate_checkout, stage=options.stage)
+    inputs = collect_install_inputs(cfg, options, saved, host, preparing=preparing)
     engineer_notes(cfg, verb, policy)
     return CheckedInstall(config, private, cfg, saved, source, features, inputs, checkout_rows, baseline)
 
 
 def install_plan(options):
     checked = checked_install(options)
-    print_plan(checked.cfg, checked.saved, checked.inputs.bundles, checked.features, not options.no_systemd)
+    bundles = checked.inputs.bundles if checked.inputs is not None else None
+    print_plan(checked.cfg, checked.saved, bundles, checked.features, not options.no_systemd)
     if options.plan_result:
         options.plan_result.write_text(json_text(plan_result(checked.cfg).wire()))
 
@@ -7049,6 +7085,7 @@ def install_prepare(options):
                 engineer_admission.close_on_failure(engineer_grant.PATH, people.IdentityError))
     with boundary:
         checked = checked_install(options, preparing=True)
+    require(checked.inputs is not None, "Prepare needs verified host inputs.")
     write_prepare_stage(options.stage, checked.cfg, checked.config, checked.private, checked.inputs)
     if checked.cfg["engineer"]:
         (options.stage / "engineer-enabled").touch()
@@ -7126,7 +7163,7 @@ def print_effective_config(options):
 # What the Engineer may pass this runtime beyond what every pinned runtime takes, as "verb --option". A pinned
 # runtime is read, never run, to see this (engineer_pair.interface): one literal, kept to what installer_actions
 # registers.
-ENGINEER_INTERFACE = ("effective-config --installed", "plan --offline", "plan --installed")
+ENGINEER_INTERFACE = ("effective-config --installed", "plan --offline", "plan --installed", "plan --fixture-host")
 
 
 def installer_actions():
@@ -7169,6 +7206,7 @@ def installer_actions():
     # The Engineer's pair plan has no network: it reaches nothing, names what it leaves to the real run, and so
     # needs its Stargate source supplied (--stargate-checkout).
     plan.add_argument("--offline", action="store_true")
+    plan.add_argument("--fixture-host", action="store_true")
     # It plans the upgrade from the installed fleet.json it is given, never the host's.
     plan.add_argument("--installed", type=Path)
     prepare = action("prepare", install_prepare)

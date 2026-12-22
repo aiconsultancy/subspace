@@ -464,6 +464,15 @@ class PairTests(unittest.TestCase):
                 self.assertIsNone(pair.Effective.from_report({"settings": {}, "inputPaths": paths}, False))
         self.assertEqual(pair.Effective.from_report({"settings": {}}, False), pair.Effective({}, {}, False))
 
+    def test_fixture_plan_requires_both_declared_options_and_resolves_synthetic_operators(self):
+        for options in ((pair.OFFLINE,), (pair.FIXTURE_HOST,), (pair.OFFLINE, pair.FIXTURE_HOST)):
+            self.vm.runtime_text = f"ENGINEER_INTERFACE = {options!r}\n"
+            self.inputs.config["operatorUsers"] = ["fixture-operator"]
+            plan = self.run_pair()[1]
+            self.assertEqual("--fixture-host" in self.vm.plan_argv, len(options) == 2)
+            self.assertEqual("fixture-operator:x:" in self.vm.passwd, len(options) == 2)
+            self.assertEqual("Synthetic host" in (plan.reason or ""), len(options) == 2)
+
     def test_the_plan_is_offline_only_when_the_staged_installer_declares_it(self):
         for text, offline in (('ENGINEER_INTERFACE = ("plan --offline",)\n', True),
                               ('plan.add_argument("--offline", action="store_true")\n', False), ("# older\n", False)):
