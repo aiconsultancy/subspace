@@ -62,13 +62,26 @@ jobs:
           s.acquire_bun(s.release_row('bun'), Path(sys.argv[1]) / 'cache', Path(sys.argv[1]))" "$stage"
           echo "ENGINEER_PAIR_TEST_BUN=$stage/bun" >> "$GITHUB_ENV"
           echo "ENGINEER_PAIR_TEST_BUN_SHA256=$(sha256sum "$stage/bun" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
+      - name: Flush the setup's writes to disk
+        # The uninstall tests call sync -f (syncfs) on the filesystem under /tmp, which here also holds the
+        # checkout, apt's work and the staged Bun. Flushing those once now keeps a test's syncfs to its own writes,
+        # within its timeout.
+        run: sync
       - name: Run the tests
+        # Every file runs, so one failure does not hide another; the step fails at the end if any did.
         run: |
+          failed=()
           for suite in host_capabilities_test engineer_install_test engineer_status_publish_test engineer_pair_runner_test; do
-            /usr/bin/python3 -B "tests/$suite.py"
+            /usr/bin/python3 -B "tests/$suite.py" || failed+=("$suite")
           done
-          /usr/bin/python3 -B tests/web_test.py MigrationTests.test_activation_shares_earlier_previews_once
+          /usr/bin/python3 -B tests/web_test.py MigrationTests.test_activation_shares_earlier_previews_once ||
+            failed+=(web_test)
+          if (( ${#failed[@]} )); then
+            echo "::error::failed: ${failed[*]}"
+            exit 1
+          fi
       - name: Require that every target test ran
+        if: ${{ !cancelled() }}
         # A skip for any other reason (no bubblewrap, no staged Bun) would let the job pass without them.
         working-directory: subspace-installer/tests
         run: >-
