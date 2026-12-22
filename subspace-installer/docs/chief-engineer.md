@@ -331,6 +331,14 @@ start the update unit. A leftover runner file does not enable it. The update
 unit can read the same optional read-only Git credential as the source survey.
 Forge write access and a Decisions identity are not active.
 
+For fleets sharing the same publication branches, set
+`engineer.update.publicationFleet` to the **same fleet slug on every VM**.
+Only that fleet pushes branches or opens pull requests. Peers still test
+locally and follow the matching pull request, including after a restart.
+Leaving the setting out selects the local fleet for a standalone install.
+Stop the old writer and reconcile pending publications before transferring
+ownership. An unavailable writer does not trigger an automatic takeover.
+
 `engineer.update` can opt in to `loadForgeApp` and `loadDecisionsKey`.
 They default off. `forgeRepositories` names the exact GitHub fork and
 deployment repositories, as `owner/repository`. The runner checks these

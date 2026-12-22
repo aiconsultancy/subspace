@@ -559,6 +559,19 @@ def with_settings(config, settings):
     return edited
 
 
+def configured_publication(config):
+    """Single-fleet installations publish locally. Peers follow the same immutable branch and PR."""
+    settings = config.get("publication")
+    if not settings:
+        return None
+    local = config["fleet"]
+    publisher = settings.get("fleet", local)
+    from fleet_validate import SLUG
+    if not all(isinstance(slug, str) and SLUG.fullmatch(slug) for slug in (local, publisher)):
+        raise ValueError("Invalid publication fleet")
+    return PublicationCredentials(settings["mode"], settings["repositories"], writer=local == publisher)
+
+
 def configured_decisions(config):
     settings = config.get("decisions")
     if settings is None:
@@ -633,8 +646,7 @@ def check_installation(config_path):
         cache, _ = source_cache(work / "sources", host.runner, credentials=credentials, temporary=True)
         if cache is None:
             raise ValueError("A verified source cache is required")
-        settings = config.get("publication")
-        publication = PublicationCredentials(settings["mode"], settings["repositories"]) if settings else None
+        publication = configured_publication(config)
         production = Production(cache, snapshot, inputs, scratch, state, config["fleet"], catalogue=GitHubReleases(),
                                 decisions=configured_decisions(config), publication=publication,
                                 check_group=check_group_id())

@@ -542,6 +542,11 @@ class SettingsTests(unittest.TestCase):
         repos = ["example-org/desktop", "example-org/gateway", "example-org/operations"]
         update = {"loadForgeApp": True, "forgeRepositories": repos}
         self.assertEqual(enabled(LOCAL_IRC, update=update)["engineer"]["update"]["forgeRepositories"], repos)
+        shared = enabled(LOCAL_IRC, update={**update, "publicationFleet": "example"})["engineer"]["update"]
+        self.assertEqual(shared["publicationFleet"], "example")
+        for value in (None, True, "", "wrong/path"):
+            with self.assertRaises(Invalid):
+                enabled(LOCAL_IRC, update={**update, "publicationFleet": value})
         with self.assertRaises(Invalid):
             enabled(LOCAL_IRC, update={**update, "forgeRepositories": [*repos, "example-org/extra"]})
 

@@ -747,6 +747,21 @@ class InputTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "disabled"):
                 runner.check_installation(runner.ENGINEER_CONFIG)
 
+    def test_publication_follows_the_configured_fleet_for_both_credential_modes(self):
+        for mode in ("app", "token"):
+            settings = {"mode": mode, "repositories": ["example/repo"]}
+            def selected():
+                return runner.configured_publication({"fleet": "alpha", "publication": settings}).forge("example/repo")
+            selected().require_writer()
+            settings["fleet"] = "alpha"
+            selected().require_writer()
+            settings["fleet"] = "beta"
+            with self.assertRaisesRegex(ForgeError, "designated fleet"):
+                selected().require_writer()
+            settings["fleet"] = None
+            with self.assertRaises(ValueError):
+                selected()
+
     def test_decisions_use_only_the_separate_service_credential(self):
         self.assertIsNone(runner.configured_decisions({}))
         with FakeDecisionsAPI() as api, TemporaryDirectory() as directory:

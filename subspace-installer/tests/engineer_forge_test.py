@@ -20,7 +20,7 @@ from urllib.response import addinfourl
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from engineer_forge import (CREDENTIAL, CreateLag, CreateRejected, Forge, ForgeError, HTTPFailure, NoAnswer, Publication, Pull, RateLimited, StaleHead, Unconfirmed,  # noqa: E402
-                            HeadNotVisible, PushUnavailable, PushUnconfirmed, ReconciliationUnavailable, merge_record, push_failure)
+                            HeadNotVisible, RetryableForgeError, PushUnavailable, PushUnconfirmed, ReconciliationUnavailable, merge_record, push_failure)
 from engineer_git import ISOLATED, ORIGINAL_OBJECTS, Result, git as hardened_git, run  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git  # noqa: E402
 from engineer_plans import CreateReservation, PlanStore, StepState, digest  # noqa: E402
@@ -452,6 +452,20 @@ class ForgeTests(unittest.TestCase):
             return result
 
         return self.publication().push(store, transport, commit) or Pull(17, commit, "open", None)
+
+    def test_peer_waits_without_push_or_creation_intent_then_adopts_the_writers_pull(self):
+        peer = Forge(REPO, TOKEN, opener=self.fake.open, writer=False).publication(BRANCH, "main")
+        self.fake.branch_commit = None
+        with tempfile.TemporaryDirectory() as temp, self.assertRaises(RetryableForgeError):
+            peer.push(self.store(temp), self.no_push, SHA, before_write=self.fail)
+        self.fake.branch_commit = SHA
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        creation = CreateReservation(PlanStore(db), False, self.fail)
+        with self.assertRaises(RetryableForgeError):
+            peer.bind(SHA, self.fail, creation=creation)
+        pull = self.create()
+        self.assertEqual(peer.bind(SHA, self.fail, creation=creation), pull)
 
     def test_push_ref_is_pinned_and_token_is_passed_only_in_child_environment(self):
         self.fake.branch_commit = None

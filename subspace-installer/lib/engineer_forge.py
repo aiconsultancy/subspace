@@ -328,12 +328,13 @@ STATUSES = Listing("status", "statuses", {}, {"context": (str,), "state": (str,)
 class Forge:
     """A single validated repository and a narrowly scoped, in-memory credential."""
 
-    def __init__(self, repository, token, *, opener=None):
+    def __init__(self, repository, token, *, opener=None, writer=True):
         if not is_pins_repository(repository):
             raise ForgeError("expected a GitHub owner/repository name")
         if not callable(token):
             self._checked_token(token)
         self.repository = repository
+        self._writer = writer
         self._token = token
         self._open = opener or direct_opener()
 
@@ -405,6 +406,10 @@ class Forge:
     @property
     def push_url(self):
         return f"https://github.com/{self.repository}.git"
+
+    def require_writer(self):
+        if self._writer is not True:
+            raise RetryableForgeError("Waiting for the designated fleet to publish the tested branch and pull request")
 
     def push_environment(self):
         """Git configuration for the child's environment only. No token in the URL, command, file or diagnostics."""
@@ -574,6 +579,7 @@ class Publication:
             yield objects
 
     def _write_head(self, objects, commit, previous, before_write):
+        self.forge.require_writer()
         env = self.forge.push_environment()
         if before_write is not None:
             before_write()
@@ -688,6 +694,7 @@ class Publication:
         if pull is None:
             if creation.attempted:
                 raise CreateLag("The pull request is not yet visible after an unconfirmed create")
+            self.forge.require_writer()
             identity, default = self.forge.publication_repository()
             self._admit_new(default)
             if (existing := self.find(commit, delivered=delivered, remember=remember)) is not None:
