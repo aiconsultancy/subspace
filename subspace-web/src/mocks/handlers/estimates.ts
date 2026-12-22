@@ -6,7 +6,7 @@ import { readableProject, signedInPerson } from "@/mocks/scope.ts";
 
 import { liveChange } from "./issues-rules.ts";
 import { issueStore, recordActivity } from "./issues-store.ts";
-import { writable } from "./project-settings.ts";
+import { writable } from "./project-guard.ts";
 import { saveProject } from "./project-store.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";

@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button.tsx";
 import { StateIcon } from "@/components/patterns/StateIcon.tsx";
-import { stateTypeLabel } from "@/lib/format/statuses.ts";
+
+import { workflowTypeLabel } from "./workflow-edit.ts";
 
 import type { WorkflowState } from "@/integrations/issues/types.ts";
 
@@ -33,9 +34,7 @@ export function WorkflowList({
               </span>
             ) : null}
             <span className="w-24 text-xs text-muted-foreground">
-              {state.type === "started"
-                ? "Started"
-                : stateTypeLabel(state.type)}
+              {workflowTypeLabel(state.type)}
             </span>
             {visible ? (
               <div className="flex w-28 justify-end">

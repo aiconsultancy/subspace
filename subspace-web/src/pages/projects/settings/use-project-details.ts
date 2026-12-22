@@ -6,17 +6,21 @@ import { useSettingsChange } from "@/integrations/projects/settings.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
 
-const fields = {
-  name: "name",
-  description: "description",
-  leadId: "leadId",
-  status: "status",
-  priority: "priority",
-  startDate: "startDate",
-  targetDate: "targetDate",
-} as const;
+const fields = [
+  "name",
+  "description",
+  "leadId",
+  "status",
+  "priority",
+  "startDate",
+  "targetDate",
+] as const;
 
-type Field = keyof typeof fields;
+type Field = (typeof fields)[number];
+
+const fieldMap = Object.fromEntries(
+  fields.map((field) => [field, field] as const),
+);
 
 type Changes = Partial<Pick<Project, Field>>;
 
@@ -32,7 +36,7 @@ export function useProjectDetails(project: Project, editable: boolean) {
   const error = write.error && toApiError(write.error);
 
   const errors: Partial<Record<Field, string>> = error
-    ? splitFieldErrors(error, fields).fields
+    ? splitFieldErrors(error, fieldMap).fields
     : {};
 
   const stale = draft !== null && draft.version !== project.version;
@@ -64,16 +68,28 @@ export function useProjectDetails(project: Project, editable: boolean) {
     );
   }
 
+  function keepEdits() {
+    if (!draft || write.isPending) return;
+    write.reset();
+    setDraft({ ...draft, version: project.version });
+  }
+
+  function discard() {
+    write.reset();
+    setDraft(null);
+  }
+
   return {
-    write,
-    draft,
-    setDraft,
     current,
+    changed: fields.filter((field) => draft?.changes[field] !== undefined),
     error: error && writeProblem(error, "project"),
     errors,
+    pending: write.isPending,
+    saved: write.isSuccess,
     stale,
     edit,
     save,
-    fields,
+    keepEdits,
+    discard,
   };
 }

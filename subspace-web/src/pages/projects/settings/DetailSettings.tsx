@@ -35,19 +35,20 @@ export function DetailSettings({
   const people = useAssignable(project.key, editable);
 
   const {
-    write,
-    draft,
-    setDraft,
+    pending,
+    saved,
+    changed,
+    keepEdits,
+    discard,
     current,
     error,
     errors,
     stale,
     edit,
     save,
-    fields,
   } = useProjectDetails(project, editable);
 
-  function latest(field: keyof typeof fields) {
+  function latest(field: (typeof changed)[number]) {
     if (field === "leadId") return project.leadName ?? "Unavailable lead";
 
     if (field === "priority") return priorityLabel(project.priority);
@@ -80,7 +81,7 @@ export function DetailSettings({
       <RefreshNotice failed={people.isError} />
       <fieldset
         className="grid min-w-0 gap-3 sm:grid-cols-2"
-        disabled={!editable || write.isPending}
+        disabled={!editable || pending}
       >
         <FormField id="name" label="Project name" error={errors.name}>
           <Input
@@ -181,28 +182,19 @@ export function DetailSettings({
         {dateField("targetDate", "Target date")}
       </fieldset>
       {error ? <Callout tone="error">{error}</Callout> : null}
-      {draft && stale && !write.isPending ? (
+      {stale && !pending ? (
         <Callout tone="warning">
           This project changed. Review the current values before keeping your
           edits.
           <ul>
-            {Object.values(fields)
-              .filter((field) => draft.changes[field] !== undefined)
-              .map((field) => (
-                <li key={field} className="break-words">
-                  {field === "leadId" ? "Project lead" : humanise(field)} ·{" "}
-                  {latest(field)}
-                </li>
-              ))}
+            {changed.map((field) => (
+              <li key={field} className="break-words">
+                {field === "leadId" ? "Project lead" : humanise(field)} ·{" "}
+                {latest(field)}
+              </li>
+            ))}
           </ul>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              write.reset();
-              setDraft({ ...draft, version: project.version });
-            }}
-          >
+          <Button size="sm" variant="outline" onClick={keepEdits}>
             Keep my edits
           </Button>
         </Callout>
@@ -212,26 +204,23 @@ export function DetailSettings({
           <Button
             size="sm"
             disabled={
-              !draft || write.isPending || !current.name.trim() || stale
+              changed.length === 0 || pending || !current.name.trim() || stale
             }
             onClick={save}
           >
             Save details
           </Button>
-          {draft ? (
+          {changed.length > 0 ? (
             <Button
               size="sm"
               variant="ghost"
-              disabled={write.isPending}
-              onClick={() => {
-                setDraft(null);
-                write.reset();
-              }}
+              disabled={pending}
+              onClick={discard}
             >
               Discard edits
             </Button>
           ) : null}
-          {write.isSuccess ? <output>Project details saved.</output> : null}
+          {saved ? <output>Project details saved.</output> : null}
         </div>
       ) : null}
     </Panel>

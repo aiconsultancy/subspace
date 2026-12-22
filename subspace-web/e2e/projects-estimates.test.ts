@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import { expectNoViolations, settled } from "./helpers.ts";
 
 for (const theme of ["dark", "light"] as const) {
   test(`reviews an estimate mapping with the keyboard in the ${theme} theme`, async ({
@@ -15,6 +15,9 @@ for (const theme of ["dark", "light"] as const) {
     await scale.selectOption("exponential");
     await scale.focus();
     await expect(page.getByText(/3 → 4 \(1 issue\)/u)).toBeVisible();
+    const change = page.getByRole("button", { name: "Change scale" });
+    await expect(change).toBeEnabled();
+    await settled(change);
     await expectNoViolations(page);
 
     const overflow = await page
@@ -22,7 +25,6 @@ for (const theme of ["dark", "light"] as const) {
       .evaluate((root) => root.scrollWidth - root.clientWidth);
 
     expect(overflow).toBeLessThanOrEqual(0);
-    const change = page.getByRole("button", { name: "Change scale" });
     await page.keyboard.press("Tab");
     await expect(change).toBeFocused();
     await page.keyboard.press("Enter");

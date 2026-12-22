@@ -1,6 +1,13 @@
+import { humanise, stateTypeLabel } from "@/lib/format/statuses.ts";
+
 import type { useSettingsChange } from "@/integrations/projects/settings.ts";
 import type { WorkflowState } from "@/integrations/issues/types.ts";
 import type { Project, WorkflowUpdate } from "@/integrations/projects/types.ts";
+
+/** Distinguish the Started type from the default state named In progress. */
+export function workflowTypeLabel(type: WorkflowState["type"]) {
+  return type === "started" ? humanise(type) : stateTypeLabel(type);
+}
 
 export interface Edit {
   readonly version: number;

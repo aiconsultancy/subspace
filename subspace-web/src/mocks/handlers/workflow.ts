@@ -1,11 +1,12 @@
 import { HttpResponse, http } from "msw";
+
 import { isRecord } from "@/lib/is-record.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
 import { liveChange } from "./issues-rules.ts";
 import { issueStore, nextId, recordActivity } from "./issues-store.ts";
-import { writable } from "./project-settings.ts";
+import { writable } from "./project-guard.ts";
 import { saveProject, workflows } from "./project-store.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";

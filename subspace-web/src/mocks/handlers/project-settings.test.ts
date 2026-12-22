@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { workflows } from "@/mocks/fixtures/issues.ts";
 import { setPersona } from "@/mocks/state.ts";
 import { call, send } from "@/test/mock-requests.ts";
+
+import { workflows } from "./project-store.ts";
 
 const path = "/projects/PLAT";
 const workflow = path + "/workflow-states";

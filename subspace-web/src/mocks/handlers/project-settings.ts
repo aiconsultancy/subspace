@@ -3,13 +3,9 @@ import { HttpResponse, http } from "msw";
 import { isRecord } from "@/lib/is-record.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
-import {
-  accessMode,
-  canManageProject,
-  readableProject,
-  signedInPerson,
-} from "@/mocks/scope.ts";
+import { signedInPerson } from "@/mocks/scope.ts";
 
+import { writable } from "./project-guard.ts";
 import { saveProject } from "./project-store.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
@@ -17,35 +13,6 @@ import type { Project } from "@/integrations/projects/types.ts";
 const path = "*/api/v1/projects/:reference";
 
 type Params = Record<"reference", string>;
-
-export function writable(
-  reference: string,
-  version: unknown,
-  archiving = false,
-) {
-  const project = readableProject(reference);
-
-  if (!project) return problem(404, "Project not found.");
-
-  if (
-    !canManageProject(project) ||
-    (archiving && accessMode() === "scoped" && !signedInPerson().isAdmin)
-  )
-    return problem(
-      403,
-      "Project changes require the project lead or an organisation admin.",
-    );
-
-  if (project.version !== version)
-    return problem(409, "The project version is stale.", {
-      currentVersion: project.version,
-    });
-
-  if (project.archived && !archiving)
-    return problem(409, "Unarchive the project before editing.");
-
-  return project;
-}
 
 function archive(archived: boolean) {
   return mockRoute<Params>(async ({ request, params }) => {

@@ -1,7 +1,8 @@
 import { FormField } from "@/components/patterns/FormField.tsx";
 import { Input, NativeSelect } from "@/components/ui/input.tsx";
-import { stateTypeLabel } from "@/lib/format/statuses.ts";
 import { workOrder } from "@/pages/issues/workflow.ts";
+
+import { workflowTypeLabel } from "./workflow-edit.ts";
 
 import type { Edit } from "./workflow-edit.ts";
 import type { WorkflowState } from "@/integrations/issues/types.ts";
@@ -83,7 +84,7 @@ export function StateFields({
         >
           {workOrder.map((type) => (
             <option key={type} value={type}>
-              {stateTypeLabel(type)}
+              {workflowTypeLabel(type)}
             </option>
           ))}
         </NativeSelect>

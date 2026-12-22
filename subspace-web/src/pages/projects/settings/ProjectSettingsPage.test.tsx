@@ -9,6 +9,8 @@ import { call, send } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
+import type { WorkflowState } from "@/integrations/issues/types.ts";
+
 const path = "/projects/PLAT/settings";
 const button = (name: string) => screen.getByRole("button", { name });
 const nameInput = () => screen.findByRole("textbox", { name: "Project name" });
@@ -197,5 +199,101 @@ describe("project settings", () => {
     expect(
       screen.queryByRole("button", { name: "Archive project" }),
     ).toBeNull();
+  });
+
+  it("enables settings from an explicit grant when the person is not the lead", async () => {
+    server.use(
+      http.get("*/api/v1/projects/PLAT", () =>
+        HttpResponse.json({
+          ...projects[0],
+          access: { canManageSettings: true, canEditWork: true },
+        }),
+      ),
+    );
+    await renderApp(path, { persona: "contributor" });
+    await expect(nameInput()).resolves.toBeEnabled();
+    await expect(
+      screen.findByRole("button", { name: "Add state" }),
+    ).resolves.toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Archive project" }),
+    ).toBeNull();
+  });
+
+  it("lets a project lead restore in organisation mode", async () => {
+    const user = userEvent.setup();
+    await send("POST", "/projects/MOB/archive", { version: 1 });
+    await renderApp("/projects/MOB/settings", {
+      persona: "contributor",
+      api: "organisation",
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Restore project" }),
+    );
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Restore project",
+      }),
+    );
+    await expect(
+      screen.findByRole("button", { name: "Archive project" }),
+    ).resolves.toBeEnabled();
+    expect((await call("/projects/MOB")).body).toMatchObject({
+      archived: false,
+      version: 3,
+    });
+  });
+
+  it("keeps a workflow draft across a conflict and preserves another change on the next save", async () => {
+    const user = userEvent.setup();
+    await renderApp(path);
+    await user.click(
+      await screen.findByRole("button", { name: "Edit In review" }),
+    );
+    expect(
+      screen.getByRole("combobox", { name: "State type" }),
+    ).toHaveDisplayValue("Started");
+    const state = screen.getByRole("textbox", { name: "State name" });
+    await user.clear(state);
+    await user.type(state, "Reviewing");
+    await send("PUT", "/projects/PLAT", { name: "New name", version: 1 });
+    await user.click(button("Save state"));
+    await waitFor(() => {
+      expect(button("Keep my edits")).toBeEnabled();
+    });
+    expect(button("Save state")).toBeDisabled();
+    await user.click(button("Keep my edits"));
+    await user.click(button("Save state"));
+    await expect(
+      screen.findByRole("button", { name: "Edit Reviewing" }),
+    ).resolves.toBeVisible();
+    expect((await call("/projects/PLAT")).body).toMatchObject({
+      version: 3,
+      name: "New name",
+    });
+  });
+
+  it("reloads the workflow when returning to settings with a fresh cache", async () => {
+    const user = userEvent.setup();
+    await renderApp(path);
+    await screen.findByRole("button", { name: "Edit In review" });
+    await user.click(screen.getByRole("link", { name: "Overview" }));
+    const link = await screen.findByRole("link", { name: "Project settings" });
+    const endpoint = "/projects/PLAT/workflow-states";
+    const { body } = await call<{ items: WorkflowState[] }>(endpoint);
+    await send("PUT", endpoint, {
+      version: 1,
+      states: body.items.map(({ id, type, name, isDefault }) => ({
+        id,
+        type,
+        isDefault,
+        name: name.replaceAll("In review", "Checking"),
+      })),
+    });
+    await user.click(link);
+    await expect(
+      screen.findByRole("button", { name: "Edit Checking" }),
+    ).resolves.toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Edit In review" })).toBeNull();
   });
 });

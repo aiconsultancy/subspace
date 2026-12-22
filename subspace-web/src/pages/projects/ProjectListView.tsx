@@ -1,10 +1,10 @@
-import { ProjectListHeader } from "./ProjectListHeader.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 
+import { ProjectListHeader } from "./ProjectListHeader.tsx";
 import { ProjectsTable } from "./components/ProjectsTable.tsx";
 import { useProjectList } from "./use-project-list.ts";
 
