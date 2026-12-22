@@ -1,6 +1,7 @@
 """Adapter tests for the executor's per-entry maintenance pause."""
 
 from pathlib import Path
+from types import SimpleNamespace
 import subprocess
 import sys
 import unittest
@@ -9,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import engineer_drain as drain
-from engineer_deploy_executor import Owned, Pause, observe
+from engineer_deploy_executor import Owned, Pause, observe, owned
 
 ENTRY = "a" * 16
 OTHER = "b" * 16
@@ -45,6 +46,7 @@ class FleetDrainTests(unittest.TestCase):
         self.idle.return_value = True
         first = self.port.observe(ENTRY)
         self.assertIsInstance(first, Owned)
+        self.assertTrue(owned(first))
         self.port.apply(ENTRY)
         self.port.undo(OTHER)
         self.assertEqual(self.port.observe(ENTRY), first)
@@ -63,7 +65,7 @@ class FleetDrainTests(unittest.TestCase):
 
     def test_another_owner_is_never_released_on_a_partial_claim(self):
         self.markers["officer"] = ["foreign", 1, 2]
-        with self.assertRaises(OSError):
+        with self.assertRaises(RuntimeError):
             self.port.apply(ENTRY)
         self.assertEqual(self.markers, {"officer": ["foreign", 1, 2]})
 
@@ -73,6 +75,31 @@ class FleetDrainTests(unittest.TestCase):
         self.assertIsNone(observe(self.port, ENTRY))
         self.port.undo(ENTRY)
         self.assertFalse(self.markers)
+
+    def test_lost_release_reply_and_missing_markers_allow_new_entries(self):
+        self.port.apply(ENTRY)
+        def lost(user, action):
+            result = self.request(user, action)
+            if action == "release":
+                raise subprocess.TimeoutExpired("release", 15)
+            return result
+        self.port.request.side_effect = lost
+        self.port.undo(ENTRY)
+        self.port.apply(OTHER)
+        self.markers.clear()
+        self.assertIs(self.port.observe(OTHER), Pause.NONE)
+        self.port.apply(ENTRY)
+        self.assertTrue(owned(self.port.observe(ENTRY)))
+
+    def test_bun_is_the_direct_unprivileged_child_with_the_participants_home(self):
+        account = SimpleNamespace(pw_uid=42, pw_gid=43, pw_dir="/example")
+        fc = drain.fleet_checkout
+        with patch.object(fc.pwd, "getpwnam", return_value=account), patch.object(fc.os, "getgrouplist", return_value=[43]), \
+                patch.object(fc.subprocess, "run", return_value=SimpleNamespace(stdout="null")) as run:
+            self.assertIsNone(fc.drain_request("/bin/bun", "source", "officer", "read", None))
+        args, kwargs = run.call_args
+        self.assertEqual(args[0][0], "/bin/bun")
+        self.assertEqual((kwargs["user"], kwargs["group"], kwargs["env"]["HOME"]), (42, 43, "/example"))
 
     def test_timeout_and_process_loss_do_not_prove_a_pause(self):
         self.port.apply(ENTRY)

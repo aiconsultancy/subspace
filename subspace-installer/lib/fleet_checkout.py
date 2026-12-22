@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
+import pwd
 import re
 import secrets
 import sqlite3
@@ -184,12 +185,33 @@ def wait_for(predicate, seconds):
         time.sleep(2)
 
 
-DRAIN = """
+_DRAIN = """
 const [source, action] = Bun.argv.slice(1);
-const { claimMaintenanceDrain, writeMaintenanceDrain } = await import(source);
-const record = JSON.parse(await Bun.stdin.text());
-await (action === "claim" ? claimMaintenanceDrain : writeMaintenanceDrain)(record);
+const api = await import(source);
+if (action === "read") {
+    const { state, record } = api.drainState();
+    if (state === "unknown") throw new Error("Unreadable maintenance marker");
+    console.log(JSON.stringify(state === "active" ? [record.runID, record.pid, record.startedAt] : null));
+} else {
+    const record = JSON.parse(await Bun.stdin.text());
+    if (action === "claim") await api.claimMaintenanceDrain(record);
+    else if (action === "write") await api.writeMaintenanceDrain(record);
+    else throw new Error("Invalid maintenance action");
+}
 """
+
+
+def drain_request(bun, source, user, action, record):
+    """Run Bun directly so timeout kills and reaps the actual marker writer before rollback."""
+    account = pwd.getpwnam(user)
+    if not account.pw_uid or not account.pw_gid:
+        raise Invalid("A maintenance participant must be a service account.")
+    result = subprocess.run(
+        [str(bun), "-e", _DRAIN, str(source), action], user=account.pw_uid, group=account.pw_gid,
+        extra_groups=os.getgrouplist(user, account.pw_gid), cwd="/",
+        env={"HOME": account.pw_dir, "USER": user, "LOGNAME": user, "PATH": "/usr/bin:/bin"},
+        input=json.dumps(record), text=True, timeout=15, check=True, capture_output=True)
+    return json.loads(result.stdout) if action == "read" else None
 
 
 def drain_source(stargate):
@@ -220,8 +242,7 @@ def hold_admission(bun, source, users):
     record = drain_record(f"fleet-checkout-{secrets.token_hex(8)}")
 
     def update(user, action, phase):
-        subprocess.run(["runuser", "-u", user, "--", bun, "-e", DRAIN, str(source), action],
-                       input=json.dumps({**record, "phase": phase}), text=True, timeout=15, check=True)
+        drain_request(bun, source, user, action, {**record, "phase": phase})
 
     owners = []
     phase = "aborted"

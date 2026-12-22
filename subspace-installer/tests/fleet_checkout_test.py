@@ -122,19 +122,17 @@ class FleetCheckoutTests(unittest.TestCase):
     def test_partial_drain_claim_releases_users_that_were_already_held(self):
         events = []
 
-        def run(args, *, input, **_):
-            user = args[2]
-            phase = json.loads(input)["phase"]
-            events.append((user, args[-1], phase))
-            if user == "ss-second" and args[-1] == "claim":
-                raise subprocess.CalledProcessError(1, args)
+        def run(bun, source, user, action, record):
+            events.append((user, action, record["phase"]))
+            if user == "ss-second" and action == "claim":
+                raise subprocess.CalledProcessError(1, [bun])
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "src/maintenance/maintenance-drain.ts"
             source.parent.mkdir(parents=True)
             source.touch()
-            with patch.object(fleet_checkout.subprocess, "run", run):
+            with patch.object(fleet_checkout, "drain_request", run):
                 with self.assertRaises(subprocess.CalledProcessError):
                     with fleet_checkout.hold_admission("bun", fleet_checkout.drain_source(root),
                                                        ["ss-first", "ss-second"]):
