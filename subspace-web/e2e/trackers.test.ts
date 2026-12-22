@@ -41,7 +41,13 @@ test("expands a single tracker by keyboard and keeps the global choice", async (
 test("shows the parent of an assignee match and excludes other sub-issues", async ({
   page,
 }) => {
-  await page.goto(`/trackers?${asAdmin}&project=PLAT&assignee=me`);
+  await page.goto(`/trackers?${asAdmin}&project=PLAT`);
+  await expect(
+    page.getByRole("link", { name: new RegExp(sibling, "u") }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /^Filters/u }).click();
+  await page.getByRole("combobox", { name: "Assignee" }).selectOption("me");
+  await expect(page).toHaveURL(/assignee=me/u);
 
   await expect(
     page.getByRole("link", { name: new RegExp(liveUpdates, "u") }),
