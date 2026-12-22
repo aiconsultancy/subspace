@@ -112,7 +112,9 @@ Assessment = namedtuple("Assessment", "status drift unknown")
 # The organisation's own remote, the source model, and why upstream cannot be checked, if it cannot.
 Provenance = namedtuple("Provenance", "organisation model why")
 # The report before network I/O, with explicit release-selection facts outside its wire format.
-LocalReport = namedtuple("LocalReport", "report upstream derived provenance installed incorporated", defaults=(None, None))
+LocalReport = namedtuple("LocalReport", "report upstream derived provenance installed incorporated observed_installation",
+                         defaults=(None, None, None))
+RunningRevision = namedtuple("RunningRevision", "commit repository")
 InventorySnapshot = namedtuple("InventorySnapshot", "report components deployment_head", defaults=(None,))
 
 
@@ -447,6 +449,18 @@ def derived_pin(desired, declared):
     return desired is not None and any(d.derived_from and d.commit == desired.commit for d in declared)
 
 
+def running_revision(observed):
+    """Clean deployed or running evidence, independent of any declaration of what should run."""
+    commit = consensus(observed)
+    if commit is None:
+        return None
+    repositories = {remote_key(seen.repo) for seen in observed.observations if seen.repo is not None}
+    if None in repositories or len(repositories) > 1:
+        return None
+    # A gateway's trusted launch record can prove its commit without naming an origin.
+    return RunningRevision(commit, next(iter(repositories), None))
+
+
 def proved_revision(desired, status, deployed, live):
     """The raw declaration only when a matching, clean deployed or live revision proves it."""
     if status != "match" or desired is None or remote_key(desired.repo) is None:
@@ -474,7 +488,8 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
     derived = derived_pin(desired, declared)
     if derived and any(d.state is State.PIN and d.commit == desired.commit and d.repo is not None for d in declared):
         decision = decision._replace(unknown=(*decision.unknown, "a remote is also declared for the payload-derived IRC pin"))
-    assessed = assess(decision, Observed.merge(live, payload))
+    observed = Observed.merge(live, payload)
+    assessed = assess(decision, observed)
     if omitted(decision, assessed):
         return None
     for unit, directory, running in live.launches:
@@ -510,7 +525,9 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
             "status": assessed.status, "evidence": evidence,
             "findings": {"drift": list(assessed.drift), "unknown": list(assessed.unknown)}}
     upstream = (desired, oss) if source is not None and source.why is None else None
-    return LocalReport(report, upstream, derived, source, proved_revision(desired, assessed.status, deployed, live))
+    running = running_revision(observed) if deployed is None or deployed.state is Presence.READ else None
+    return LocalReport(report, upstream, derived, source, proved_revision(desired, assessed.status, deployed, live),
+                       observed_installation=running)
 
 
 def irc_parent(subspace):

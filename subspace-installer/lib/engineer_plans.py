@@ -384,6 +384,23 @@ class PlanStore:
                        "WHERE scope=? AND state=? AND base<>?",
                        (PlanState.SUPERSEDED.value, self.now(), scope, PlanState.READY.value, encoded(base)))
 
+    def withdraw_ready(self, plan, reason):
+        """Retire the exact READY version whose deployment was proved withdrawn, preserving selection history."""
+        if plan.state is not PlanState.READY or not reason:
+            return False
+        with self.write() as db:
+            return self._withdraw_ready(db, plan, reason)
+
+    def _withdraw_ready(self, db, plan, reason):
+        changed = db.execute("UPDATE update_plans SET state=?, version=version+1, updated=? "
+                             "WHERE id=? AND state=? AND version=?",
+                             (PlanState.SUPERSEDED.value, self.now(), plan.id,
+                              PlanState.READY.value, plan.version)).rowcount
+        if changed:
+            self.report(plan.id, plan.scope, PlanState.SUPERSEDED,
+                        lambda run: f"Engineer #{run}: update plan {plan.id} was withdrawn: {reason}")
+        return bool(changed)
+
     def refresh_base(self, plan, base):
         """Under updates.lock, keep the target and external references. The compare digest invalidates later work."""
         with self.write() as db:
@@ -436,15 +453,17 @@ class PlanStore:
                 raise ValueError("The step is recorded for other inputs")
             return found
 
-    def recover_running(self, plan_id):
+    def recover_running(self, plan_id, *, confirmation=None):
         """Requeue interrupted work when resuming an active plan under the exclusive updates.lock.
 
         Call once after acquiring the lock, before starting any steps. Only the lock holder settles steps.
         Preserve attempts and external references so the next attempt can reconcile remote work first.
         """
         with self.write() as db:
-            count = db.execute("UPDATE plan_steps SET state='pending', due=0 WHERE plan=? AND state='running' "
-                               f"AND plan IN (SELECT id FROM update_plans WHERE {IN_FLIGHT_SQL})", (plan_id,)).rowcount
+            count = db.execute("UPDATE plan_steps SET state='pending', due=0 WHERE plan=? "
+                               "AND (state='running' OR (step=? AND state='done')) "
+                               f"AND plan IN (SELECT id FROM update_plans WHERE {IN_FLIGHT_SQL})",
+                               (plan_id, confirmation)).rowcount
             if count:
                 db.execute("UPDATE update_plans SET version=version+1, updated=? WHERE id=?", (self.now(), plan_id))
             return count
@@ -467,7 +486,7 @@ class PlanStore:
             return Claim(claim, started.attempts, started.failures)
 
     def finish_step(self, plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim: str,
-                    selected=None, charged: bool):
+                    selected=None, charged: bool, withdrawal=None):
         """Settle only the running attempt that produced this result, under the same writer lock as start_step. A
         caller explicitly supplies the retry-budget charge; the store records it without inferring it from state."""
         if charged != (state is StepState.FAILED or state is StepState.BLOCKED and charged):
@@ -487,6 +506,8 @@ class PlanStore:
                                  {**claim_params(plan_id, step, input_digest, claim), "state": state.value,
                                   "result": encoded(result), "external": encoded(external), "due": due}).rowcount > 0
             if changed:
+                if withdrawal and not self._withdraw_ready(db, *withdrawal):
+                    raise RuntimeError("The reviewed READY selection changed during withdrawal")
                 db.execute("INSERT INTO plan_step_outcomes (plan, step, failures, selected) VALUES (?, ?, ?, ?) "
                            "ON CONFLICT(plan, step) DO UPDATE SET failures=failures+excluded.failures, "
                            "selected=excluded.selected", (plan_id, step, int(charged), selected))

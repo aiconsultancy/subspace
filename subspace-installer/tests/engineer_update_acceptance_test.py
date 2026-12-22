@@ -24,10 +24,11 @@ from engineer_plan_model import PlanState, StepState  # noqa: E402
 from engineer_plans import PlanStore, digest  # noqa: E402
 from engineer_releases import RecommendedStargate, Stream, release_candidates  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
+from engineer_update_deploy import DeploymentContext  # noqa: E402
 from engineer_update_fixture import RUNTIME, TAG_PATTERN, FakeDecisionsAPI, UpdateFixture, load_runtime  # noqa: E402
 from engineer_update_policy import Reason  # noqa: E402
 import engineer_updates as updates  # noqa: E402
-from engineer_updates import Decisions, Outcome, Steps, done  # noqa: E402
+from engineer_updates import Baseline, Decisions, Outcome, Steps, done  # noqa: E402
 from engineer_inventory_fixture import GitTagCatalogue, url  # noqa: E402
 from stargate_pin import release_pattern  # noqa: E402
 
@@ -105,7 +106,8 @@ class PlannerTestCase(unittest.TestCase):
         (self.state / sha256).write_bytes(data)
 
     def check(self, steps=None, decisions=None):
-        return updates.check(self.db, steps or self.steps(), scope=SCOPE, base=self.base, state_dir=self.state,
+        return updates.check(self.db, steps or self.steps(), scope=SCOPE, baseline=Baseline.fixed(self.base),
+                             state_dir=self.state,
                              decisions=decisions, clock=self.clock)
 
     def counts(self):
@@ -357,7 +359,9 @@ class StepTests(PlannerTestCase):
 
         def deploy_repo(plan, selected, context):
             self.calls.append(("deploy-repo", selected))
-            self.assertEqual(context.name, "deploy-repo")
+            self.assertIsInstance(context, DeploymentContext)
+            self.assertEqual((context.mode, context.may_select, context.may_create), ("execute", True, True))
+            self.assertIsNone(context.external)
             return done(selected={"deployment": {"repository": "example-org/fleet-deployment", "commit": merged}})
 
         result = self.check(self.steps(integrate=integrate, deploy_repo=deploy_repo))

@@ -47,6 +47,7 @@ lib/engineer_update_runner.py lib/engineer_update_runner.py 0644
 lib/engineer_integrate.py lib/engineer_integrate.py 0644
 lib/engineer_integration.py lib/engineer_integration.py 0644
 lib/engineer_repair_paths.py lib/engineer_repair_paths.py 0644
+lib/engineer_deployment_evidence.py lib/engineer_deployment_evidence.py 0644
 lib/engineer_update_deploy.py lib/engineer_update_deploy.py 0644
 lib/engineer_deploy_repo.py lib/engineer_deploy_repo.py 0644
 lib/engineer_updates.py lib/engineer_updates.py 0755

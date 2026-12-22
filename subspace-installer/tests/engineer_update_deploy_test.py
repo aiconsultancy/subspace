@@ -280,7 +280,7 @@ class PrivateDeploymentPinTests(DeployStepTestCase):
         # The merged deployment already holds the update: the same step selects it as it is and publishes nothing.
         plan = SimpleNamespace(id=first["plan"], target=self.resolve(self.base),
                                base={**self.base, "deployment": {"repository": REPO, "commit": merged}})
-        outcome = self.deploy_step()(plan, selected, SimpleNamespace(previous=None, save=None))
+        outcome = self.deploy_step()(plan, selected, engineer_update_deploy.DeploymentContext())
         self.assertEqual((outcome.state, outcome.selected["deployment"]),
                          (StepState.DONE, {"repository": REPO, "commit": merged}))
         self.assertTrue(outcome.result["unchanged"])
@@ -361,6 +361,7 @@ class MergeVerificationTests(DeployStepTestCase):
         self.forge.update(REPO, 1, merge_commit_sha=other)  # GitHub names a commit it did not test
         self.assertEqual(self.plan()["state"], "blocked")
         self.assertIn("not the tested update", self.deploy(plan).result["action"])
+        self.assertNotIn("publicationObsolete", self.deploy(plan).result)
         self.assertIsNone(updates.show(self.db, plan)["selected"])
 
     def test_a_pull_request_merged_without_passing_checks_is_not_selected(self):
@@ -384,11 +385,13 @@ class MergeVerificationTests(DeployStepTestCase):
         plan = self.plan()["plan"]
         self.forge.run_ci(REPO, 1)
         self.forge.update(REPO, 1, state="merged", merge_commit_sha="not-a-commit")
-        self.assertEqual(self.plan()["state"], "failed")
+        self.assertEqual(self.plan()["state"], "waiting", "malformed forge evidence stays unverified")
+        self.assertNotIn("publicationObsolete", self.deploy(plan).result)
         self.forge.update(REPO, 1, merge_commit_sha="e" * 40)
-        self.clock.now += 3600
-        self.assertEqual(self.plan()["state"], "waiting")
-        self.assertIn("fetch the merged deployment commit", self.deploy(plan).result["action"])
+        self.clock.now = self.deploy(plan).due
+        self.assertEqual(self.plan()["state"], "blocked")
+        self.assertIn("no longer on the default branch", self.deploy(plan).result["action"])
+        self.assertTrue(self.deploy(plan).result["publicationObsolete"])
         self.assertIsNone(updates.show(self.db, plan)["selected"])
 
     def test_a_merge_that_changes_the_tested_settings_is_not_selected(self):
@@ -410,7 +413,7 @@ def spawned(action):
     return spawn
 
 
-class ProductionDeployTests(DeployStepTestCase):
+class ProductionDeployFixture(DeployStepTestCase):
     """The deploy-repo step as Production composes it: the source cache's work stores, the check runner, the update
     scratch shared with the check group, and the forge the publication credentials give for the proved remote."""
 
@@ -435,6 +438,9 @@ class ProductionDeployTests(DeployStepTestCase):
     def plan_with(self, production):
         return self.check(self.steps(deploy_repo=production.steps().deploy_repo))
 
+
+
+class ProductionDeployTests(ProductionDeployFixture):
     def test_mirror_outage_does_not_spend_the_reserved_final_local_repair(self):
         self.fx.clean_release()
         self.remote()
@@ -448,7 +454,7 @@ class ProductionDeployTests(DeployStepTestCase):
         record = engineer_update_deploy.Run.record
 
         def interrupt(run, checkpoint):
-            if checkpoint.pending is not None:
+            if checkpoint.pending is not None and checkpoint.pending.intended != checkpoint.head:
                 raise SystemExit("after local repair, before push intent")
             record(run, checkpoint)
 
@@ -787,6 +793,7 @@ class ProductionDeployTests(DeployStepTestCase):
                          "the refusal must come from the merge proof, not a shallow boundary")
         self.assertEqual(git("rev-list", "--parents", "-n", "1", merged, cwd=destination).split()[-1], tested)
         self.assertIn("not the tested update landed on its base", self.deploy(plan).result["action"])
+        self.assertNotIn("publicationObsolete", self.deploy(plan).result)
         self.assertIsNone(updates.show(self.db, plan)["selected"])
 
     def test_a_killed_scripts_leftovers_are_reclaimed_as_root_through_the_services_sudo_launchers(self):

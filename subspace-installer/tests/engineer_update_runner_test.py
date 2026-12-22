@@ -39,7 +39,7 @@ from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import CacheBusy, SourceCache, Store  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
-from engineer_update_deploy import DeployRepoStep, Run  # noqa: E402
+from engineer_update_deploy import DeploymentContext, DeployRepoStep, Run  # noqa: E402
 from engineer_update_fixture import (  # noqa: E402
     AMBIENT_PROXY,
     RUNTIME,
@@ -48,7 +48,7 @@ from engineer_update_fixture import (  # noqa: E402
     load_runtime,
     tag,
 )
-from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
+from engineer_updates import Baseline, Outcome as PlannerOutcome, done  # noqa: E402
 
 
 def token_object(text):
@@ -572,9 +572,9 @@ class InputTests(unittest.TestCase):
     def deploy_failure(self, error):
         forge = Forge("example-org/fork", "fixture")
         pin = {"commit": "1" * 40}
-        plan = SimpleNamespace(base={"deployment": {**pin, "repository": forge.repository}}, target={})
+        plan = SimpleNamespace(id=1, base={"deployment": {**pin, "repository": forge.repository}}, target={})
         step = DeployRepoStep(forge, self.fail, Path("/fixture"))
-        context = SimpleNamespace(previous=None, save=self.fail)
+        context = DeploymentContext(save=self.fail)
         with patch.object(Run, "advance", side_effect=error):
             return step(plan, {"components": dict.fromkeys(("subspace", "stargate"), pin)}, context)
 
@@ -853,6 +853,9 @@ class InputTests(unittest.TestCase):
         with patch.object(runner, "base_from_inventory", return_value=base), patch.object(runner, "check") as check:
             production.run(None)
             check.assert_called_once()
+            baseline = check.call_args.kwargs["baseline"]
+            self.assertIsInstance(baseline, Baseline)
+            self.assertEqual(baseline.fresh(), base)
 
     def test_scoped_run_routes_fork_and_frozen_deployment_callbacks_to_distinct_forges(self):
         fork, deployment = "example-org/fork", "example-other/deployment"
@@ -890,7 +893,9 @@ class InputTests(unittest.TestCase):
                                                                             "incorporatedUpstream": "b" * 40}},
                 "deployment": {"repository": deploy_url, "commit": "d" * 40}}
 
-        def check(db, steps, *, base, **_):
+        def check(db, steps, *, baseline, **_):
+            self.assertIsInstance(baseline, Baseline)
+            base = baseline.fresh()
             plan = SimpleNamespace(base=base, target={"stargate": {"repository": "https://github.com/example/upstream.git",
                                                                   "commit": "c" * 40}})
             steps.integrate(plan, "stargate", SimpleNamespace(store=None))
