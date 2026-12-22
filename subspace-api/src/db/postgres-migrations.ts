@@ -333,8 +333,11 @@ export function migratePostgres(
     let deadline: number | undefined;
     const firstDeadline =
       admission?.firstDeadline ?? initialMigrationAdmissionDeadline(retrySeconds);
+    // A retry scheduled for the last millisecond can time out during BEGIN,
+    // closing the CLI connection before we can report the lock holders.
+    const admissionMargin = 100;
     let backoff = 100;
-    while (deadline === undefined || performance.now() < deadline) {
+    while (deadline === undefined || performance.now() + admissionMargin <= deadline) {
       const result = yield* Effect.result(
         withAdmission(deadline ?? firstDeadline, admission?.close ?? Effect.void, migrateOnce),
       );
@@ -352,10 +355,9 @@ export function migratePostgres(
       // Exclude the guard and both our and Drizzle's migration history queries.
       if (blockedTarget) yield* letAutovacuumYield(db, blockedTarget, deadline);
       const remaining = deadline - performance.now();
-      if (remaining <= 1) break;
+      if (remaining <= admissionMargin) break;
       const delay = backoff * (0.5 + Math.random() * 0.5);
-      // Leave room for a final non-blocking attempt, but never start it after the deadline.
-      yield* Effect.sleep(Math.min(delay, remaining - 1));
+      yield* Effect.sleep(Math.min(delay, remaining / 2));
       backoff = Math.min(backoff * 2, 4000);
     }
     const sampled = yield* Effect.result(sampleLockHolders(db).pipe(Effect.timeout("3 seconds")));

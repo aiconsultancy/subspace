@@ -97,7 +97,8 @@ test.each([false, true])(
     const result = await Effect.runPromise(
       Effect.flip(
         migratePostgres(db as never, {
-          retrySeconds: 0.001,
+          // A positive but sub-backoff budget must leave the connection available for diagnostics.
+          retrySeconds: 0.04,
           requireIdle,
           admission: { firstDeadline: performance.now() + 5000, close: Effect.void },
         }),
@@ -105,6 +106,7 @@ test.each([false, true])(
     );
     expect(result).toBeInstanceOf(MigrationLocksBusy);
     expect((result as MigrationLocksBusy).holders).toEqual([holder]);
+    expect(transaction).toBe(2);
     expect(steps[0]).toBe("SET LOCAL lock_timeout = '1ms'");
     expect(
       steps
