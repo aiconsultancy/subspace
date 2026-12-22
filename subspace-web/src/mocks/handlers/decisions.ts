@@ -17,6 +17,7 @@ import {
   toRevisions,
 } from "./decisions-store.ts";
 import {
+  changeAnswer,
   changeStatus,
   logDecision,
   mayAnswerIn,
@@ -27,6 +28,7 @@ import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
 import type {
+  ChangeAnswerBody,
   DecisionCounts,
   DecisionStatusBody,
   LogDecisionBody,
@@ -43,6 +45,14 @@ function isLogBody(value: unknown): value is LogDecisionBody {
 
 function isStatusBody(value: unknown): value is DecisionStatusBody {
   return isRecord(value) && typeof value["status"] === "string";
+}
+
+function isAnswerBody(value: unknown): value is ChangeAnswerBody {
+  return (
+    isRecord(value) &&
+    typeof value["reason"] === "string" &&
+    typeof value["status"] === "string"
+  );
 }
 
 function isUpdateBody(value: unknown): value is UpdateDecisionBody {
@@ -79,9 +89,11 @@ function filtered(url: URL) {
   const q = query.get("q")?.trim() ?? "";
   const issue = query.get("issue") ?? "";
   const tag = query.get("tag") ?? "";
-  const assigneeId = query.get("assigneeId") ?? "";
-  const mine = query.get("assignedToMe") === "true";
-  const me = signedInPerson().id;
+
+  const assigneeId =
+    query.get("assignedToMe") === "true"
+      ? signedInPerson().id
+      : (query.get("assigneeId") ?? "");
 
   return allRecords().filter(
     (record) =>
@@ -91,8 +103,7 @@ function filtered(url: URL) {
       (q === "" || matchesText(record, q)) &&
       (issue === "" || matchesIssue(record, issue)) &&
       (tag === "" || record.tags.includes(tag)) &&
-      (assigneeId === "" || record.assigneeId === assigneeId.toLowerCase()) &&
-      (!mine || (record.status === "proposed" && record.assigneeId === me)),
+      (assigneeId === "" || record.assigneeId === assigneeId.toLowerCase()),
   );
 }
 
@@ -217,6 +228,20 @@ export const handlers = [
       if (!record) return notFound();
 
       return pageResponse(toRevisions(record), new URL(request.url));
+    }),
+  ),
+
+  http.put<{ id: string }>(
+    "*/api/v1/decisions/:id/answer",
+    mockRoute(async ({ params, request }) => {
+      const record = findReadable(params.id);
+
+      if (!record) return notFound();
+      const body: unknown = await request.json();
+
+      return isAnswerBody(body)
+        ? answer(changeAnswer(record, body))
+        : unreadable();
     }),
   ),
 

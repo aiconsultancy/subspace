@@ -62,6 +62,11 @@ export type DecisionStatusBody = NonNullable<
   operations["decisions.changeStatus"]["requestBody"]
 >["content"]["application/json"];
 
+/** Replace or reopen a recorded answer with a reason. */
+export type ChangeAnswerBody = NonNullable<
+  operations["decisions.changeAnswer"]["requestBody"]
+>["content"]["application/json"];
+
 export type IssueDetail = components["schemas"]["IssueDetail"];
 
 /** The decisions log's filters, as the list and counts send them. */
@@ -72,6 +77,7 @@ export interface DecisionFilters {
   readonly project: string | null;
   readonly maker: Decision["madeByType"] | null;
   readonly assignedToMe: boolean;
+  readonly assigneeId: string | null;
   /** Search text, trimmed; empty for none. */
   readonly q: string;
 }

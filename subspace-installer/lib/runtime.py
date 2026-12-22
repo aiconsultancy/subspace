@@ -1684,9 +1684,17 @@ EFFECTIVE_PRIVATE_PATHS = frozenset({
     # File names in the secrets directory, but a pasted token would otherwise print.
     ("sites", "readGateway", "credential"), ("sites", "fleetRead", "credential"),
 })
+# The settings validate() reports at a root other than where fleet.json sets them: the raw input path, and whether
+# the effective value is that input's own value (so it can be written back there) or one validate() reshapes.
+# effective-config publishes this with the settings, so a reader of a report knows where each one is set.
+EFFECTIVE_INPUT_PATHS = {
+    "protectedBranches": {"input": ("githubPolicy", "protectedBranches"), "sameShape": True},
+    **{root: {"input": ("githubPolicy", root), "sameShape": False}
+       for root in ("captainMergeRepositories", "captainMergeTargets", "peerMergeAuthors", "workflowRepositories")},
+}
 
 
-def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
+def validate(config, credentials, check_files=True, installed=None, checkout_rows=None, engine_rows=None):
     cfg = config
     context = fleet_context(cfg)
     slug, plain, naming = context.slug, context.plain, context.naming
@@ -1856,7 +1864,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     # Each port's owner, as a refused site names it.
     owners = {number: f"the {key} service's" for key, number in reversed(ports.items())}
     owners.update((number, "the api block's Subspace API") for number in loopback_api_ports(api))
-    engines = {number: engine_owner(officer) for officer, number in engine_ports().items()}
+    allocated = engine_ports() if engine_rows is None else engine_rows
+    engines = {number: engine_owner(officer) for officer, number in allocated.items()}
     reserved = {**{number: owners.get(number, "a fleet listener's") for number in {*listeners, *occupied}}, **engines}
     sites = web.config(cfg.get("sites"), services, reserved, officer_hosts, owners)
     local_gateway = web.loopback_gateway(cfg.get("loopbackGateway"), sites, services, agents,
@@ -2749,6 +2758,7 @@ STARGATE_FEATURES = {
                                   "trustedRemoteAuthors: Schema.optionalKey", also=(
                                       ("plugins/opencode/github/local-app.ts", "policy.trustedRemoteAuthors ="),)),
     "fleet_api": Feature("src/**/api/v1/server.ts"),
+    "engineer_status": Feature("src/**/api/v1/config.ts", "engineer: Schema.optional(Schema.Boolean)"),
     "pull_request_repositories": Feature("src/**/api/v1/config.ts", "pullRequestRepositories"),
     "assignment_requests": Feature(COMPOSITION, ASSIGNMENT_REQUESTS_MARKER),
     "ready_offer_parent": Feature(COMPOSITION, "readyOfferParentId: Schema.optional"),
@@ -4479,10 +4489,15 @@ def readable_without_credentials(url):
 def unreadable_repositories(cfg):
     """Repositories the installer would clone as public that Git cannot read without credentials, such as
     private ones that fleet.json does not mark private. Those already installed are not checked again."""
+    return [name for name in unverified_repositories(cfg)
+            if not readable_without_credentials(cfg["repositories"][name]["url"])]
+
+
+def unverified_repositories(cfg):
+    """The repositories unreadable_repositories would probe, which an offline plan leaves to the real run."""
     path = ETC / "repository-sources.json"
     installed = read_json(path, private=True) if os.access(path, os.R_OK) else {}
-    return [name for name, repo in cfg["repositories"].items()
-            if not repo["private"] and installed.get(name) != repo and not readable_without_credentials(repo["url"])]
+    return [name for name, repo in cfg["repositories"].items() if not repo["private"] and installed.get(name) != repo]
 
 
 def unreadable_message(names):
@@ -5125,7 +5140,7 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
-def engineer_units(cfg, service_passwords, others, checkout=None):
+def engineer_units(cfg, service_passwords, others, checkout=None, *, status_group=None):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay. Turned off,
     its settings stay until install.sh's start_engineer has retired the units that read them."""
     path = ETC / "engineer.json"
@@ -5145,6 +5160,8 @@ def engineer_units(cfg, service_passwords, others, checkout=None):
     gid = engineer_install.check_account(STATE)
     require(gid is not None, "The Chief Engineer's account is missing; its settings were not written.")
     uid = pwd.getpwnam(user).pw_uid
+    if status_group is not None:
+        settings["statusGroup"] = status_group
     check_gid = engineer_install.provision_check_group() if engineer_install.UPDATE_ENABLED else None
     files = engineer_install.unit_files(home, ETC, APP, owner=(uid, gid), memory_mib=memory.total_memory(),
                                         kernel=os.uname().release, update=engineer.get("update"), check_gid=check_gid)
@@ -5785,6 +5802,9 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     if first:
         write(roster, json_text(checks))
     checkout = source.path
+    shared = any(check.primary and check.user == GATEWAY for check in checks)
+    status_group = engineer_install.operator_status_group(STATE / "engineer-status", cfg, source,
+                                                         owners.gateway if shared else None)
     for (group, options), check in zip(groups.items(), checks, strict=True):
         user, home, environment = options["user"], options["home"], options["environment"]
         data = home / ("gateway" if user != GATEWAY else "data")
@@ -5829,6 +5849,8 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
                     "allowedNetworks": ["127.0.0.0/8", "::1/128"], "fleetName": cfg["name"],
                     "corsOrigins": cfg["stargate"]["api"]["corsOrigins"],
                 }
+                if status_group is not None:
+                    settings["api"]["engineer"] = True
                 if source.has("pull_request_repositories") and (
                         repositories := pull_request_repositories(cfg, homes)):
                     settings["api"]["pullRequestRepositories"] = repositories
@@ -5892,7 +5914,9 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-    units.extend(engineer_units(cfg, service_passwords, units, checkout))
+    units.extend(engineer_units(cfg, service_passwords, units, checkout, status_group=status_group))
+    if status_group is not None:
+        engineer_install.grant_status(STATE / "engineer-status", status_group)
     record_units(units, previous_units, replaced)
     publish_ready(pins)
 
@@ -5994,7 +6018,8 @@ def engine(path, attach=False):
     if attach:
         # The TUI only talks to the engine, which runs the tools; the private TMPDIR is the engine's.
         env.pop("TMPDIR", None)
-    elif "TMPDIR" in env:
+    elif "TMPDIR" in settings["environment"]:
+        # Only the configured officer directory is ours to create or chmod.
         toolchains.private_tmp(env["TMPDIR"])
     os.umask(0o027)
     os.chdir(settings["directory"])
@@ -6149,7 +6174,7 @@ class InstallInputs:
     site_files: dict
 
 
-def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, preparing=False, defer_demo_overlay_user=False):
+def host_inputs(cfg, directory, saved_config, prune, *, preparing):
     cache = ETC / "extra-secrets.json"
     previous = read_or_defer("prepare" if preparing else "plan", read_protected_cache, cache)
     deferred = previous is DEFERRED
@@ -6171,19 +6196,72 @@ def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, prepar
     # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
     site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
     web.check_files(cfg["sites"], site_files)
+    return InstallInputs(keys, extra, bundles, site_files)
+
+
+class HostPreflight:
+    check_files = True
+
+    @staticmethod
+    def snapshot(stage, config):
+        snapshot_file_inputs(stage, config)
+
+    @staticmethod
+    def listeners(sites):
+        web.check_listeners(sites)
+
+    @staticmethod
+    def credentials(cfg, options, saved, preparing):
+        return host_inputs(cfg, options.secrets_dir, saved, options.prune == "true", preparing=preparing)
+
+
+class PairPreflight:
+    """The offline compatibility fixture has no host credentials or site addresses."""
+    check_files = False
+
+    def __init__(self, options):
+        from engineer_pair_stage import PAIR_MARKER
+        require(options.offline and options.no_systemd and options.secrets_dir is None and PAIR_MARKER.is_dir(),
+                "--fixture-host is only for the Engineer's isolated offline plan without a secrets directory.")
+
+    def snapshot(self, stage, config):
+        print("Not verified in the pair sandbox: host files, certificates, site listeners and service credentials. "
+              "The installer checks them on the fleet VM.")
+
+    def listeners(self, sites):
+        pass
+
+    def credentials(self, cfg, options, saved, preparing):
+        return None
+
+
+def collect_install_inputs(cfg, options, saved, host, *, preparing):
+    inputs = host.credentials(cfg, options, saved, preparing)
+    offline = options.offline
+    # An offline plan reaches nothing: what needs the network is named as left to the real run.
+    unverified = []
     if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
-        check_remote_audit(cfg, audit_signer(cfg, bundles, installed=audit == "installed"))
+        if offline:
+            unverified.append(f"Fleet Audit's channel modes on {cfg['irc']['host']}")
+        else:
+            check_remote_audit(cfg, audit_signer(cfg, inputs.bundles, installed=options.audit_identity == "installed"))
     for person in cfg["members"]:
         check_sign_in(irc_agent(cfg, person, {})[0], cfg["irc"])
-    # The real run would stop before it clones anything, so the dry run stops too, saying how to go on.
-    unreadable = unreadable_repositories(cfg)
-    require(not unreadable, unreadable_message(unreadable))
+    # The real run would stop before it clones anything, so the dry run stops too, saying how to go on. An offline
+    # plan cannot reach them: it says which it left unverified, which is not the same as unreadable.
+    if not offline:
+        unreadable = unreadable_repositories(cfg)
+        require(not unreadable, unreadable_message(unreadable))
+    elif repositories := unverified_repositories(cfg):
+        unverified.append(f"whether Git can read {', '.join(repositories)} without credentials")
+    for item in unverified:
+        print(f"Not verified offline: {item}. The real run checks before it changes anything.")
     # Officers whose model no signed-in account serves would stay silent, so both runs stop.
     accounts = proxy_accounts()
     unserved = unserved_models(cfg, accounts)
     if unserved:
         raise Invalid(unserved_message(unserved, accounts))
-    return InstallInputs(keys, extra, bundles, site_files)
+    return inputs
 
 
 def write_prepare_stage(stage, cfg, config, private, inputs):
@@ -6888,7 +6966,7 @@ def prune_prepared(directory):
     stargate_source_tools.prune(APP, handoff.source.repo, handoff.source.ref)
 
 
-def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit, preparing, defer_demo_overlay_user):
+def stage_and_check(cfg, checkout, *, stage):
     repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
     target = stage / "stargate"
     stargate_source_tools.require_git()
@@ -6899,9 +6977,7 @@ def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit, pre
         source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
     features = stargate_features(source.path)
     require_stargate_capabilities(cfg, features)
-    inputs = collect_install_inputs(cfg, directory, saved, prune, audit, preparing=preparing,
-                                    defer_demo_overlay_user=defer_demo_overlay_user)
-    return source, features, inputs
+    return source, features
 
 
 def check_fleet_slug(cfg):
@@ -6940,7 +7016,7 @@ class CheckedInstall(NamedTuple):
     saved: dict | None
     source: stargate_source_tools.StagedStargate
     features: StargateFeatures
-    inputs: InstallInputs
+    inputs: InstallInputs | None  # Only an isolated fixture plan defers host inputs.
     checkout_rows: list
     baseline: dict | None
 
@@ -6957,17 +7033,29 @@ def prepare_baseline(recorded=None):
 
 
 def checked_install(options, *, preparing=False):
+    require(not options.offline or options.plan_result is None,
+            "An offline plan cannot write --plan-result.")
+    require(not options.offline or options.stargate_checkout,
+            "An offline plan needs --stargate-checkout: it cannot fetch Stargate.")
+    host = PairPreflight(options) if not preparing and options.fixture_host else HostPreflight()
     baseline = prepare_baseline(options.installed_baseline) if preparing else None
     config = read_json(options.config)
     staged_json_text("fleet.json", config)
     private = read_json(options.secrets, private=True)
-    installed = ETC / "fleet.json"
     verb = "prepare" if preparing else "plan"
-    prior = read_or_defer(verb, installed_fleet_config, installed)
+    if options.installed is not None:
+        # The Engineer's pair plan: the upgrade from the synthetic installed fleet it supplies, as its comparison is.
+        installed = options.installed
+        prior = installed_fleet_config(installed)
+        require(prior is not None, "The installed fleet.json given with --installed does not exist.")
+    else:
+        installed = ETC / "fleet.json"
+        prior = read_or_defer(verb, installed_fleet_config, installed)
     saved = None if prior is DEFERRED else prior
     checkout_rows = checkout_registry(allow_unreadable=not preparing)
-    snapshot_file_inputs(options.stage, config)
-    cfg = validate(config, private, installed={} if prior is DEFERRED else prior, checkout_rows=checkout_rows)
+    host.snapshot(options.stage, config)
+    cfg = validate(config, private, check_files=host.check_files, installed={} if prior is DEFERRED else prior,
+                   checkout_rows=checkout_rows)
     policy = engineer_preflight(cfg, verb, options.bootstrap_preview or installer_io.BOOTSTRAP_CHECKOUT,
                                 options.payload_manifest)
     accounts = people.Accounts()
@@ -6984,21 +7072,19 @@ def checked_install(options, *, preparing=False):
                                          if key != "overlayUser" or value != DEMO_OVERLAY_USER}
                                         for site in cfg["sites"]]}
     resolve_hosts(host_config, accounts=accounts, strict=preparing, admit=admit)
-    web.check_listeners(cfg["sites"])
+    host.listeners(cfg["sites"])
     checked_fleet_inputs(cfg, saved, installed)
     check_repository_reservations(cfg["repositories"])
-    source, features, inputs = stage_and_check(cfg, options.stargate_checkout, stage=options.stage,
-                                               directory=options.secrets_dir, saved=saved,
-                                               prune=options.prune == "true", audit=options.audit_identity,
-                                               preparing=preparing,
-                                               defer_demo_overlay_user=options.defer_demo_overlay_user)
+    source, features = stage_and_check(cfg, options.stargate_checkout, stage=options.stage)
+    inputs = collect_install_inputs(cfg, options, saved, host, preparing=preparing)
     engineer_notes(cfg, verb, policy)
     return CheckedInstall(config, private, cfg, saved, source, features, inputs, checkout_rows, baseline)
 
 
 def install_plan(options):
     checked = checked_install(options)
-    print_plan(checked.cfg, checked.saved, checked.inputs.bundles, checked.features, not options.no_systemd)
+    bundles = checked.inputs.bundles if checked.inputs is not None else None
+    print_plan(checked.cfg, checked.saved, bundles, checked.features, not options.no_systemd)
     if options.plan_result:
         options.plan_result.write_text(json_text(plan_result(checked.cfg).wire()))
 
@@ -7009,6 +7095,7 @@ def install_prepare(options):
                 engineer_admission.close_on_failure(engineer_grant.PATH, people.IdentityError))
     with boundary:
         checked = checked_install(options, preparing=True)
+    require(checked.inputs is not None, "Prepare needs verified host inputs.")
     write_prepare_stage(options.stage, checked.cfg, checked.config, checked.private, checked.inputs)
     if checked.cfg["engineer"]:
         (options.stage / "engineer-enabled").touch()
@@ -7068,14 +7155,25 @@ def print_effective_config(options):
         with (open(os.devnull, "w", encoding="utf-8") as devnull, contextlib.redirect_stdout(devnull),
               contextlib.redirect_stderr(devnull)):
             credentials = read_json(options.secrets, private=True)
-            # Only the supplied files: not the host's checkout registry.
-            cfg = validate(read_json(options.config, private=True), credentials, check_files=False, checkout_rows=[])
-            cfg = {**cfg, "incidentMonitoring": engineer_effective.monitoring_summary(cfg["incidentMonitoring"])}
-            result = engineer_effective.redacted_report(cfg, credentials, EFFECTIVE_PRIVATE_PATHS)
+            # An upgrade's settings follow the installed snapshot it is given, as the upgrade itself would.
+            installed = (mapping(read_json(options.installed, private=True), "installed fleet.json")
+                         if options.installed else None)
+            # Only the supplied files: not the host's checkout registry or its engines' allocated ports.
+            cfg = validate(read_json(options.config, private=True), credentials, check_files=False,
+                           installed=installed, checkout_rows=[], engine_rows={})
+            # The helper's one entry point: a helper older than it has none, and the verb refuses below.
+            result = engineer_effective.effective_report(cfg, credentials, EFFECTIVE_PRIVATE_PATHS,
+                                                         EFFECTIVE_INPUT_PATHS)
     except Exception:
         # An error from a validator may quote a rejected input. Never publish it.
         raise Invalid("Could not validate effective configuration.") from None
     print(result)
+
+
+# What the Engineer may pass this runtime beyond what every pinned runtime takes, as "verb --option". A pinned
+# runtime is read, never run, to see this (engineer_pair.interface): one literal, kept to what installer_actions
+# registers.
+ENGINEER_INTERFACE = ("effective-config --installed", "plan --offline", "plan --installed", "plan --fixture-host")
 
 
 def installer_actions():
@@ -7091,6 +7189,7 @@ def installer_actions():
     effective = action("effective-config", print_effective_config)
     effective.add_argument("--config", type=Path, required=True)
     effective.add_argument("--secrets", type=Path, required=True)
+    effective.add_argument("--installed", type=Path, help="the installed configuration an upgrade starts from")
     render = action("render", render_install)
     render.add_argument("--prepared-stage", type=Path, required=True)
     render.add_argument("prune", choices=("true", "false"))
@@ -7114,7 +7213,14 @@ def installer_actions():
     plan.add_argument("--bootstrap-preview", type=Path)
     plan.add_argument("--plan-result", type=Path)
     plan.add_argument("--no-systemd", action="store_true")
+    # The Engineer's pair plan has no network: it reaches nothing, names what it leaves to the real run, and so
+    # needs its Stargate source supplied (--stargate-checkout).
+    plan.add_argument("--offline", action="store_true")
+    plan.add_argument("--fixture-host", action="store_true")
+    # It plans the upgrade from the installed fleet.json it is given, never the host's.
+    plan.add_argument("--installed", type=Path)
     prepare = action("prepare", install_prepare)
+    prepare.set_defaults(offline=False, installed=None)  # a real run is never offline, and reads the host's own fleet
     add_input_arguments(prepare)
     # Guided setup's local IRC checkout of its payload (irc_source), kept in the stage until apply publishes it.
     prepare.add_argument("--reapply", action="store_true")
@@ -7367,10 +7473,15 @@ def run_command(verb, tail):
         raise Invalid("Unknown runtime action.")
 
 
-if __name__ == "__main__":
+def cli(argv):
+    """main as the installer runs it: an error is one line on stderr and a failed exit, never a traceback."""
     try:
-        main(sys.argv[1:])
+        main(argv)
     except (Invalid, sessions.SessionError) as exc:
         sys.exit(f"subspace-fleet: {exc}")
     except (OSError, ValueError, subprocess.CalledProcessError):
         sys.exit("subspace-fleet: runtime command or configuration failed.")
+
+
+if __name__ == "__main__":
+    cli(sys.argv[1:])

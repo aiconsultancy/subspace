@@ -1,3 +1,6 @@
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
+import type { EnrolmentEdits, RestorationEdits } from "../service-agents/contract";
+import { requireServiceWrite, type ServiceWrite } from "../service-switch/guard";
 import { Effect } from "effect";
 import {
   certificateProblemDetail,
@@ -61,19 +64,24 @@ const activeConflict = () => problem(409, "This certificate is already registere
  * transaction, which holds the organisation's lock and has checked that the member belongs to it.
  * A certificate that is active anywhere, or was revoked in this organisation, is refused (409): a
  * fingerprint names one active credential, because a token names no organisation, and a revoked
- * key stays revoked. This release refuses service-identity key registration and refuses the
- * reserved `decisions` scope on any other key (409).
+ * key stays revoked. Only guarded service writes can register a decisions-only key.
  */
 export function registerCertificate(edits: CredentialEdits, values: CertificateRegistration) {
   return Effect.gen(function* () {
-    const { certificate } = values;
-    const scopes = [...new Set(values.scopes)].sort();
     if (yield* edits.isServiceAgent(values.organisationId, values.userId))
       return yield* Effect.fail(serviceIdentitiesDisabled());
-    if (scopes.includes("decisions"))
+    if (values.scopes.includes("decisions"))
       return yield* Effect.fail(
         problem(409, "Only a service identity's key has the scope decisions."),
       );
+    return yield* insertCredential(edits, values);
+  });
+}
+
+function insertCredential(edits: CredentialEdits, values: CertificateRegistration) {
+  return Effect.gen(function* () {
+    const { certificate } = values;
+    const scopes = [...new Set(values.scopes)].sort();
     if (yield* edits.activeCredential(certificate.fingerprint))
       return yield* Effect.fail(activeConflict());
     if (yield* edits.revokedInOrganisation(values.organisationId, certificate.fingerprint))
@@ -96,6 +104,96 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
     if (!row) return yield* Effect.fail(activeConflict());
     return row;
   });
+}
+
+function auditCredential(
+  edits: CredentialEdits,
+  actor: Member,
+  row: CredentialRow,
+  summary: string,
+) {
+  return edits.audit(actor, {
+    action: "agentCredentialAdded",
+    entityType: "AgentCredential",
+    entityId: row.id,
+    summary,
+    changes: { agentId: row.userId, fingerprint: row.fingerprint, scopes: row.scopes },
+  });
+}
+
+/** Construct both writes from the transaction holding the switch and organisation locks. */
+export function initialServiceCredential<T extends Parameters<typeof requireServiceWrite>[0]>(
+  tx: T,
+  lease: ServiceWrite,
+  actor: Member,
+  credentials: (transaction: T) => CredentialEdits,
+  confine: (
+    transaction: T,
+    row: Parameters<EnrolmentEdits["confineAndIssue"]>[0],
+  ) => Effect.Effect<unknown, EffectDrizzleQueryError>,
+): EnrolmentEdits["confineAndIssue"] {
+  return (row, certificate, label) =>
+    Effect.gen(function* () {
+      yield* requireServiceWrite(tx, row.organisationId, lease);
+      yield* confine(tx, row);
+      const edits = credentials(tx);
+      const credential = yield* insertCredential(edits, {
+        organisationId: row.organisationId,
+        userId: row.userId,
+        certificate,
+        label,
+        scopes: ["decisions"],
+        createdById: actor.id,
+      });
+      yield* auditCredential(
+        edits,
+        actor,
+        credential,
+        "Added a key credential to a service identity.",
+      );
+      return credential;
+    });
+}
+
+/** Restore only a retired agent. A fresh key and the reactivation commit together. */
+export function reissueServiceCredential<T extends Parameters<typeof requireServiceWrite>[0]>(
+  tx: T,
+  lease: ServiceWrite,
+  actor: Member,
+  credentials: (transaction: T) => CredentialEdits,
+): RestorationEdits["reissue"] {
+  return (userId, certificate, label) =>
+    Effect.gen(function* () {
+      const organisationId = actor.organisationId;
+      yield* requireServiceWrite(tx, organisationId, lease);
+      const edits = credentials(tx);
+      if (!(yield* edits.isServiceAgent(organisationId, userId)))
+        return yield* Effect.fail(serviceIdentitiesDisabled());
+      const previous = yield* edits.listCredentials(organisationId, userId);
+      if (previous.some((row) => row.publicKey === certificate.publicKey))
+        return yield* Effect.fail(
+          problem(409, "Generate a new service key, not another certificate for a previous key."),
+        );
+      if (previous.some((row) => row.revokedAt === null))
+        return yield* Effect.fail(
+          problem(409, "Retire existing service keys before issuing a replacement."),
+        );
+      const credential = yield* insertCredential(edits, {
+        organisationId,
+        userId,
+        certificate,
+        label,
+        scopes: ["decisions"],
+        createdById: actor.id,
+      });
+      yield* auditCredential(
+        edits,
+        actor,
+        credential,
+        "Issued a new key to a retired service identity.",
+      );
+      return credential;
+    });
 }
 
 const adminOnly = (member: Member) =>
@@ -142,13 +240,7 @@ export function addCredentialWith(
           label: payload.label,
           createdById: member.id,
         });
-        yield* tx.audit(member, {
-          action: "agentCredentialAdded",
-          entityType: "AgentCredential",
-          entityId: row.id,
-          summary: "Added a key credential to an agent.",
-          changes: { agentId, fingerprint: row.fingerprint, scopes: row.scopes },
-        });
+        yield* auditCredential(tx, member, row, "Added a key credential to an agent.");
         return credentialDto(row);
       });
     return yield* store.transaction(add, organisationId);

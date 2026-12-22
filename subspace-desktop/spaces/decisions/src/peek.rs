@@ -110,7 +110,9 @@ pub(crate) fn facts(
         detail.rejected_by_user_id.as_deref(),
         people,
     ));
-    if detail.can_reassign.is_some() || detail.required_approver.is_some() {
+    if let Some(reviewers) = words::reviewers(detail) {
+        facts.push(reviewers);
+    } else if detail.can_reassign.is_some() || detail.required_approver.is_some() {
         let recipient = detail
             .required_approver
             .as_ref()

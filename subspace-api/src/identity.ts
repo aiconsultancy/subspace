@@ -68,6 +68,10 @@ export const isAdministrator = (member: Pick<Member, "role" | "agentRank">) =>
  */
 export type RoleSource = "token" | "lowerOfBoth" | "provisioned";
 
+/** Both token-backed request sources are selected only while the app role is configured. */
+export const usesTokenRoles = (member: Pick<Member, "roleSource">) =>
+  member.roleSource === "token" || member.roleSource === "lowerOfBoth";
+
 /**
  * A member's role from `source`, as their row records it: see `RoleSource`. For a request, which
  * also has its own token's grant, use `requestRole`.

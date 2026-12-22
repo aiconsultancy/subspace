@@ -831,11 +831,17 @@ class EngineTests(unittest.TestCase):
                 runtime.gateway(path, ["start"])
                 self.assertEqual(execve.call_args.args[2]["TMPDIR"], str(tmp))
                 self.assertTrue(tmp.is_dir())
-            # Settings rendered by an earlier installer still start with the shared store as before.
+            # Older settings keep the shared store and leave an inherited TMPDIR alone.
+            tmp.chmod(0o750)
             old = self.settings(directory, {"OPENCODE_PASSWORD": "x"})
             with patch.object(runtime.os, "execve") as execve, patch.object(runtime.os, "umask"), \
-                    patch.object(runtime.os, "chdir"):
+                    patch.object(runtime.os, "chdir"), patch.dict(os.environ, {"TMPDIR": str(tmp)}):
                 runtime.engine(old)
+                self.assertEqual(tmp.stat().st_mode & 0o777, 0o750)
+                tmp.rmdir()
+                runtime.engine(old)
+                self.assertFalse(tmp.exists())
+            self.assertEqual(execve.call_args.args[2]["TMPDIR"], str(tmp))
             self.assertEqual(execve.call_args.args[2]["MISE_DATA_DIR"], "/opt/subspace-fleet/toolchains")
 
 
@@ -885,7 +891,7 @@ class BuildHealthTests(unittest.TestCase):
                 (package / ".gitignore").write_text("target\n")
                 build_health.checkpoint(link)
                 self.assertFalse(link.is_symlink())
-                self.assertEqual(next(self.home.glob(".git/saved-link-*/target")).readlink(), Path("missing"))
+                self.assertEqual((next(self.home.glob(".git/saved-link-*")) / "target").readlink(), Path("missing"))
                 link.mkdir()
                 with self.assertRaises(ValueError):
                     build_health.checkpoint(link)
@@ -1162,8 +1168,7 @@ class ScreenshotTests(unittest.TestCase):
             (work / "fleet.json").chmod(0o600)
             stage = work / f"stage-{value}"
             stage.mkdir()
-            with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
-                    patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
+            with setup_stubs.empty_host(work), \
                     patch.object(screenshots, "release", return_value="ubuntu:24.04"), \
                     patch.object(runtime, "require_stargate_capabilities"), \
                     patch.object(runtime, "prepare_stargate_install"), \

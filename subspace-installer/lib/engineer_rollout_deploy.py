@@ -12,11 +12,15 @@ from engineer_rollout_coordinator import RUN_FIELDS
 
 
 def by_run(db, run_id):
+    """The check run's state, its verification once A has one, and requested: when A admitted the request, as A
+    recorded it. requested is admission time, never when the verified inputs were collected; it is kept for local
+    reading only and is not published."""
     row = db.execute("SELECT id FROM deploy_checks WHERE run=?", (run_id,)).fetchone()
     if not row:
         return None
     check = status.check_result(db, row[0])
-    return {"state": "queued" if check["verification"] is None else "done", "verification": check["verification"]}
+    return {"state": "queued" if check["verification"] is None else "done", "verification": check["verification"],
+            "requested": check["requested"]}
 
 
 class DeployRecord:
@@ -25,6 +29,15 @@ class DeployRecord:
         self._check_now = check_now or (lambda db: status.check_now(db, clock=clock))
         self._snapshot = snapshot or (lambda db: status.snapshot(db, config, clock=clock))
         self._check_result = check_result
+
+    def matches_scope(self, fleet, selected, local, hosts):
+        """The executor must exclude exactly the same selected components as the receipt."""
+        try:
+            configured, shared = engineer_deploys.settings(self.config)
+        except engineer_deploys.DeployRefused:
+            return False
+        return (configured == fleet and selected.difference(shared) == local
+                and all(shared.get(name) == owner for name, owner in hosts.items()))
 
     def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False, *,
                authorised=None):

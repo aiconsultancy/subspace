@@ -13,9 +13,11 @@ import {
   canReadKey,
   mayReassign,
   mayWithdraw,
+  member,
   projectOf,
   revise,
   saveRecord,
+  toDetail,
 } from "./decisions-store.ts";
 import { issueById, keyOf } from "./issues-store.ts";
 import { problem } from "@/mocks/http.ts";
@@ -27,6 +29,7 @@ import {
 } from "@/mocks/scope.ts";
 
 import type {
+  ChangeAnswerBody,
   DecisionStatusBody,
   LogDecisionBody,
   UpdateDecisionBody,
@@ -198,6 +201,22 @@ function optionProblem(record: FixtureDecision, body: DecisionStatusBody) {
   const options = record.choices?.options ?? [];
   const option = options.find((item) => item.id === body.selectedOptionId);
 
+  if (body.customAnswer !== undefined) {
+    if (
+      options.length === 0 ||
+      approvalField(record) ||
+      body.status !== "accepted" ||
+      body.selectedOptionId !== undefined ||
+      body.revisionNotes !== undefined ||
+      body.chatAnswerSource ||
+      !body.customAnswer.trim() ||
+      body.customAnswer.length > notesLimit
+    )
+      return invalid("Give one alternative answer on a choice-based decision.");
+
+    return null;
+  }
+
   if (options.length === 0)
     return body.selectedOptionId || body.revisionNotes !== undefined
       ? invalid("This decision does not have selectable options.")
@@ -252,7 +271,8 @@ export function changeStatus(
 
   const field = approvalField(record);
 
-  if (field !== null) return answerApproval(record, body, field);
+  if (field !== null && body.customAnswer === undefined)
+    return answerApproval(record, body, field);
 
   if ((body.answerNotes?.length ?? 0) > notesLimit)
     return invalid(invalidFields);
@@ -264,23 +284,137 @@ export function changeStatus(
 
   const changed = ["status"];
 
+  if (body.customAnswer) changed.push("customAnswer");
+
   if (body.selectedOptionId) changed.push("selectedOptionId");
 
   if (notes !== "") changed.push("answerNotes");
 
   // The API records who answered when an option is chosen.
-  if (body.selectedOptionId) changed.push("madeBy");
+  if (body.selectedOptionId || body.customAnswer) changed.push("madeBy");
 
   return revise(
     record,
     {
       status: body.status,
       selectedOptionId: body.selectedOptionId ?? null,
+      customAnswer: body.customAnswer?.trim() ?? null,
       answerNotes: notes === "" ? null : notes,
       answeredAt: new Date().toISOString(),
       answeredById: signedInPerson().id,
     },
     changed,
+  );
+}
+
+/** Changes store the values at the time, newest decision version first. */
+export function changeAnswer(
+  record: FixtureDecision,
+  body: ChangeAnswerBody,
+): Outcome {
+  const changedBy = member(signedInPerson().id);
+
+  if (!changedBy || !toDetail(record).canChangeAnswer)
+    return problem(403, "You cannot change this answer.");
+
+  if (body.version !== record.version)
+    return stale(record, "The decision version is stale.");
+
+  if (record.status !== "accepted" && record.status !== "rejected")
+    return stale(record, "Only answered decisions can be changed.");
+  const { status } = body;
+  const reason = body.reason.trim();
+
+  if (
+    !reason ||
+    reason.length > 1000 ||
+    (body.answerNotes?.length ?? 0) > notesLimit
+  )
+    return invalid(invalidFields);
+  const opening = status === "proposed";
+
+  if (opening) {
+    if (
+      body.selectedOptionId !== undefined ||
+      body.answerNotes !== undefined ||
+      body.customAnswer !== undefined ||
+      body.revisionNotes !== undefined ||
+      body.chatAnswerSource !== undefined
+    )
+      return invalid(
+        "Reopen the decision with a reason and the current version.",
+      );
+  } else {
+    const wrong = optionProblem(record, { ...body, status });
+
+    if (wrong) return wrong;
+  }
+
+  const snapshot = (
+    selectedOptionId: string | null,
+    customAnswer: string | null,
+    answerNotes: string | null,
+  ) => ({
+    selectedOptionId,
+    customAnswer,
+    answerNotes,
+    optionLabel:
+      record.choices?.options.find(({ id }) => id === selectedOptionId)
+        ?.label ?? null,
+  });
+
+  const selectedOptionId = body.selectedOptionId ?? null;
+  const customAnswer = body.customAnswer?.trim() ?? null;
+  const answerNotes = body.answerNotes?.trim() ?? null;
+  const changedAt = new Date().toISOString();
+
+  const change = {
+    id: crypto.randomUUID(),
+    changedBy,
+    changedAt,
+    reason,
+    from: {
+      status: record.status,
+      ...snapshot(
+        record.selectedOptionId,
+        record.customAnswer ?? null,
+        record.answerNotes,
+      ),
+    },
+    to: { status, ...snapshot(selectedOptionId, customAnswer, answerNotes) },
+  };
+
+  const field = approvalField(record);
+  const target = field && record.choices?.[field];
+
+  const choices =
+    field && target
+      ? { ...record.choices, [field]: { ...target, revisionNotes: null } }
+      : record.choices;
+
+  const fields = ["answerChange"];
+
+  if (record.status !== status) fields.push("status");
+
+  if (record.answerNotes !== answerNotes) fields.push("answerNotes");
+
+  return revise(
+    record,
+    {
+      status,
+      choices,
+      selectedOptionId,
+      customAnswer,
+      answerNotes,
+      chatAnswerSource: null,
+      approvalProgress: record.approvalProgress
+        ? { ...record.approvalProgress, approvedBy: [] }
+        : null,
+      answeredAt: opening ? null : changedAt,
+      answeredById: opening ? null : changedBy.userId,
+      answerChanges: [change, ...(record.answerChanges ?? [])],
+    },
+    fields,
   );
 }
 

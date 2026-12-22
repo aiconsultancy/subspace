@@ -353,9 +353,10 @@ check_private() {
     local path=$1 mode owner
     [[ -e $path ]] || return 0
     mode=$(stat -c %a -- "$path")
-    owner=$(stat -c %U -- "$path")
-    if [[ $owner != root ]] || (( 8#$mode & 8#077 )); then
-        fail "$path is $owner mode $mode; it must be root-owned and private."
+    # By UID, not name: a UID with no passwd entry has no name to compare.
+    owner=$(stat -c %u -- "$path")
+    if [[ $owner != 0 ]] || (( 8#$mode & 8#077 )); then
+        fail "$path is owned by UID $owner with mode $mode; it must be root-owned and private."
         secrets_ok=false
     fi
 }

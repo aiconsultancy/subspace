@@ -4,7 +4,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { type Config } from "./config";
 import type { Database } from "./db";
 import { onBackend, SelectedDatabase } from "./db/selected";
-import { CurrentMember, type Member, signedInAs } from "./identity";
+import { CurrentMember, type Member, otherSignInRoleSource, signedInAs } from "./identity";
 import { BearerAuth } from "./middleware";
 import { problem } from "./problems";
 import { fleets, organisations, serviceAgents, ships, users } from "./schema";
@@ -173,7 +173,7 @@ const identityLifetimeSeconds = 3600;
  * if any, is ignored. It provides the same CurrentMember as bearer sign-in, so every read and
  * write is attributed to the agent and keeps every rule that applies to agents.
  */
-export const agentAuth = (rearAdmiralDocumentWrites: boolean) =>
+export const agentAuth = (rearAdmiralDocumentWrites: boolean, entraAdminRole: string | null) =>
   Layer.effect(
     BearerAuth,
     Effect.map(AgentDirectory, (directory) =>
@@ -191,7 +191,7 @@ export const agentAuth = (rearAdmiralDocumentWrites: boolean) =>
             const agent = yield* chooseAgent(candidates, reference);
             return yield* next.pipe(
               Effect.provideService(CurrentMember, {
-                ...signedInAs(agent, "provisioned"),
+                ...signedInAs(agent, otherSignInRoleSource({ entraAdminRole })),
                 tokenExpiresAt: Math.floor(Date.now() / 1000) + identityLifetimeSeconds,
                 rearAdmiralDocumentWrites,
               }),

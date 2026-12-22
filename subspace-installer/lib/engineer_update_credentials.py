@@ -5,15 +5,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import time
 from uuid import uuid4
 
+import github_app
 from engineer_decisions import DecisionsUnavailable
-from engineer_forge import CredentialUnavailable, Forge, ForgeError, NoAnswer
+from engineer_forge import CredentialUnavailable, Forge, ForgeError, NoAnswer, PublicationScopeError
 from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL
-from engineer_trust import read_trusted, trusted_uids
-from github_app import GitHubAppError, GitHubAppUnavailable, encode, installation_token
+from engineer_trust import DIRECTORY, read_trusted, trusted_uids, walk
+from github_app import GitHubAppError, GitHubAppUnavailable, app_material, encode, installation_token
 from github_policy import is_pins_repository
 
 PUBLICATION_PERMISSIONS = {"contents": "write", "pull_requests": "write", "checks": "read",
@@ -24,10 +26,39 @@ def app_credentials(owner):
     return (f"engineer-forge-{owner}-app.json", f"engineer-forge-{owner}-app.pem")
 
 
+def service_credential_read(path):
+    """Only systemd's unit directory may use the root-owned ACL layout."""
+    unit = path.parent
+    if str(unit) != os.environ.get("CREDENTIALS_DIRECTORY") or unit.parent != Path("/run/credentials"):
+        return github_app.private_read(path)
+    fd, _ = walk(unit, trusted_uids(), DIRECTORY)
+    if fd is None:
+        raise GitHubAppError("Cannot open the protected unit credential directory.")
+    try:
+        # Debian uses a service-owned private copy. Ubuntu grants the unit read access by ACL.
+        directory = os.fstat(fd)
+        layout = (directory.st_uid, directory.st_gid, stat.S_IMODE(directory.st_mode))
+        modes = {(os.geteuid(), 0, 0o500): 0o400, (0, 0, 0o550): 0o440}
+        if layout not in modes:
+            raise GitHubAppError("Unexpected unit credential directory permissions.")
+        with os.fdopen(os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != directory.st_uid or info.st_gid != 0
+                    or stat.S_IMODE(info.st_mode) != modes[layout]):
+                raise GitHubAppError("Unexpected unit credential permissions.")
+            data = stream.read(65537)
+            if len(data) > 65536:
+                raise GitHubAppError("Unit credential exceeds 64 KiB.")
+            return data
+    finally:
+        os.close(fd)
+
+
 class PublicationCredentials:
     """Mint at most once per configured installation, and refuse every other repository."""
 
-    def __init__(self, mode, repositories, directory=None, *, mint=installation_token):
+    def __init__(self, mode, repositories, directory=None, *, mint=partial(installation_token, read=service_credential_read),
+                 inspect=partial(app_material, read=service_credential_read), opener=None, writer=True):
         if (mode not in {"app", "token"} or not isinstance(repositories, list) or not 1 <= len(repositories) <= 3
                 or not all(is_pins_repository(repo) for repo in repositories)):
             raise ForgeError("Invalid Engineer publication scope")
@@ -36,27 +67,53 @@ class PublicationCredentials:
             raise ForgeError("A static publication token can cover only one repository owner")
         self.mode = mode
         self.directory = directory if directory is not None else os.environ.get("CREDENTIALS_DIRECTORY")
-        self.mint, self.tokens = mint, {}
+        self.writer = writer
+        self.opener = opener
+        self.mint, self.inspect, self.tokens = mint, inspect, {}
 
-    def forge(self, repository):
+    def owner(self, repository):
         if not is_pins_repository(repository) or repository.lower() not in self.repositories:
-            raise CredentialUnavailable("Repository is outside the Engineer publication scope")
-        return Forge(repository, partial(self._token_for, repository.split("/")[0].lower()))
+            raise PublicationScopeError("Repository is outside the Engineer publication scope")
+        return repository.split("/")[0].lower()
 
-    def _token_for(self, owner):
+    def credentials_path(self):
         if not self.directory:
             raise CredentialUnavailable("The update unit has no publication credentials")
-        names = sorted(repo.split("/")[1] for repo in self.repositories if repo.split("/")[0] == owner)
+        return Path(self.directory)
+
+    def forge(self, repository):
+        owner = self.owner(repository)
         if self.mode == "token":
-            return Forge.systemd_token(self.directory)
+            return Forge(repository, self._static_token, opener=self.opener, writer=self.writer)
+        return Forge(repository, partial(self._token_for, owner), opener=self.opener, writer=self.writer)
+
+    def _static_token(self):
+        return Forge.systemd_token(str(self.credentials_path()))
+
+    def preflight(self, repository):
+        """Deploy checks App material before preparing; fork preparation does not need it."""
+        owner = self.owner(repository)
+        if self.mode == "token":
+            self._static_token()  # Apply the same format validation as authenticated use.
+            return
+        try:
+            self.inspect(self.credentials_path(), app_credentials(owner))
+        except GitHubAppError as error:
+            raise CredentialUnavailable(str(error)) from None
+
+    def _token_for(self, owner):
         if owner not in self.tokens:
+            names = sorted(repo.split("/")[1] for repo in self.repositories if repo.split("/")[0] == owner)
             try:
-                self.tokens[owner] = self.mint(Path(self.directory), dict(PUBLICATION_PERMISSIONS), names,
+                scope = {name: level if self.writer is True else "read" for name, level in PUBLICATION_PERMISSIONS.items()}
+                self.tokens[owner] = self.mint(self.credentials_path(), scope, names,
                                                filenames=app_credentials(owner), repository_owner=owner)
             except GitHubAppUnavailable as error:
-                raise NoAnswer(str(error)) from error
-            except (GitHubAppError, OSError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeDecodeError) as error:
-                raise CredentialUnavailable("Could not load or mint the scoped publication credential") from error
+                raise NoAnswer(str(error), retry_after=error.retry_after) from None
+            except GitHubAppError as error:
+                raise CredentialUnavailable(str(error)) from None
+            except (OSError, subprocess.SubprocessError):
+                raise CredentialUnavailable("Could not read the scoped GitHub App configuration or key") from None
         return self.tokens[owner]
 
 

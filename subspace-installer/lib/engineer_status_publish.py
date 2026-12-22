@@ -1,7 +1,6 @@
-"""The Engineer status the Fleet Console shows (SUB-DOC-11 §5), built from the SUB-DOC-10 §4 snapshot. This module
-only builds the document; it writes no file, opens no socket and grants no access. Nothing publishes it yet:
-publication stays off until the snapshot producer is hardened and D-00126-SUB is decided, so today it is exercised
-with fixtures only.
+"""The Engineer status the Fleet Console shows (SUB-DOC-11 §5), built from the SUB-DOC-10 §4 snapshot. The installed
+repair pass can also publish this redacted document to the gateway's dedicated directory.
+The gateway never opens the journal.
 
     document = projected(deploy, *, now, rollout=None, next_update=None, reports=None,
                          health_max_age=HEALTH_MAX_AGE)                       pure: values in, document out

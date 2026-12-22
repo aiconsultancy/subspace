@@ -74,9 +74,9 @@ test.skipIf(!testDatabase)(
       await old.client.query(seedOrganisation);
       const migrate = () =>
         Effect.runPromise(
-          Effect.flatMap(Database, (db) => migratePostgres(db)).pipe(
-            Effect.provide(databaseLayer(old.url)),
-          ),
+          Effect.flatMap(Database, (db) =>
+            migratePostgres(db, { admission: { close: Effect.void } }),
+          ).pipe(Effect.provide(databaseLayer(old.url))),
         );
       await Promise.all([migrate(), migrate()]);
       expect((await old.client.query(organisations)).rows).toEqual([

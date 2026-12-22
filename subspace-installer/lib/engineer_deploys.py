@@ -58,8 +58,10 @@ Choices the contract leaves open:
 
 from contextlib import contextmanager
 import json
+import re
 import sqlite3
 import time
+from typing import NamedTuple
 
 from engineer_config import COMPONENT_NAME, CONFIG_PATH, read_inventory_config
 from engineer_deploy_model import (EDGES, ENDING, ENDING_SQL, HOLD, HONOUR, RELEASE, REOPEN, REQUESTABLE, RETRY, STEP,
@@ -68,7 +70,11 @@ from engineer_journal import Journal
 from engineer_model import clip, printable
 from engineer_plan_model import PlanState
 from engineer_plans import checked_name, digest, encoded, loaded
+from engineer_update_policy import GENERATED_ROOTS, REDACTED
+from fleet_validate import COMMIT_SHA
+from git_source import remote_key
 
+SETTING = re.compile(r"[A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64}){0,15}")
 S = DeployState
 BACKOFF = (3600, 6 * 3600, 24 * 3600)  # after the first, second and third failure of a release
 HOLD_AFTER = 3
@@ -100,6 +106,52 @@ def settings(config):
     return checked_name(fleet), shared
 
 
+def pinned(value):
+    return (isinstance(value, dict) and type(value.get("commit")) is str and COMMIT_SHA.fullmatch(value["commit"])
+            and type(value.get("repository")) is str and remote_key(value["repository"]) is not None)
+
+
+def redacted(value):
+    if isinstance(value, dict):
+        return any(redacted(child) for child in value.values())
+    if isinstance(value, list):
+        return any(redacted(child) for child in value)
+    return value == REDACTED
+
+
+def valid_target(target):
+    """Use one selection policy before queue arbitration and again before local effects."""
+    if not isinstance(target, dict) or set(target) - {"components", "deployment", "settings", "upgrade"}:
+        return False
+    # Production.effective marks a pair tested as an upgrade. Retain the marker in the
+    # target digest. Older plans omitted the marker. Only literal true is valid when present.
+    if "upgrade" in target and target["upgrade"] is not True:
+        return False
+    pins, settings = target.get("components"), target.get("settings", {})
+    return (isinstance(pins, dict) and bool(pins) and isinstance(settings, dict)
+            and all(COMPONENT_NAME.fullmatch(name) and pinned(pin) for name, pin in pins.items())
+            and ("deployment" not in target or pinned(target["deployment"]))
+            and all(SETTING.fullmatch(name) and name.split(".")[0] not in GENERATED_ROOTS and not redacted(value)
+                    for name, value in settings.items()))
+
+
+class WriteSet(NamedTuple):
+    components: tuple  # sorted component names this deploy writes
+    deployment: bool  # it writes the deployment repository
+    settings: tuple  # sorted setting paths it applies
+
+
+def fleet_writes(target, configured, shared):
+    """The local writes for a validated target, or None without a complete inventory."""
+    if not isinstance(configured, dict):
+        return None
+    local = target["components"].keys() - shared.keys()
+    if not local.issubset(configured):
+        return None
+    writes = WriteSet(tuple(sorted(local)), "deployment" in target, tuple(sorted(target.get("settings", {}))))
+    return writes if any(writes) else None
+
+
 def derive_scope(components, fleet, shared, selected):
     """"fleet" with no components, else "shared:" and the sorted names of shared components this fleet owns."""
     if isinstance(components, (str, bytes, dict)):
@@ -119,7 +171,11 @@ def derive_scope(components, fleet, shared, selected):
     return "shared:" + ",".join(names)
 
 
-def deploy_key(fleet, scope, target_digest):
+def deploy_key(fleet, scope, target_digest, *, excluded=()):
+    """Bind the effective fleet scope to the key. A change of shared ownership can
+    change what this fleet installs even when the selected commits are identical."""
+    if scope == "fleet" and excluded:
+        scope = {"name": scope, "excluded": sorted(excluded)}
     return digest({"fleet": fleet, "scope": scope, "target": target_digest})
 
 
@@ -384,16 +440,17 @@ def submit(db, plan, target_digest, components=None, rollout=None, retry=False, 
            config=None, clock=time.time):
     """(id, key, reused) for the deploy of ready plan's target_digest on this fleet (the module docstring); raises
     DeployWaiting once a supersede request is committed; None if authorised() said no, having written nothing."""
-    fleet, shared = settings(read_inventory_config(CONFIG_PATH) if config is None else config)
+    config = read_inventory_config(CONFIG_PATH) if config is None else config
+    fleet, shared = settings(config)
     if rollout is not None:
         checked_name(rollout)
     try:
-        return admitted(db, plan, target_digest, components, rollout, retry, now, authorised, fleet, shared, clock)
+        return admitted(db, plan, target_digest, components, rollout, retry, now, authorised, fleet, shared, clock, config.get("components"))
     except Revoked:
         return None
 
 
-def admitted(db, plan, target_digest, components, rollout, retry, now, authorised, fleet, shared, clock):
+def admitted(db, plan, target_digest, components, rollout, retry, now, authorised, fleet, shared, clock, configured):
     with writing(db, clock, housekeeping=False) as journal:
         found = db.execute("SELECT state, selected FROM update_plans WHERE id=?", (plan,)).fetchone()
         if found is None or found[0] != PlanState.READY.value:
@@ -401,8 +458,12 @@ def admitted(db, plan, target_digest, components, rollout, retry, now, authorise
         selected = loaded(found[1])
         if digest(selected) != target_digest:
             raise DeployRefused("The target digest does not match the plan's selected inputs")
+        if not valid_target(selected):
+            raise DeployRefused("A deploy requires valid pinned components and settings")
+        pins = selected["components"]
         scope = derive_scope(components, fleet, shared, selected)
-        key = deploy_key(fleet, scope, target_digest)
+        excluded = shared.keys() & pins.keys()
+        key = deploy_key(fleet, scope, target_digest, excluded=excluded)
         if authorised is not None and not authorised():  # Once, before any write; an exception rolls back too.
             raise Revoked
         expire(journal)
@@ -412,6 +473,8 @@ def admitted(db, plan, target_digest, components, rollout, retry, now, authorise
         if deploy is not None and not (kind == REOPEN or kind == RETRY and retry):
             db.execute(claim, (rollout, deploy["id"], rollout))
             return deploy["id"], key, True
+        if scope == "fleet" and fleet_writes(selected, configured, shared) is None:
+            raise DeployRefused("The fleet cannot apply this selection")
         state, due, control = starting(journal, {"now": bool(now)}, target_digest)
         refused = DeployRefused(f"Deploy {active(db)['id']} is active; a retry never supersedes it") if (
             retry and active(db)) else make_room(journal, scope)

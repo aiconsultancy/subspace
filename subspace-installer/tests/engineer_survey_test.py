@@ -17,12 +17,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import engineer
-from engineer_inventory_fixture import InventoryTestCase, Runner, url
+import engineer_inventory
+from engineer_inventory_fixture import InventoryTestCase, Runner, git, url
 import engineer_install
 from engineer_git import Result
 from engineer_journal import Journal
 from engineer_repository_lease import intent_path, sync_directory
-from engineer_source_cache import SourceCache, Store, credential_config
+from engineer_source_cache import SURVEY_STORE, UPDATE_STORE, SourceCache, Store, credential_config
 import engineer_survey as survey
 from payload import PACKAGE, parse, read_payload
 from policy_test import example_config, officer_secrets
@@ -62,14 +63,51 @@ class SurveyTests(InventoryTestCase):
             self.assertEqual(result["components"]["stargate"]["desiredPin"]["commit"], revision)
             self.assertEqual(survey.latest(self.state)["at"], 1700000000)
             self.assertEqual((self.state / survey.STORE).stat().st_mode & 0o077, 0)
-            self.assertFalse((self.state / "deployment.git/pins.json").exists())
+            self.assertFalse((self.state / SURVEY_STORE / "pins.json").exists())
+
+    def test_custom_inventory_paths_do_not_make_separate_surveys_share_a_snapshot(self):
+        legacy = self.state / "configured" / UPDATE_STORE
+        legacy.parent.mkdir(mode=0o700)
+        git("clone", "--quiet", "--bare", str(self.remote), str(legacy))
+        legacy.chmod(0o700)
+        old = git("rev-parse", "HEAD", cwd=legacy)
+        self.data["deploymentRepository"] = str(legacy)
+        self.config.write_text(json.dumps(self.data))
+        self.push_pins(self.fx.st1)
+        snapshot = self.state / SURVEY_STORE
+        first = self.check()
+
+        other = self.fx.remote("other-deployment.git")
+        self.fx.commit(other, "pins.json", json.dumps({"stargate": {"repository": "oss/stargate", "commit": self.fx.st2}}))
+        other_state = self.state.with_name("other-state")
+        other_state.mkdir(mode=0o700)
+        other_config = self.config.with_name("other.json")
+        other_config.write_text(json.dumps({**self.data, "stateDir": str(other_state), "deploymentRepositoryUrl": url(other),
+                                            "deploymentRepository": str(legacy.with_name("other.git"))}))
+        reported = survey.survey(other_config, Runner(), (), clock=lambda: 1700000000, schemes=("file",))
+        self.assertEqual(reported["components"]["stargate"]["desiredPin"]["commit"], self.fx.st2)
+
+        host_for = engineer_inventory.host_for
+        with patch.object(engineer_inventory, "host_for",
+                          side_effect=lambda config, **options: host_for(config, Runner(), **options)), \
+                redirect_stdout(io.StringIO()) as output:
+            engineer_inventory.main(["--config", str(self.config), "--no-fetch"])
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["components"]["stargate"]["desiredPin"]["commit"], self.fx.st1)
+        self.assertEqual(first["deploymentRepository"]["path"], str(snapshot))
+        self.assertEqual(reported["deploymentRepository"]["path"], str(other_state / SURVEY_STORE))
+        self.assertEqual(report["deploymentRepository"]["path"], str(snapshot))
+        self.assertEqual(git("rev-parse", "HEAD", cwd=legacy), old)
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=legacy), "false")
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=snapshot), "true")
+        self.assertFalse(legacy.with_name(SURVEY_STORE).exists())
 
     def test_failed_or_rejected_fetch_never_reuses_old_pins_or_reports_transport_output(self):
         self.check()  # A warm store has a formerly verified ref and HEAD.
 
         class Rejected(Runner):
             def __call__(self, args, env=None, **options):
-                if "fetch" in args and any("deployment.git" in arg for arg in args):
+                if "fetch" in args and any(SURVEY_STORE in arg for arg in args):
                     return Result(0, "", "warning: synthetic transport diagnostic")
                 return super().__call__(args, env, **options)
 
@@ -97,7 +135,7 @@ class SurveyTests(InventoryTestCase):
     def test_survey_reports_the_reconciliation_action_and_preserves_inventory(self):
         self.assertIsNotNone(self.check())
         previous = (self.state / survey.STORE).read_bytes()
-        marker = intent_path(self.state / "deployment.git")
+        marker = intent_path(self.state / SURVEY_STORE)
         marker.write_bytes(b"not a complete owner")
         self.assertIsNone(self.check())
         self.assertEqual((self.state / survey.STORE).read_bytes(), previous)
@@ -108,7 +146,7 @@ class SurveyTests(InventoryTestCase):
         self.assertIn("truncate", finding[1])
 
     def test_survey_recovers_after_a_one_shot_failure_arming_deployment_git(self):
-        marker = intent_path(self.state / "deployment.git")
+        marker = intent_path(self.state / SURVEY_STORE)
         failed = []
 
         def once(path):
@@ -126,7 +164,7 @@ class SurveyTests(InventoryTestCase):
 
     def test_failed_probe_preserves_shared_deployment_repository_and_refs(self):
         self.assertIsNotNone(self.check())
-        store = self.state / "deployment.git"
+        store = self.state / SURVEY_STORE
         sentinel = store / "refs/heads/engineer/fixture"
         sentinel.parent.mkdir(parents=True, exist_ok=True)
         sentinel.write_bytes((store / "HEAD").read_bytes())
@@ -150,8 +188,8 @@ class SurveyTests(InventoryTestCase):
         self.assertIn(f"Reconcile {store} without removing it", action)
 
     def test_failed_first_deployment_init_leaves_no_store_and_next_survey_succeeds(self):
-        store = self.state / "deployment.git"
-        staged = self.state / "deployment.git.init"
+        store = self.state / SURVEY_STORE
+        staged = self.state / f"{SURVEY_STORE}.init"
 
         class BadInit(Runner):
             def __call__(self, argv, *args, **kwargs):
@@ -186,12 +224,12 @@ class SurveyTests(InventoryTestCase):
     def test_an_abandoned_head_lock_does_not_strand_deployment_refreshes(self):
         self.check()  # A warm store.
         # A killed detached-HEAD update left its lock; the next refresh reclaims it under the store's own lock.
-        (self.state / "deployment.git/HEAD.lock").write_text("0" * 40 + "\n")
+        (self.state / SURVEY_STORE / "HEAD.lock").write_text("0" * 40 + "\n")
         self.push_pins(self.fx.st1)
         result = self.check()
         self.assertIsNone(result["deploymentRepositoryFetch"])
         self.assertEqual(result["components"]["stargate"]["desiredPin"]["commit"], self.fx.st1)
-        self.assertFalse((self.state / "deployment.git/HEAD.lock").exists())
+        self.assertFalse((self.state / SURVEY_STORE / "HEAD.lock").exists())
 
     def test_credential_is_passed_to_grouped_fetches_only_as_a_helper_path(self):
         folder = self.fx.root / "systemd-credentials"
@@ -295,7 +333,7 @@ class SurveyTests(InventoryTestCase):
         self.assertEqual(result["components"]["stargate"]["desiredPin"]["commit"], self.fx.st2)
 
     def test_a_failed_survey_does_not_reannounce_the_findings_already_reported(self):
-        store = self.state / "deployment.git"
+        store = self.state / SURVEY_STORE
 
         class BadFetch(Runner):
             def __call__(self, argv, *args, **kwargs):

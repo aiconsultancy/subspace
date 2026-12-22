@@ -43,8 +43,7 @@ import {
 type Db = (typeof Database)["Service"];
 type Reader = Db;
 
-const queries = (member: DecisionScope) =>
-  decisionQueries(schema, member.organisationId, member.service?.projectId);
+const queries = (member: DecisionScope) => decisionQueries(schema, member);
 const projectJoin = (member: DecisionScope) => queries(member).projectJoin;
 const actorJoin = (member: DecisionScope) => queries(member).actorJoin;
 

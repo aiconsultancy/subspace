@@ -7,6 +7,28 @@ same origin, so a deployment needs no separate web server.
 Built with React 19, TanStack Router and Query, Tailwind CSS 4 and
 shadcn/ui, bundled by Vite.
 
+## Documents
+
+In the main menu, choose **Documents** to search a project's project
+documents and issue documents. Open a result to read it, then use Back to
+return to the same project, tab, search and page. Issue document links open
+the revision listed in the result. Under **Project documents**, use **Files**
+to preview the project's files or add them if you can edit the project.
+See the [document catalogue change record](docs/changes/document-catalogue/README.md).
+
+## Inbox
+
+**Inbox** in the main menu shows the total unread count. **Unread** is the
+default view. Switch to **All** to see read notifications as well. Filter by
+people, agents, important notifications or one or more notification types.
+The address keeps these filters so you can return to the same view.
+
+Open a notification to go to its issue or decision. If the linked comment is
+available in the discussion, the page moves focus to it. Use **Mark read** or
+**Mark unread** on a row to change its state. **Mark matching as read** applies
+the filters to every matching unread notification, including further pages.
+Use **Show more** to load the next page.
+
 ## Issue evidence
 
 On an issue, use **Add evidence** between To-dos and Attachments to record
@@ -191,6 +213,19 @@ this browser. A project in the address takes precedence. Choose **All projects**
 to group the list by state type across workflows. The board and manually
 ordered backlog are available for one project at a time.
 
+## Trackers
+
+Choose **Trackers** to see tracker issues in the selected project or across
+all readable projects. A project's tracker board shows the tracker cards
+by state. The list can also show their sub-issues. Use the chevron beside
+a tracker to expand or collapse its sub-issues without changing your
+**Show sub-issues** preference. Filters keep the parent in the list when
+a sub-issue matches, with just the matching sub-issues under it.
+
+Use **New tracker** to create a tracker in a project where you can edit.
+Project, view and filter choices in the address are restored when you
+return with the browser's Back button.
+
 ## Issue comments: newest or oldest first
 
 An issue's comments open newest first: the thread started most recently is
@@ -201,6 +236,31 @@ switches; oldest first puts the box under the threads. Replies in a thread stay 
 saved in this browser under `localStorage` `subspace.comments.order`
 (`newest` or `oldest`; newest until one is chosen). Details:
 [the change record](docs/changes/comment-order/README.md).
+
+## Decision outcomes
+
+Open a decision to see its **Outcome**, including the selected option or
+custom answer and any comment. **Answer changes** shows each change, newest
+first, with the original and new answers, who made the change, when and why.
+This section stays visible if someone reopens the decision. **History**
+lists the revisions separately. Each change shows the option labels saved
+at the time. The app leaves out any withheld answers or comments.
+See the [decision outcomes change record](docs/changes/decision-outcomes/README.md).
+
+## Answering decisions
+
+On a proposal with choices, choose an option or select **Custom answer** and
+write your alternative. The comment is separate. Approval decisions use the
+project’s reviewer rules and never offer a custom answer.
+
+If permitted, use **Change answer** to replace an answer, or **Reopen decision**
+to ask again. Both require a reason. Reopen an approval to collect fresh
+reviewer votes. If someone else changed the answer, check their version
+before submitting again.
+
+In **Decisions**, choose a person under **Assignee** to filter both the rows
+and the status counts. **Assigned to me** replaces the named filter.
+See the [decision editing change record](docs/changes/decision-editing/README.md).
 
 ## Decision discussion
 

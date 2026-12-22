@@ -27,6 +27,8 @@ export type EditorMode =
       readonly projectKey: string | null;
       /** The state to start in (a board column's), else the default. */
       readonly stateId?: string | undefined;
+      /** The dedicated tracker action fixes the new issue type. */
+      readonly tracker?: boolean | undefined;
     }
   | { readonly kind: "edit"; readonly issue: IssueDetail };
 
@@ -77,7 +79,10 @@ export function initialStart(mode: EditorMode): EditorStart {
     mode.projects[0];
 
   return {
-    values: newValues(project?.id ?? "", mode.stateId),
+    values: {
+      ...newValues(project?.id ?? "", mode.stateId),
+      type: mode.tracker ? "tracker" : "issue",
+    },
     version: null,
   };
 }
@@ -115,14 +120,16 @@ export function rebasedNote(both: readonly EditorField[]): EditorProblem {
   };
 }
 
-export function submitLabel(submitting: boolean, edit: boolean) {
+export function submitLabel(submitting: boolean, mode: EditorMode) {
   if (submitting) return "Saving…";
 
-  return edit ? "Save changes" : "Create issue";
+  if (mode.kind === "edit") return "Save changes";
+
+  return mode.tracker ? "Create tracker" : "Create issue";
 }
 
 export function drawerTitle(mode: EditorMode) {
-  if (mode.kind === "create") return "New issue";
+  if (mode.kind === "create") return mode.tracker ? "New tracker" : "New issue";
 
   return mode.issue.type === "tracker" ? "Edit tracker" : "Edit issue";
 }

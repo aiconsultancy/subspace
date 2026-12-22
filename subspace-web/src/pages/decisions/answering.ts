@@ -2,7 +2,7 @@
  * How a proposed decision is answered (`PUT /decisions/{id}/status`):
  *
  * - a plain proposal is accepted or rejected;
- * - a proposal with options is accepted with one option, or rejected
+ * - a proposal with options takes one option or a custom answer, or is rejected
  *   without one; an option may ask for notes, optionally or always;
  * - a design or document approval is signed off with its approve option or
  *   sent back with "request-changes" and written notes; it has no Reject;
@@ -13,16 +13,26 @@
  *   and signing off takes no comment (feedback goes with Request changes).
  *
  * Whether the person may answer at all is the API's `canAnswer`.
+ * Changing an answer requires `canChangeAnswer`, a reason and a version.
  */
 import { writeProblem } from "@/lib/api/messages.ts";
 
 import type { ApiError } from "@/lib/api/errors.ts";
 import type {
   ApprovalTarget,
+  ChangeAnswerBody,
   DecisionDetail,
   DecisionOption,
   DecisionStatusBody,
 } from "@/integrations/decisions/types.ts";
+
+/** An option ID starts with a lower-case letter or digit, so this is UI-only. */
+export const customOption: DecisionOption = {
+  id: ":custom",
+  label: "Custom answer",
+};
+
+export type AnswerMode = "new" | "change" | "reopen";
 
 export const requestChanges = "request-changes";
 
@@ -93,13 +103,22 @@ export function answerKind(decision: WithChoices): AnswerKind {
   return (decision.choices?.options.length ?? 0) > 0 ? "choices" : "plain";
 }
 
-/** The answer form shows while proposed and the API allows it (missing `canAnswer` allows). */
-export function mayAnswer(
-  decision: Pick<DecisionDetail, "status"> & {
-    readonly canAnswer?: boolean | undefined;
-  },
-) {
-  return decision.status === "proposed" && decision.canAnswer !== false;
+/** Only offer actions the response expressly allows, with readable choices. */
+export function mayAnswer(decision: DecisionDetail) {
+  return (
+    decision.status === "proposed" &&
+    decision.canAnswer &&
+    (!decision.hasChoices || Boolean(decision.choices))
+  );
+}
+
+export function mayRevise(decision: DecisionDetail) {
+  return (
+    (decision.status === "accepted" || decision.status === "rejected") &&
+    decision.canChangeAnswer &&
+    !decision.project.archived &&
+    (!decision.hasChoices || Boolean(decision.choices))
+  );
 }
 
 /** The recommended option if offered, otherwise the first. */
@@ -117,6 +136,9 @@ export function defaultOptionId(decision: WithChoices) {
 }
 
 export function optionById(decision: WithChoices, id: string | null) {
+  if (id === customOption.id && answerKind(decision) === "choices")
+    return customOption;
+
   return decision.choices?.options.find((option) => option.id === id) ?? null;
 }
 
@@ -164,13 +186,14 @@ export function notesLabel(
 
 export interface AnswerDraft {
   readonly action: "accept" | "reject";
+  readonly custom?: string;
   readonly optionId: string | null;
   readonly notes: string;
 }
 
 export interface AnswerProblem {
   /** Where the message shows: under the options, on the notes box, or by the buttons. */
-  readonly field: "option" | "notes" | "action";
+  readonly field: "option" | "notes" | "action" | "custom" | "reason";
   readonly message: string;
 }
 
@@ -267,7 +290,18 @@ export function buildAnswer(
 
   if (notes !== "") body.answerNotes = notes;
 
-  if (kind === "plain" || draft.action === "reject") return { ok: true, body };
+  if (draft.action === "reject") return { ok: true, body };
+
+  if (draft.optionId === customOption.id) {
+    const custom = draft.custom ?? "";
+
+    if (kind !== "choices" || !custom.trim() || tooLong(custom))
+      return fail("custom", "Write an answer of up to 2,000 characters.");
+
+    return { ok: true, body: { ...body, customAnswer: custom.trim() } };
+  }
+
+  if (kind === "plain") return { ok: true, body };
 
   if (!option) return fail("option", "Choose one of the options.");
 
@@ -275,6 +309,41 @@ export function buildAnswer(
     return fail("notes", notesRequired);
 
   return { ok: true, body: { ...body, selectedOptionId: option.id } };
+}
+
+/** A replacement is a complete answer. A reopening carries no answer fields. */
+export function buildResponse(
+  decision: DecisionDetail,
+  draft: AnswerDraft,
+  mode: AnswerMode,
+  reason: string,
+): BuiltAnswer | { readonly ok: true; readonly body: ChangeAnswerBody } {
+  if (mode === "new") return buildAnswer(decision, draft);
+  const why = reason.trim();
+
+  if (!why || why.length > 1000 || why.includes("\0"))
+    return fail("reason", "Give a reason of up to 1,000 characters.");
+
+  if (mode === "reopen")
+    return {
+      ok: true,
+      body: { status: "proposed", version: decision.version, reason: why },
+    };
+
+  // Approval votes belong on the proposal route under the current reviewer rule.
+  if (approvalOf(decision))
+    return fail("action", "Reopen the approval for review.");
+  const answer = buildAnswer(decision, draft);
+
+  if (!answer.ok) return answer;
+  const { status } = answer.body;
+
+  if (status === "withdrawn") return fail("action", "Choose an answer.");
+
+  return {
+    ok: true,
+    body: { ...answer.body, status, version: decision.version, reason: why },
+  };
 }
 
 /**
@@ -302,6 +371,9 @@ const optionDetails = new Set([
 export function answerProblem(error: ApiError): AnswerProblem {
   const detail = error.problem?.detail ?? "";
 
+  if (detail === "Give one alternative answer on a choice-based decision.")
+    return { field: "custom", message: detail };
+
   if (notesDetails.has(detail)) return { field: "notes", message: detail };
 
   if (optionDetails.has(detail)) return { field: "option", message: detail };
@@ -311,6 +383,8 @@ export function answerProblem(error: ApiError): AnswerProblem {
 
 /** The heading that replaces the form after the person's own answer. */
 export function outcomeHeading(decision: DecisionDetail) {
+  if (decision.status === "proposed") return "Your vote was recorded";
+
   if (decision.selectedOptionId === requestChanges)
     return "You asked for changes";
 

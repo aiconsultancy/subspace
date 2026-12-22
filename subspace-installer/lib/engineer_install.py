@@ -16,15 +16,51 @@ from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, IRC_C
 from engineer_model import (DAILY_CHECK, DAILY_TIMER, DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL, ENGINEER_CHECK_GROUP,
                             ENGINEER_PAIR_MOUNT, ENGINEER_SERVICE,
                             FORGE_CREDENTIAL, INSTALLED_UNITS, MODEL_WORKER,
-                            PAIR_MEMORY_CEILING_MIB, RUNUSER, SUDO, SURVEY, UNITS, UPDATE, UPDATE_SCRATCH)
+                            PAIR_MEMORY_CEILING_MIB, RUNUSER, SUDO, SURVEY, UNITS, UPDATE, UPDATE_SCRATCH, UPDATE_START_TIMEOUT)
 from engineer_trust import DIRECTORY, walk
 from engineer_update_entry import UPDATE_ENABLED, planner
 from engineer_update_credentials import app_credentials
-from engineer_systemd import SYSTEMCTL, UPDATE_SLICE
-from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, UUID, Invalid, boolean, checked_name, fields, host, ip, mapping, require, string, url
+from engineer_systemd import SYSTEMCTL, UPDATE_SLICE, UPDATE_WRITER
+from fleet_validate import COMMIT_SHA, SLUG, HTTPS_GIT_URL, UUID, Invalid, boolean, checked_name, fields, host, ip, mapping, require, string, url
 from github_policy import is_pins_repository
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
+
+
+def operator_status_group(path, cfg, source, gateway):
+    """Grant the shared gateway read access only while both ends support publication."""
+    enabled = (UPDATE_ENABLED and cfg["engineer"] and cfg["stargate"]["api"]
+               and gateway is not None and source.has("engineer_status"))
+    if enabled:
+        require(type(gateway.gid) is int and gateway.gid > 0, "Invalid gateway group")
+        path.mkdir(mode=0o700, exist_ok=True)
+    elif not os.path.lexists(path):
+        return None
+    with installer_io.status_lock(path, wait=True):
+        if enabled:
+            uid = pwd.getpwnam(ENGINEER_USER).pw_uid
+            info = path.lstat()
+            if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gateway.gid, 0o2750):
+                installer_io.check_status_directory(path, uid, gateway.gid)
+                return gateway.gid
+        path.chmod(0o700)
+        (path / "status.json").unlink(missing_ok=True)
+        if enabled:
+            installer_io.check_status_acl(path)
+            return gateway.gid
+    return None
+
+
+def grant_status(path, gid):
+    """Call only after both settings writes have succeeded."""
+    uid = pwd.getpwnam(ENGINEER_USER).pw_uid
+    with installer_io.status_lock(path, wait=True):
+        if stat.S_IMODE(path.lstat().st_mode) != 0o2750:
+            installer_io.check_status_acl(path)
+            os.chown(path, uid, gid, follow_symlinks=False)
+            path.chmod(0o2750)
+        installer_io.check_status_directory(path, uid, gid)
+
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = ENGINEER_USER
@@ -286,7 +322,6 @@ def probe_sudo():
 
 
 SUPERVISOR_MEMORY_CEILING_MIB = 4096
-UPDATE_START_TIMEOUT = 1200
 SURVEY_START_TIMEOUT = 1200  # Bound a daily update's wait for the survey, allowing multiple bounded Git fetches.
 
 
@@ -314,7 +349,7 @@ def pair_mount(owner, memory_mib, kernel, *, scratch=UPDATE_SCRATCH):
 
 def update_options(raw):
     label = "engineer.update"
-    raw = fields(raw, label, "networkNamespace dnsResolvers httpsEndpoints loadForgeApp loadForgeToken forgeRepositories loadDecisionsKey")
+    raw = fields(raw, label, "networkNamespace dnsResolvers httpsEndpoints loadForgeApp loadForgeToken forgeRepositories publicationFleet loadDecisionsKey")
     namespace = raw.get("networkNamespace")
     if namespace is not None:
         namespace = checked_name(namespace, r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}", f"{label}.networkNamespace")
@@ -344,17 +379,24 @@ def update_options(raw):
     require(not (app or token) or repos, f"{label} needs explicit publication repositories.")
     require(not token or len({repo.split('/')[0] for repo in repos}) == 1,
             f"{label} needs an App for publication under different owners.")
-    return {"networkNamespace": namespace, "dnsResolvers": addresses, "httpsEndpoints": endpoints, "loadForgeApp": app,
+    publisher = {}
+    if "publicationFleet" in raw:
+        require(app or token, f"{label}.publicationFleet requires forge credentials for observation.")
+        publisher["publicationFleet"] = checked_name(raw["publicationFleet"], SLUG, f"{label}.publicationFleet")
+    return {**publisher, "networkNamespace": namespace, "dnsResolvers": addresses, "httpsEndpoints": endpoints, "loadForgeApp": app,
             "loadForgeToken": token, "forgeRepositories": repos,
             "loadDecisionsKey": boolean(raw.get("loadDecisionsKey", False))}
 
 
 def decisions_options(raw):
     label = "engineer.decisions"
-    names = "baseUrl projectId assigneeId agentName agentModel"
-    raw = fields(raw, label, names, names.split())
-    return {"baseUrl": url(raw["baseUrl"], f"{label}.baseUrl", False, ("", "/")).rstrip("/"),
-            **{name: checked_name(raw[name], UUID, f"{label}.{name}").lower() for name in ("projectId", "assigneeId")},
+    required = "baseUrl projectId agentName agentModel"
+    raw = fields(raw, label, f"{required} assigneeId recorderId", required.split())
+    origin = url(raw["baseUrl"], f"{label}.baseUrl", True, ("", "/")).rstrip("/")
+    require(not origin.lower().startswith("http://localhost"), "Use a numeric loopback address for local Decisions.")
+    return {"baseUrl": origin,
+            **{name: checked_name(raw[name], UUID, f"{label}.{name}").lower() for name in ("projectId", "assigneeId", "recorderId")
+               if name in raw},
             **{name: string(raw[name], f"{label}.{name}", 120) for name in ("agentName", "agentModel")}}
 
 
@@ -424,8 +466,12 @@ def update_unit(app, config, *, enabled, user, home, scratch, memory_mib, creden
     if enabled:
         systemctl = checked_cleanup_program(Path(SYSTEMCTL))
         # A run without writers has no slice. Ignore that stop error, then check for survivors as the unit user.
+        # Its writers' failed units are kept until their verdicts are read (engineer_systemd.run_transient, no
+        # --collect): clear what a killed run left of them too.
         cleanup = [f"ExecStopPost=-+{systemctl} --system --no-ask-password stop --job-mode=replace -- "
                    f"{UPDATE_SLICE}_${{INVOCATION_ID}}.slice",
+                   f"ExecStopPost=-+{systemctl} --system --no-ask-password reset-failed -- "
+                   f"{UPDATE_WRITER}-${{INVOCATION_ID}}-*.service",
                    f"ExecStopPost=/usr/bin/python3 -EsB {app}/lib/engineer_systemd.py verify-update-writers-stopped"]
     network = update_network((options or {}) if enabled else {})
     return "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", *dependencies, "",
@@ -576,7 +622,8 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, s
         "requestAccounts": engineer["requestAccounts"],
         **({"decisions": engineer["decisions"]} if engineer.get("decisions") else {}),
         **({"publication": {"mode": "app" if update["loadForgeApp"] else "token",
-                            "repositories": update["forgeRepositories"]}}
+                            "repositories": update["forgeRepositories"],
+                            **({"fleet": update["publicationFleet"]} if "publicationFleet" in update else {})}}
            if (update := engineer.get("update")) and (update["loadForgeApp"] or update["loadForgeToken"]) else {}),
     }
 

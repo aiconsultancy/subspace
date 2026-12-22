@@ -237,7 +237,9 @@ enabled. Disabling a rule clears its selection. The project needs its current
 version, and moving it to another initiative requires clearing or replacing
 its named selections.
 
-Use `humanApprovalRules` for several named people.
+Use `humanApprovalRules` for several named people. Project responses list the
+supported modes in `humanApprovalRuleModes`. A client can check this list
+before it offers a new rule that requires everyone to approve.
 
 ```json
 {
@@ -260,7 +262,8 @@ the rules. To disable a type with a group, remove its rule in the same edit.
 Send an empty map to clear all groups. The `design` type in
 `requiredHumanApprovalTypes` applies to all Design documents, including on
 trackers. The existing frontend Design switch still controls the legacy
-frontend gate.
+frontend gate. When that switch is on, a design group can review frontend designs
+without requiring Design documents on every issue.
 
 Decision details expose `approvalProgress` with `mode`, `approvers`,
 `approvedBy` and `ruleVersion`. Send the current decision version and
@@ -284,9 +287,11 @@ to approving and requesting changes in Decisions. A named design approver answer
 all typed design approvals in the project. Previously recorded decisions
 retain their outcomes.
 
-Pending document approvals expose `requiredApprover` when the current rule
-names a reviewer and the caller can read the approval's source. Route the
-exact revision to the returned person's Subspace user ID. Read the
+Pending document approvals expose `requiredApprovers` to callers who can read
+the approval's source. A single named reviewer also appears in `requiredApprover`.
+For a group, read `approvalProgress` on the decision list or detail to identify
+the mode and previous votes. Route the exact revision to the people still
+eligible to vote. Read the
 initiative's members and stakeholders to identify eligible reviewers.
 
 An agent publishing an in-scope document revision automatically opens a
@@ -370,6 +375,20 @@ when following a cursor. Start again without a cursor if the search changes.
 linked to the project with the newest current revisions. Each summary includes
 `lastEditedAt`, the timestamp of that revision. Adding a reference to a
 project leaves the document's edit date intact.
+
+To browse a linked project document’s history, use
+`GET /api/v1/projects/{project}/documents/{documentId}/revisions`. The response
+lists published revisions newest first, without their Markdown. Pass `limit`
+and then `cursor` to page through the same project's linked document.
+
+Append `/{number}` to read one published revision's title and Markdown.
+`revisionNumber` identifies that snapshot. The document type, archive state,
+`version` and `latestRevisionNumber` describe the document now. Both reads
+include the revision timestamp and `authorUserId`. Only the first publication
+has a recorded author in existing project documents. Later revisions without
+a recorded author return `null`. The original document URL still reads the
+latest content. Removing the project link also removes access through these
+URLs.
 
 ## Issue evidence
 
@@ -604,19 +623,49 @@ and both API ports (including loopback), and refuses to migrate if it sees
 any other client session in the target database. This is a pre-check,
 not a fence against reconnects. All API instances on every host that can
 access the database must stay stopped until the migration completes.
+Start a single migrator before scaling out. Without `--require-idle`, a second migrator retries the
+advisory lock only within its retry budget and exits with status 4 if the
+first still owns the lock. With `--require-idle`, another client causes exit 6.
+Retry after the first completes. A migration
+that has already started its DDL can run beyond that budget.
 
-The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for
-DDL. This does not limit how long an acquired statement runs, nor guarantee
-that a concurrently running writer cannot become a deadlock victim. On a
-lock timeout it rolls back the transaction and retries with capped, jittered
-backoff. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets the retry window from
-the first timeout (integer 1–1800, default 300). On exhaustion it reports
-possible relation lock holders from the same pool after rollback. Let readers,
+With a limited migration role, PostgreSQL can hide the backend type of
+sessions owned by other roles. The check then refuses role-owned sessions,
+including workers such as `pg_cron`, but ignores hidden role-less processes.
+If the database administrator wants the migrator to distinguish those
+workers from clients, `pg_read_all_stats` grants the necessary visibility.
+`pg_monitor` also includes that privilege but grants broader access. Neither
+grant is needed to refuse an ordinary client session.
+
+The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for the
+idle check and DDL. Admission (connection, idle check, advisory lock and
+migration history) has a deadline separate from DDL execution. The first
+admission has at most five seconds, or less if the retry setting is lower;
+later admissions share the remaining retry window. If admission stalls, the
+CLI closes its migration connection without starting DDL.
+
+On a lock timeout during the service credential scope change, the migrator
+can let PostgreSQL make an interruptible autovacuum yield on the public
+`agent_credentials` table when it has no descendants. It
+probes only that table in a separate short transaction, when it sees no other
+clients and enough retry time remains. It never uses the longer wait for
+DDL. PostgreSQL does not interrupt anti-wraparound
+autovacuum for a lock waiter. A limited role that cannot see the worker's
+backend type keeps the short wait. These waits do not limit how long an
+acquired statement runs, nor guarantee that a concurrent writer cannot
+become a deadlock victim. On a lock timeout it rolls back the transaction
+and retries with capped, jittered backoff. The migration advisory lock is
+also tried without waiting and retried
+within the same window. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets that window
+from the first contention (integer 1–1800, default 300). On exhaustion the CLI
+reports only PID, address and start time for possible relation lock holders
+from the same pool after rollback. Let readers,
 backups or vacuum finish and retry; do not broaden database permissions for
 a lock timeout. If raising the window, size platform startup and rollout
 deadlines for the longer budget and the migration's execution time.
-The managed Compose installer derives its health-check start period and
-outer wait from this setting, including the operator override.
+Standalone Compose sets its health-check start period to this window plus
+five minutes for migration execution and startup. The managed Compose
+installer also derives its outer wait from the setting.
 
 ### The membership command
 
@@ -742,6 +791,7 @@ links.
 | `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`                                          | Optional GitHub App used to reconcile mapped pull requests.                                                     |
 | `GITHUB_APP_PRIVATE_KEY_FILE`, `GITHUB_APP_PRIVATE_KEY`                                | Private RSA PEM mounted as a file or supplied in the environment. Configure one key source.                     |
 | `GITHUB_POLL_INTERVAL_SECONDS`                                                         | Poll interval, defaulting to 120 seconds.                                                                       |
+| `SUBSPACE_API_REVISION`                                                                | Full lowercase commit SHA. Overrides the PostgreSQL API session label for rollout checks. Optional.             |
 | `DATABASE_POOL_SIZE`                                                                   | PostgreSQL connections per API process. Defaults to 10, with one reserved for updates.                          |
 | `SSE_MAX_STREAMS_PER_USER`, `SSE_MAX_STREAMS`                                          | Concurrent update streams per user and per process. Default to 16 and 256.                                      |
 | `DATABASE_BACKEND`                                                                     | `postgres` by default. Use `sqlite` only for a single API process on one host.                                  |
@@ -1804,7 +1854,12 @@ are deferred to PR B.
   router matched them:
   - search decisions (`GET /api/v1/decisions`);
   - read one (`GET /api/v1/decisions/{reference}`);
-  - propose one (`POST /api/v1/decisions`);
+  - propose one (`POST /api/v1/decisions`). For these two 409 responses, the
+    `Subspace-Problem-Type` header repeats the response's `type`.
+    `urn:subspace:problem:decision-project-archived` means the project
+    needs unarchiving. `urn:subspace:problem:decision-service-assignee-unavailable`
+    means neither the service assignee nor the enrolling administrator
+    can answer in the project.
   - read and add comments on a decision
     (`GET` and `POST /api/v1/decisions/{reference}/comments`, and reading one
     comment or its replies).
@@ -1815,9 +1870,12 @@ are deferred to PR B.
 
 - Its reads see its project's decisions only: another project's decision is
   missing (404, as one that does not exist), and a search finds nothing
-  there. Linked issues and the targets of document and design approvals
-  (their issue, document and answer) are left out of everything it reads,
-  even in its own project.
+  there. Document and design approval decisions are never shown to it, even
+  in its own project (404 for one): their titles, text and targets name
+  issues and documents. Decision identifiers are numbered per project, so
+  the gaps in its own proposals' numbers can still show that other
+  decisions, approvals among them, exist. Linked issues are never shown
+  either.
 - It cannot mention people in its comments (403), and the people mentioned in
   others' comments are not looked up for it.
 - It only proposes decisions of its own, in its project (404 for another):
@@ -1829,11 +1887,20 @@ are deferred to PR B.
   - the proposal goes to its configured assignee; it may name that assignee
     and no one else (400). If the assignee can no longer answer in the
     project, it goes to the administrator who enrolled the identity; if
-    neither can, the proposal is refused (409). Enrolment is unavailable in
-    this release.
+    neither can, the proposal is refused (409) until an administrator
+    replaces the assignee.
+- `PUT /api/v1/service-identities/{agentId}/assignee` with
+  `{ "assigneeId", "version"? }` (`version` an integer, or left out)
+  replaces the assignee: only a person who
+  administers the organisation (403), with someone who can answer in its
+  project, which never changes (400), against the agent's current version
+  when given (409). It advances that version and is audited
+  (`serviceAgentAssigneeChanged`). A service identity can't call it.
 - Its credential and standing are read again under the write lock when it
   proposes or comments, so a revocation or deactivation that
-  committed first refuses the write.
+  committed first refuses the write. Its assignee is read again there too,
+  so a proposal goes to the assignee who stands when it is written, not the
+  one when it signed in.
 - The agent routes cannot edit its rank, fleet, ship or IRC nick (409).
   Its key's sign-in also refuses it if any of
   them changed another way, so it never gains officer powers, and fleet
@@ -1862,6 +1929,17 @@ refuses incompatible writes from an older API.
     "active", "activeKeys"}`, with `{"available": false}` on a database
     without the switch. When the switch's row is missing, `enabled` is
     `null` and it exits 1: such a database is neither on nor retired.
+  - The deployment controller uses `retirement-status` for a locked
+    observation including the last receipt. Hold the deployment lease, verify the
+    database binding and maintain any required pause throughout `retire ID PRIOR`.
+    Generate a fresh random ID for each intent and persist it before calling.
+    Both IDs are 32 lowercase hexadecimal characters. Use `-` for no prior
+    receipt. The command checks the previous receipt and records the new
+    one in the same transaction as revocation. A retry of the same ID
+    succeeds only while the switch and all service identities and keys
+    remain off. A receipt alone cannot establish the deployment binding
+    or authorise an older listener. These commands require the receipt
+    migration and leave enrolment disabled after retirement.
   - `enable` is refused in this release (exit 2), whatever its arguments:
     see the activation boundary below. Turning service identities on needs
     proof this release cannot yet validate.
@@ -3056,6 +3134,12 @@ organisation slug named in `AGENT_ORGANISATION`. Run `tests/api.test.ts`,
 backend. SQLite startup and store tests also run without an external API or
 PostgreSQL server. The PostgreSQL migration test creates an isolated database
 on the server named in `TEST_DATABASE_URL`.
+To exercise cancellation of a real autovacuum worker, run
+`tests/service-identity-upgrade.test.ts` with `TEST_MIGRATION_AUTOVACUUM=1`
+against a disposable PostgreSQL started with `autovacuum_naptime=1s` and
+`deadlock_timeout=100ms`. Also set `log_line_prefix='%p '` and `lc_messages=C`,
+and point `TEST_MIGRATION_AUTOVACUUM_LOG` at its server log. The fixture
+checks cancellation of the observed worker and changes only its own database.
 The sign-in, username, IRC, agent key, enrolment, pairing and device tests need only
 `TEST_DATABASE_URL`: each creates an isolated database there and runs the API
 in-process, trusting a fictional Entra tenant whose keys only the test holds. The

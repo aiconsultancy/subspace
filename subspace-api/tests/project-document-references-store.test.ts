@@ -12,6 +12,7 @@ import {
   changeReferencesWith,
   createProjectDocumentWith,
   listProjectDocumentsWith,
+  projectRevisionsWith,
   readProjectDocumentWith,
   recentProjectDocumentsWith,
 } from "../src/stores/project-document-references/policy";
@@ -152,6 +153,7 @@ type Backend = {
   readonly version: (project: ProjectName) => Effect.Effect<number, unknown>;
   readonly counts: (project: ProjectName) => Effect.Effect<Counts, unknown>;
   readonly archive: (documentId: string) => Effect.Effect<void, unknown>;
+  readonly revise: (documentId: string) => Effect.Effect<void, unknown>;
   readonly setCreatedAt: (documentId: string, at: Date) => Effect.Effect<void, unknown>;
   /** Makes the organisation scoped, so people see only the projects they hold a grant on. */
   readonly scope: () => Effect.Effect<void, unknown>;
@@ -214,6 +216,20 @@ function sqliteBackend(db: SqliteDatabase) {
           .set({ archivedAt: new Date() })
           .where(eq(sqlite.projectDocuments.id, documentId))
           .pipe(Effect.asVoid),
+      revise: (documentId) =>
+        Effect.gen(function* () {
+          yield* db.insert(sqlite.projectDocumentRevisions).values({
+            organisationId: data.ids.org,
+            documentId,
+            number: 2,
+            title: "Later title",
+            content: "Later content",
+          });
+          yield* db
+            .update(sqlite.projectDocuments)
+            .set({ revisionNumber: 2, version: 3 })
+            .where(eq(sqlite.projectDocuments.id, documentId));
+        }),
       setCreatedAt: (documentId: string, at: Date) =>
         db
           .update(sqlite.projectDocumentRevisions)
@@ -285,6 +301,20 @@ function postgresBackend(db: PgDb) {
           .set({ archivedAt: new Date() })
           .where(eq(postgres.projectDocuments.id, documentId))
           .pipe(Effect.asVoid),
+      revise: (documentId) =>
+        Effect.gen(function* () {
+          yield* db.insert(postgres.projectDocumentRevisions).values({
+            organisationId: data.ids.org,
+            documentId,
+            number: 2,
+            title: "Later title",
+            content: "Later content",
+          });
+          yield* db
+            .update(postgres.projectDocuments)
+            .set({ revisionNumber: 2, version: 3 })
+            .where(eq(postgres.projectDocuments.id, documentId));
+        }),
       setCreatedAt: (documentId: string, at: Date) =>
         db
           .update(postgres.projectDocumentRevisions)
@@ -551,6 +581,63 @@ function cases(run: Run) {
       }),
     ));
 
+  test("pages published revisions and reads a snapshot with current link and archive state", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        const first = yield* create(b, "web", "Original");
+        const other = yield* create(b, "web", "Unrelated");
+        const reader = b.members.editor;
+        yield* b.revise(first.id);
+        yield* b.archive(first.id);
+        const latest = yield* readProjectDocumentWith(b.store, reader, "WEB", first.id);
+        expect(latest).toMatchObject({
+          title: "Later title",
+          content: "Later content",
+          revisionNumber: 2,
+        });
+        const old = yield* readProjectDocumentWith(b.store, reader, "WEB", first.id, 1);
+        expect(old).toMatchObject({
+          title: "Original",
+          content: "Original content",
+          revisionNumber: 1,
+          latestRevisionNumber: 2,
+          version: latest.version,
+          archivedAt: expect.any(String),
+          authorUserId: b.members.admin.id,
+        });
+        const page = yield* projectRevisionsWith(b.store, reader, "WEB", first.id.toUpperCase(), {
+          limit: 1,
+        });
+        expect(page.items).toMatchObject([
+          { number: 2, title: "Later title", authorUserId: null, createdAt: expect.any(String) },
+        ]);
+        expect(page.items[0]).not.toHaveProperty("content");
+        const cursor = page.nextCursor!;
+        const last = yield* projectRevisionsWith(b.store, reader, "WEB", first.id, { cursor });
+        expect(last).toMatchObject({
+          items: [
+            {
+              number: 1,
+              title: "Original",
+              authorUserId: b.members.admin.id,
+              createdAt: old.createdAt,
+            },
+          ],
+          nextCursor: null,
+        });
+        expect(
+          yield* Effect.flip(projectRevisionsWith(b.store, reader, "WEB", other.id, { cursor })),
+        ).toMatchObject({ status: 400 });
+        expect(
+          yield* Effect.flip(readProjectDocumentWith(b.store, reader, "WEB", first.id, 3)),
+        ).toMatchObject({ status: 404 });
+        yield* detach(b, "web", yield* b.version("web"), [first.id]);
+        expect(
+          yield* Effect.flip(projectRevisionsWith(b.store, reader, "WEB", first.id, { cursor })),
+        ).toMatchObject({ status: 404 });
+      }),
+    ));
+
   test("lists the ten latest revisions linked to the project, newest first, breaking ties by ID", () =>
     run((b) =>
       Effect.gen(function* () {
@@ -753,6 +840,12 @@ function cases(run: Run) {
         expect(
           yield* Effect.flip(readProjectDocumentWith(b.store, lead, "WEB", created.id)),
         ).toMatchObject({ status: 404, detail: "Document not found on this project." });
+        expect(
+          yield* Effect.flip(projectRevisionsWith(b.store, lead, "WEB", created.id, {})),
+        ).toMatchObject({ status: 404 });
+        expect(
+          yield* Effect.flip(readProjectDocumentWith(b.store, lead, "WEB", created.id, 1)),
+        ).toMatchObject({ status: 404 });
         yield* b.setSources(created.id, []);
         expect((yield* recentProjectDocumentsWith(b.store, lead, "WEB")).items).toEqual([]);
         expect(

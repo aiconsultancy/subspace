@@ -6,7 +6,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_plans import digest  # noqa: E402
+from engineer_deploys import DeployRefused  # noqa: E402
+from engineer_plans import PlanStore, digest  # noqa: E402
 from engineer_rollout_exchange import Read  # noqa: E402
 
 SCOPE = "subspace+stargate"
@@ -21,42 +22,55 @@ class FakeDeploy:
     restored or failed one, the same row, with one more attempt, which a back-off can hold in deferred until
     advance(). Each deploy ends with the next scripted outcome: done, restored, failed, running (no end yet) or
     held-decision (held with a decision). check_now is admitted as a check run, which ends after check_delay reads
-    with its verification, the §3 result, made at that time."""
+    with its verification, the §3 result, made at that time.
+
+    Shared admission follows A's derive_scope (engineer_deploys): every named component must be one this fleet owns
+    and one the plan selects; otherwise submit returns None, as the real port (engineer_rollout_deploy.DeployRecord)
+    does for DeployRefused, before authorised is asked and before anything is recorded. The plan
+    is the journal's own (PlanStore on db) when db is given, else the explicit selected. A fleet deploy sets only its
+    target's components; a shared deploy sets each of its components to the plan's selected commit. A fleet's other
+    observations, such as a shared component it does not host, are only what the fixture gave it."""
 
     ENDING = ("done", "restored", "failed", "superseded")
 
     def __init__(self, fleet, outcomes=(), backoff=False, *, scope=SCOPE, owned=(), target=TARGET, running=None,
-                 clock=lambda: 3000, compatible=True, check_delay=0):
+                 clock=lambda: 3000, compatible=True, check_delay=0, selected=None):
         self.fleet, self.outcomes, self.backoff, self.scope, self.owned = fleet, list(outcomes), backoff, scope, owned
         self.target, self.running = dict(target), dict(TARGET if running is None else running)
         self.clock, self.compatible, self.check_delay = clock, compatible, check_delay
         self.rows, self.calls, self.held, self.components = {}, [], {}, []
+        self.selected = selected
 
     def settled(self, row):
         outcome = self.outcomes.pop(0) if self.outcomes else "done"
         healthy = outcome == "done"
         if healthy and row["scope"] == "fleet":
-            self.running = dict(self.target)
+            self.running.update(self.target)
         if healthy and row["scope"].startswith("shared:"):
-            self.running[row["scope"].split(":")[1]] = "d" * 40
+            self.running.update(row["deploys"])
         row.update(state="held" if outcome == "held-decision" else outcome,
                    decision={"key": "fixture", "identifier": "D-1"} if outcome == "held-decision" else None,
                    verification={"at": self.clock(), "healthy": healthy, "revisions": dict(self.running),
                                  "checks": [{"name": "api", "ok": healthy}]})
 
+    def matches_scope(self, fleet, selected, local, hosts):
+        return fleet == self.fleet  # No separate executor configuration in this fake.
+
     def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False, *, authorised=None):
+        try:
+            deploys = self.admitted(db, plan, components)
+        except DeployRefused:
+            return None
         if authorised is not None and not authorised():
             return None
-        if components and not set(components) <= set(self.owned):
-            raise ValueError("components names only shared components this fleet owns")
         self.calls.append(("submit", retry))
         self.components.append(components)
         scope = "shared:" + ",".join(sorted(components)) if components else "fleet"
-        key = digest({"fleet": self.fleet, "scope": scope, "target": target_digest, "for": self.scope})
+        key = digest({"fleet": self.fleet, "scope": scope, "target": target_digest})
         row = self.rows.get(key)
         if row is None:
             row = self.rows[key] = {"id": len(self.rows) + 1, "kind": "deploy", "key": key, "scope": scope,
-                                    "plan": plan, "rollout": rollout, "attempts": 1}
+                                    "plan": plan, "rollout": rollout, "attempts": 1, "deploys": deploys}
             self.settled(row)
             return row["id"], key, False
         if retry and row["state"] in ("restored", "failed"):
@@ -66,6 +80,21 @@ class FakeDeploy:
             else:
                 self.settled(row)
         return row["id"], key, True
+
+    def admitted(self, db, plan, components):
+        """{component: selected commit} a shared deploy of components sets; DeployRefused, writing nothing, unless
+        each is a shared component this fleet owns and the plan selects (A's derive_scope)."""
+        names = sorted(set(components or ()))
+        if not names:
+            return {}
+        selected = self.selected if db is None else PlanStore(db, self.clock).get(plan).selected
+        chosen = (selected or {}).get("components") or {}
+        for name in names:
+            if name not in self.owned:
+                raise DeployRefused(f"{name} is deployed by its owner fleet, not this one")
+            if name not in chosen:
+                raise DeployRefused(f"The plan selects no {name}")
+        return {name: chosen[name]["commit"] for name in names}
 
     def advance(self):
         """The back-off ends, or a running deploy finishes: deferred and running rows settle."""

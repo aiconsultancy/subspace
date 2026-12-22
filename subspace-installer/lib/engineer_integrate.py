@@ -9,7 +9,7 @@ allows the model to write to the supervisor's checkout.
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
-from functools import cached_property
+from functools import cached_property, partial
 import json
 import os
 from pathlib import Path
@@ -18,18 +18,20 @@ import shutil
 from tempfile import NamedTemporaryFile
 from typing import Literal, NamedTuple
 
-from engineer_checks import LIMIT, parse_checks, run_check
+from engineer_checks import MANIFEST_BYTES, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import (BaseBranchUnavailable, ForgeError, PublicationPrerequisite, Pull, branch_ref, commit_sha,
-                            merge_record, retryable)
+from engineer_forge import (CREATE_POLLS, BaseBranchUnavailable, BranchMissing, BranchMoved, CreateLag, CreateRejected,
+                            ForgeError, PublicationPrerequisite, Pull, PushRejected, PushUnavailable, ReconciliationUnavailable,
+                            VisibilityLag, branch_ref, commit_sha, merge_record)
 from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Terminated, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
-from engineer_plans import digest, encoded
+from engineer_plans import CreateReservation, digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
 from engineer_repository_lease import RetryableStoreError, StoreNeedsReconciliation
-from engineer_updates import Outcome, StepContext, fork_inputs
+from engineer_updates import (Outcome, StepContext, bound_reconciliation, error_text, forge_outcome, fork_inputs,
+                              reconciliation_left, recovery_due, start_reconciliation)
 from git_source import remote_key
 
 
@@ -92,7 +94,7 @@ class Fork:
         try:
             fork = cls.from_plan(plan, component)
         except UnrecordedForkBranch:
-            return Outcome(StepState.BLOCKED, {"action": f"record the {component} fork base branch in forkBranches"})
+            return Outcome.blocked({"action": f"record the {component} fork base branch in forkBranches"}, operator=True)
         except (ForgeError, ValueError) as error:
             return failure(error)
         if fork.upstream == fork.upstream_base:
@@ -101,6 +103,10 @@ class Fork:
 
     def selected(self, commit):
         return {"components": {self.component: {"repository": self.repository, "commit": commit}}}
+
+
+MAX_PUSH_ATTEMPTS = 3  # One initial push and two ambiguous redeliveries; reads do not spend this budget.
+MAX_REF_OBSERVATIONS = 5  # Only completed reads of a missing or wrong-SHA ref before PR creation count.
 
 
 class Phase(str, Enum):
@@ -121,6 +127,16 @@ class Checkpoint:
     number: int | None = None
     checks_run: int = 0
     repair_paths: tuple[str, ...] = ()
+    push_attempts: int = 0
+    delivered: bool = False
+    create_attempted: bool = False
+    create_polls: int = 0
+    ref_polls: int = 0
+    number_polls: int = 0
+    reconcile_started: int | None = None
+    reconcile_passes: int = 0
+    create_recovered: bool = False
+    refused: str | None = None
 
     @classmethod
     def prepare(cls, plan_id, fork):
@@ -133,7 +149,12 @@ class Checkpoint:
         row = (external or {}).get("integration")
         if row is None:
             return None
-        saved = cls(**{**row, "phase": Phase(row["phase"]), "repair_paths": tuple(row["repair_paths"])})
+        fields = dict(row)
+        attempts = fields.pop("push_failures", 0)
+        if row["phase"] == Phase.PUBLISH:
+            fields.setdefault("create_attempted", True)
+        saved = cls(**{"push_attempts": attempts, **fields, "phase": Phase(row["phase"]),
+                       "repair_paths": tuple(row["repair_paths"])})
         branch_ref(saved.branch)
         commit_sha(saved.fork_head)
         if (not re.fullmatch(r"[0-9a-f]{64}", saved.pins)
@@ -144,8 +165,11 @@ class Checkpoint:
             commit_sha(saved.tested_head)
             if type(saved.checks_run) is not int or saved.checks_run < 1:
                 raise IntegrationError("The stored integration has no checked candidate")
-        if saved.phase is Phase.FOLLOW and (type(saved.number) is not int or saved.number < 1):
+        if (saved.phase is Phase.FOLLOW or saved.number is not None) and (type(saved.number) is not int or saved.number < 1):
             raise IntegrationError("The stored integration has no pull request number")
+        if any(type(polls) is not int or not 0 <= polls <= MAX_REF_OBSERVATIONS
+               for polls in (saved.ref_polls, saved.number_polls)):
+            raise IntegrationError("The stored integration has an invalid ref observation count")
         return saved
 
     def external(self):
@@ -208,11 +232,12 @@ class StepRepair:
 class ForgePublication:
     """Use the already authorised forge adapter; this adapter never approves or merges a PR."""
 
-    def __init__(self, forge, mirror, fork, runner=run):
+    def __init__(self, forge, mirror, fork, runner=run, *, plans):
+        self.plans = plans
         if remote_key(fork.repository) != remote_key(f"https://github.com/{forge.repository}.git"):
             raise IntegrationError("The forge does not belong to the recorded fork repository")
-        self.mirror, self.runner = mirror, runner
-        self.pull = forge.publication(fork.integration_branch, fork.branch, new_policy=self.require_new_base)
+        self.forge, self.mirror, self.runner = forge, mirror, runner
+        self.pull = forge.publication(fork.integration_branch, fork.branch, new_policy=self.require_new_base, plans=plans)
 
     @staticmethod
     def require_new_base(publication, default):
@@ -220,8 +245,86 @@ class ForgePublication:
             raise BaseBranchUnavailable("Record the current default branch in forkBranches")
         publication.base_head()
 
-    def publish(self, commit, title, body):
-        return self.pull.publish(self.mirror.path, self.runner, commit, title, body)
+    def numbered(self, commit, checkpoint, record):
+        number = checkpoint.number
+        try:
+            pull = self.pull.pending_status(number)
+            return self.pull.confirm_delivery(pull, commit)
+        except PushRejected as error:
+            record(refused=error_text(error))
+            raise
+        except VisibilityLag:
+            polls = checkpoint.number_polls + 1
+            if polls < MAX_REF_OBSERVATIONS:
+                record(number_polls=polls)
+                raise
+            action = f"Verify pull request #{number} and its tested head; GitHub did not confirm publication"
+            record(number_polls=polls, refused=action)
+            raise PushRejected(action) from None
+
+    def publish(self, commit, title, body, checkpoint, record, guard):
+        def remember(number):
+            record(number=number)
+
+        def reserve(**fields):
+            guard()
+            record(**fields)
+
+        if checkpoint.number is not None:
+            return self.numbered(commit, checkpoint, record)
+        delivered = checkpoint.delivered
+        if not delivered and checkpoint.push_attempts:
+            delivered = self.forge.remote_head(checkpoint.branch) == commit
+            if not delivered:
+                # The last reply could have been lost. Reconcile both the ref and PR before refusing.
+                existing = self.pull.find(commit, remember=remember)
+                if existing is not None:
+                    return existing
+                if checkpoint.push_attempts >= MAX_PUSH_ATTEMPTS:
+                    action = "Verify the Engineer branch: Git did not confirm delivery after guarded retries"
+                    record(refused=action)
+                    raise PushRejected(action)
+        if not delivered:
+            try:
+                existing = self.pull.push(self.mirror.path, self.runner, commit, remember=remember,
+                                          before_write=lambda: reserve(push_attempts=checkpoint.push_attempts + 1))
+                if existing is not None:
+                    return existing
+            except PushUnavailable:
+                record(push_attempts=checkpoint.push_attempts)
+                raise
+            except PushRejected as error:
+                record(refused=error_text(error))
+                raise
+        if not checkpoint.delivered:
+            record(delivered=True)
+        try:
+            def record_create(attempted):
+                if attempted:
+                    guard()
+                record(create_attempted=attempted)
+
+            creation = CreateReservation(self.plans, checkpoint.create_attempted, record_create, guard)
+            return self.pull.bind(commit, lambda: (title, body), delivered=True, remember=remember, creation=creation)
+        except (BranchMissing, BranchMoved):
+            polls = checkpoint.ref_polls + 1
+            if polls < MAX_REF_OBSERVATIONS:
+                record(ref_polls=polls)
+                raise
+            action = "Restore the tested Engineer branch before resetting the plan; its ref did not report the tested commit"
+            record(ref_polls=polls, refused=action)
+            raise PushRejected(action) from None
+        except CreateLag:
+            polls = checkpoint.create_polls + 1
+            if polls < CREATE_POLLS:
+                record(create_polls=polls)
+                raise
+            action = "Verify or restore the pull request before resetting the plan; if absent, open it at the tested head for adoption"
+            record(create_polls=polls, refused=action)
+            raise CreateRejected(action) from None
+        except CreateRejected as error:
+            record(refused=error_text(error))
+            raise
 
     def status(self, number):
         return self.pull.status(number)
@@ -288,7 +391,8 @@ class Preparation:
         self.repaired.update(self.engine._apply(self, prompt))
 
     def result(self, state, **values):
-        return Outcome(state, {"repairs": self.rounds, "checks": self.checks, "repairPaths": sorted(self.repaired),
+        build = partial(Outcome.blocked, operator=False) if state is StepState.BLOCKED else partial(Outcome, state)
+        return build({"repairs": self.rounds, "checks": self.checks, "repairPaths": sorted(self.repaired),
                                **values})
 
 
@@ -311,15 +415,14 @@ class RepairNotConfirmed(IntegrationError):
 
 
 def failure(error):
-    if isinstance(error, PublicationPrerequisite):
-        return Outcome(StepState.BLOCKED, {"action": error.action("fork")})
-    if retryable(error):
-        return Outcome(StepState.WAITING, retry_after=60)
+    if isinstance(error, ForgeError):
+        return forge_outcome(error, "fork")
     if isinstance(error, RepairNotConfirmed):
         state = error.state
     else:
         state = StepState.BLOCKED if isinstance(error, IntegrationError) else StepState.FAILED
-    return Outcome(state, {"reason": str(error) if isinstance(error, IntegrationError) else type(error).__name__})
+    result = {"reason": str(error) if isinstance(error, IntegrationError) else type(error).__name__}
+    return Outcome.blocked(result, operator=False) if state is StepState.BLOCKED else Outcome(state, result)
 
 
 INTEGRATION_FAILURES = (IntegrationError, ForgeError, OSError, ValueError)
@@ -353,7 +456,7 @@ class Integrator:
         defaults = installer_checks() if fork.component == "subspace" else ()
         found = {}
         for commit in (fork.head, fork.upstream):
-            text, why = commit_file(self.mirror.objects, commit, CHECK_MANIFEST, LIMIT)
+            text, why = commit_file(self.mirror.objects, commit, CHECK_MANIFEST, MANIFEST_BYTES)
             if why is not None:
                 raise IntegrationError("Could not read the pinned check declaration")
             try:
@@ -386,14 +489,14 @@ class Integrator:
         with self._projection(commit) as checkout:
             return _check_batch(run_check_group(required, checkout, self.scratch, self.check_workspace, self.check_runner))
 
-    def _git(self, worktree, *args, binary=False, config=()):
+    def _git(self, worktree, *args, binary=False, config=(), stamp=None):
         # Commands such as git apply resolve paths from the process directory,
         # even when Git is given an explicit work tree.
         def in_worktree(argv, *args, **kwargs):
             return self.runner([argv[0], "-C", str(worktree), *argv[1:]], *args, **kwargs)
 
         return git(in_worktree, worktree / ".git", *args, work_tree=worktree, config=(*OFFLINE_GIT, *config),
-                   env={**OFFLINE_ENV, "GIT_LITERAL_PATHSPECS": "1"},
+                   env={**OFFLINE_ENV, "GIT_LITERAL_PATHSPECS": "1", **(stamp or {})},
                    grouped=True, binary=binary)
 
     def _checkout_path(self, component, checkpoint):
@@ -477,7 +580,7 @@ class Integrator:
             paths = tuple(os.fsdecode(path) for _, path in entries)
 
             def read(path, commit=commit):
-                text, why = commit_file(objects, commit, path, LIMIT)
+                text, why = commit_file(objects, commit, path, MANIFEST_BYTES)
                 if why is not None or text is None:
                     raise IntegrationError("Could not safely read a pinned makefile definition")
                 return text
@@ -543,10 +646,10 @@ class Integrator:
                 return
         raise IntegrationError("A non-ancestor upstream base needs a verified merge proof")
 
-    def _merge_commit(self, worktree, fork, message):
+    def _merge_commit(self, worktree, fork, message, stamp):
         tree = _checked(self._git(worktree, "write-tree"), "the resolved merge tree")
         merged = _checked(self._git(worktree, "commit-tree", tree, "-p", fork.head, "-p", fork.upstream,
-                                   "-m", message), "the explicit-base merge commit")
+                                   "-m", message, stamp=stamp), "the explicit-base merge commit")
         _checked(self._git(worktree, "update-ref", f"refs/heads/{fork.integration_branch}",
                            commit_sha(merged), fork.head), "advancing the integration branch")
 
@@ -567,9 +670,9 @@ class Integrator:
                          "removal of the integration checkout")
 
     def _prepare_checkout(self, preparation) -> Outcome:
-        plan, fork, worktree = preparation.plan, preparation.fork, preparation.worktree
+        fork, worktree = preparation.fork, preparation.worktree
         message = (f"Integrate upstream {fork.component}\n\nUpstream-Base: {fork.upstream_base}\n"
-                   f"Upstream-Commit: {fork.upstream}\nEngineer-Plan: {plan.id}")
+                   f"Upstream-Commit: {fork.upstream}\nEngineer-Pins: {fork.pins}")
         try:
             # The explicit-base plumbing leaves a repairable index on both older Git and current Git.
             merge = self._git(worktree, "merge-recursive", fork.upstream_base, "--", fork.head, fork.upstream)
@@ -581,7 +684,11 @@ class Integrator:
                 if len(paths) > MAX_PROMPT_PATHS:
                     raise IntegrationError("Too many unresolved paths for a single repair")
                 preparation.repair("conflict", paths)
-            self._merge_commit(worktree, fork, message)
+            # The branch is shared by pin digest. A local plan ID or wall clock would
+            # give identical integrations different heads on two independent fleets.
+            when = _checked(self._git(worktree, "log", "-1", "--format=%cI", fork.upstream), "upstream date")
+            stamp = {"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
+            self._merge_commit(worktree, fork, message, stamp)
             for remaining in (1, 0):
                 head = commit_sha(_checked(self._git(worktree, "rev-parse", "HEAD"), "the candidate head"))
                 batch = self._check_commit(head, preparation.required)
@@ -593,7 +700,8 @@ class Integrator:
                 if not remaining:
                     return preparation.result(StepState.FAILED, reason="repair budget exhausted")
                 preparation.repair("check", diagnostics=batch.tails)
-                _checked(self._git(worktree, "commit", "-m", "fix: preserve fork behaviour after integrating upstream"),
+                _checked(self._git(worktree, "commit", "-m", "fix: preserve fork behaviour after integrating upstream",
+                                   stamp=stamp),
                          "the check repair commit")
         except INTEGRATION_FAILURES as error:
             outcome = failure(error)
@@ -650,6 +758,15 @@ class Integrator:
         """Advance one phase for a changed Fork from Fork.preflight; the planner settles its claim."""
         checkpoint = None
         previous = context.previous.result or {}
+        prior = context.previous.external or {}
+
+        def record(**fields):
+            nonlocal checkpoint
+            changed = replace(checkpoint, **fields)
+            if context.save is not None and not context.save(self._external(changed, prior)):
+                raise IntegrationError("The integration step no longer holds its publication claim")
+            checkpoint = changed
+
         try:
             checkpoint = self._checkpoint(plan, fork, context)
             if checkpoint.phase is Phase.PREPARE:
@@ -661,15 +778,51 @@ class Integrator:
                                          repair_paths=tuple(prepared["repairPaths"]))
                     outcome = replace(outcome, state=StepState.WAITING)
             else:
-                publication = ForgePublication(self.forge, self.mirror, fork, runner=self.runner)
+                publication = ForgePublication(self.forge, self.mirror, fork, runner=self.runner, plans=context.store)
                 if checkpoint.phase is Phase.PUBLISH:
-                    pull = self._publish(plan, fork, publication, checkpoint)
+                    if checkpoint.refused is not None and context.previous.attempts == 0:
+                        # Attempts can reset on unrelated inputs. An attempted POST is still reserved.
+                        renewed_window = not (checkpoint.create_attempted or checkpoint.number)
+                        record(refused=None, push_attempts=0, create_polls=0, ref_polls=0, number_polls=0,
+                               **({"reconcile_started": None, "reconcile_passes": 0} if renewed_window else {}))
+                    if checkpoint.refused is not None:
+                        raise PushRejected(checkpoint.refused)
+
+                    # Before the first write there is no delivery to reconcile.
+                    if not (checkpoint.push_attempts or checkpoint.delivered or checkpoint.create_attempted
+                            or checkpoint.number):
+                        checkpoint = replace(checkpoint, reconcile_started=None, reconcile_passes=0)
+
+                    def within_budget():
+                        if reconciliation_left(checkpoint.reconcile_started, context.store.now()) <= 0:
+                            raise ReconciliationUnavailable()
+
+                    now = context.store.now()
+                    if recovery_due(checkpoint.reconcile_started, now):
+                        window = publication.pull.first_create_window(
+                            checkpoint.tested_head, now, pushed=checkpoint.push_attempts,
+                            prior=(checkpoint.number or checkpoint.create_attempted or checkpoint.create_polls
+                                   or checkpoint.ref_polls), recovered=checkpoint.create_recovered)
+                        if window:
+                            record(**window)
+                            pull = self._publish(plan, fork, publication, checkpoint, record, within_budget)
+                        else:
+                            pull = publication.pull.recover(checkpoint.number, checkpoint.tested_head)
+                    else:
+                        record(**start_reconciliation(checkpoint.reconcile_started, checkpoint.reconcile_passes, now))
+                        pull = self._publish(plan, fork, publication, checkpoint, record, within_budget)
                     checkpoint = replace(checkpoint, phase=Phase.FOLLOW, number=pull.number)
                     outcome = Outcome(StepState.WAITING)
                 else:
                     outcome = self._follow(fork, publication, checkpoint)
         except INTEGRATION_FAILURES as error:
             outcome = failure(error)
+            if checkpoint is not None and checkpoint.phase is Phase.PUBLISH and isinstance(error, PublicationPrerequisite):
+                # Waiting on a confirmed operator prerequisite is not an unavailable read.
+                # Leave the write reservations intact while suspending the I/O window.
+                checkpoint = replace(checkpoint, reconcile_started=None, reconcile_passes=0)
+        if checkpoint is not None and checkpoint.phase is Phase.PUBLISH:
+            outcome = bound_reconciliation(outcome, checkpoint.reconcile_started, context.store.now())
         result = {key: previous[key] for key in ("repairs", "checks", "repairPaths", "firstFailure") if key in previous}
         if checkpoint and checkpoint.tested_head:
             result.update(testedHead=checkpoint.tested_head)
@@ -682,24 +835,29 @@ class Integrator:
                 details["checks"] = result["checks"]
             if details:
                 result["firstFailure"] = details
-        external = context.previous.external or {}
+        external = prior
         if checkpoint:
-            earlier = dict(external.get("earlier", {}))
-            saved = external.get("integration")
-            if saved and saved["pins"] != checkpoint.pins:
-                earlier[saved["pins"]] = saved
-            earlier.pop(checkpoint.pins, None)
-            external = checkpoint.external()
-            if earlier:
-                external["earlier"] = earlier
-                try:
-                    encoded(external)
-                except ValueError:
-                    return Outcome(StepState.BLOCKED, {"reason": "Fork checkpoint history needs reconciliation"},
-                                   context.previous.external, backoff=True)
-        return replace(outcome, result=result, external=external or None, backoff=True)
+            try:
+                external = self._external(checkpoint, prior)
+            except ValueError:
+                return Outcome.blocked({"reason": "Fork checkpoint history needs reconciliation"},
+                                       context.previous.external, operator=True)
+        return replace(outcome, result=result, external=external or None)
 
-    def _publish(self, plan, fork, publication, prepared):
+    @staticmethod
+    def _external(checkpoint, prior):
+        earlier = dict(prior.get("earlier", {}))
+        saved = prior.get("integration")
+        if saved and saved["pins"] != checkpoint.pins:
+            earlier[saved["pins"]] = saved
+        earlier.pop(checkpoint.pins, None)
+        external = checkpoint.external()
+        if earlier:
+            external["earlier"] = earlier
+            encoded(external)
+        return external
+
+    def _publish(self, plan, fork, publication, prepared, record, guard):
         commit = prepared.tested_head
         ref = f"refs/heads/{prepared.branch}"
         if _checked(self.mirror.objects("rev-parse", "--verify", f"{ref}^{{commit}}"), "publication branch") != commit:
@@ -711,7 +869,7 @@ class Integrator:
                 f"Preserve fork behaviour; all {count} local checks passed on `{commit}`.\n\n"
                 f"Files changed by repair:\n\n{listing}\n"
                 f"Upstream-Base: {fork.upstream_base}\nUpstream-Commit: {fork.upstream}\nEngineer-Plan: {plan.id}\n")
-        pull = publication.publish(commit, title, body)
+        pull = publication.publish(commit, title, body, prepared, record, guard)
         if pull.commit != commit:
             raise IntegrationError("The pull request does not name the tested head")
         return pull
@@ -722,8 +880,10 @@ class Integrator:
         if pull.commit != tested:
             raise IntegrationError("The pull request head changed after testing")
         if pull.state != "merged":
-            return Outcome(StepState.WAITING if pull.state == "open" else StepState.BLOCKED,
-                           {"state": pull.state}, retry_after=60)
+            if pull.state == "open":
+                return Outcome(StepState.WAITING, {"state": pull.state}, retry_after=60)
+            return Outcome.blocked({"state": pull.state, "action": f"Reopen pull request #{pull.number} after review"},
+                                   operator=True)
         objects = self.mirror.objects
         evidence = merge_record(pull, objects, base_head=publication.pull.base_head(),
                                 tested_head=tested, plan_upstream=fork.upstream)
@@ -732,10 +892,10 @@ class Integrator:
             batch = self._check_commit(merged, self._required_checks(fork))
             evidence["retest"] = batch.summary
             if batch.summary["failed"]:
-                return Outcome(StepState.BLOCKED if batch.environment else StepState.FAILED, evidence)
+                return Outcome.blocked(evidence, operator=False) if batch.environment else Outcome(StepState.FAILED, evidence)
             if not clean_landing(objects, tested, merged):
-                return Outcome(StepState.BLOCKED, {**evidence, "incorporationVerified": False,
-                                                  "reason": "Merged tree differs from clean integration on its parent"})
+                return Outcome.blocked({**evidence, "incorporationVerified": False,
+                                        "reason": "Merged tree differs from clean integration on its parent"}, operator=False)
             evidence.update(incorporatedUpstream=fork.upstream, upstreamEvidence="clean parent integration and retest")
         return Outcome(StepState.DONE, {**evidence, "repository": fork.repository, "upstreamBase": fork.upstream_base,
                                         "incorporationVerified": True}, selected=fork.selected(merged))

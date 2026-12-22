@@ -27,7 +27,7 @@ LEAKS = ("https://", "git.internal.example.com", "fixture-secret")
 
 
 def selected(commit):
-    return {"components": {name: {"repository": f"example-oss/{name}", "commit": commit} for name in ("subspace", "irc")}}
+    return {"components": {name: {"repository": f"https://github.com/example-oss/{name}", "commit": commit} for name in ("subspace", "irc")}}
 
 
 class Snapshot(unittest.TestCase):
@@ -40,7 +40,7 @@ class Snapshot(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.time = 1000
         Journal(self.db, self.clock)
-        self.config = {"fleet": "fleet-a", "shared": SHARED, "stateDir": str(self.root)}
+        self.config = {"fleet": "fleet-a", "components": {"subspace": {}}, "shared": SHARED, "stateDir": str(self.root)}
 
     def clock(self):
         return self.time
@@ -55,6 +55,10 @@ class Snapshot(unittest.TestCase):
             with self.subTest(checks=checks):
                 journal.set_status(LAST_PASS, {"at": 1050, "checks": checks})
                 self.assertEqual(self.snapshot()["health"], {"at": 1050, "ok": expected, "failing": []})
+
+    def test_deferred_pass_retains_observed_failure_without_displaying_private_probe(self):
+        Journal(self.db).set_status(LAST_PASS, {"at": 1050, "checks": {"Subspace API": False}, "deferred": True})
+        self.assertEqual(self.snapshot()["health"], {"at": 1050, "ok": False, "failing": []})
 
     def ready(self, commit):
         plans = PlanStore(self.db, self.clock)
@@ -83,8 +87,9 @@ class Snapshot(unittest.TestCase):
         deploys.hold(self.db, key, reason="fixture-secret", clock=self.clock)
         deploys.hold(self.db, clock=self.clock)
         plans = PlanStore(self.db, self.clock)
-        plans.ask(newer.id, "question")
-        plans.attach(newer.id, "question", "00000000-0000-4000-8000-000000000001", "D-00001-SUB")
+        pending = plans.create("scope-pending", selected("c" * 40), {})
+        plans.ask(pending.id, "question")
+        plans.attach(pending.id, "question", "00000000-0000-4000-8000-000000000001", "D-00001-SUB")
         Journal(self.db).set_status(LAST_PASS, {"at": 1050, "checks": {"api": True, "gateway": False},
                                                 "faults": ["gateway"]})
         self.inventory({"subspace": {"status": "drift", "runningRevision": {"commit": "c" * 40},

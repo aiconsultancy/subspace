@@ -11,13 +11,14 @@ from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import engineer_retirement as retirement  # noqa: E402
 import engineer_deploy_apply as apply  # noqa: E402
 from engineer_deploy_apply import Handoff, Installed, Outcome, Ports, Prior  # noqa: E402
 import engineer_deploys as deploys  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 
-CONFIG = {"fleet": "fleet-a", "shared": {}}
 COMPONENTS = ("auth-proxy", "subspace")
+CONFIG = {"fleet": "fleet-a", "components": {name: {} for name in COMPONENTS}, "shared": {"irc": "fleet-b"}}
 PREVIOUS = {"auth-proxy": Prior.ABSENT, "subspace": "b" * 40}
 ENTRY = "0123456789abcdef"
 RECOVERY_ID = "rp-fixture-0001"
@@ -38,7 +39,7 @@ class FakeGuard:
     def lease(self):
         return self.tokens.pop(0) if self.tokens else self.token
 
-    def handoff(self, deploy):
+    def handoff(self, deploy, admit=True):
         self.handoffs.append(deploy["id"])
         if self.lost:
             return None if self.lost is True else self.lost()
@@ -46,6 +47,9 @@ class FakeGuard:
                                 COMPONENTS, dict(PREVIOUS)), **self.shape)
         self.given.append(given)  # The port keeps its own objects, and may change them later.
         return given
+
+    def retain(self, handoff):
+        return self.held and bool(handoff.recovery)
 
     def fenced(self, handoff):
         if self.fence is not NOREPLY:
@@ -78,14 +82,16 @@ class FakeGuard:
 class FakeApply:
     def __init__(self, guard):
         self.guard, self.revisions, self.receipt = guard, dict(PREVIOUS), None
+        self.deployment = None
         self.applied, self.observed, self.crash, self.only, self.reply = [], 0, None, None, NOREPLY
         self.before = self.after = None
 
-    def observe(self, components):
+    def observe(self, components, include_deployment):
         self.observed += 1
         if self.reply is not NOREPLY:
             return self.reply
-        return Installed({name: self.revisions[name] for name in components}, self.receipt)
+        return Installed({name: self.revisions[name] for name in components}, self.receipt,
+                         self.deployment if include_deployment else None)
 
     def apply(self, intent):
         if self.before:
@@ -93,18 +99,46 @@ class FakeApply:
         if self.crash == "before":
             raise Crash
         if (self.guard.token != intent.lease or self.guard.generation != intent.generation
-                or self.revisions != dict(intent.baseline)):
+                or self.revisions != dict(intent.baseline)
+                or intent.deployment is not None and self.deployment != intent.previous_deployment):
             return  # Checked together, atomically with the first effect: something changed, so nothing is applied.
         self.applied.append(intent)
         for name in self.only or intent.pins:
             self.revisions[name] = intent.pins[name]
         if self.crash == "partial":
             raise Crash
+        if intent.deployment is not None:
+            self.deployment = intent.deployment
         self.receipt = intent.id
         if self.after:
             self.after()
         if self.crash == "after":
             raise Crash
+
+
+class Identities:
+    def __init__(self, guard):
+        self.guard = guard
+        self.required = False
+        self.state = retirement.IdentityState("e" * 64, True, 1, 2, None)
+        self.calls = []
+        self.after = None
+
+    def needed(self, handoff, revisions):
+        return self.required
+
+    def observe(self, handoff):
+        return self.state
+
+    def disable(self, retire):
+        if (not self.guard.held or self.guard.token != retire.lease or self.state.binding != retire.binding
+                or self.state.receipt != retire.previous
+                or retire.generation is not None and retire.generation != self.guard.generation):
+            raise RuntimeError("stale")
+        self.calls.append(retire)
+        self.state = replace(self.state, enabled=False, active=0, active_keys=0, receipt=retire.id)
+        if self.after:
+            self.after()
 
 
 class Tick(unittest.TestCase):
@@ -117,7 +151,8 @@ class Tick(unittest.TestCase):
         self.time = 1000
         self.guard = FakeGuard()
         self.port = FakeApply(self.guard)
-        self.ports = Ports(self.guard, self.port)
+        self.identities = Identities(self.guard)
+        self.ports = Ports(self.guard, self.port, self.identities)
 
     def clock(self):
         return self.time
@@ -155,6 +190,184 @@ class Tick(unittest.TestCase):
     def step(self, deploy_id):
         return self.db.execute("SELECT state, evidence, receipt FROM deploy_steps WHERE deploy=? AND step=?",
                                (deploy_id, f"apply:{ENTRY}")).fetchone()
+
+    def test_crash_after_disable_reconciles_the_receipt_before_apply(self):
+        deploy_id = self.applying()
+        self.identities.required = True
+
+        def stop():
+            raise Crash
+
+        self.identities.after = stop
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        self.assertEqual(self.port.applied, [])
+        self.reopen()
+        self.guard.token = "new-lease"
+        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
+        self.assertEqual(len(self.identities.calls), 1)
+        self.assertEqual(len(self.port.applied), 1)
+        self.assertTrue(self.identities.state.off)
+        record = deploys.step(self.db, deploy_id, f"service-identities-off:{ENTRY}")
+        self.assertEqual(record["receipt"], self.identities.calls[0].id)
+        self.assertEqual(record["state"], "done")
+
+    def test_incomplete_retirement_evidence_cannot_bypass_recovery_on_pause_loss(self):
+        deploy_id = self.applying()
+        self.db.execute("INSERT INTO deploy_steps (deploy, step, state, evidence) VALUES (?, ?, 'done', ?)",
+                        (deploy_id, f"service-identities-off:{ENTRY}", json.dumps({"retire": None})))
+        self.db.commit()
+        self.guard.generation = None
+        self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual(self.port.applied, [])
+
+    def test_unavailable_retention_never_starts_an_effect(self):
+        for required in (False, True):
+            with self.subTest(required):
+                self.setUp()
+                deploy_id = self.applying()
+                self.identities.required = required
+                self.guard.retain = lambda handoff: None
+                self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
+                self.guard.retain = lambda handoff: False
+                self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+                self.assertFalse(self.identities.calls or self.port.applied)
+
+    def test_changed_installation_during_admission_prevents_disable(self):
+        deploy_id = self.applying()
+        self.identities.required = True
+        read = self.guard.handoff
+
+        def drift(deploy, admit):
+            if admit:
+                self.port.revisions["subspace"] = "d" * 40
+            return read(deploy, admit)
+
+        self.guard.handoff = drift
+        self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual((self.identities.calls, self.port.applied), ([], []))
+        self.assertFalse(retirement.began(self.db, deploy_id, ENTRY))
+
+    def test_a_lost_pause_after_retirement_requires_recovery_before_apply(self):
+        deploy_id = self.applying()
+        self.identities.required = True
+
+        def stop():
+            raise Crash
+
+        self.identities.after = stop
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        self.reopen()
+        self.guard.generation = None
+        self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual(self.port.applied, [])
+
+    def test_a_prior_receipt_survives_interruption_before_the_first_write(self):
+        deploy_id = self.applying()
+        self.identities.required = True
+        self.identities.state = replace(self.identities.state, receipt="b" * 32)
+        disable = self.identities.disable
+
+        def stop(retire):
+            raise Crash
+
+        self.identities.disable = stop
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        self.reopen()
+        self.identities.disable = disable
+        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
+        self.assertEqual(self.identities.calls[0].previous, "b" * 32)
+
+    def test_a_lost_receipt_is_not_proof_even_when_off(self):
+        deploy_id = self.applying()
+        self.identities.required = True
+
+        def lose():
+            self.identities.state = replace(self.identities.state, receipt=None)
+
+        self.identities.after = lose
+        self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
+        self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
+        self.assertEqual(self.identities.calls[0], self.identities.calls[1])
+        self.assertEqual(self.port.applied, [])
+        self.identities.state = replace(self.identities.state, receipt="b" * 32)
+        original = self.guard.handoff
+
+        def unavailable(deploy, admit):
+            if admit:
+                raise OSError("inventory unavailable")
+            return original(deploy, admit)
+
+        self.guard.handoff = unavailable
+        self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual(len(self.identities.calls), 2)
+
+    def test_unknown_compatibility_and_malformed_counts_never_allow_apply(self):
+        deploy_id = self.applying()
+        self.identities.required = 0
+        self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
+        self.identities.required = True
+        self.identities.state = replace(self.identities.state, enabled=False, active_keys=False)
+        self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
+        self.assertEqual((self.identities.calls, self.port.applied), ([], []))
+
+    def test_replay_needs_the_original_identity_proof(self):
+        deploy_id = self.applying()
+        self.port.crash = "after"
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        self.db.execute("DELETE FROM deploy_steps WHERE step LIKE 'service-identities-off:%'")
+        self.db.commit()
+        self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual(len(self.port.applied), 1)
+
+    def test_no_disable_until_retirement_intent_is_durable(self):
+        deploy_id = self.applying()
+        self.identities.required = True
+        self.addCleanup(setattr, deploys, "mark_step", deploys.mark_step)
+        deploys.mark_step = lambda *args, **kwargs: False
+        self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
+        self.assertEqual((self.identities.calls, self.port.applied), ([], []))
+
+    def test_restore_cannot_reuse_apply_evidence_and_checks_the_lease_without_a_pause(self):
+        deploy_id = self.applying()
+        handoff = self.guard.handoff(self.get(deploy_id))
+        self.identities.required = True
+        self.guard.held = True
+        self.guard.generation = None
+
+        def restore(previous):
+            return retirement.retire_once(self.db, deploy_id, self.identities, handoff, "d" * 32,
+                                          previous, self.guard.token, self.clock, restore=True, check=lambda: retirement.Result.READY)
+
+        self.assertIs(restore(PREVIOUS), retirement.Result.READY)
+        self.assertIsNone(self.identities.calls[0].generation)
+        self.assertIs(restore(PREVIOUS), retirement.Result.READY)
+        self.assertIs(restore({**PREVIOUS, "subspace": "c" * 40}), retirement.Result.CONTRADICTION)
+        self.assertEqual(len(self.identities.calls), 1)
+        self.assertEqual(deploys.step(self.db, deploy_id, f"service-identities-off:restore:{ENTRY}")["state"], "done")
+        self.assertIsNone(self.step(deploy_id))
+
+    def test_already_off_requires_no_write_to_the_service_database(self):
+        deploy_id = self.applying()
+        self.identities.required = True
+        self.identities.state = replace(self.identities.state, enabled=False, active=0, active_keys=0)
+        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
+        self.assertEqual(self.identities.calls, [])
+        self.assertIsNone(deploys.step(self.db, deploy_id, f"service-identities-off:{ENTRY}")["receipt"])
+
+    def test_an_unproved_guarded_handoff_does_not_start_recovery_before_an_effect(self):
+        for value in (None, object()):
+            with self.subTest(reply=value):
+                self.setUp()
+                deploy_id = self.applying()
+                self.guard.before_write = lambda: setattr(self.guard, "lost", lambda: value)
+                self.assertIs(self.tick(deploy_id), Outcome.STALE)
+                self.assertFalse(self.identities.calls or self.port.applied)
+                self.assertEqual(self.get(deploy_id)["state"], "applying")
+                self.assertFalse(retirement.began(self.db, deploy_id, ENTRY))
 
     def test_a_fenced_handoff_applies_once_and_moves_to_migrating(self):
         deploy_id = self.applying()
@@ -302,7 +515,7 @@ class Tick(unittest.TestCase):
         self.setUp()
         deploy_id = self.applying()
         observe = self.port.observe
-        self.port.observe = lambda components: None if self.port.applied else observe(components)
+        self.port.observe = lambda *args: None if self.port.applied else observe(*args)
         self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
         self.assertIs(self.tick(deploy_id), Outcome.BLOCKED, "blocked ticks repeat nothing")
         self.assertEqual(len(self.port.applied), 1)
@@ -541,7 +754,8 @@ class Tick(unittest.TestCase):
     def test_no_effect_unless_the_running_intent_is_committed(self):
         deploy_id = self.applying()
         mark = deploys.mark_step
-        deploys.mark_step = lambda *args, **kwargs: False
+        deploys.mark_step = lambda *args, **kwargs: (False if args[2].startswith("apply:")
+                                                     else mark(*args, **kwargs))
         self.addCleanup(setattr, deploys, "mark_step", mark)
         self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
         self.assertEqual((self.port.applied, self.step(deploy_id)[0], self.get(deploy_id)["state"]),

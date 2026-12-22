@@ -35,7 +35,8 @@ describe("useListLive", () => {
       expect(spy).toHaveBeenCalledWith({ queryKey: issueKeys.lists });
     });
 
-    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy).toHaveBeenCalledWith({ queryKey: issueKeys.allTrackers });
     expect(spy).toHaveBeenCalledWith({ queryKey: issueKeys.counts });
   });
 
@@ -64,16 +65,17 @@ describe("useListLive", () => {
     unmount();
 
     await waitFor(() => {
-      expect(cancelSpy).toHaveBeenCalledWith({ queryKey: issueKeys.lists });
-      expect(cancelSpy).toHaveBeenCalledWith({ queryKey: issueKeys.counts });
-      expect(invalidateSpy).toHaveBeenCalledWith({
-        queryKey: issueKeys.lists,
-        refetchType: "none",
-      });
-      expect(invalidateSpy).toHaveBeenCalledWith({
-        queryKey: issueKeys.counts,
-        refetchType: "none",
-      });
+      for (const queryKey of [
+        issueKeys.lists,
+        issueKeys.allTrackers,
+        issueKeys.counts,
+      ]) {
+        expect(cancelSpy).toHaveBeenCalledWith({ queryKey });
+        expect(invalidateSpy).toHaveBeenCalledWith({
+          queryKey,
+          refetchType: "none",
+        });
+      }
     });
   });
 });

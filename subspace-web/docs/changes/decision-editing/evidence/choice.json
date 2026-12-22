@@ -1,0 +1,5 @@
+{
+  "title": "Write a custom answer",
+  "crop": [216, 192, 1051, 898],
+  "panels": [{ "image": "choice-before.png" }, { "image": "choice-after.png" }]
+}

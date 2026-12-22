@@ -15,9 +15,14 @@ const coalesceMs = 80;
 async function cancelAndMarkStale(queryClient: QueryClient) {
   await Promise.all([
     queryClient.cancelQueries({ queryKey: issueKeys.lists }),
+    queryClient.cancelQueries({ queryKey: issueKeys.allTrackers }),
     queryClient.cancelQueries({ queryKey: issueKeys.counts }),
   ]);
   await Promise.all([
+    queryClient.invalidateQueries({
+      queryKey: issueKeys.allTrackers,
+      refetchType: "none",
+    }),
     queryClient.invalidateQueries({
       queryKey: issueKeys.lists,
       refetchType: "none",
@@ -51,6 +56,7 @@ export function useListLive(
 
   const invalidate = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: issueKeys.lists });
+    void queryClient.invalidateQueries({ queryKey: issueKeys.allTrackers });
     void queryClient.invalidateQueries({ queryKey: issueKeys.counts });
   }, [queryClient]);
 

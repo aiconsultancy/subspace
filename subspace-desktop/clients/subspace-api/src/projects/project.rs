@@ -25,6 +25,7 @@ pub struct PlanningProject {
     pub require_frontend_design_approval: Option<bool>,
     pub required_human_approval_types: Option<Vec<String>>,
     pub human_approval_approvers: Option<std::collections::BTreeMap<String, String>>,
+    pub human_approval_rule_modes: Option<Vec<String>>,
     pub human_approval_rules: Option<std::collections::BTreeMap<String, HumanApprovalRule>>,
     pub estimate_scale: Option<String>,
     pub cycle_settings: Option<CycleSettings>,

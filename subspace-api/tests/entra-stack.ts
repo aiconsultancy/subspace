@@ -20,7 +20,7 @@ export function applyMigrations(url: string, migrationsFolder?: string) {
   return Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* Database;
-      yield* migratePostgres(db, { folder: migrationsFolder });
+      yield* migratePostgres(db, { admission: { close: Effect.void }, folder: migrationsFolder });
     }).pipe(Effect.provide(databaseLayer(url, 2))),
   );
 }
@@ -172,6 +172,18 @@ function freePort() {
 }
 
 /** Start the API on an ephemeral loopback port. SQLite callers supply their database in `env`. */
+/** A person of the tenant, signed in once so the API knows them: their token and user ID. */
+export async function signedInPerson(
+  tenant: Awaited<ReturnType<typeof entraTenant>>,
+  api: Awaited<ReturnType<typeof startApi>>,
+  given_name: string,
+  roles: string[] = [],
+) {
+  const token = await tenant.sign(crypto.randomUUID(), { given_name, roles });
+  const me = await api.call("/api/v1/me", token);
+  return { token, id: ((await me.json()) as { userId: string }).userId };
+}
+
 export async function startApi(
   databaseUrl: string | undefined,
   env: Record<string, string>,

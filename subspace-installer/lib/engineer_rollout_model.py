@@ -54,6 +54,9 @@ ROLLOUT_SCHEMA = ("""CREATE TABLE IF NOT EXISTS rollouts (
     rollout INTEGER NOT NULL REFERENCES rollouts(id), target TEXT NOT NULL, state TEXT NOT NULL,
     deploy_key TEXT, verification TEXT, report_run INTEGER, updated INTEGER NOT NULL,
     PRIMARY KEY (rollout, target)
+)""", """CREATE TABLE IF NOT EXISTS rollout_intents (
+    key TEXT PRIMARY KEY, plan INTEGER NOT NULL REFERENCES update_plans(id)
 )""")
 
-EXPECTED_OBJECTS = (("table", "rollouts"), ("index", "active_rollout"), ("table", "rollout_targets"))
+EXPECTED_OBJECTS = (("table", "rollouts"), ("index", "active_rollout"), ("table", "rollout_targets"),
+                    ("table", "rollout_intents"))

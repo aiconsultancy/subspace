@@ -19,34 +19,36 @@ import time
 from durable_file import sync_directory, write_durable
 from engineer_checks import run_check
 from engineer_config import check_inventory
-from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
-from engineer_deploy_repo import DeploymentStore
-from engineer_forge import CredentialUnavailable, PublicationPrerequisite, branch_ref
-from engineer_git import GroupUncertain
+from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question, checked_base
+from engineer_deploy_repo import DeploymentStore, reclaim_as_root
+from engineer_forge import CredentialUnavailable, ForgeError, PublicationScopeError, branch_ref
+from engineer_git import GIT_TIMEOUT, GroupUncertain, git_operation, run as run_command
 from engineer_integrate import Fork, Integrator, RepairNotConfirmed
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER_IDENTITY, STATE, SUDO,
                             check_group_id)
-from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
+from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, pair_inputs, run_pair
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
 from engineer_releases import (CatalogueError, GitHubReleases, RecommendedStargate, ReleaseCatalogue, Stream,
                                release_candidates, release_stream)
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation, check_stop
-from engineer_source_cache import StoreUnavailable, credential_config, source_cache
+from engineer_source_cache import MIRROR_REFS, UPDATE_STORE, StoreUnavailable, credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
-from engineer_update_deploy import DeployRepoStep
+from engineer_update_deploy import DeployRepoStep, publication_access_failure, publication_hold, read_default
 from engineer_update_policy import Reason
-from engineer_updates import Decisions, Outcome, Steps, check, compared, kept_defaults, release_target, show
-from fleet_validate import COMMIT_SHA, plain_absolute
+from engineer_updates import (NAMES, Baseline, Decisions, Outcome, Steps, UnprovedBaseline, check, compared, forge_outcome, kept_defaults,
+                              release_target, show)
+from fleet_validate import COMMIT_SHA, SLUG, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern
 from stargate_source import StargateSelection, file_digest
 
-NAMES = ("subspace", "stargate")
+UNREPORTED_BASE = ("check the installed snapshot, sandbox and effective-config support before retrying "
+                   "the installed revision")
 PROJECTION = "update-check-inputs.json"
 ROOT = frozenset({0})
 
@@ -59,6 +61,10 @@ def read_object(path, owners):
     return result
 
 
+class MissingBaseline(ValueError):
+    """Fixed operator guidance safe to include in a unit log."""
+
+
 @dataclass(frozen=True)
 class UpdateInputs:
     fleet: dict
@@ -68,16 +74,24 @@ class UpdateInputs:
     bun_cache: str
     tag_patterns: dict
     fork_branches: dict
+    # The operator's credential-free stand-in for the installed fleet.json an upgrade starts from, staged beside the
+    # fixture fleet, or None where the operator declared that the fixture fleet is also the installed one
+    # (installedIsFixture). One or the other is required: never a silent choice.
+    installed: dict | None
 
     @classmethod
     def from_json(cls, data):
         required = {"fleet", "fixtureSecrets", "bun", "bunDigest", "bunCache"}
-        optional = {"tagPatterns", "forkBranches"}
+        optional = {"tagPatterns", "forkBranches", "installed", "installedIsFixture"}
         if (not isinstance(data, dict) or not required <= data.keys() <= required | optional
                 or not all(isinstance(data[key], dict) for key in ("fleet", "fixtureSecrets"))
                 or not all(isinstance(data[key], str) and plain_absolute(data[key]) for key in ("bun", "bunCache"))
                 or not isinstance(data["bunDigest"], str) or not re.fullmatch(r"[0-9a-f]{64}", data["bunDigest"])):
             raise ValueError("A trusted compatibility projection with fixture inputs and a pinned Bun is required")
+        if not (isinstance(data.get("installed"), dict)) ^ (data.get("installedIsFixture") is True) or (
+                "installed" in data and "installedIsFixture" in data):
+            raise MissingBaseline("Stage installed.json or set installedIsFixture to true in options.json, "
+                                  "then republish compatibility inputs")
         patterns, branches = data.get("tagPatterns", {}), data.get("forkBranches", {})
         if any(not isinstance(items, dict) or not items.keys() <= set(NAMES) for items in (patterns, branches)):
             raise ValueError("Update tag patterns and fork branches must name supported components")
@@ -87,12 +101,18 @@ class UpdateInputs:
             branch_ref(branch)
         json.dumps(data, allow_nan=False)
         return cls(deepcopy(data["fleet"]), deepcopy(data["fixtureSecrets"]), data["bun"], data["bunDigest"],
-                   data["bunCache"], dict(patterns), dict(branches))
+                   data["bunCache"], dict(patterns), dict(branches), deepcopy(data.get("installed")))
+
+    @property
+    def installed_fleet(self):
+        """The installed fleet.json an upgrade starts from: the staged one, or the fixture fleet, as declared."""
+        return self.fleet if self.installed is None else self.installed
 
     def wire(self):
         return {"fleet": self.fleet, "fixtureSecrets": self.fixture_secrets, "bun": self.bun,
                 "bunDigest": self.bun_digest, "bunCache": self.bun_cache, "tagPatterns": self.tag_patterns,
-                "forkBranches": self.fork_branches}
+                "forkBranches": self.fork_branches,
+                **({"installedIsFixture": True} if self.installed is None else {"installed": self.installed})}
 
 
 def projection_path(config_path):
@@ -107,14 +127,19 @@ def offline_input(path):
 
 
 def produce_inputs(destination, *, fixtures, bun, bun_cache, owners=ROOT):
-    """Publish the operator's separately staged synthetic fixture inputs, never the active fleet or credentials."""
+    """Publish the operator's separately staged synthetic fixture inputs, never the active fleet or credentials:
+    fleet.json, fixture-secrets.json and installed.json, the installed fleet an upgrade starts from, unless
+    options.json declares installedIsFixture: the fixture fleet is the installed one too."""
     fixtures, bun, bun_cache = map(offline_input, (fixtures, bun, bun_cache))
     if untrusted_path(bun, owners, FILE) or untrusted_path(bun_cache, owners):
         raise ValueError("Compatibility Bun inputs must be trusted")
     options_path = fixtures / "options.json"
     options = read_object(options_path, owners) if os.path.lexists(options_path) else {}
-    if options.keys() - {"tagPatterns", "forkBranches"}:
+    if options.keys() - {"tagPatterns", "forkBranches", "installedIsFixture"}:
         raise ValueError("Unknown compatibility projection options")
+    installed = fixtures / "installed.json"
+    if os.path.lexists(installed):
+        options = {**options, "installed": read_object(installed, owners)}
     inputs = UpdateInputs.from_json({**options, "fleet": read_object(fixtures / "fleet.json", owners),
                                     "fixtureSecrets": read_object(fixtures / "fixture-secrets.json", owners),
                                     "bun": str(bun), "bunCache": str(bun_cache), "bunDigest": file_digest(bun)})
@@ -138,23 +163,48 @@ def base_from_inventory(snapshot, inputs, deployment=None):
         local = snapshot.components.get(name)
         pin = local.installed if local else None
         if pin is None or local.upstream is None or not COMMIT_SHA.fullmatch(pin.commit) or remote_key(pin.repo) is None:
-            raise ValueError("An installed component revision is not proved")
+            raise UnprovedBaseline("An installed component revision is not proved")
         entry = {"repository": pin.repo, "commit": pin.commit, "release": pin.release or ""}
         if local.provenance.model == "private-fork":
             upstream = local.incorporated
             branch = inputs.fork_branches.get(name)
             if not isinstance(upstream, str) or not COMMIT_SHA.fullmatch(upstream):
-                raise ValueError("A fork needs a verified upstream base")
+                raise UnprovedBaseline("A fork needs a verified upstream base")
             entry.update(incorporatedUpstream=upstream, branch=branch)
             forks[name] = pin.repo
         components[name] = entry
     base = {"components": components, "forks": forks, "settingsDigest": digest(inputs.wire())}
     if deployment:
-        head = snapshot.deployment_head
-        if remote_key(deployment) is None or not isinstance(head, str) or not COMMIT_SHA.fullmatch(head):
-            raise ValueError("The deployment repository revision is not proved")
-        base["deployment"] = {"repository": deployment, "commit": head}
+        base["deployment"] = deployment_base(snapshot, deployment)
     return base
+
+
+def deployment_base(snapshot, deployment):
+    head = snapshot.deployment_head
+    if remote_key(deployment) is None or not isinstance(head, str) or not COMMIT_SHA.fullmatch(head):
+        raise UnprovedBaseline("The deployment repository revision is not proved")
+    return {"repository": deployment, "commit": head}
+
+
+def proves_recorded_base(snapshot, inputs, deployment, base):
+    """Whether fresh evidence independently proves the installation the publication was prepared for."""
+    try:
+        current = deployment_base(snapshot, deployment)
+    except ValueError:
+        return False
+    if remote_key(current["repository"]) != remote_key(base["deployment"].get("repository")):
+        return False
+    if base.get("settingsDigest") != digest(inputs.wire()):
+        return False
+    for name in NAMES:
+        local = snapshot.components.get(name)
+        running = local.observed_installation if local else None
+        entry = base["components"].get(name, {})
+        repo = remote_key(entry.get("repository"))
+        if (running is None or running.commit != entry.get("commit") or repo is None
+                or running.repository not in (None, repo)):
+            return False
+    return True
 
 
 def privileged(*argv, **options):
@@ -193,7 +243,7 @@ class Production:
         self.publication, self.forges = publication, {}
         self.pair_runner, self.effective_runner, self.catalogue = pair_runner, effective_runner, catalogue
         self.integrate_step, self.deploy_step = integrate_step, deploy_step
-        self.resolve_forge = forge_resolver or self.forge_for
+        self.forge_resolver = forge_resolver
         self.check_group, self.deployment_repair = check_group, deployment_repair
         self.check_runner = check_runner or partial(run_check, spawn=supervisor, run=privileged)
 
@@ -214,41 +264,83 @@ class Production:
         return release_target(self.cache, newest, source, catalogue=self.catalogue)
 
     def effective(self, base, target, answers):
-        def evaluate(entry, config):
-            repo = entry["repository"]
-            with self.cache.work_store(repo, pins=[(repo, entry["commit"])]) as store:
-                return self.effective_runner(store.path, entry["commit"], PlanInputs(config, self.inputs.fixture_secrets),
-                                             self.scratch, spawn=supervisor, run=privileged)
-
         config = self.inputs.fleet
-        before, candidate = (evaluate(inputs["subspace"], config) for inputs in (base["components"], target))
-        if before is None or candidate is None:
-            return Outcome(StepState.BLOCKED, {"action": "verify both effective configurations offline"})
-        outcome = kept_defaults(before, candidate, config, lambda edited: evaluate(target["subspace"], edited))
+        installed = self.inputs.installed_fleet
+
+        def evaluate(components, edited, snapshot):
+            # snapshot: the installed fleet.json, for the upgrade from it, or None for a fresh install.
+            entry = components["subspace"]
+            repo = entry["repository"]
+            pin = components["stargate"]
+            inputs = pair_inputs(PlanInputs(edited, self.inputs.fixture_secrets, installed=snapshot),
+                                 StargateSelection(pin["repository"], pin["commit"], pin.get("release", "")))
+            with self.cache.work_store(repo, pins=[(repo, entry["commit"])]) as store:
+                report = self.effective_runner(store.path, entry["commit"], inputs, self.scratch, spawn=supervisor,
+                                               run=privileged)
+            # Revision changes are already part of the selection. Never preserve the old pin as a default.
+            if report is None or "stargate" not in report.settings:
+                return report
+            if not isinstance(report.settings["stargate"], dict):
+                return None
+            settings = dict(report.settings["stargate"])
+            for key in ("repo", "ref"):
+                if key in settings and settings.pop(key) != inputs.config["stargate"][key]:
+                    return None
+            return report._replace(settings={**report.settings, "stargate": settings})
+
+        # Older bases can only report the configuration as installed. Never use that
+        # limitation to substitute a fresh install for the candidate upgrade.
+        before = evaluate(base["components"], installed, installed)
+        if before is None:
+            return Outcome.blocked({"action": UNREPORTED_BASE}, operator=False)
+        candidate = evaluate(target, config, installed)
+        if candidate is None or not candidate.upgrade:
+            return Outcome.blocked({"action": "verify the candidate as an upgrade from the installed fleet"},
+                                   operator=False)
+
+        def revalidate(edited):
+            evaluated = evaluate(target, edited, installed)
+            return evaluated.settings if evaluated is not None and evaluated.upgrade else None
+
+        # The candidate's validate() reads the edited inputs, so its report says where each setting is set.
+        outcome = kept_defaults(before.settings, candidate.settings, config, revalidate, candidate.input_paths,
+                                baseline=(installed, before))
+        outcome = replace(outcome, result={**outcome.result, "mode": "upgrade"},
+                          selected={**(outcome.selected or {}), "upgrade": True})
         paths = outcome.result["remaining"]
         if not paths:
             return outcome
+        if not before.upgrade:
+            return Outcome.blocked({"action": "verify installed upgrade behaviour before offering tested choices"},
+                                   operator=False)
         # The planner supplies the integrated fork revisions here, not the upstream source candidates.
         selection = outcome.selected or {}
-        candidate_inputs = {"components": target, "settings": selection.get("settings", {})}
+        candidate_inputs = {"components": target, "settings": selection.get("settings", {}),
+                            "upgrade": True}
         # An answer is about these two options, not a later installation or a rebuilt integration.
-        pair_key = digest([base, candidate_inputs])
+        pair_key = digest([base, candidate_inputs, installed, before.upgrade, config])
         question = Question(Reason.BEHAVIOUR_CHOICE, self.scope, "Keep the current tested pair",
                             f"Prepare the candidate with the listed settings changes (tested choices {pair_key})",
                             (Option("prepare", "Prepare candidate", "Candidate pair checks passed."),
                              Option("keep", "Keep current", "Current pair checks passed.")),
                             "keep", "The current installation continues unchanged.",
-                            tuple(tuple(path.split(".")) for path in paths))
+                            tuple(tuple(path.split(".")) for path in paths), tested_pair=True)
         answer = answers.get(question.key)
         if answer == "keep":
-            return Outcome(StepState.BLOCKED, {"action": "the administrator kept the current installation"})
+            return Outcome.blocked({"action": "the administrator kept the current installation"}, operator=False)
         if answer == "prepare":
             return outcome  # The planner's pair-test checks the selected candidate, not the question again.
-        if not all(self.pair(option).state is StepState.DONE for option in (base, candidate_inputs)):
-            return Outcome(StepState.BLOCKED, {"action": "both options must pass pair checks before asking"})
+        pairs = {name: self.pair(option) for name, option in
+                 (("installed", {**base, "upgrade": before.upgrade, "current": True}), ("candidate", candidate_inputs))}
+        if not all(pair.state is StepState.DONE for pair in pairs.values()):
+            # Each option's receipts are kept, reasons included, so the plan says why one did not pass.
+            return Outcome.blocked({"action": "both options must pass pair checks before asking",
+                                               "pairs": {name: pair.result for name, pair in pairs.items()}}, operator=False)
         return replace(outcome, result={**outcome.result, "question": question})
 
     def pair(self, selected):
+        """The pair checks of the selected revisions, as the upgrade from the installed fleet when the comparison was
+        one (selected["upgrade"]), else as a fresh install."""
         subspace, stargate = (selected["components"][name] for name in NAMES)
         release = stargate.get("release") or stargate.get("tag") or ""
         with ExitStack() as stack:
@@ -259,37 +351,49 @@ class Production:
             pin = StargateSelection(stargate["repository"], stargate["commit"], release)
             sources = PairSources(subspace["commit"], pin, *mirrors, Path(self.inputs.bun), self.inputs.bun_digest,
                                   Path(self.inputs.bun_cache))
-            inputs = PlanInputs(with_settings(self.inputs.fleet, selected.get("settings", {})), self.inputs.fixture_secrets)
+            config = (self.inputs.installed_fleet if selected.get("current") else
+                      with_settings(self.inputs.fleet, selected.get("settings", {})))
+            inputs = PlanInputs(config,
+                                self.inputs.fixture_secrets,
+                                installed=self.inputs.installed_fleet if selected.get("upgrade") else None)
             receipts = self.pair_runner(sources, inputs, self.scratch.path, state_dir=self.state,
                                         check_workspace=check_workspace,
-                                        check_runner=partial(projection_check, spawn=supervisor, run=privileged),
                                         spawn=supervisor, run=privileged)
-        summary = [{"name": record.name, "status": record.outcome, "exitCode": record.exit_code} for record in receipts]
+        summary = [{"name": record.name, "status": record.outcome, "exitCode": record.exit_code,
+                    **({"reason": record.reason} if record.reason else {})} for record in receipts]
         passed = receipts and all(item.outcome == "exited" and item.exit_code == 0 for item in receipts)
         return Outcome(StepState.DONE if passed else StepState.FAILED, {"receipts": summary})
 
     def forge_for(self, repository):
+        if self.publication is None:
+            raise CredentialUnavailable("The update unit has no configured publication credential")
         url = remote_key(repository) or ""
         prefix = "https://github.com/"
         if not url.startswith(prefix) or url[len(prefix):] not in self.forges:
-            raise CredentialUnavailable("No scoped publication credential for the recorded repository")
+            raise PublicationScopeError("The recorded repository is outside the configured publication scope")
         repo = url[len(prefix):]
         if self.forges[repo] is None:
             self.forges[repo] = self.publication.forge(repo)
         return self.forges[repo]
 
+    def deployment_forge(self, repository):
+        forge = self.forge_for(repository)
+        self.publication.preflight(forge.repository)
+        return forge
+
     def _publication_inputs(self, repository, noun):
         if self.check_group is None:
-            return Outcome(StepState.BLOCKED, {"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"})
+            return Outcome.blocked({"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"}, operator=True)
         try:
-            return self.resolve_forge(repository)
-        except PublicationPrerequisite as error:
-            return Outcome(StepState.BLOCKED, {"action": error.action(noun)})
+            resolver = self.forge_resolver or (self.deployment_forge if noun == "deployment" else self.forge_for)
+            return resolver(repository)
+        except ForgeError as error:
+            return forge_outcome(error, noun)
 
     def fork_store(self, fork, upstream_repository):
-        """Open the update-owned store; only this store admits abandoned-lock recovery."""
+        """Open the update-owned fork store and admit abandoned-lock recovery."""
         path = self.state / f"fork-{digest(remote_key(fork.repository))}.git"
-        return self.cache.persistent_work_store(fork.repository, path, recover_locks=True,
+        return self.cache.persistent_work_store(fork.repository, path,
                                                 pins=((fork.repository, fork.head), (upstream_repository, fork.upstream)))
 
     def integrate(self, plan, component, context):
@@ -306,11 +410,13 @@ class Production:
                                            check_runner=partial(self.check_runner, private_copy=True), runner=mirror.runner)
                 return step(plan, fork, context)
         except StoreNeedsReconciliation as error:
-            return Outcome(StepState.BLOCKED, {"action": str(error)})
+            return Outcome.blocked({"action": str(error)}, operator=True)
         except FetchError:
-            return Outcome(StepState.BLOCKED, {"action": "make the recorded fork and upstream commits readable"})
+            return Outcome.blocked({"action": "make the recorded fork and upstream commits readable"}, operator=True)
         except (OSError, StoreUnavailable):
-            return Outcome(StepState.BLOCKED, {"action": "provide a protected writable fork store in the Engineer's state directory"})
+            return Outcome.blocked({"action": "provide a protected writable fork store in the Engineer's state directory"}, operator=True)
+        except ForgeError as error:
+            return forge_outcome(error, "fork")
 
     @contextmanager
     def deployment_store(self, repository, base, selected):
@@ -318,7 +424,7 @@ class Production:
         state directory, unlike the run's source cache, so the Engineer branches it holds (refs/heads/engineer/*,
         repairs included) outlive a restart: a retry continues the same branch and pull request. Each run copies in
         the repository's default branch and base as the source cache fetches them now."""
-        path = self.state / "deployment.git"
+        path = self.state / UPDATE_STORE
 
         def plain(*args, **kwargs):
             check_stop(self.cache.signals)
@@ -330,41 +436,73 @@ class Production:
             check_stop(self.cache.signals)
             return result
 
-        with self.cache.persistent_work_store(repository, path, pins=[(repository, base)]) as store, ExitStack() as stack:
+        with self.cache.persistent_work_store(repository, path, pins=[(repository, base)],
+                                              recover_legacy_shallow=True) as store, ExitStack() as stack:
             sources = {name: stack.enter_context(self.cache.work_store(
                 entry["repository"], pins=[(entry["repository"], entry["commit"])])).path
                 for name, entry in selected["components"].items()}
+            # What a killed script leaves only root can remove: through the same sudo launchers as every unit.
             yield DeploymentStore(store.runner, self.check_runner, store.path, sources, ENGINEER_IDENTITY,
-                                  persistent(self.state, "deployment-private"), self.check_group, plain)
+                                  persistent(self.state, "deployment-private"), self.check_group, plain,
+                                  reclaim_root=partial(reclaim_as_root, spawn=supervisor, run=privileged))
 
-    def deploy(self, plan, selected, context):
+    def deploy(self, plan, selected, context, *, configured=None):
         """The deploy-repo step: deploy_step for the plan's deployment repository, publishing through its forge.
         Missing publication inputs block the step and say what to provide."""
         deployment = plan.base["deployment"]
         repository, base = deployment["repository"], deployment["commit"]
+        if configured is not None and (remote_key(configured) != remote_key(repository)
+                                       or not self.publication_matches(configured, plan.base)):
+            return publication_hold("PublicationScopeUnproved",
+                                    "The deployment repository scope is not proved; verify the repository or reset the plan")
         forge = self._publication_inputs(repository, "deployment")
         if isinstance(forge, Outcome):
+            if context is not None and context.guarded:
+                return publication_access_failure(context, forge)
             return forge
         step = self.deploy_step(forge, partial(self.deployment_store, repository, base, selected),
                                 self.scratch.path, self.deployment_repair)
         # The step names the repository as its forge does (owner/name); the plan keeps the proved remote.
         bound = replace(plan, base={**plan.base, "deployment": {**deployment, "repository": forge.repository}})
+        if context is not None:
+            context = replace(context, original_base=plan.base, history=partial(self.deployment_history, repository))
         return remote_selection(step(bound, selected, context), forge.repository, repository)
 
     def steps(self):
         return Steps(self.resolve, compared(self.cache, partial(save_detail, self.state)), self.effective, self.pair,
-                     integrate=self.integrate, deploy_repo=self.deploy)
+                     integrate=self.integrate, deploy_repo=self.deploy,
+                     deployment_head=self.snapshot.deployment_head if self.snapshot else None)
+
+    @contextmanager
+    def deployment_history(self, repository, branch):
+        """Currentness needs the complete deployment history, not work stores for the component pair."""
+        with self.cache.persistent_work_store(repository, self.state / UPDATE_STORE, recover_legacy_shallow=True) as store:
+            yield read_default(store.objects, f"{MIRROR_REFS}heads/{branch}")
+
+    def publication_matches(self, deployment, base):
+        if self.publication is None:
+            return True
+        remotes = (*base["forks"].values(), *([deployment] if deployment else []))
+        return {remote_key(remote) for remote in remotes} == {f"https://github.com/{repo}" for repo in self.forges}
+
+    def fresh_base(self, deployment):
+        base = base_from_inventory(self.snapshot, self.inputs, deployment)
+        if not self.publication_matches(deployment, base):
+            raise ValueError("Publication scope does not match the proved fork and deployment remotes")
+        return base
+
+    def proves_base(self, deployment, recorded):
+        return (proves_recorded_base(self.snapshot, self.inputs, deployment, recorded)
+                and self.publication_matches(deployment, recorded))
 
     def run(self, db, deployment=None, *, clock=time.time):
-        base = base_from_inventory(self.snapshot, self.inputs, deployment)
-        if self.publication:
-            remotes = (*base["forks"].values(), *([deployment] if deployment else []))
-            urls = {remote_key(remote) for remote in remotes}
-            allowed = {f"https://github.com/{repo}" for repo in self.publication.repositories}
-            if urls != allowed:
-                raise ValueError("Publication scope does not match the proved fork and deployment remotes")
+        if self.publication is not None:
             self.forges = dict.fromkeys(self.publication.repositories)
-        return check(db, self.steps(), scope=self.scope, base=base, state_dir=self.state,
+        baseline = Baseline(partial(self.fresh_base, deployment), partial(self.proves_base, deployment))
+        steps = self.steps()
+        if deployment is not None:
+            steps = replace(steps, deploy_repo=partial(self.deploy, configured=deployment), guarded_deployment=True)
+        return check(db, steps, scope=self.scope, baseline=baseline, state_dir=self.state,
                      decisions=self.decisions, clock=clock)
 
 
@@ -421,17 +559,36 @@ def with_settings(config, settings):
     return edited
 
 
+def configured_publication(config):
+    """Single-fleet installations publish locally. Peers follow the same immutable branch and PR."""
+    settings = config.get("publication")
+    if not settings:
+        return None
+    local = config["fleet"]
+    publisher = settings.get("fleet", local)
+    if not all(isinstance(slug, str) and SLUG.fullmatch(slug) for slug in (local, publisher)):
+        raise ValueError("Invalid publication fleet")
+    return PublicationCredentials(settings["mode"], settings["repositories"], writer=local == publisher)
+
+
 def configured_decisions(config):
     settings = config.get("decisions")
     if settings is None:
-        return None  # No substitute identity: the planner exposes the blocked decision action.
-    keys = ("baseUrl", "projectId", "assigneeId", "agentName", "agentModel")
+        return None  # No substitute identity: the planner waits for a local answer.
+    keys = ("baseUrl", "projectId", "agentName", "agentModel")
     if not isinstance(settings, dict) or any(not isinstance(settings.get(key), str) or not settings[key] for key in keys):
         raise ValueError("Incomplete update Decisions identity")
 
-    base, project, admin, name, model = (settings[key] for key in keys)
-    return Decisions(DecisionsClient(base, DecisionsSigner(base.rstrip("/"))), project, admin,
-                     (name, model), lambda: date.today().isoformat())
+    base, project, name, model = (settings[key] for key in keys)
+    admin = settings.get("assigneeId")
+    if admin is not None and (not isinstance(admin, str) or not admin):
+        raise ValueError("Invalid enrolled Decisions assignee")
+    recorder = settings.get("recorderId")
+    if not recorder:
+        return None  # Older settings can still use the local answer channel.
+    origin = checked_base(base)
+    return Decisions(DecisionsClient(origin, DecisionsSigner(origin)), project, admin,
+                     (name, model), lambda: date.today().isoformat(), recorder)
 
 
 def installed_gate():
@@ -444,17 +601,37 @@ def installed_gate():
     return ready(APP, enabled=UPDATE_ENABLED)
 
 
+def transfer_runner(deadline, *, clock=time.monotonic, execute=run_command):
+    """At launch, after any lease setup. Offline Git and host observations retain their own limits."""
+    def launch(args, env=None, timeout=GIT_TIMEOUT, binary=False, umask=-1, *, grouped=False):
+        operation = git_operation(args)
+        transfer = operation in ("fetch", "ls-remote", "push", "clone")
+        if transfer:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise RetryableStoreError("Update transfer budget exhausted")
+            timeout = min(timeout, remaining)
+        result = execute(args, env, timeout=timeout, binary=binary, umask=umask, grouped=grouped)
+        # A timed-out push may have landed. The forge must reconcile the original result.
+        if transfer and operation != "push" and result.returncode == 124 and clock() >= deadline:
+            raise RetryableStoreError("Update transfer budget exhausted")
+        return result
+
+    return launch
+
+
 def check_installation(config_path):
+    started = time.monotonic()
     if config_path != ENGINEER_CONFIG or not installed_gate():
         raise ValueError("Update preparation is disabled for this payload")
-    from engineer_model import UPDATE_SCRATCH  # Shipped only with the gate's installation support.
+    from engineer_model import UPDATE_SCRATCH, UPDATE_START_TIMEOUT  # Shipped only with the gate's installation support.
 
     config = check_inventory(read_object(config_path, ROOT))
     state = Path(config["stateDir"])
     inputs = UpdateInputs.from_json(read_object(projection_path(config_path), ROOT))
     scratch = bounded_scratch(UPDATE_SCRATCH, state)
     credentials = credential_config()
-    host = host_for(config, credentials=credentials)
+    host = host_for(config, runner=transfer_runner(started + UPDATE_START_TIMEOUT - 120), credentials=credentials)
     with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
         try:
             snapshot, deployment_failure = collect_snapshot(config, host, plans=PlanStore.reader(db))
@@ -468,8 +645,7 @@ def check_installation(config_path):
         cache, _ = source_cache(work / "sources", host.runner, credentials=credentials, temporary=True)
         if cache is None:
             raise ValueError("A verified source cache is required")
-        settings = config.get("publication")
-        publication = PublicationCredentials(settings["mode"], settings["repositories"]) if settings else None
+        publication = configured_publication(config)
         production = Production(cache, snapshot, inputs, scratch, state, config["fleet"], catalogue=GitHubReleases(),
                                 decisions=configured_decisions(config), publication=publication,
                                 check_group=check_group_id())
@@ -499,12 +675,13 @@ def main(argv=None):
         elif args.action == "prepare-inputs":
             if os.geteuid() != 0:
                 raise ValueError("Only the installer operator may publish compatibility inputs")
-            produce_inputs(projection_path(ENGINEER_CONFIG), fixtures=args.fixtures, bun=args.bun, bun_cache=args.bun_cache)
+            produce_inputs(projection_path(ENGINEER_CONFIG), fixtures=args.fixtures, bun=args.bun,
+                           bun_cache=args.bun_cache, owners=ROOT)
         else:
             config = check_inventory(read_object(ENGINEER_CONFIG, ROOT))
             path = Path(config["stateDir"]) / "engineer.sqlite3"
             print(json.dumps(read_plan(path, args.plan)))
-    except CatalogueError as error:
+    except (CatalogueError, MissingBaseline) as error:
         parser.exit(1, f"Engineer update operation unavailable: {error}\n")
     except (OSError, RuntimeError, sqlite3.Error, TypeError, KeyError, ValueError) as error:
         parser.exit(1, f"Engineer update operation unavailable ({type(error).__name__}).\n")

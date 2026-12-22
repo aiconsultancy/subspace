@@ -1,8 +1,11 @@
+import type { Member } from "../../identity";
+import type { ServiceWrite } from "../service-switch/guard";
+import { reissueServiceCredential } from "./policy";
 import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { hasConstraint } from "../../fleets";
-import { lockOrganisation } from "../../organisation-lock";
+import { organisationTransaction } from "../../organisation-lock";
 import { agentCredentials, serviceAgents, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { activeCredentialFingerprint } from "../sign-in-queries";
@@ -76,12 +79,20 @@ export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
 
 /** The PostgreSQL mutations, in the transaction a caller opened and, when it needs one, its lock. */
 export function credentialEditsPostgres(tx: EffectPgDatabase): CredentialEdits {
+  return edits(tx, false);
+}
+
+export function serviceReissuePostgres(tx: EffectPgDatabase, lease: ServiceWrite, member: Member) {
+  return reissueServiceCredential(tx, lease, member, (locked) => edits(locked, true));
+}
+
+function edits(tx: EffectPgDatabase, restoreService: boolean): CredentialEdits {
   return {
     ...credentialReadsPostgres(tx),
     insert: (values) =>
       tx
         .insert(agentCredentials)
-        .values(values)
+        .values({ ...values, restoreService })
         .returning()
         .pipe(
           Effect.map(([row]) => row),
@@ -122,8 +133,6 @@ export function credentialStorePostgres(db: EffectPgDatabase): CredentialStore {
   return {
     reads: credentialReadsPostgres(db),
     transaction: (work, organisationId) =>
-      db.transaction((tx) =>
-        Effect.andThen(lockOrganisation(tx, organisationId), work(credentialEditsPostgres(tx))),
-      ),
+      organisationTransaction(db, organisationId, (tx) => work(credentialEditsPostgres(tx))),
   };
 }

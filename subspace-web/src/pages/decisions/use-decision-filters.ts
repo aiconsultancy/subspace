@@ -34,7 +34,13 @@ export function useDecisionFilters() {
     handleClearFilters: () => {
       search.clear();
       change(
-        { project: null, maker: null, assignedToMe: false, q: "" },
+        {
+          project: null,
+          maker: null,
+          assignedToMe: false,
+          assigneeId: null,
+          q: "",
+        },
         { replace: false },
       );
     },

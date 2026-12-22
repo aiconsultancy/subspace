@@ -170,16 +170,27 @@ export async function sqliteServiceStack() {
   const audience = `http://127.0.0.1:${main}`;
   const device = agentKey("p256");
   const key = agentKey();
-  const request = (path: string, token?: string, body?: unknown) =>
+  /** A GET, or a write of its JSON body with the method it names. */
+  const send = (
+    path: string,
+    token: string | undefined,
+    write?: { readonly method: "POST" | "PUT"; readonly body: unknown },
+  ) =>
     fetch(`${audience}/api/v1${path}`, {
-      method: body === undefined ? "GET" : "POST",
+      ...(write
+        ? { method: write.method, body: JSON.stringify(write.body) }
+        : { method: "GET" as const }),
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(write ? { "Content-Type": "application/json" } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(2000),
     });
+  /** A GET without a body, a POST with one. */
+  const request = (path: string, token?: string, body?: unknown) =>
+    send(path, token, body === undefined ? undefined : { method: "POST", body });
+  const put = (path: string, token: string, body: unknown) =>
+    send(path, token, { method: "PUT", body });
   const { invite, owner } = await Effect.runPromise(
     bootstrapOwner({
       externalOrganisation: "sqlite-service-identity",
@@ -212,6 +223,8 @@ export async function sqliteServiceStack() {
   expect(paired.status).toBe(201);
   const asOwner = async (path: string, body?: unknown) =>
     request(path, await deviceToken(device, audience), body);
+  const putAsOwner = async (path: string, body: unknown) =>
+    put(path, await deviceToken(device, audience), body);
   expect(
     (
       await asOwner("/fleets", {
@@ -235,5 +248,34 @@ export async function sqliteServiceStack() {
     await fixture.drop();
   };
   const env = { DATABASE_BACKEND: "sqlite", SQLITE_DATABASE_PATH: fixture.path };
-  return { fixture, audience, request, asOwner, owner, own, other, key, env, close };
+  /** Another active member of the owner's organisation, a person with only the columns it needs; its ID. */
+  const member = (username: string) => {
+    const file = new SqliteFile(fixture.path);
+    try {
+      const id = crypto.randomUUID();
+      file.run(
+        `INSERT INTO users (id, organisation_id, subject, display_name, username, role, active)
+         SELECT ?, organisation_id, ?, ?, ?, 'member', 1 FROM users WHERE id = ?`,
+        [id, `member-${id}`, username, username, owner.id],
+      );
+      return id;
+    } finally {
+      file.close();
+    }
+  };
+  return {
+    fixture,
+    audience,
+    request,
+    put,
+    asOwner,
+    putAsOwner,
+    owner,
+    own,
+    other,
+    key,
+    env,
+    member,
+    close,
+  };
 }

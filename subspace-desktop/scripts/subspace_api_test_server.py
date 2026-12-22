@@ -34,7 +34,7 @@ DECISIONS_PATH = '/api/v1/decisions'
 RELATIONS_UNAVAILABLE = os.environ.get('CAPTURE_RELATIONS_UNAVAILABLE') == '1'
 DECISION_SCENARIOS = ('normal', 'missing', 'forbidden', 'unavailable', 'conflict', 'paging', 'choices',
                       'choices-expired', 'answer-notes', 'design-approval', 'document-approval',
-                      'named-approval-group')
+                      'named-approval-group', 'any-approval-group')
 DECISION_TEXT = ('decision', 'context', 'why', 'implications', 'alternatives')
 
 
@@ -1576,10 +1576,10 @@ class FixtureServer(ThreadingHTTPServer):
                         ], designApproval=dict(issueId=issue['id'], documentId=uid('design-doc'),
                                                documentReference='SUB-DOC-3', documentRevision=2)),
                     )
-        if decision_scenario in ('document-approval', 'named-approval-group'):
+        if decision_scenario in ('document-approval', 'named-approval-group', 'any-approval-group'):
             self.approval_document = self.seed_document_approval()
-        if decision_scenario == 'named-approval-group':
-            self.seed_named_approval_group()
+        if decision_scenario in ('named-approval-group', 'any-approval-group'):
+            self.seed_named_approval_group('any' if decision_scenario == 'any-approval-group' else 'all')
         self.notifications = NotificationStore(
             dict(grace=GRACE, orbit=AGENT), self.fixture.issues,
             [row for row, _ in self.fixture.decisions.values()][:3])
@@ -1699,18 +1699,20 @@ class FixtureServer(ThreadingHTTPServer):
         row['version'] += 1
         return dict(version=row['version'], items=repos)
 
-    def seed_named_approval_group(self):
+    def seed_named_approval_group(self, mode):
         project = next(project for project in self.fixture.projects if project['key'] == 'SUB')
-        rule = dict(mode='all', approvers=[ADA['userId'], GRACE['userId']],
+        rule = dict(mode=mode, approvers=[ADA['userId'], GRACE['userId']],
                     ruleVersion=uid('spec-approval-rule'))
-        project.update(humanApprovalApprovers={}, humanApprovalRules={'spec': rule})
+        project.update(humanApprovalApprovers={}, humanApprovalRules={'spec': rule},
+                       humanApprovalRuleModes=['any', 'all'])
         row, detail = next(
             (row, detail) for row, detail in self.fixture.decisions.values()
             if row['identifier'] == 'D-00003-SUB'
         )
-        progress = dict(rule, approvedBy=[GRACE['userId']])
-        row.update(approvalProgress=progress, canAnswer=True)
-        detail.update(approvalProgress=progress, canAnswer=True)
+        progress = dict(rule, approvedBy=[GRACE['userId']] if mode == 'all' else [])
+        reviewers = [decision_maker(person) for person in (ADA, GRACE)]
+        row.update(approvalProgress=progress, requiredApprovers=reviewers, canAnswer=True)
+        detail.update(approvalProgress=progress, requiredApprovers=reviewers, canAnswer=True)
 
     def seed_document_approval(self):
         issue = self.fixture.find_issue('SUB-4')
@@ -2003,7 +2005,7 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
                 dict(id='47d093d1-2498-4943-b0fd-b816d3b83425', name='Observatory', status='active', archived=False),
             ], query, 'initiatives')
         candidates = re.fullmatch(r'/api/v1/projects/([^/]+)/human-approval-candidates', path)
-        if method == 'GET' and candidates and self.server.decision_scenario in ('answer-notes', 'named-approval-group'):
+        if method == 'GET' and candidates and self.server.decision_scenario in ('answer-notes', 'named-approval-group', 'any-approval-group'):
             if not any(candidates[1] in (row['id'], row['key']) for row in fixture.projects):
                 raise Problem(404, 'Project not found.')
             return 200, {'items': [{key: person[key] for key in ('userId', 'displayName')} for person in (ADA, GRACE)]}

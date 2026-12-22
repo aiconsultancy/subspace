@@ -153,7 +153,7 @@ import {
   updateChannels,
   updateInitiative,
 } from "./initiatives";
-import { endpointErrors, problem, problemTypes, Unavailable } from "./problems";
+import { endpointErrors, problem, sharedProblem, Unavailable } from "./problems";
 import { Email, Name, NullableString, PageQuery, pageOf, Slug, Uuid } from "./validation";
 
 import {
@@ -827,13 +827,15 @@ const sharedProblems = (unauthorised: string) =>
         );
         // The enrolment routes' own refusals say which enrolment token was refused, and why.
         const keepDetail = path === enrolmentPath || path === enrolmentCheckPath;
+        const shared = sharedProblem(request.method, path, status, type);
+        // Clients can act on a definitive conflict without waiting for its optional body.
+        const headers = shared.publish
+          ? HttpServerResponse.setHeader(withCorrelation, "Subspace-Problem-Type", shared.type)
+              .headers
+          : withCorrelation.headers;
         return HttpServerResponse.jsonUnsafe(
           {
-            type:
-              (status === 404 && path.startsWith("/api/v1/decisions/")) ||
-              type === problemTypes.initiativeAccessRequired
-                ? type
-                : `https://httpstatuses.com/${status}`,
+            type: shared.type,
             title,
             status,
             detail: status === 401 && !keepDetail ? unauthorised : detail,
@@ -844,7 +846,7 @@ const sharedProblems = (unauthorised: string) =>
           },
           {
             status: response.status,
-            headers: withCorrelation.headers,
+            headers,
             contentType: "application/problem+json",
           },
         );
@@ -871,7 +873,9 @@ function resourceLayer(options: Config, store: (typeof Storage)["Service"]): Res
     database.backend === "sqlite"
       ? sqliteRuntimeLayer(database.path)
       : postgresChangeSourceLayer().pipe(
-          Layer.provideMerge(databaseLayer(database.url, database.poolSize)),
+          Layer.provideMerge(
+            databaseLayer(database.url, database.poolSize, database.applicationName),
+          ),
         );
   return Layer.mergeAll(
     Layer.succeed(Storage, store),
@@ -1087,11 +1091,12 @@ export function agentRoutes(
   listener: AgentListener,
   resources: Resources,
   rearAdmiralDocumentWrites: boolean,
+  entraAdminRole: string | null,
   directory: Layer.Layer<AgentDirectory, unknown> = agentDirectory(listener).pipe(
     Layer.provide(resources),
   ),
 ) {
-  const auth = agentAuth(rearAdmiralDocumentWrites).pipe(Layer.provide(directory));
+  const auth = agentAuth(rearAdmiralDocumentWrites, entraAdminRole).pipe(Layer.provide(directory));
   return Layer.mergeAll(
     HttpApiBuilder.layer(agentApi).pipe(
       Layer.provide(agentHandlerLayers()),
@@ -1134,7 +1139,13 @@ export function server(
   );
   if (!options.agent) return main.pipe(Layer.provide(resources));
   const agent = HttpRouter.serve(
-    agentRoutes(options.agent, resources, options.rearAdmiralDocumentWrites, overrides.directory),
+    agentRoutes(
+      options.agent,
+      resources,
+      options.rearAdmiralDocumentWrites,
+      options.entra?.adminRole ?? null,
+      overrides.directory,
+    ),
     {
       disableLogger: true,
     },

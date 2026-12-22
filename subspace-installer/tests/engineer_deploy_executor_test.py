@@ -22,7 +22,7 @@ from fleet_validate import Invalid  # noqa: E402
 
 S = DeployState
 WRITTEN = ("auth-proxy", "subspace", "token-service")
-CONFIG = {"fleet": "fleet-a", "shared": {"irc": "fleet-b"}, "stateDir": "/var/lib/example/engineer",
+CONFIG = {"deploymentRepositoryUrl": "https://github.com/example-oss/deployment", "fleet": "fleet-a", "shared": {"irc": "fleet-b"}, "stateDir": "/var/lib/example/engineer",
           "fleetConfig": "/etc/example/fleet.json", "components": {name: {} for name in WRITTEN}}
 SETTINGS = {"engineer.example": True}
 FULL = WriteSet(WRITTEN, True, ("engineer.example",))
@@ -115,6 +115,7 @@ class FakeCapture:
             entry=entry, pause=generation, footprint=write_set, handle=f"rp-{entry}",
             revisions=dict.fromkeys(write_set.components, "b" * 40),
             deployment="7" * 40 if write_set.deployment else None, artefacts=(LONG_ID,), config_digest="d" * 64,
+            origin=CONFIG["deploymentRepositoryUrl"] if write_set.deployment else None,
             data_point=f"dp-{entry}", verified=True), **self.shape)
         if self.during:
             self.during()
@@ -122,7 +123,7 @@ class FakeCapture:
             raise Crash
 
 
-class Driver(unittest.TestCase):
+class DeployFixture(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -189,6 +190,8 @@ class Driver(unittest.TestCase):
         self.quiesce.drains = False
         return deploy_id, key, self.entry(deploy_id)
 
+
+class Driver(DeployFixture):
     def test_ended_held_backing_off_later_and_unreadable_runs_take_no_side_effects(self):
         ended, _ = self.submit()
         deploys.transition(self.db, ended, S.FAILED, clock=self.clock, failure="config")
@@ -215,6 +218,24 @@ class Driver(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.untouched()
 
+    def test_revalidate_rechecks_both_steps_and_the_capture_receipt_after_observation(self):
+        for step, column, value in (("capture", "receipt", "rp-elsewhere-0001"),
+                                    ("capture", "evidence", "{}"), ("quiesce", "evidence", "{}")):
+            with self.subTest(step=step, column=column):
+                self.setUp()
+                deploy_id, _ = self.submit()
+                self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+                original = self.quiesce.observe
+
+                def changing(entry):
+                    self.db.execute(f"UPDATE deploy_steps SET {column}=? WHERE deploy=? AND step=?",
+                                    (value, deploy_id, f"{step}:{entry}"))
+                    self.db.commit()
+                    return original(entry)
+
+                self.quiesce.observe = changing
+                self.assertFalse(self.revalidate(deploy_id))
+
     def test_an_accepted_run_freezes_its_write_set_and_hands_over_fenced(self):
         deploy_id, _ = self.submit()
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
@@ -223,7 +244,7 @@ class Driver(unittest.TestCase):
                                                             "settings": ["engineer.example"]})
         self.assertEqual(self.capture.applied, [(entry, "gen-0001", FULL)], "irc is verify-only")
         self.assertEqual(deploy["previous"], dict.fromkeys(WRITTEN, "b" * 40))
-        self.assertEqual(deploy["recovery"], {"handle": f"rp-{entry}", "deployment": "7" * 40, "artefacts": [LONG_ID],
+        self.assertEqual(deploy["recovery"], {"handle": f"rp-{entry}", "deployment": "7" * 40, "deploymentOrigin": digest(CONFIG["deploymentRepositoryUrl"]), "artefacts": [LONG_ID],
                                               "configDigest": "d" * 64, "dataPoint": f"dp-{entry}"})
         self.assertTrue(self.revalidate(deploy_id))
         before = self.snapshot()
@@ -245,7 +266,15 @@ class Driver(unittest.TestCase):
         broken["components"]["subspace"]["commit"] = "not-a-commit"
         unknown_repository = selected()
         unknown_repository["components"]["subspace"]["repository"] = "example-oss/subspace"
-        cases = {"empty": {}, "commit": broken, "repository": unknown_repository,
+        for invalid in ({}, {"components": {}}):
+            for scope in (None, ["irc"]):
+                with self.subTest(invalid=invalid, scope=scope):
+                    self.setUp()
+                    with self.assertRaises(deploys.DeployRefused):
+                        self.submit(self.ready(invalid), components=scope)
+                    self.assertIsNone(deploys.active(self.db))
+                    self.untouched()
+        cases = {"commit": broken, "repository": unknown_repository,
                  "only shared": {"components": {"irc": selected()["components"]["irc"]}},
                  "settings shape": {**selected(), "settings": ["not", "an", "object"]},
                  "generated root": {**selected(), "settings": {"members.extra": "x"}},
@@ -254,9 +283,10 @@ class Driver(unittest.TestCase):
         for name, inputs in cases.items():
             with self.subTest(name):
                 self.setUp()
-                deploy_id, _ = self.submit(self.ready(inputs))
-                self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-                self.assertEqual(self.get(deploy_id)["failure"], "config")
+                active, _ = self.submit()
+                with self.assertRaises(deploys.DeployRefused):
+                    self.submit(self.ready(inputs))
+                self.assertEqual(deploys.active(self.db)["id"], active)
                 self.untouched()
         for name in ("withdrawn plan", "settings drift", "shared scope"):
             with self.subTest(name):
@@ -651,11 +681,11 @@ class Driver(unittest.TestCase):
             with self.subTest(artefacts=artefacts):
                 self.setUp()
                 self.config = {**CONFIG, "components": {name: {} for name in (*WRITTEN, *extra)}}
-                deploy_id, _ = self.submit(self.ready(selected(extra=extra)))
+                deploy_id, _ = self.submit(self.ready(selected(extra=extra)), config=self.config)
                 self.capture.shape = {**shape, "artefacts": shape["artefacts"][:artefacts]}
                 writes = WriteSet(tuple(sorted((*WRITTEN, *extra))), True, ("engineer.example",))
                 record = {"handle": shape["handle"], "revisions": dict.fromkeys(writes.components, "b" * 40),
-                          "deployment": "7" * 40, "artefacts": list(shape["artefacts"][:artefacts]),
+                          "deployment": "7" * 40, "deploymentOrigin": digest(CONFIG["deploymentRepositoryUrl"]), "artefacts": list(shape["artefacts"][:artefacts]),
                           "configDigest": "d" * 64, "dataPoint": shape["data_point"]}
                 over = len(json.dumps(record).encode()) > deploys.EVIDENCE_LIMIT
                 self.assertEqual(over, expected is Outcome.FAILED, "the combined proof, and only it, is too big")
@@ -667,10 +697,19 @@ class Driver(unittest.TestCase):
                     self.assertEqual(json.loads(reason)["reason"], "capture-unproved")
                     self.assertFalse(self.quiesce.paused)
 
+    def test_capture_requires_the_installed_origin_even_for_the_same_commit(self):
+        for origin in (None, "https://github.com/example-oss/other"):
+            with self.subTest(origin):
+                self.setUp()
+                deploy_id, _ = self.submit()
+                self.capture.shape = {"origin": origin}
+                self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+                self.assertFalse(self.quiesce.paused)
+
     def test_a_confirmed_absence_differs_from_an_unknown_previous_revision(self):
         deploy_id, _ = self.submit()
         self.capture.shape = {"revisions": {**dict.fromkeys(WRITTEN, "b" * 40), "token-service": Prior.ABSENT},
-                              "deployment": Prior.ABSENT}
+                              "deployment": Prior.ABSENT, "origin": None}
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
         self.assertEqual(self.get(deploy_id)["previous"], {**dict.fromkeys(WRITTEN, "b" * 40), "token-service": None})
         self.assertIsNone(self.get(deploy_id)["recovery"]["deployment"])
@@ -699,6 +738,20 @@ class Driver(unittest.TestCase):
         self.capture.shape = {"revisions": Unreadable(dict.fromkeys(WRITTEN, "b" * 40))}
         self.assertIs(self.advance(deploy_id), Outcome.FAILED)
         self.assertFalse(self.quiesce.paused, "no orphaned pause")
+
+    def test_a_contradictory_capture_receipt_never_reaches_apply(self):
+        deploy_id, _ = self.submit()
+        original = self.capture.observe
+
+        def changing(entry):
+            self.db.execute("UPDATE deploy_steps SET receipt=? WHERE deploy=? AND step=? AND state='done'",
+                            ("rp-elsewhere-0001", deploy_id, f"capture:{entry}"))
+            self.db.commit()
+            return original(entry)
+
+        self.capture.observe = changing
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.assertFalse(self.quiesce.paused)
 
     def test_a_capture_that_changes_before_the_handover_fails_closed(self):
         deploy_id, _ = self.submit()

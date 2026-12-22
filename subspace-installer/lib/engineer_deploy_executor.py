@@ -4,7 +4,8 @@ verifying, resuming and recovery are a later change. It decides; engineer_deploy
 journal another way.
 
     advance(db, deploy_id, ports, *, config, clock) -> Outcome
-    revalidate(db, deploy_id, ports, *, config, clock) -> bool   the apply consumer's check before its first effect
+    revalidate(db, deploy_id, ports, *, config, clock) -> bool   the boolean pre-effect check
+    verified_capture(db, deploy, ports, *, admit, config, clock) -> Captured | Refusal   the guard's live proof
     write_set(deploy, config, target_digest) -> WriteSet | None   the admission rules without the plan row (pure)
 
 Admission. A deploy starts only from a plan that is still ready with the same selection, a target that the planner's
@@ -60,14 +61,14 @@ import json
 import re
 import secrets
 import time
-from typing import NamedTuple, Protocol
+from types import MappingProxyType
+from typing import Protocol
 
 from engineer_config import CONFIG_PATH, check_inventory, read_inventory_config
 import engineer_deploys as deploys
-from engineer_deploy_model import ENDING, REQUESTABLE, DeployState, Failure, StepState
+from engineer_deploy_model import ENDING, REQUESTABLE, DeployState, Failure, Prior, StepState
 from engineer_plan_model import PlanState
 from engineer_plans import digest
-from engineer_update_policy import GENERATED_ROOTS, REDACTED
 from fleet_validate import COMMIT_SHA, Invalid
 from git_source import remote_key
 
@@ -76,7 +77,6 @@ PASSES = 12  # store reads in one advance; each pass moves the deploy or returns
 ENTRY = re.compile(r"[0-9a-f]{16}")
 GENERATION = re.compile(r"[A-Za-z0-9_-]{8,64}")
 STORE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]{7,199}")  # a recovery-store ID: no path, host or URL
-SETTING = re.compile(r"[A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64}){0,15}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 ARTEFACTS = 16
 FAILED, DEFERRED = "failed", "deferred"  # what follows an unwind
@@ -111,14 +111,12 @@ class Absent(Enum):
     NONE = "none"  # no recovery point was taken under this entry
 
 
-class Prior(Enum):
-    ABSENT = "absent"  # confirmed not installed before: unlike an unknown revision, which is no proof
+class Refusal(Enum):
+    LOST = "lost"
+    REVOKED = "revoked"
 
 
-class WriteSet(NamedTuple):
-    components: tuple  # sorted component names this deploy writes
-    deployment: bool  # it writes the deployment repository
-    settings: tuple  # sorted setting paths it applies
+WriteSet = deploys.WriteSet
 
 
 @dataclass(frozen=True)
@@ -133,6 +131,17 @@ class Recovery:
     config_digest: str
     data_point: str
     verified: bool  # the port verified it durable and restorable against the observed baseline
+    origin: str | None = None  # independently observed deployment remote, None for absent or unselected
+
+
+@dataclass(frozen=True)
+class Captured:
+    entry: str
+    generation: str
+    writes: WriteSet
+    previous: Mapping
+    recovery: str
+    deployment: str | Prior | None
 
 
 class Quiesce(Protocol):
@@ -156,6 +165,14 @@ class Unknown(Exception):
     """The step cannot be shown safe: unwind, then fail. Its argument is a fixed reason code."""
 
 
+class CorruptStep(Unknown):
+    """The journal contains an undecodable step."""
+
+
+class Contradiction(Unknown):
+    """The port returned readable evidence inconsistent with the frozen capture."""
+
+
 class Unreadable(Exception):
     """The Engineer settings cannot be read now."""
 
@@ -164,21 +181,8 @@ def plain(value, pattern):
     return type(value) is str and pattern.fullmatch(value) is not None
 
 
-def pinned(value):
-    return (isinstance(value, dict) and plain(value.get("commit"), COMMIT_SHA)
-            and type(value.get("repository")) is str and remote_key(value["repository"]) is not None)
-
-
-def redacted(value):
-    if isinstance(value, dict):
-        return any(redacted(child) for child in value.values())
-    if isinstance(value, list):
-        return any(redacted(child) for child in value)
-    return value == REDACTED
-
-
-def admitted(db, deploy, config):
-    """The deploy's WriteSet from its still-ready plan, its target and the settings (the module docstring), or None."""
+def ready_digest(db, deploy):
+    """Check durable plan withdrawal independently of live inventory and the effect ports."""
     row = db.execute("SELECT state, selected FROM update_plans WHERE id=?", (deploy["plan"],)).fetchone() if (
         type(deploy["plan"]) is int) else None
     try:
@@ -187,9 +191,20 @@ def admitted(db, deploy, config):
         selected, target_digest = digest(json.loads(row[1])), digest(deploy["target"])
         if selected != target_digest:
             return None
-    except (deploys.DeployRefused, ValueError, TypeError):
+    except (deploys.DeployRefused, ValueError, TypeError, RecursionError):
         return None
-    return write_set(deploy, config, target_digest)
+    return target_digest
+
+
+def admitted(db, deploy, config):
+    """The WriteSet from the still-ready plan, target and settings, or None."""
+    target_digest = ready_digest(db, deploy)
+    return write_set(deploy, config, target_digest) if target_digest is not None else None
+
+
+def same_deployment(target, config):
+    origin = remote_key(config.get("deploymentRepositoryUrl"))
+    return origin is not None and origin == remote_key(target["deployment"]["repository"])
 
 
 def write_set(deploy, config, target_digest):
@@ -199,25 +214,17 @@ def write_set(deploy, config, target_digest):
     read; the key is checked against it, so the target is not encoded again."""
     target, scope = deploy["target"], deploy["scope"]
     try:
-        if scope != "fleet" or not isinstance(target, dict) or set(target) - {"components", "deployment", "settings"}:
+        if scope != "fleet" or not deploys.valid_target(target):
+            return None
+        if "deployment" in target and not same_deployment(target, config):
             return None
         fleet, shared = deploys.settings(config)
-        components, settings = target.get("components"), target.get("settings", {})
-        if (not isinstance(components, dict) or not components or not isinstance(settings, dict)
-                or "deployment" in target and not pinned(target["deployment"])
-                or not all(plain(name, SETTING) and name.split(".")[0] not in GENERATED_ROOTS and not redacted(value)
-                           for name, value in settings.items())
-                or not all(pinned(pin) for pin in components.values())
-                or deploys.deploy_key(fleet, scope, target_digest) != deploy["key"]):
+        components = target["components"]
+        if deploys.deploy_key(fleet, scope, target_digest, excluded=shared.keys() & components.keys()) != deploy["key"]:
             return None
     except (deploys.DeployRefused, ValueError, TypeError):
         return None
-    configured = config["components"]
-    if any(name not in configured and name not in shared for name in components):
-        return None  # No known classification: never treated as writable.
-    writes = WriteSet(tuple(sorted(name for name in components if name in configured and name not in shared)),
-                      "deployment" in target, tuple(sorted(settings)))
-    return writes if writes.components or writes.deployment or writes.settings else None
+    return deploys.fleet_writes(target, config.get("components"), shared)
 
 
 def frozen(inputs):
@@ -232,33 +239,39 @@ def frozen(inputs):
     return entry, WriteSet(tuple(raw["components"]), raw["deployment"], tuple(raw["settings"]))
 
 
-def proof(seen, entry, generation, writes):
+def proof(seen, entry, generation, writes, target):
     """seen projected into the record to journal, if it is a verified Recovery taken under this entry's generation for
     exactly the frozen write set; Unknown otherwise, whatever the port's objects do while they are read."""
     try:
-        return projected(seen, entry, generation, writes)
+        return projected(seen, entry, generation, writes, target)
     except Unknown:
         raise
     except Exception:  # noqa: BLE001 - port objects: a value that cannot be read is no proof
         raise Unknown("capture-unproved") from None
 
 
-def projected(seen, entry, generation, writes):
+def projected(seen, entry, generation, writes, target):
     footprint = seen.footprint if type(seen) is Recovery else None
-    if (type(seen) is not Recovery or not plain(seen.entry, ENTRY) or seen.entry != entry
-            or not plain(seen.pause, GENERATION) or seen.pause != generation or seen.verified is not True
-            or type(footprint) is not WriteSet or type(footprint.components) is not tuple
-            or type(footprint.settings) is not tuple or type(footprint.deployment) is not bool
+    if (type(seen) is not Recovery or not plain(seen.entry, ENTRY) or not plain(seen.pause, GENERATION)
+            or type(seen.verified) is not bool or type(footprint) is not WriteSet
+            or type(footprint.components) is not tuple or type(footprint.settings) is not tuple
+            or type(footprint.deployment) is not bool
             or not all(type(item) is str for item in (*footprint.components, *footprint.settings))
-            or tuple(footprint) != tuple(writes) or not isinstance(seen.revisions, Mapping)
-            or not all(type(name) is str for name in seen.revisions) or set(seen.revisions) != set(writes.components)):
+            or not isinstance(seen.revisions, Mapping) or not all(type(name) is str for name in seen.revisions)):
         raise Unknown("capture-unproved")
-    revisions = {name: prior(seen.revisions[name]) for name in writes.components}
-    if writes.deployment:
-        deployment = {"deployment": prior(seen.deployment)}
-    elif seen.deployment is None:
-        deployment = {}
-    else:
+    # First validate the response against its own declared footprint. An incomplete
+    # observation cannot establish loss, even if it includes a negative verdict.
+    if (set(seen.revisions) != set(footprint.components)
+            or footprint.deployment != (seen.deployment is not None)):
+        raise Unknown("capture-unproved")
+    revisions = {name: prior(seen.revisions[name]) for name in footprint.components}
+    deployment = {"deployment": prior(seen.deployment)} if footprint.deployment else {}
+    if deployment.get("deployment") is not None:
+        origin = remote_key(seen.origin)
+        if origin is None:
+            raise Unknown("capture-unproved")
+        deployment["deploymentOrigin"] = digest(origin)
+    elif seen.origin is not None:
         raise Unknown("capture-unproved")
     artefacts = list(seen.artefacts) if type(seen.artefacts) in (tuple, list) else []
     if (not plain(seen.handle, STORE_ID) or not plain(seen.data_point, STORE_ID)
@@ -269,6 +282,10 @@ def projected(seen, entry, generation, writes):
               "configDigest": seen.config_digest, "dataPoint": seen.data_point}
     if len(json.dumps(record).encode()) > deploys.EVIDENCE_LIMIT:
         raise Unknown("capture-unproved")  # A deterministic refusal, never a truncated proof.
+    if seen.entry != entry or seen.pause != generation or not seen.verified or footprint != writes:
+        raise Contradiction("capture-unproved")
+    if "deploymentOrigin" in deployment and origin != remote_key(target["deployment"]["repository"]):
+        raise Contradiction("capture-unproved")
     return record
 
 
@@ -333,17 +350,21 @@ class Driver:
             return False
 
     def row(self, name, entry):
-        """(state, evidence) of a step, read without writing: state is None when absent, or a StepState; evidence
+        state, evidence, _ = self.step_record(name, entry)
+        return state, evidence
+
+    def step_record(self, name, entry):
+        """(state, evidence, receipt) of a step, read without writing: state is None when absent, or a StepState; evidence
         is decoded JSON, or EMPTY for SQL NULL (unlike the JSON text null, which decodes to None).
         Unknown("step-unreadable") for an unknown state or undecodable evidence."""
-        found = self.db.execute("SELECT state, evidence FROM deploy_steps WHERE deploy=? AND step=?",
+        found = self.db.execute("SELECT state, evidence, receipt FROM deploy_steps WHERE deploy=? AND step=?",
                                 (self.id, f"{name}:{entry}")).fetchone()
         if found is None:
-            return None, None
+            return None, None, None
         try:
-            return StepState(found[0]), EMPTY if found[1] is None else json.loads(found[1])
+            return StepState(found[0]), EMPTY if found[1] is None else json.loads(found[1]), found[2]
         except (ValueError, TypeError, RecursionError):  # RecursionError: nested too deeply to decode
-            raise Unknown("step-unreadable") from None
+            raise CorruptStep("step-unreadable") from None
 
     def forward_step(self, name, entry):
         """A forward step's (state, evidence), created pending when absent; Unknown if another hand failed or
@@ -405,6 +426,10 @@ class Driver:
         self.mark("quiesce", entry, StepState.DONE, {"pause": "owned", "generation": seen.generation})
         return True
 
+    def recorded_capture(self, entry, generation, record):
+        return (self.generation(entry) == generation and
+                self.step_record("capture", entry) == (StepState.DONE, record, record["handle"]))
+
     def capture(self, deploy, entry, writes):
         """Take or adopt the entry's recovery point under its uninterrupted pause, then hand over to applying."""
         generation = self.generation(entry)
@@ -419,15 +444,17 @@ class Driver:
             if seen is Absent.NONE:
                 attempt(self.ports.capture.apply, entry, generation, writes)
                 seen = observe(self.ports.capture, entry)
-            record = proof(seen, entry, generation, writes)
+            record = proof(seen, entry, generation, writes, deploy["target"])
             self.fenced(entry, generation)
             self.mark("capture", entry, StepState.DONE, record, record["handle"])
-        if proof(observe(self.ports.capture, entry), entry, generation, writes) != record:
+        if proof(observe(self.ports.capture, entry), entry, generation, writes, deploy["target"]) != record:
             raise Unknown("capture-changed")
         self.fenced(entry, generation)  # The apply consumer checks again (revalidate) before any effect.
         # Last, after every capture effect and observation: the same accepted plan, selection, scope and write set,
         # and the same entry and attempt, read afresh. Revoked meanwhile, the deploy unwinds and fails instead.
         self.readmitted(deploy, entry, writes, S.CAPTURING)
+        if not self.recorded_capture(entry, generation, record):
+            raise Unknown("capture-changed")
         previous, recovery = handover(record)
         return Outcome.APPLYING if self.move(deploy, S.APPLYING, previous=previous, recovery=recovery) else None
 
@@ -572,29 +599,66 @@ class Driver:
             self.unwind(entry, str(error), FAILED)
         return None
 
-    def revalidate(self):
-        """True only for a deploy at applying, still admitted with its frozen write set, whose recovery point is
-        observed as its capture step and its applying transition journalled it, and whose entry's pause is then
-        still the same uninterrupted generation: what the apply consumer checks before its first effect. It only
-        reads the journal."""
-        deploy = self.read()
+    def verified_capture(self, deploy, *, admit):
+        """Under the caller's lease. Only new effects need live admission. A receipt needs its original proof."""
         entry, writes = frozen(deploy["phase_inputs"])
+        if deploy["state"] != S.APPLYING.value or entry is None or writes is None:
+            return Refusal.LOST
+        generation = self.generation(entry)
+        if generation is None:
+            return Refusal.LOST
+        # A legacy proof for an existing checkout lacks its original origin.
+        # Neither the current config nor a live read can establish that retrospectively.
+        if writes.deployment:
+            recovery = deploy["recovery"]
+            if (not isinstance(recovery, dict) or "deployment" not in recovery
+                    or recovery["deployment"] is not None and not plain(recovery.get("deploymentOrigin"), DIGEST)):
+                return Refusal.LOST
+        capture = observe(self.ports.capture, entry)
+        pause = observe(self.ports.quiesce, entry)
+        if (pause is Pause.NONE or pause is Pause.PARTIAL or owned(pause) and pause.generation != generation
+                or capture is Absent.NONE):
+            return Refusal.LOST
+        if type(capture) is not Recovery:
+            raise Unknown("capture-unknown")
         try:
-            if (deploy["state"] != S.APPLYING.value or entry is None or writes is None
-                    or admitted(self.db, deploy, self.settings()) != writes):
-                return False
-            state, record = self.row("capture", entry)
-            generation = self.generation(entry)
-            seen = proof(observe(self.ports.capture, entry), entry, generation, writes)
-            committed = handover(seen) == (deploy["previous"], deploy["recovery"])
-            self.fenced(entry, generation)  # After the recovery point is observed, as at the handover.
-            # After both observations, the journal read afresh: still at applying with the same entry, attempt and
-            # write set, the same committed previous and recovery, and the same plan still ready.
-            fresh = self.readmitted(deploy, entry, writes, S.APPLYING)
-            still = handover(seen) == (fresh["previous"], fresh["recovery"])
-            return state is StepState.DONE and seen == record and committed and still
+            seen = proof(capture, entry, generation, writes, deploy["target"])
+        except Contradiction:
+            return Refusal.LOST
+        fresh = self.read()
+        if (any(fresh[key] != deploy[key] for key in ("plan", "key", "scope", "target", "previous", "recovery",
+                                                     "state", "attempts", "phase_inputs"))
+                or handover(seen) != (fresh["previous"], fresh["recovery"])
+                or not self.recorded_capture(entry, generation, seen)):
+            return Refusal.LOST
+        if not owned(pause):
+            raise Unknown("pause-unknown")
+        # A receipt survives plan withdrawal, never a change of installation origin.
+        if admit or writes.deployment:
+            config = self.settings()
+            if admit:
+                if admitted(self.db, fresh, config) != writes:
+                    return Refusal.REVOKED
+            elif not same_deployment(fresh["target"], config):
+                return Refusal.LOST
+        previous = {key: Prior.ABSENT if value is None else value for key, value in seen["revisions"].items()}
+        deployment = (seen["deployment"] or Prior.ABSENT) if writes.deployment else None
+        return Captured(entry, generation, writes, MappingProxyType(previous), seen["handle"], deployment)
+
+    def revalidate(self):
+        """Boolean check for callers that do not need the captured write set."""
+        try:
+            return isinstance(self.verified_capture(self.read(), admit=True), Captured)
         except (Unknown, Unreadable):
             return False
+
+
+def verified_capture(db, deploy, ports, *, admit, config=None, clock=time.time):
+    """The apply guard's read-only check, with the caller holding the driver lease."""
+    try:
+        return Driver(db, deploy["id"], ports, config, clock).verified_capture(deploy, admit=admit)
+    except CorruptStep:
+        return Refusal.LOST
 
 
 def advance(db, deploy_id, ports, *, config=None, clock=time.time):

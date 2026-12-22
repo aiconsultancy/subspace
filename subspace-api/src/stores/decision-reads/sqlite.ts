@@ -45,10 +45,11 @@ import {
 type Reader = Pick<SqliteDatabase, "all" | "select">;
 
 const maker = alias(users, "decision_maker");
-const projectJoin = (organisationId: string) => decisionQueries(schema, organisationId).projectJoin;
-const actorJoin = (organisationId: string) => decisionQueries(schema, organisationId).actorJoin;
-const queries = (member: DecisionScope) =>
-  decisionQueries(schema, member.organisationId, member.service?.projectId);
+// Joins only: the reader's confinement is applied by its filters, below.
+const projectJoin = (organisationId: string) =>
+  decisionQueries(schema, { organisationId }).projectJoin;
+const actorJoin = (organisationId: string) => decisionQueries(schema, { organisationId }).actorJoin;
+const queries = (member: DecisionScope) => decisionQueries(schema, member);
 
 function joinedDecisionsSqlite(db: Reader, organisationId: string) {
   return db

@@ -493,6 +493,11 @@ class SettingsTests(unittest.TestCase):
             (etc / "engineer").mkdir(mode=0o700)
             decisions = {"baseUrl": "https://example.test/", "projectId": "00000000-0000-4000-8000-000000000001",
                          "assigneeId": "00000000-0000-4000-8000-000000000002", "agentName": "Fixture", "agentModel": "Fixture"}
+            local = {**decisions, "baseUrl": "http://127.0.0.1:3100"}
+            self.assertEqual(engineer_install.decisions_options(local), local)
+            for host in ("localhost", "example.test"):
+                with self.assertRaises(Invalid):
+                    engineer_install.decisions_options({**local, "baseUrl": f"http://{host}:3100"})
             cfg = enabled(LOCAL_IRC, decisions=decisions, update={"networkNamespace": "fixture",
                           "dnsResolvers": ["192.0.2.53", "2001:db8::53"], "loadForgeToken": True,
                           "forgeRepositories": ["example-org/fork"], "loadDecisionsKey": True})
@@ -537,6 +542,11 @@ class SettingsTests(unittest.TestCase):
         repos = ["example-org/desktop", "example-org/gateway", "example-org/operations"]
         update = {"loadForgeApp": True, "forgeRepositories": repos}
         self.assertEqual(enabled(LOCAL_IRC, update=update)["engineer"]["update"]["forgeRepositories"], repos)
+        shared = enabled(LOCAL_IRC, update={**update, "publicationFleet": "example"})["engineer"]["update"]
+        self.assertEqual(shared["publicationFleet"], "example")
+        for value in (None, True, "", "wrong/path"):
+            with self.assertRaises(Invalid):
+                enabled(LOCAL_IRC, update={**update, "publicationFleet": value})
         with self.assertRaises(Invalid):
             enabled(LOCAL_IRC, update={**update, "forgeRepositories": [*repos, "example-org/extra"]})
 
@@ -559,8 +569,11 @@ class SettingsTests(unittest.TestCase):
                 render()
             lines = render().splitlines()
             privileged = [line for line in lines if line.startswith("ExecStopPost=-+")]
-            self.assertEqual(privileged, ["ExecStopPost=-+/usr/bin/systemctl --system --no-ask-password stop --job-mode=replace -- "
-                                          "subspace_engineer_update_writers_${INVOCATION_ID}.slice"])
+            control = "ExecStopPost=-+/usr/bin/systemctl --system --no-ask-password"
+            self.assertEqual(privileged, [f"{control} stop --job-mode=replace -- "
+                                          "subspace_engineer_update_writers_${INVOCATION_ID}.slice",
+                                          f"{control} reset-failed -- "
+                                          "subspace-engineer-update-writer-${INVOCATION_ID}-*.service"])
             self.assertIn(f"ExecStopPost=/usr/bin/python3 -EsB {root}/lib/engineer_systemd.py verify-update-writers-stopped", lines)
 
     def test_update_namespace_allows_only_declared_dns_and_https_addresses(self):
@@ -621,6 +634,47 @@ class SettingsTests(unittest.TestCase):
         unit = engineer_model.ENGINEER_PAIR_MOUNT
         self.assertEqual(runtime.fleet_sections.decode_unit_list(f"{unit}\nother.mount\n"), ((unit,), 1))
 
+    def test_status_needs_an_enabled_build_and_a_capable_shared_operator_gateway(self):
+        cfg = {"engineer": {"account": "example"}, "stargate": {"api": {"port": 8000}}}
+        gateway = SimpleNamespace(gid=42)
+        source = SimpleNamespace(has=lambda name: name == "engineer_status")
+        provision = engineer_install.operator_status_group
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp, patch.object(engineer_install, "UPDATE_ENABLED", True), \
+                patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=40)), \
+                patch("os.chown") as assign, patch("installer_io.check_status_directory") as verify, \
+                patch("installer_io.check_status_acl") as acl:
+            path = Path(temp) / "status"
+            self.assertIsNone(provision(path, cfg, source, None))
+            self.assertIsNone(provision(path, cfg, SimpleNamespace(has=lambda _: False), gateway))
+            self.assertFalse(path.exists())
+            acl.side_effect = ValueError
+            with self.assertRaises(ValueError):
+                engineer_install.grant_status(path, provision(path, cfg, source, gateway))
+            assign.assert_not_called()
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+            acl.side_effect = None
+            self.assertEqual(provision(path, cfg, source, gateway), 42)
+            engineer_install.grant_status(path, 42)
+            assign.assert_called_once_with(path, 40, 42, follow_symlinks=False)
+            verify.assert_called_once_with(path, 40, 42)
+            previous = path / "status.json"
+            previous.write_text("current")
+            info = path.stat()
+            actual = SimpleNamespace(gid=info.st_gid)
+            if actual.gid > 0:
+                with patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=info.st_uid)):
+                    self.assertEqual(provision(path, cfg, source, actual), actual.gid)
+                    self.assertEqual(previous.read_text(), "current")
+            with patch.object(engineer_install, "UPDATE_ENABLED", False):
+                self.assertIsNone(provision(path, cfg, source, gateway))
+            self.assertFalse(previous.exists())
+            previous.write_text("stale")
+            self.assertEqual(provision(path, cfg, source, gateway), 42)
+            self.assertFalse(previous.exists())
+            self.assertEqual(path.stat().st_mode & 0o7777, 0o700)
+
+
     def test_settings_name_each_components_source_and_the_service_accepts_them(self):
         url = "https://git.example.com/example/deployment.git"
         cfg = enabled(LOCAL_IRC, deploymentRepository=url)
@@ -673,8 +727,15 @@ class SettingsTests(unittest.TestCase):
         own = engineer_install.unit_files(home, runtime.ETC, runtime.APP, **UNIT_FIXTURE)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "engineer.json"
-            path.write_text(json.dumps({**settings, "units": ["subspace-fleet-gateway.service", *own]}))
+            path.write_text(json.dumps({**settings, "statusGroup": True}))
+            self.assertIsNone(engineer.load_config(path).status_group)
+            path.write_text(json.dumps({**settings, "statusGroup": 42, "units": ["subspace-fleet-gateway.service", *own]}))
             loaded = engineer.load_config(path)
+        self.assertEqual(loaded.status_group, 42)
+        with patch.object(engineer.status_export, "publish") as publish:
+            engineer.status_export.after_pass(loaded)
+            publish.assert_called_once_with(loaded.database, 42, config={"stateDir": str(loaded.state_dir),
+                                                                       "fleet": settings.get("fleet")})
         self.assertEqual(loaded.units, ("subspace-fleet-gateway.service", "subspace-fleet-engineer-model.service",
                                         "subspace-fleet-engineer-daily.timer"))
         self.assertIn("subspace-fleet-engineer-daily.service", own)

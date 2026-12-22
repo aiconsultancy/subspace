@@ -331,6 +331,18 @@ start the update unit. A leftover runner file does not enable it. The update
 unit can read the same optional read-only Git credential as the source survey.
 Forge write access and a Decisions identity are not active.
 
+For fleets sharing the same publication branches, set
+`engineer.update.publicationFleet` to the **same fleet slug on every VM**.
+Only that fleet pushes branches or opens pull requests. Peers request
+read-only App tokens for publication checks. They still test
+locally and follow the matching pull request, including after a restart.
+Leaving the setting out selects the local fleet for a standalone install.
+Stop the old writer and reconcile pending publications before transferring
+ownership. An unavailable writer does not trigger an automatic takeover.
+Shared publication requires byte-identical tested commits and immutable
+heads. A different head, including a manual repair, requires a fresh
+reviewed plan. Never treat another fleet’s repair as locally tested.
+
 `engineer.update` can opt in to `loadForgeApp` and `loadDecisionsKey`.
 They default off. `forgeRepositories` names the exact GitHub fork and
 deployment repositories, as `owner/repository`. The runner checks these
@@ -344,15 +356,55 @@ on the named repositories and never grant it branch-rule bypass.
 `loadForgeToken` is an explicit single-owner alternative, using a fine-grained
 `engineer/engineer-forge-token` file; it is not an automatic fallback.
 
-`engineer.decisions` supplies `baseUrl`, `projectId`, `assigneeId`,
-`agentName` and `agentModel`. Stage the enrolled Ed25519 key at
+`engineer.decisions` supplies `baseUrl`, `projectId`, `recorderId` (the enrolled service member ID), `agentName` and
+`agentModel` for the enrolled crew-rank service agent. If `assigneeId` is
+present it must match enrolment; otherwise the API assigns the enrolled
+assignee. Requests are scoped to that project and omit the captain-only chat
+answer window. Stage the enrolled Ed25519 key at
 `engineer/api-key` and its certificate at `engineer/api-cert.pem`.
 The update supervisor uses the enrolment fingerprint and the API origin to
-sign a fresh, short-lived agent bearer for each request and retry. Enrolment
-rank and scoped project access require operator approval; the installer does
-not enrol or grant access. Keep all credential files root-owned, mode `0400`
+sign a fresh, short-lived agent bearer for each request and retry. `baseUrl`
+must match the API's `AGENT_TOKEN_AUDIENCE`. The installer does not enrol the
+agent or grant project access. Keep all credential files root-owned, mode `0400`
 or `0600`; only the enabled update unit loads them. Never put credential values
 in fleet settings. Repair, survey and the disposable fixture do not load them.
+
+The Decisions client connects straight to `baseUrl`. It ignores the proxy
+variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) and never follows a
+redirect, so the bearer goes nowhere else. It asks each question once:
+
+- It searches for the question's `engineer-<key>` tag before it proposes.
+- It saves the proposal intent after signing and immediately before sending.
+- After an uncertain response it only searches for the existing decision.
+  If a proposal never arrived, root can answer locally.
+
+It takes an answer only from the decision it asked, at a version no older
+than the last one it read (the search's included), with a known status and
+one of the options it offered and the same tested proposal and choice definitions. A rejected, withdrawn or superseded decision
+blocks the step until root answers locally. When the API identifies an
+archived project or an unavailable assignee, the Engineer suggests
+unarchiving the project or replacing the assignee. It keeps the local
+answer available in either case. Anything else it cannot read as its own
+waits 15 minutes before the next read, with the action `verify the decision
+in Subspace Decisions`, and records no answer. The plan acts only on the
+answer it records: if a local answer arrives first, the Decisions answer is
+not used.
+
+When the Decisions API cannot take an answer, root can answer on the VM
+once update preparation is enabled:
+
+```sh
+sudo /opt/subspace-fleet/lib/engineer_requests.py answer PLAN KEY OPTION
+```
+
+Other granted requesters are refused; any automation that runs as root can
+answer too. A local answer wakes a decide step waiting on its slower
+schedule. The plan records the channel that answered: the local caller
+(`local:0:root`, with `sudo=` and the `SUDO_USER` who ran the command when
+there is one), the Decisions decision (`decisions:` and its identifier), or
+the plan whose standing answer applied (`standing:` and its number). It
+names the channel, not a verified person: `SUDO_USER` is what root's
+environment reports.
 
 The update supervisor has a private loopback network by default. An enabled
 build can join an operator-provisioned `networkNamespace` under `/run/netns`
@@ -365,6 +417,21 @@ namespace needs its own `/etc/netns/<name>/resolv.conf`. The clients still
 verify the TLS hostnames. Publication uses the existing
 repository rules. An installation can name both product forks and its
 deployment repository.
+
+Pair phases require Bubblewrap (`/usr/bin/bwrap`) and user namespaces.
+On hosts that restrict unprivileged user namespaces, such as Ubuntu 24.04,
+an administrator can install and load a local AppArmor profile named
+`subspace-engineer-pair` in `/etc/apparmor.d/subspace-engineer-pair`.
+The profile applies to the whole unit, including its shell launcher,
+Bubblewrap and the staged commands. It must allow the launcher to run
+and Bubblewrap to create the sandbox's user namespace. A file without
+a loaded profile can cause unit startup to fail. Check the systemd
+journal and load the profile before starting the supervisor. Keep
+the host restriction enabled. The Engineer requests this profile from
+systemd only for its transient Bubblewrap phases when the file exists.
+It does not retry failed phases without the profile. The sandbox disables
+nested user namespaces and drops its capabilities before running staged
+code. Hosts without that file retain the default system policy.
 
 Pair scratch uses the mounted tmpfs itself, with both a byte limit and an
 inode limit. Scratch and shared export directories are Engineer-owned,
@@ -384,13 +451,40 @@ the runner but leaves the release gate off, so the request reports unavailable.
 A queued reply, when enabled, means systemd
 accepted a start, not that any update or plan completed.
 `engineer.py status` reports the activation gate, installed planner and plan-state counts
-under `update`, without printing configuration or plan inputs. Local decision
+under `update`. Its `decisions` object counts answered and unanswered
+questions on unfinished plans. These are journal counts. An unanswered
+question may still be waiting for publication or require a local answer.
+Status omits question text, answers, configuration and plan inputs. Local decision
 answers are not available through this command.
 
 Before enabling an update runner, the installer operator stages a separate,
 trusted fixture directory containing `fleet.json` and `fixture-secrets.json`
 with synthetic values only. It can contain `options.json` with `tagPatterns`
 for independent releases and `forkBranches` for fork publication targets.
+
+The Engineer compares and pair-tests each update as the upgrade from the
+installed fleet, whose `fleet.json` sets defaults such as Fleet Audit's. Stage
+a credential-free `installed.json` beside `fleet.json` as that installed
+fleet. If `fleet.json` already stands for the fleet as installed, set
+`"installedIsFixture": true` in `options.json` instead. The runner refuses a
+fixture directory with neither, or both. Refresh `installed.json` whenever the
+installed fleet's settings change, such as after an upgrade.
+
+In the isolated pair sandbox, a staged installer that declares
+`plan --fixture-host` can validate a hosted configuration without the VM's
+private keys, site bindings or service credentials. This checks the
+configuration, the upgrade from the installed settings and the pinned
+Stargate checkout. The installer still verifies files, credentials and
+listeners on the fleet VM before applying the upgrade. A successful pair
+check alone cannot establish that the VM is ready to deploy.
+
+Before scheduling updates, install a baseline that includes the isolated
+installer checks and their simulated systemd retirement test. An older
+checkout can require a root-owned host executable inside a user namespace
+where its owner is unmapped. That check will fail. Upgrade the baseline
+through the existing installer and repeat the pair checks. The Engineer
+runs the selected commit's own tests unchanged.
+
 Never copy the live fleet's secrets or token files into this directory. With
 an approved Bun binary and frozen cache staged outside the live installation,
 root can publish the compatibility inputs without starting an update:

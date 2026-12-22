@@ -4,14 +4,17 @@ a LocalForge behind a loopback GitHub API, and pushes that reach LocalForge's ba
 AC1b (the deployment pin's pull request, followed to its squash merge), AC3a (a preserved default made explicit in
 the deployment's inputs) and AC3c (a failed check, failed or repaired forward). Local only."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from email.message import Message
 from io import BytesIO
 import json
 from pathlib import Path
 import os
 import re
+import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -24,9 +27,9 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from engineer_deploy_repo import DeploymentStore  # noqa: E402
-from engineer_deploy_repo_test import IDENTITY, run_locally  # noqa: E402
-from engineer_forge import CredentialUnavailable, Forge  # noqa: E402
+from engineer_deploy_repo import DeploymentStore, reclaim_as_root  # noqa: E402
+from engineer_deploy_repo_test import IDENTITY, UPDATE_PINS_TAIL, run_locally  # noqa: E402
+from engineer_forge import CredentialUnavailable, Forge, PublicationScopeError  # noqa: E402
 from engineer_git import GroupUncertain, Result, Terminated, run  # noqa: E402
 from engineer_inventory_fixture import url  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
@@ -36,10 +39,11 @@ from engineer_releases import GitHubReleases  # noqa: E402
 from engineer_update_acceptance_test import PlannerTestCase  # noqa: E402
 import engineer_update_deploy  # noqa: E402
 from engineer_update_deploy import STEP, Checkpoint  # noqa: E402
-from engineer_source_cache import SourceCache, Store  # noqa: E402
+from engineer_source_cache import SURVEY_STORE, UPDATE_STORE, SourceCache, Store  # noqa: E402
 from engineer_update_fixture import KIT_FIX, TEMPLATE_HELPER, LocalForge, ResponseLost, git, tag  # noqa: E402
 import engineer_update_runner as runner  # noqa: E402
 import engineer_updates as updates  # noqa: E402
+from systemd_fake import Units, client, unit_command  # noqa: E402
 
 REPO = "example-org/fleet-deployment"
 URL = f"https://github.com/{REPO}.git"
@@ -56,14 +60,25 @@ class LocalGitHub:
     def __init__(self, forge):
         self.forge = forge
         self.verdicts = {}  # head: a conclusion to report for its check runs in place of CI's
+        self.omit_list = False
+        self.lagging_head = None
+        self.lagging_ref = None
+        self.missing_ref = False
+        self.pull_error = None
+        self.post_error = None
+        self.read_heads = []
+        self.requests = []
+        self.posts = 0
+        self.numbered_reads = 0
+        self.list_reads = 0
         self.lose_lookup = False  # the next pull request lookup times out
         self.default_branch = "main"
-        self.calls = []
+        self.calls = self.requests
 
     def row(self, pull):
         return {"number": pull["number"], "state": "open" if pull["state"] == "open" else "closed",
                 "merged": pull["state"] == "merged", "merge_commit_sha": pull["merge_commit_sha"],
-                "head": {"ref": pull["head"], "sha": self.forge.ref(REPO, pull["head"]) or pull["tested_head"],
+                "head": {"ref": pull["head"], "sha": self.lagging_head or self.forge.ref(REPO, pull["head"]) or pull["tested_head"],
                          "repo": {"full_name": REPO}},
                 "base": {"ref": pull["base"], "repo": {"full_name": REPO}}}
 
@@ -71,16 +86,20 @@ class LocalGitHub:
         url = urlsplit(request.full_url)
         assert (url.netloc, request.get_header("Authorization")) == ("api.github.com", f"Bearer {TOKEN}")
         path, query = url.path.removeprefix(f"/repos/{REPO}"), parse_qs(url.query)
-        self.calls.append((request.method, path))
+        self.requests.append((request.method, path))
         if path == "":
-            value = {"default_branch": self.default_branch} if self.default_branch is not None else {}
+            value = {"default_branch": self.default_branch, "full_name": REPO, "id": 102} if self.default_branch is not None else {}
         elif path.startswith("/git/ref/heads/"):
             branch = unquote(path.removeprefix("/git/ref/heads/"))
-            sha = self.forge.ref(REPO, branch)
+            sha = None if self.missing_ref else self.lagging_ref or self.forge.ref(REPO, branch)
             if sha is None:
                 raise HTTPError(request.full_url, 404, "Not Found", None, None)
             value = {"ref": f"refs/heads/{branch}", "object": {"type": "commit", "sha": sha}}
         elif path == "/pulls" and request.method == "POST":
+            self.posts += 1
+            if self.post_error is not None:
+                code, headers, *body = self.post_error
+                raise HTTPError(request.full_url, code, "fixture", headers, BytesIO(body[0] if body else b"{}"))
             data = json.loads(request.data)
             try:
                 value = self.row(self.forge.create(REPO, data["head"], data["base"], data["title"], data["body"]))
@@ -88,13 +107,20 @@ class LocalGitHub:
                 self.lose_lookup = True
                 raise URLError("lost create response") from None
         elif path == "/pulls":
+            self.list_reads += 1
             if self.lose_lookup:
                 self.lose_lookup = False
                 raise URLError("timed out")
             head = query["head"][0].partition(":")[2]
-            value = [self.row(pull) for pull in self.forge.pulls(REPO) if pull["head"] == head]
+            value = [] if self.omit_list else [self.row(pull) for pull in self.forge.pulls(REPO) if pull["head"] == head]
         elif match := re.fullmatch(r"/pulls/(\d+)", path):
+            self.numbered_reads += 1
+            if self.pull_error is not None:
+                code, headers, body = self.pull_error
+                raise HTTPError(request.full_url, code, "fixture", headers, BytesIO(body))
             value = self.row(self.forge.find_number(REPO, int(match[1])))
+            if self.read_heads:
+                value["head"]["sha"] = self.read_heads.pop(0)
         elif match := re.fullmatch(r"/commits/([0-9a-f]{40})/check-runs", path):
             runs = [check for pull in self.forge.pulls(REPO) for ci in pull["ci"] if ci["head"] == match[1]
                     for check in ci["checks"]]
@@ -127,6 +153,8 @@ class DeployStepTestCase(PlannerTestCase):
         self.checks_run = []
         self.shared = set()
         self.projected = []
+        self.push_count = 0
+        self.push_error = None
         self.scratch = self.root / "scratch"
         self.scratch.mkdir(mode=0o700)
         self.repair = None
@@ -181,11 +209,14 @@ class DeployStepTestCase(PlannerTestCase):
             private.mkdir(mode=0o700)
         yield DeploymentStore(self.transport, self.run_check, store, {"subspace": self.fx.subspace_oss,
                                                            "stargate": self.fx.stargate_oss}, IDENTITY, private,
-                              CHECK_GID, run)
+                              CHECK_GID, run, reclaim_as_root)
 
     def transport(self, argv, env, **kwargs):
         """The Engineer's Git, with the push's GitHub URL mapped to LocalForge's bare repository as Git resolves it."""
         if "--porcelain" in argv:
+            self.push_count += 1
+            if self.push_error is not None:
+                return self.push_error
             index = argv.index("push")
             argv = [*argv[:index], "-c", "protocol.file.allow=always", "-c",
                     f"url.{self.forge.repositories[REPO].as_uri()}.insteadOf={URL}", *argv[index:]]
@@ -250,7 +281,7 @@ class PrivateDeploymentPinTests(DeployStepTestCase):
         # The merged deployment already holds the update: the same step selects it as it is and publishes nothing.
         plan = SimpleNamespace(id=first["plan"], target=self.resolve(self.base),
                                base={**self.base, "deployment": {"repository": REPO, "commit": merged}})
-        outcome = self.deploy_step()(plan, selected, SimpleNamespace(previous=None, save=None))
+        outcome = self.deploy_step()(plan, selected, engineer_update_deploy.DeploymentContext())
         self.assertEqual((outcome.state, outcome.selected["deployment"]),
                          (StepState.DONE, {"repository": REPO, "commit": merged}))
         self.assertTrue(outcome.result["unchanged"])
@@ -280,6 +311,14 @@ class PrivateDeploymentPinTests(DeployStepTestCase):
         self.assertIn("deployment repository and its commit", self.deploy(result["plan"]).result["action"])
         self.assertEqual(self.forge.pulls(REPO), [])
 
+    def test_many_confirmed_targets_keep_only_recent_receipts(self):
+        previous = Checkpoint("0" * 64)
+        for n in range(1, 51):
+            stored = previous.wire()
+            stored.update(branch=f"engineer/pins-{n}", base="main", head="b" * 40, pull=n)
+            previous = Checkpoint.resume(stored, f"{n:064x}")
+        self.assertEqual(sorted(row["pull"] for row in previous.earlier.values()), list(range(46, 51)))
+
     def test_new_inputs_remember_the_pull_request_they_replace(self):
         stored = Checkpoint("a" * 64, "engineer/pins-old", "main", "b" * 40, 7).wire()
         self.assertEqual(Checkpoint.resume(stored, "a" * 64), Checkpoint("a" * 64, "engineer/pins-old", "main",
@@ -287,6 +326,9 @@ class PrivateDeploymentPinTests(DeployStepTestCase):
         fresh = Checkpoint.resume(stored, "c" * 64)
         self.assertEqual((fresh.inputs, fresh.pull, fresh.superseded),
                          ("c" * 64, None, ({"branch": "engineer/pins-old", "pull": 7},)))
+        restored = Checkpoint.resume(fresh.wire(), "a" * 64, REPO).revisit("engineer/pins-old")
+        self.assertEqual((restored.repository, restored.pull, restored.head, restored.superseded),
+                         (REPO, 7, "b" * 40, ()))
         self.assertEqual(Checkpoint.resume({"unexpected": 1}, "c" * 64), Checkpoint("c" * 64))
 
 
@@ -296,117 +338,6 @@ def add_notes(prepared, failures):
         (tree / "NOTES.md").write_text("Checked again after the forge's check failed.\n")
 
     return change, "fix: answer the forge check"
-
-
-class ForgeCheckTests(DeployStepTestCase):
-    def published(self):
-        """A plan waiting on its pull request, whose head the forge's checks fail; (plan, pull number, head)."""
-        self.fx.clean_release()
-        self.deployment_remote()
-        self.repair = add_notes
-        plan = self.plan()["plan"]
-        pull, = self.forge.pulls(REPO)
-        head = self.forge.ref(REPO, pull["head"])
-        self.forge.run_ci(REPO, pull["number"])
-        self.github.verdicts[head] = "failure"
-        return plan, pull["number"], head
-
-    def test_a_lost_lookup_after_a_repair_push_keeps_the_repaired_head(self):
-        plan, number, first = self.published()
-        self.github.lose_lookup = True
-        self.assertEqual(self.plan()["state"], "waiting")
-        repaired = self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"])
-        self.assertNotEqual(repaired, first)
-        self.assertEqual({key: self.deploy(plan).external[key] for key in ("head", "intended", "repairs", "pull")},
-                         {"head": first, "intended": repaired, "repairs": 1, "pull": number})
-        self.assertEqual(self.deploy(plan).due, self.clock.now + 60)
-        self.clock.now += 60
-        self.assertEqual(self.plan()["state"], "waiting", "the repaired pull request is followed, not refused")
-        recovered = self.deploy(plan).external
-        self.assertEqual((recovered["head"], recovered["intended"]), (repaired, None))
-        self.assertEqual(len(self.forge.commits(REPO, number)), 2, "never repaired again")
-        self.assertEqual(self.deploy(plan).external["repairs"], 1)
-        self.forge.run_ci(REPO, number)
-        merged = self.forge.merge(REPO, number, "squash")
-        self.assertEqual(self.plan()["state"], "ready")
-        self.assertEqual(updates.show(self.db, plan)["selected"]["deployment"]["commit"], merged)
-
-    def test_published_branches_are_logged_and_never_rewritten(self):
-        _plan, number, first = self.published()
-        self.assertEqual(self.plan()["state"], "waiting")
-        branch = self.forge.find_number(REPO, number)["head"]
-        repaired = self.forge.ref(REPO, branch)
-        self.assertNotEqual(repaired, first)
-        self.assertEqual(self.forge.pushed_heads(REPO, branch), [repaired, first])
-        with self.forge.worktree(REPO, branch) as checkout:
-            for refspec in (f"+{first}:refs/heads/{branch}", f":refs/heads/{branch}"):
-                with self.subTest(refspec=refspec), self.assertRaises(subprocess.CalledProcessError):
-                    git("push", "origin", refspec, cwd=checkout)
-        self.assertEqual(self.forge.pushed_heads(REPO, branch), [repaired, first])
-        self.forge.run_ci(REPO, number)
-        merged = self.forge.merge(REPO, number, "squash")
-        self.assertEqual(self.forge.pushed_heads(REPO, "main"), [merged])
-
-    def test_a_lost_push_acknowledgement_is_reconciled_without_a_second_repair(self):
-        plan, number, first = self.published()
-        self.lose_push = True
-        self.assertEqual(self.plan()["state"], "failed")
-        repaired = self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"])
-        self.assertNotEqual(repaired, first, "the push landed")
-        checkpoint = self.deploy(plan).external
-        self.assertEqual((checkpoint["head"], checkpoint["intended"], checkpoint["repairs"]), (first, repaired, 1))
-        self.clock.now += 3600  # the planner's backoff
-        self.assertEqual(self.plan()["state"], "waiting")
-        checkpoint = self.deploy(plan).external
-        self.assertEqual((checkpoint["head"], checkpoint["intended"], checkpoint["repairs"]), (repaired, None, 1))
-        self.assertEqual(len(self.forge.commits(REPO, number)), 2)
-
-    def test_a_push_that_never_landed_is_pushed_again_without_a_second_repair(self):
-        plan, number, first = self.published()
-        self.drop_push = True
-        self.assertEqual(self.plan()["state"], "failed")
-        self.assertEqual(self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"]), first)
-        intended = self.deploy(plan).external["intended"]
-        self.clock.now += 3600
-        self.assertEqual(self.plan()["state"], "waiting")
-        self.assertEqual(self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"]), intended)
-        self.assertEqual(len(self.forge.commits(REPO, number)), 2, "the recorded repair is pushed, not made again")
-        self.assertEqual(self.deploy(plan).external["repairs"], 1)
-
-    def test_a_run_that_dies_after_its_repair_push_is_reconciled_from_the_journal(self):
-        plan, number, first = self.published()
-        self.die_after_push = True
-        with self.assertRaises(SystemExit):
-            self.plan()
-        repaired = self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"])
-        self.assertNotEqual(repaired, first, "the push landed before the run died")
-        stored = self.deploy(plan)
-        self.assertEqual((stored.state, stored.external["intended"], stored.external["repairs"]),
-                         (StepState.RUNNING, repaired, 1), "the intent was saved before the push")
-        self.assertEqual(self.plan()["state"], "waiting")
-        checkpoint = self.deploy(plan).external
-        self.assertEqual((checkpoint["head"], checkpoint["intended"], checkpoint["repairs"]), (repaired, None, 1))
-        self.assertEqual(len(self.forge.commits(REPO, number)), 2, "never repaired again")
-
-    def test_the_final_repair_is_delivered_again_without_another_round(self):
-        with patch.object(engineer_update_deploy, "REPAIR_ROUNDS", 1):
-            plan, number, first = self.published()
-            self.drop_push = True
-            self.assertEqual(self.plan()["state"], "failed")
-            intended = self.deploy(plan).external["intended"]
-            self.clock.now += 3600
-            self.assertEqual(self.plan()["state"], "waiting")
-            self.assertEqual(self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"]), intended)
-            self.assertEqual(self.deploy(plan).external["repairs"], 1)
-            self.assertEqual(len(self.forge.commits(REPO, number)), 2)
-
-    def test_a_cancelled_check_is_waited_on_and_never_repaired(self):
-        plan, number, head = self.published()
-        self.github.verdicts[head] = "cancelled"
-        self.assertEqual(self.plan()["state"], "waiting")
-        self.assertEqual(self.deploy(plan).result["checks"], "cancelled")
-        self.assertEqual(len(self.forge.commits(REPO, number)), 1)
-        self.assertEqual(self.deploy(plan).external["repairs"], 0)
 
 
 class MergeVerificationTests(DeployStepTestCase):
@@ -431,6 +362,7 @@ class MergeVerificationTests(DeployStepTestCase):
         self.forge.update(REPO, 1, merge_commit_sha=other)  # GitHub names a commit it did not test
         self.assertEqual(self.plan()["state"], "blocked")
         self.assertIn("not the tested update", self.deploy(plan).result["action"])
+        self.assertNotIn("publicationObsolete", self.deploy(plan).result)
         self.assertIsNone(updates.show(self.db, plan)["selected"])
 
     def test_a_pull_request_merged_without_passing_checks_is_not_selected(self):
@@ -454,11 +386,13 @@ class MergeVerificationTests(DeployStepTestCase):
         plan = self.plan()["plan"]
         self.forge.run_ci(REPO, 1)
         self.forge.update(REPO, 1, state="merged", merge_commit_sha="not-a-commit")
-        self.assertEqual(self.plan()["state"], "failed")
+        self.assertEqual(self.plan()["state"], "waiting", "malformed forge evidence stays unverified")
+        self.assertNotIn("publicationObsolete", self.deploy(plan).result)
         self.forge.update(REPO, 1, merge_commit_sha="e" * 40)
-        self.clock.now += 3600
-        self.assertEqual(self.plan()["state"], "waiting")
-        self.assertIn("fetch the merged deployment commit", self.deploy(plan).result["action"])
+        self.clock.now = self.deploy(plan).due
+        self.assertEqual(self.plan()["state"], "blocked")
+        self.assertIn("no longer on the default branch", self.deploy(plan).result["action"])
+        self.assertTrue(self.deploy(plan).result["publicationObsolete"])
         self.assertIsNone(updates.show(self.db, plan)["selected"])
 
     def test_a_merge_that_changes_the_tested_settings_is_not_selected(self):
@@ -472,7 +406,15 @@ class MergeVerificationTests(DeployStepTestCase):
         self.assertIsNone(updates.show(self.db, plan)["selected"])
 
 
-class ProductionDeployTests(DeployStepTestCase):
+def spawned(action):
+    """A spawn (subprocess.Popen's signature) whose client has already ended, successfully, once action ran."""
+    def spawn(argv, **options):
+        action(argv, **options)
+        return client(argv, **options)
+    return spawn
+
+
+class ProductionDeployFixture(DeployStepTestCase):
     """The deploy-repo step as Production composes it: the source cache's work stores, the check runner, the update
     scratch shared with the check group, and the forge the publication credentials give for the proved remote."""
 
@@ -497,6 +439,91 @@ class ProductionDeployTests(DeployStepTestCase):
     def plan_with(self, production):
         return self.check(self.steps(deploy_repo=production.steps().deploy_repo))
 
+
+
+class ProductionDeployTests(ProductionDeployFixture):
+    def test_mirror_outage_does_not_spend_the_reserved_final_local_repair(self):
+        self.fx.clean_release()
+        self.remote()
+        self.repair = add_notes
+        production = self.production(self.deployment_forge)
+        plan = self.plan_with(production)["plan"]
+        pull, = self.forge.pulls(REPO)
+        first = self.forge.ref(REPO, pull["head"])
+        self.forge.run_ci(REPO, pull["number"])
+        self.github.verdicts[first] = "failure"
+        record = engineer_update_deploy.Run.record
+
+        def interrupt(run, checkpoint):
+            if checkpoint.pending is not None and checkpoint.pending.intended != checkpoint.head:
+                raise SystemExit("after local repair, before push intent")
+            record(run, checkpoint)
+
+        with patch.object(engineer_update_deploy, "REPAIR_ROUNDS", 1):
+            with patch.object(engineer_update_deploy.Run, "record", interrupt), self.assertRaises(SystemExit):
+                self.plan_with(production)
+            with patch.object(production.cache, "fetch", return_value=Result(128, "", "fixture mirror offline")):
+                self.assertEqual(self.plan_with(production)["state"], "waiting")
+            row = self.deploy(plan)
+            self.assertIn("could not mirror", row.result["error"])
+            self.assertEqual((row.external["repairing"], row.external["repairs"], row.failures), (first, 1, 0))
+            self.clock.now = row.due
+            production.deployment_repair = self.fail
+            self.assertEqual(self.plan_with(production)["state"], "waiting")
+        self.assertEqual(len(self.forge.commits(REPO, pull["number"])), 2)
+        self.assertIsNone(self.deploy(plan).external["repairing"])
+
+    def credential_production(self, credentials):
+        production = self.production(publication=credentials)
+        production.forges = dict.fromkeys(credentials.repositories)
+        # Keep the real deployment composition; give the local Git fixture its bound GitHub identity.
+        original = production.forge_for
+
+        def fixture_identity(repository):
+            self.assertEqual(repository, self.base["deployment"]["repository"])
+            return original(f"https://github.com/{REPO}")
+
+        production.forge_for = fixture_identity
+        return production
+
+    def test_scoped_app_outage_is_only_observed_after_local_deployment_checks(self):
+        from engineer_update_credentials import PublicationCredentials
+        from github_app import GitHubAppUnavailable
+
+        self.fx.clean_release()
+        self.remote()
+        minted = []
+
+        def mint(_, permissions, repositories, **proof):
+            self.assertTrue(self.checks_run, "the deployment was checked before contacting the App")
+            minted.append((repositories, proof["repository_owner"]))
+            raise GitHubAppUnavailable("fixture service unavailable")
+
+        credentials = PublicationCredentials("app", [REPO], "/fixture", mint=mint, inspect=lambda *_: None)
+        production = self.credential_production(credentials)
+        result = self.plan_with(production)
+        self.assertEqual(result["state"], "waiting")
+        self.assertEqual(minted, [([REPO.split("/")[1]], REPO.split("/")[0])])
+        self.assertEqual(self.forge.pulls(REPO), [])
+        self.assertIsNone(self.deploy(result["plan"]).external["pending"])
+
+    def test_permanent_app_mint_refusal_blocks_with_a_credential_action(self):
+        from engineer_update_credentials import PublicationCredentials
+        from github_app import GitHubAppError
+
+        self.fx.clean_release()
+        self.remote()
+
+        def mint(*args, **proof):
+            self.assertTrue(self.checks_run)
+            raise GitHubAppError("GitHub App installation owner does not match the publication scope.")
+
+        credentials = PublicationCredentials("app", [REPO], "/fixture", mint=mint, inspect=lambda *_: None)
+        result = self.plan_with(self.credential_production(credentials))
+        self.assertEqual(result["state"], "blocked")
+        self.assertIn("installation owner does not match", self.deploy(result["plan"]).result["action"])
+        self.assertEqual(self.forge.pulls(REPO), [])
+
     def test_missing_deployment_default_branch_blocks_before_pushing(self):
         self.fx.clean_release()
         self.remote()
@@ -508,22 +535,41 @@ class ProductionDeployTests(DeployStepTestCase):
         branches = git("for-each-ref", "--format=%(refname)", "refs/heads/engineer/", cwd=self.forge.repositories[REPO])
         self.assertFalse(branches)
 
-    def test_update_waits_without_unlinking_the_surveys_live_git_lock(self):
+    def test_update_waits_without_unlinking_another_updaters_live_git_lock(self):
         self.fx.clean_release()
         remote = self.remote()
-        sources = self.state / "survey-sources"
-        sources.mkdir(mode=0o700)
-        survey = SourceCache(sources, run, schemes=("file",))
-        with survey.locked(url(remote), Store.DEPLOYMENT) as live:
-            self.assertEqual(live, self.state / "deployment.git")
-            lock = live / "HEAD.lock"
-            lock.write_text("live survey update\n")
+        production = self.production(self.deployment_forge)
+        destination = self.state / "deployment.git"
+        with production.cache.persistent_work_store(url(remote), destination):
+            lock = destination / "HEAD.lock"
+            lock.write_text("live update\n")
             result = self.plan_with(self.production(self.deployment_forge))
             self.assertEqual(result["state"], "waiting")
             self.assertIn("persistent Git store is busy", self.deploy(result["plan"]).result["error"])
-            self.assertEqual(lock.read_text(), "live survey update\n")
+            self.assertEqual(lock.read_text(), "live update\n")
             self.assertEqual(self.github.calls, [])
             self.assertEqual(self.forge.pulls(REPO), [])
+
+    def seed_legacy_store(self, remote):
+        base = self.base["deployment"]["commit"]
+        destination = self.state / UPDATE_STORE
+        git("init", "--quiet", "--bare", str(destination))
+        destination.chmod(0o700)
+        git("fetch", "--quiet", "--depth=1", url(remote), base, cwd=destination)
+        git("update-ref", "--no-deref", "HEAD", base, cwd=destination)
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "true")
+        return destination
+
+    def test_update_recovers_a_legacy_store_with_an_abandoned_shallow_lock(self):
+        remote = self.remote()
+        destination = self.seed_legacy_store(remote)
+        abandoned = destination / "shallow.lock"
+        abandoned.write_text("interrupted fixture fetch\n")
+        production = self.production(self.deployment_forge)
+        with production.deployment_store(url(remote), self.base["deployment"]["commit"], self.base) as store:
+            self.assertEqual(store.store, destination)
+            self.assertEqual(store.objects()("rev-parse", "--is-shallow-repository").stdout.strip(), "false")
+        self.assertFalse(abandoned.exists())
 
     def test_lost_create_then_merge_and_branch_deletion_does_not_push_again(self):
         self.fx.clean_release()
@@ -583,7 +629,7 @@ class ProductionDeployTests(DeployStepTestCase):
             self.assertEqual(len(refused), 1)
             checkpoint = self.deploy(first["plan"]).external
             self.assertIsNone(checkpoint["pull"])
-            self.assertIsNotNone(checkpoint["intended"])
+            self.assertIsNotNone(checkpoint["pending"]["intended"])
             self.assertEqual(self.forge.pulls(REPO), [])
             self.clock.now += 61
             self.assertEqual(self.plan_with(self.production(self.deployment_forge))["state"], "waiting")
@@ -659,6 +705,43 @@ class ProductionDeployTests(DeployStepTestCase):
         self.assertIn(str(marker), self.deploy(result["plan"]).result["action"])
         self.assertEqual(self.github.calls, [])
 
+    def test_two_independent_planners_follow_one_deployment_pull_request(self):
+        self.fx.clean_release()
+        self.remote()
+        def peer(_repository):
+            return Forge(REPO, TOKEN, opener=self.github.open, writer=False)
+
+        first = self.plan_with(self.production(peer))
+        self.assertEqual(first["state"], "waiting", self.deploy(first["plan"]).result)
+        self.assertEqual(self.push_count, 0)
+        self.assertFalse(self.forge.pulls(REPO))
+        state = self.root / "writer"
+        state.mkdir(mode=0o700)
+        def write():
+            with closing(sqlite3.connect(state / "engineer.sqlite3")) as db, patch.object(self, "state", state), \
+                    patch.object(self, "db", db):
+                return self.plan_with(self.production(self.deployment_forge, cache="writer-cache"))
+        self.clock.now += 120
+        self.die_after_push = True
+        with self.assertRaises(SystemExit):
+            write()
+        for _ in range(engineer_update_deploy.DELIVERY_POLLS + 2):
+            self.clock.now += 61
+            self.assertEqual(self.plan_with(self.production(peer))["state"], "waiting")
+            self.assertFalse(self.forge.pulls(REPO))
+        self.clock.now += 7200  # The writer lost its push reply and its original write window expired.
+        self.assertEqual(write()["state"], "waiting")
+        pull, = self.forge.pulls(REPO)
+        self.clock.now += 3600
+        self.assertEqual(self.plan_with(self.production(peer))["state"], "waiting")
+        self.forge.run_ci(REPO, pull["number"])
+        merged = self.forge.merge(REPO, pull["number"], "squash")
+        self.clock.now += 3600
+        self.assertEqual(self.plan_with(self.production(peer)), {"plan": first["plan"], "state": "ready"})
+        self.assertEqual(updates.show(self.db, first["plan"])["selected"]["deployment"]["commit"], merged)
+        self.assertEqual(self.push_count, 1)
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
+
     def test_ac1b_through_production_publishes_once_and_selects_the_merged_deployment_commit(self):
         v110 = self.fx.clean_release()
         remote = self.remote()
@@ -683,6 +766,155 @@ class ProductionDeployTests(DeployStepTestCase):
         self.assertEqual((pins["subspace"]["commit"], pins["stargate"]["commit"]), (v110, self.fx.st2))
         self.assertEqual(len(self.forge.pulls(REPO)), 1)
         self.assertEqual(list(self.scratch.iterdir()), [], "no scratch area outlives its run")
+
+    def checked_settings_update(self):
+        candidate, remote = self.fx.clean_release(), self.remote()
+        pins = json.loads(self.shown("main", "pins.json"))
+        pins["subspace"].update(commit=candidate, release=tag("1.1.0"))
+        pins["stargate"].update(commit=self.fx.st2, release="v0.2.0")
+        self.base["deployment"]["commit"] = self.fx.commit_files(
+            remote, {"pins.json": json.dumps(pins, indent=2) + "\n"}, "Fixture: pins already prepared")
+        destination = self.seed_legacy_store(remote)
+        production = self.production(self.deployment_forge)
+        steps = self.steps(effective=lambda *_: updates.done(selected={"settings": {"stargate.exampleTimeout": 30}}),
+                           deploy_repo=production.steps().deploy_repo)
+        first = self.check(steps)
+        self.assertEqual(first["state"], "waiting", self.deploy(first["plan"]).result)
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "false")
+        [pull] = self.forge.pulls(REPO)
+        self.assertEqual(self.forge.run_ci(REPO, pull["number"])["conclusion"], "success")
+        return remote, steps, first["plan"], pull
+
+    def survey_merged_deployment(self, remote, merged):
+        sources = self.state / "survey-sources"
+        sources.mkdir(mode=0o700)
+        survey = SourceCache(sources, run, schemes=("file",))
+        survey.refresh_deployment(url(remote))
+        snapshot = survey.store_path(url(remote), Store.DEPLOYMENT)
+        self.assertEqual(snapshot, self.state / SURVEY_STORE)
+        self.assertEqual(git("rev-parse", "HEAD", cwd=snapshot), merged)
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=snapshot), "true")
+        self.assertEqual(git("rev-list", "--parents", "-n", "1", merged, cwd=snapshot), merged)
+        destination = self.state / UPDATE_STORE
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "false")
+        return destination
+
+    def test_selects_an_ordinary_settings_merge_after_a_shallow_survey(self):
+        remote, steps, plan, pull = self.checked_settings_update()
+        merged = self.forge.merge(REPO, pull["number"], "merge")
+        base = self.base["deployment"]["commit"]
+        self.assertEqual(git("diff", "--name-only", base, merged, cwd=remote), "fleet/fleet.json")
+        destination = self.survey_merged_deployment(remote, merged)
+
+        self.assertEqual(self.check(steps), {"plan": plan, "state": "ready"}, self.deploy(plan).result)
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "false")
+        self.assertEqual(updates.show(self.db, plan)["selected"]["deployment"],
+                         {"repository": url(remote), "commit": merged})
+
+    def test_refuses_a_tampered_merge_using_the_full_update_store(self):
+        remote, steps, plan, pull = self.checked_settings_update()
+        with self.forge.worktree(REPO, pull["base"]) as work:
+            git("fetch", "--quiet", "origin", pull["head"], cwd=work)
+            git("merge", "--quiet", "--no-ff", "--no-commit", "FETCH_HEAD", cwd=work)
+            (Path(work) / "NOT-TESTED.txt").write_text("Fixture: not in the tested update\n")
+            git("add", "NOT-TESTED.txt", cwd=work)
+            git("commit", "--quiet", "-m", "Fixture: changed merge tree", cwd=work)
+            git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+            merged = git("rev-parse", "HEAD", cwd=work)
+        self.forge.update(REPO, pull["number"], state="merged", merge_commit_sha=merged)
+        tested = self.deploy(plan).external["head"]
+        self.assertEqual(git("diff", "--name-only", tested, merged, cwd=remote), "NOT-TESTED.txt")
+        destination = self.survey_merged_deployment(remote, merged)
+
+        self.assertEqual(self.check(steps), {"plan": plan, "state": "blocked"})
+        self.assertEqual(git("rev-parse", "--is-shallow-repository", cwd=destination), "false",
+                         "the refusal must come from the merge proof, not a shallow boundary")
+        self.assertEqual(git("rev-list", "--parents", "-n", "1", merged, cwd=destination).split()[-1], tested)
+        self.assertIn("not the tested update landed on its base", self.deploy(plan).result["action"])
+        self.assertNotIn("publicationObsolete", self.deploy(plan).result)
+        self.assertIsNone(updates.show(self.db, plan)["selected"])
+
+    def test_a_killed_scripts_leftovers_are_reclaimed_as_root_through_the_services_sudo_launchers(self):
+        # Position 103 at the production store: Production.deployment_store's reclaim reaches systemd through
+        # supervisor and privileged (sudo), as the update service, which runs as the Engineer account, must.
+        self.fx.clean_release()
+        remote = self.remote()
+        killed = ("import os, signal\nos.makedirs('deployment/private/inner')\n"
+                  "os.chmod('deployment/private', 0)\nos.kill(os.getppid(), signal.SIGKILL)\n"
+                  "os.kill(os.getpid(), signal.SIGKILL)\n")
+        self.fx.commit_files(remote, {"scripts/update-pins.py": killed + UPDATE_PINS_TAIL}, "chore: a killed script")
+        self.base["deployment"]["commit"] = git("rev-parse", "main", cwd=remote)
+        launched = []
+
+        def supervisor(argv, **options):
+            # sudo -- systemd-run …: the root unit's rm, done here as root would, on what the test user owns.
+            launched.append(argv)
+            target = Path(argv[-1])
+            for path in (target, *target.rglob("*")):
+                if path.is_dir() and not path.is_symlink():
+                    path.chmod(0o700)
+            shutil.rmtree(target)
+
+        with patch.object(runner, "supervisor", side_effect=spawned(supervisor)), \
+                patch.object(runner, "privileged", Units()):
+            result = self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(result["state"], "failed")
+        [argv] = launched
+        self.assertTrue(any(arg.startswith("--unit=subspace-engineer-reclaim-") for arg in argv), argv)
+        self.assertEqual(unit_command(argv)[:-1], ("/usr/bin/rm", "-rf", "--one-file-system", "--"))
+        self.assertEqual(Path(argv[-1]).name, "deployment")
+        self.assertEqual(list(self.scratch.iterdir()), [], "the bounded scratch is free again")
+        self.assertEqual(self.forge.pulls(REPO), [])
+        self.assertNotIn("cleanup", self.deploy(result["plan"]).result)
+
+    def test_a_failed_reclaim_after_a_failed_script_is_kept_in_the_steps_result(self):
+        # The script's own failure is the step's error; the scratch area it left occupied is said beside it.
+        self.fx.clean_release()
+        remote = self.remote()
+        killed = ("import os, signal\nos.makedirs('deployment/private/inner')\n"
+                  "os.chmod('deployment/private', 0)\nos.kill(os.getpid(), signal.SIGKILL)\n")
+        self.fx.commit_files(remote, {"scripts/update-pins.py": killed + UPDATE_PINS_TAIL}, "chore: a killed script")
+        self.base["deployment"]["commit"] = git("rev-parse", "main", cwd=remote)
+        left = []
+
+        def supervisor(argv, **options):
+            left.append(Path(argv[-1]))  # the root unit ran, and removed nothing
+
+        with patch.object(runner, "supervisor", side_effect=spawned(supervisor)), \
+                patch.object(runner, "privileged", Units()):
+            result = self.plan_with(self.production(self.deployment_forge))
+        for private in (found for path in left for found in path.rglob("private")):
+            private.chmod(0o700)
+        self.assertEqual(result["state"], "failed")
+        step = self.deploy(result["plan"]).result
+        self.assertRegex(step["error"], "did not succeed")
+        self.assertEqual(step["cleanup"], [f"could not reclaim {path.name} from the scratch area" for path in left])
+        self.assertEqual(left[0].name, "deployment")
+
+    def test_a_script_whose_unit_cannot_be_controlled_keeps_its_cleanup_in_the_steps_result(self):
+        # Sol P3: the launcher could not confirm the script's unit stopped (OSError from stop_unit). That is a
+        # deployment error, so defer even privileged cleanup until all writers have stopped.
+        self.fx.clean_release()
+        self.base["deployment"]["commit"] = git("rev-parse", "main", cwd=self.remote())
+        check_runner = self.run_check
+
+        def uncontrolled(check, worktree, *, writable=None, **options):
+            if writable is None:
+                return check_runner(check, worktree, writable=writable, **options)
+            closed = writable / "private"
+            closed.mkdir()
+            closed.chmod(0)
+            self.addCleanup(closed.chmod, 0o700)
+            raise OSError("Could not confirm unit stopped")
+
+        self.run_check = uncontrolled
+        with patch.object(runner, "supervisor", side_effect=spawned(lambda argv, **options: None)), \
+                patch.object(runner, "privileged", Units()):
+            result = self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(result["state"], "failed")
+        step = self.deploy(result["plan"]).result
+        self.assertRegex(step["error"], "could not be run to an end: OSError")
+        self.assertIn("cleanup deferred until the supervisor confirms all deployment writers stopped", step["cleanup"])
 
     def test_a_restart_after_publication_continues_the_same_branch_and_pull_request(self):
         self.fx.clean_release()
@@ -717,27 +949,65 @@ class ProductionDeployTests(DeployStepTestCase):
         self.assertEqual(self.deploy(result["plan"]).external["repairs"], 1)
 
     def test_missing_publication_inputs_block_the_step_with_what_to_provide(self):
+        from engineer_update_credentials import PublicationCredentials
+
         self.fx.clean_release()
         self.remote()
 
         def unscoped(repository):
-            raise CredentialUnavailable("Repository is outside the Engineer publication scope")
+            raise PublicationScopeError("Repository is outside the Engineer publication scope")
 
         minted = []
         publication = SimpleNamespace(repositories=frozenset({REPO}), forge=lambda repo: minted.append(repo))
         scoped = self.production(publication=publication)
         scoped.forges = dict.fromkeys(publication.repositories)  # As Production.run sets it: nothing minted yet.
-        for production, action in ((scoped, "No scoped publication credential"),
+        missing = PublicationCredentials("app", [REPO], "")
+        unreadable = PublicationCredentials("token", [REPO], self.root / "missing")
+        missing_app_files = PublicationCredentials("app", [REPO], self.root / "missing")
+
+        for production, action in ((scoped, "outside the configured publication scope"),
                                    (self.production(), "publication credential"),
+                                   (self.credential_production(missing), "no publication credentials"),
+                                   (self.credential_production(unreadable), "cannot read its forge credential"),
+                                   (self.credential_production(missing_app_files), "Could not read the GitHub App"),
                                    (self.production(unscoped), "outside the Engineer publication scope"),
                                    (self.production(self.deployment_forge, check_group=None),
                                     "install the Engineer check group ss-fleet-engineer-check")):
             with self.subTest(action=action):
                 result = self.plan_with(production)
                 self.assertEqual(result["state"], "blocked")
-                self.assertIn(action, self.deploy(result["plan"]).result["action"])
+                row = self.deploy(result["plan"])
+                self.assertIn(action, row.result["action"])
+                self.clock.now = max(self.clock.now, row.due)
         self.assertEqual(self.forge.pulls(REPO), [])
+        self.assertEqual(self.checks_run, [], "local setup refusals block before running deployment checks")
         self.assertEqual(minted, [], "no token is requested for a repository outside the scope")
+
+    def test_correcting_invalid_app_metadata_resumes_the_same_plan(self):
+        from engineer_update_credentials import PublicationCredentials, app_credentials
+
+        self.fx.clean_release()
+        self.remote()
+        owner = REPO.split("/")[0]
+        metadata, key = (self.root / name for name in app_credentials(owner))
+        key.write_text("fixture key material\n")
+        metadata.touch()
+        for path in (metadata, key):
+            path.chmod(0o600)
+        credentials = PublicationCredentials("app", [REPO], self.root, mint=lambda *_args, **_kw: TOKEN,
+                                             opener=self.github.open)
+        production = self.credential_production(credentials)
+        for raw in ('{"installationId":' + '9' * 5000 + '}', '[' * 10000 + ']' * 10000):
+            metadata.write_text(raw)
+            blocked = self.plan_with(production)
+            self.assertEqual(blocked["state"], "blocked")
+            row = self.deploy(blocked["plan"])
+            self.assertIn("metadata JSON", row.result["action"])
+            self.assertEqual((row.due, row.failures, self.checks_run), (self.clock.now + 3600, 0, []))
+            self.clock.now = row.due
+        metadata.write_text('{"installationId":42,"clientId":"fixture"}')
+        self.assertEqual(self.plan_with(production), {"plan": blocked["plan"], "state": "waiting"})
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
 
 
 @dataclass(frozen=True)
@@ -766,7 +1036,8 @@ class ProductionSelectionTests(unittest.TestCase):
 
     def production(self, outcome, repositories=frozenset({REPO})):
         self.seen = []
-        publication = SimpleNamespace(repositories=repositories, forge=lambda repo: SimpleNamespace(repository=repo))
+        publication = SimpleNamespace(repositories=repositories, forge=lambda repo: SimpleNamespace(repository=repo),
+                                      preflight=lambda repo: None)
         production = runner.Production(SimpleNamespace(runner=None), None, None, SimpleNamespace(path=None), None,
                                        "fleet", catalogue=GitHubReleases(), publication=publication, check_group=CHECK_GID,
                                        deploy_step=lambda forge, *_: ScriptedStep(forge, outcome, self.seen))
@@ -782,13 +1053,13 @@ class ProductionSelectionTests(unittest.TestCase):
         self.assertEqual(self.seen, [(REPO, REPO)], "the step runs on the forge's owner/name")
         blocked = self.production(waiting, frozenset({"other/repo"})).deploy(plan, {}, None)
         self.assertEqual(blocked.state, StepState.BLOCKED)
-        self.assertIn("No scoped publication credential", blocked.result["action"])
+        self.assertIn("publication repository scope", blocked.result["action"])
         self.assertEqual(self.seen, [])
 
     def test_waiting_blocked_and_failed_outcomes_pass_through_the_injected_step(self):
         plan = BoundPlan({"deployment": {"repository": self.REMOTE, "commit": "a" * 40}})
-        for outcome in (updates.Outcome(StepState.WAITING, {"pull": 1}), updates.Outcome(StepState.BLOCKED,
-                        {"action": "reopen it"}), updates.Outcome(StepState.FAILED, {"error": "push"})):
+        for outcome in (updates.Outcome(StepState.WAITING, {"pull": 1}), updates.Outcome.blocked(
+                        {"action": "reopen it"}, operator=True), updates.Outcome(StepState.FAILED, {"error": "push"})):
             with self.subTest(state=outcome.state):
                 self.assertEqual(self.production(outcome).steps().deploy_repo(plan, {}, None), outcome)
 

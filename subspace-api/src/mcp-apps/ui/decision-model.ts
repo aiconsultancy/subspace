@@ -190,6 +190,19 @@ export function answerArguments(
   };
 }
 
+export function pendingReviewers(decision: Decision) {
+  const members = decision.requiredApprovers;
+  if (!members?.length)
+    return decision.requiredApprover?.displayName ?? decision.assignee?.displayName;
+  const approved = new Set(decision.approvalProgress?.approvedBy);
+  const names = members
+    .filter((member) => !member.userId || !approved.has(member.userId))
+    .map((member) => member.displayName);
+  return new Intl.ListFormat("en", {
+    type: decision.approvalProgress?.mode === "any" ? "disjunction" : "conjunction",
+  }).format(names);
+}
+
 export type StatusLine = { text: string; tone: Tone };
 
 /** The card's status line: what happened, or what the reader can do now. */
@@ -198,9 +211,9 @@ export function statusLine(decision: Decision, clock: Clock): StatusLine {
   switch (decision.status) {
     case "proposed": {
       if (!mayAnswer(decision)) {
-        const waiting = decision.requiredApprover ?? decision.assignee;
+        const waiting = pendingReviewers(decision);
         return {
-          text: joinParts(["Proposed", waiting ? `Waiting for ${waiting.displayName}` : null]),
+          text: joinParts(["Proposed", waiting ? `Waiting for ${waiting}` : null]),
           tone: "warning",
         };
       }

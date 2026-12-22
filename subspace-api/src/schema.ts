@@ -433,6 +433,7 @@ export const agentCredentials = pgTable(
     id: id(),
     organisationId: organisationId(),
     userId: uuid("user_id").notNull(),
+    restoreService: boolean("restore_service").notNull().default(false),
     /** The SHA-256 of the certificate's DER encoding in lower-case hex. */
     fingerprint: text().notNull(),
     /** The JWS algorithm the key signs with: EdDSA for Ed25519, ES256 for ECDSA P-256. */
@@ -2333,6 +2334,7 @@ export const serviceIdentitySwitch = pgTable(
   {
     id: integer().primaryKey(),
     enabled: boolean().notNull().default(false),
+    retirementReceipt: text("retirement_receipt"),
     changedAt: timestamp("changed_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [check("service_identity_switch_one", sql`${t.id} = 1`)],

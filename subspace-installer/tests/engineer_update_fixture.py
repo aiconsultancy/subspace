@@ -2,8 +2,9 @@
 repository, an AICD-style fork, LocalForge, FakeDecisionsAPI and a scripted model. Everything is local: file://
 remotes, a loopback HTTP server and a stub opencode, with fictional organisations and example.com people."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from base64 import urlsafe_b64decode
+from email.message import Message
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -20,7 +21,8 @@ import threading
 import time
 from types import MappingProxyType
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_inventory_fixture import GIT_ENV, MAIN, Host, git, url  # noqa: E402
@@ -47,6 +49,7 @@ def runtime_source(stargate, timeout=30, auth=("password", "certificate")):
     release, ref = stargate
     return f'''"""Fixture installer runtime: the recommended Stargate pair and effective settings."""
 
+ENGINEER_INTERFACE = ("effective-config --installed", "plan --installed", "plan --offline")
 STARGATE_RELEASE = "{release}"
 STARGATE_REF = "{ref}"
 DEFAULTS = {{"stargate": {{"exampleTimeout": {timeout}}}, "irc": {{"auth": "{auth[0]}"}}}}
@@ -515,6 +518,7 @@ class LocalTransport(Forge):
         super().__init__("example-org/subspace", token, opener=self.open)
         self.local, self.repo = local, repo
         self.fail_status = False
+        self.numbered_missing = False
         self.lose_lookup = False
         self.default_name = "main"
         self.requests = []
@@ -543,7 +547,7 @@ class LocalTransport(Forge):
 
     def reply(self, method, path, *, query=None, data=None):
         if path == "":
-            return {"default_branch": self.default_name}
+            return {"default_branch": self.default_name, "full_name": self.repository, "id": 101}
         if path.startswith("/git/ref/heads/"):
             branch = unquote(path.rsplit("/", 1)[-1])
             sha = self.local.ref(self.repo, branch)
@@ -559,6 +563,8 @@ class LocalTransport(Forge):
         if path == "/pulls" and method == "POST":
             return self._pull(self.local.create(self.repo, **data))
         if path.startswith("/pulls/"):
+            if self.numbered_missing:
+                raise FileNotFoundError(path)
             if self.fail_status:
                 raise ForgeError("Fixture forge status unavailable")
             return self._pull(self.local.find_number(self.repo, int(path.rsplit("/", 1)[-1])))
@@ -573,13 +579,53 @@ class LocalTransport(Forge):
         return run(argv, env, **kwargs)
 
 
+class PagedPublicationLookup:
+    """The final pre-POST recheck sees a short page; an existing closed PR is on page two."""
+
+    def __init__(self, opener, local, repository, render, has_pushed):
+        self.opener, self.local, self.repository, self.render = opener, local, repository, render
+        self.has_pushed = has_pushed
+        self.initial_after_push = False
+        self.pages = []
+        self.pull = None
+
+    def __call__(self, request, *, timeout):
+        url = urlsplit(request.full_url)
+        if request.method != "GET" or not url.path.endswith("/pulls") or not self.has_pushed():
+            return self.opener(request, timeout=timeout)
+        if not self.initial_after_push:
+            self.initial_after_push = True
+            return self.opener(request, timeout=timeout)
+
+        query = {key: values[0] for key, values in parse_qs(url.query).items()}
+        assert query["state"] == "all"
+        page = query.get("page", "1")
+        self.pages.append(page)
+        if self.pull is None:
+            branch = query["head"].split(":", 1)[1]
+            self.pull = self.local.create(self.repository, branch, "main", "Fixture PR", "Already closed")
+            self.local.update(self.repository, self.pull["number"], state="closed")
+        headers = Message()
+        if page == "1":
+            next_url = url._replace(query=urlencode({**query, "page": "2"})).geturl()
+            headers["Link"] = f'<{next_url}>; rel="next"'
+            rows = []
+        elif page == "2":
+            rows = [self.render(self.local.find_number(self.repository, self.pull["number"]))]
+        else:
+            raise AssertionError(f"Unexpected pull listing page {page}")
+        return addinfourl(BytesIO(json.dumps(rows).encode()), headers, request.full_url, 200)
+
+
 class FakeDecisionsAPI:
     """A loopback Subspace Decisions API: POST /api/v1/decisions, GET /api/v1/decisions/{id}, and GET
     /api/v1/decisions?tag=… to search. Each request needs the bearer token the API would accept: token, a string or
     a predicate on the token, refuses anything else with 401. A decision's tags follow the API's rule (TAG). answer()
     records an admin's answer as the API would after a chat or web answer. Use it as a context manager; base_url is
     its origin. It deliberately stays a minimal subset of the Decisions API: only what the Engineer's decisions client
-    uses."""
+    uses. While drop_created is true, a create commits and then the connection closes without a response, as when a
+    response is lost. With create_gate set to an Event, a create commits only once the event is set, as a slow
+    server's would after a client's timeout."""
 
     REQUIRED = ("projectId", "title", "decidedOn", "decision")
     TOKEN = "example-agent-token"
@@ -590,6 +636,10 @@ class FakeDecisionsAPI:
     def __init__(self, token=TOKEN):
         self.decisions, self.requests, self.lock = {}, [], threading.Lock()
         self.accepts = token if callable(token) else token.__eq__
+        self.drop_created = False
+        self.create_gate = None  # an Event a create waits on before it commits, as a slow server's does
+        self.conflict_header = None
+        self.creates_arrived = 0
         api = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -598,11 +648,14 @@ class FakeDecisionsAPI:
 
             def reply(self, status, body, kind="application/json"):
                 data = json.dumps(body).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", kind)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                with suppress(BrokenPipeError, ConnectionResetError):  # A client that gave up hears nothing.
+                    self.send_response(status)
+                    self.send_header("Content-Type", kind)
+                    self.send_header("Content-Length", str(len(data)))
+                    if status == 409 and api.conflict_header:
+                        self.send_header("Subspace-Problem-Type", api.conflict_header)
+                    self.end_headers()
+                    self.wfile.write(data)
 
             def problem(self, status, detail):
                 self.reply(status, {"status": status, "detail": detail}, "application/problem+json")
@@ -642,9 +695,15 @@ class FakeDecisionsAPI:
                     body = json.loads(raw) if raw else None
                 except (ValueError, RecursionError):
                     malformed = malformed or "Invalid request JSON."
+                if method == "POST" and api.create_gate is not None:
+                    api.creates_arrived += 1
+                    api.create_gate.wait(10)  # Still committing after the client has given up.
                 with api.lock:
                     status, reply = self.respond(method, path, query, authorised, body, malformed)
                     api.requests.append({"method": method, "path": path, "query": query, "body": body, "status": status})
+                    if api.drop_created and method == "POST" and status == 201:
+                        self.close_connection = True  # Committed; the response is lost.
+                        return None
                 return self.reply(status, reply) if status < 400 else self.problem(status, reply)
 
             def do_GET(self):
@@ -729,7 +788,7 @@ class FakeDecisionsAPI:
     def answer(self, identifier, option):
         """Record the admin's answer: the decision is accepted with option selected, at the next version."""
         with self.lock:
-            decision = next(item for item in self.decisions.values() if identifier in (item["id"], item["identifier"]))
+            decision = next(item for item in self.decisions.values() if identifier in (item["id"], item.get("identifier")))
             if option not in {choice["id"] for choice in decision["choices"]["options"]}:
                 raise ValueError(f"{identifier} has no option {option}")
             decision.update(status="accepted", selectedOptionId=option, version=decision["version"] + 1)

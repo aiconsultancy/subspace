@@ -148,14 +148,14 @@ const listener = config({
   AGENT_PORT: "3001",
 }).agent!;
 const resources = stubResources(stub);
-const app = agentRoutes(listener, resources, false, directory).pipe(
+const app = agentRoutes(listener, resources, false, null, directory).pipe(
   Layer.provide(BunHttpServer.layerHttpServices),
 );
 const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
 afterAll(() => dispose());
 
 test("the legacy listener cannot revise documents when signed officer writes are required", async () => {
-  const signedWrites = agentRoutes(listener, resources, true, directory).pipe(
+  const signedWrites = agentRoutes(listener, resources, true, null, directory).pipe(
     Layer.provide(BunHttpServer.layerHttpServices),
   );
   const web = HttpRouter.toWebHandler(signedWrites, { disableLogger: true });
@@ -330,6 +330,27 @@ test("one active agent resolves however many deactivated records share its name 
 });
 
 describe("requests on the agent listener", () => {
+  test("a header agent carries the same app-role policy as a bearer agent", async () => {
+    const routes = agentRoutes(listener, resources, false, "Example.Admin", directory).pipe(
+      Layer.provide(BunHttpServer.layerHttpServices),
+    );
+    const web = HttpRouter.toWebHandler(routes, { disableLogger: true });
+    try {
+      const response = await web.handler(
+        new Request("http://127.0.0.1:3001/api/v1/me", {
+          headers: { Host: "127.0.0.1:3001", "X-Subspace-Agent": "Ouzel" },
+        }),
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        roleSource: "lowerOfBoth",
+        isAdmin: false,
+        role: "member",
+      });
+    } finally {
+      await web.dispose();
+    }
+  });
   test("act as the named agent, by name or IRC nick, never as an administrator", async () => {
     for (const reference of ["Ouzel", "ouzel", "OUZEL-IRC"]) {
       const response = await send("/api/v1/me", reference);

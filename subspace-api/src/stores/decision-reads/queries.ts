@@ -1,8 +1,9 @@
-import { and, eq, exists, inArray, sql, type SQL } from "drizzle-orm";
+import { and, eq, exists, inArray, not, sql, type SQL } from "drizzle-orm";
+import { approvalDecision } from "../decision-access/query";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
 import { isUuid } from "../../validation";
-import type { DecisionFilterPlan } from "./contract";
+import type { DecisionFilterPlan, DecisionScope } from "./contract";
 
 type Tables = Pick<
   typeof postgres | typeof sqlite,
@@ -11,12 +12,19 @@ type Tables = Pick<
 
 /**
  * Scalar reads share SQL; full decision and revision rows keep native codecs. A service identity's
- * reads (`serviceProjectId`, from `Member.service`) see its project's decisions only, and no issues.
+ * reads see its project's decisions only, never an approval decision, whose title, text and target
+ * name issues and documents, and no issues.
  */
-export function decisionQueries(tables: Tables, organisationId: string, serviceProjectId?: string) {
+export function decisionQueries(
+  tables: Tables,
+  reader: Pick<DecisionScope, "organisationId" | "service">,
+) {
   const { decisions, decisionRevisions, projects, users, issues, decisionIssues } = tables;
-  const confined = serviceProjectId ? eq(decisions.projectId, serviceProjectId) : undefined;
-  const issuesHidden = serviceProjectId ? sql`false` : undefined;
+  const { organisationId, service } = reader;
+  const confined = service
+    ? and(eq(decisions.projectId, service.projectId), not(approvalDecision(decisions.choices)))
+    : undefined;
+  const issuesHidden = service ? sql`false` : undefined;
   const issueJoin = and(
     eq(issues.organisationId, organisationId),
     eq(issues.id, decisionIssues.issueId),

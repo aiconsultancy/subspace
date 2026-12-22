@@ -71,10 +71,19 @@ export function problem<Status extends ProblemStatus>(
   return { type: "about:blank", title: titles[status], status, detail, currentVersion, errors: {} };
 }
 
+/** A change made against an older version of a resource (409), naming the current one. */
+export const staleVersion = (resource: string, version: number) =>
+  problem(
+    409,
+    `The ${resource} changed. Reload it and retry. Current version is ${version}.`,
+    version,
+  );
+
 /**
  * Stable problem types a client may branch on, in a problem's `type`. Every other problem is
  * `about:blank`, and its title and status are all it promises.
  */
+
 export const problemTypes = {
   /** The request's body or fields are malformed (400). */
   invalidRequest: "urn:subspace:problem:invalid-request",
@@ -87,6 +96,10 @@ export const problemTypes = {
   uploadInProgress: "urn:subspace:problem:upload-in-progress",
   /** A caller's idempotency key that already added evidence to a different issue (409). */
   idempotencyKeyReused: "urn:subspace:problem:idempotency-key-reused",
+  /** The project cannot accept new decisions while archived (409). */
+  decisionProjectArchived: "urn:subspace:problem:decision-project-archived",
+  /** Neither the service assignee nor its enrolling administrator can answer (409). */
+  decisionServiceAssigneeUnavailable: "urn:subspace:problem:decision-service-assignee-unavailable",
   legacyDecisionMissing: "https://httpstatuses.com/404",
 
   /** A pairing invite that is unknown, malformed, expired, revoked or already used (401). */
@@ -114,6 +127,23 @@ export const problemTypes = {
   /** The ordered result changed since the cursor was issued (409). */
   staleCursor: "urn:subspace:problem:stale-cursor",
 } as const;
+
+/** Only the two typed proposal conflicts publish a header alongside the problem document. */
+export function sharedProblem(method: string, path: string, status: number, type: string) {
+  if (
+    method === "POST" &&
+    path === "/api/v1/decisions" &&
+    status === 409 &&
+    (type === problemTypes.decisionProjectArchived ||
+      type === problemTypes.decisionServiceAssigneeUnavailable)
+  )
+    return { type, publish: true };
+  const preserve =
+    (status === 404 && path.startsWith("/api/v1/decisions/")) ||
+    type === problemTypes.initiativeAccessRequired;
+  return { type: preserve ? type : `https://httpstatuses.com/${status}`, publish: false };
+}
+
 type ProblemType = (typeof problemTypes)[keyof typeof problemTypes];
 const knownTypes: ReadonlySet<string> = new Set(Object.values(problemTypes));
 

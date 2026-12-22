@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 /* Outline glyphs on a 24px grid, drawn with a 2px round stroke. */
 const glyphs = {
+  inbox: <path d="M3 13l3-7h12l3 7v5H3v-5h6l1 2h4l1-2h6" />,
   myIssues: (
     <>
       <circle cx="12" cy="12" r="9" />
@@ -9,12 +10,14 @@ const glyphs = {
     </>
   ),
   issues: <path d="M4 6h16M4 12h16M4 18h10" />,
+  trackers: <path d="M3 5h18M6 5v13h4m-4-7h4m4 0h7m-7 7h7" />,
   projects: (
     <>
       <rect x="3" y="4" width="18" height="16" rx="2" />
       <path d="M3 9h18" />
     </>
   ),
+  documents: <path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6" />,
   projectEvidence: (
     <>
       <rect x="3" y="5" width="18" height="14" rx="2" />

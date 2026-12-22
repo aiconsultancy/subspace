@@ -3,15 +3,25 @@
     question = Question(reason, installation, current, proposed, options, recommended, deferral, paths)
     body = decision_body(question, project_id=…, assignee_id=…, agent=(name, model), decided_on="YYYY-MM-DD")
     client = DecisionsClient(base_url, credential)
-    decision = ensure(client, question, body)     found by its tag first, under the planner claim
-    answer = poll(client, decision["id"], question_record(question)["options"])         None while the question is open
+    decision = ensure(client, question, body, may_create=…)   found by its tag first, under the planner claim
+    found = attached(decision)                    its checked ID, identifier and version, the floor for poll
+    result = poll(client, found.id, question_record(question)["options"], found.version)
+                                                  Pending, Answer or Closed: one typed result
 
 The same question gets the same key, and its decision the tag engineer-<key>, which the client searches before it
-creates: a create whose response was lost is found again, never repeated. The planner keeps the plan's side in
-engineer_plans (ask, attach, answer) and records question_record(question) as the result of the decide:<key> step,
-from which a local answer (engineer_requests) checks its option. The Engineer has no Subspace API identity yet
-(design Q2): credential is a callable that returns a bearer token, and NO_CREDENTIAL, the default, reads nothing and
-makes every call unavailable. Standard library only."""
+creates. The planner runs one question per key at a time, under updates.lock and its plan claim. A create that fails
+in any way, a lost response or a timeout, is reconciled by the same search before anything is sent again; and since a
+timed-out create can still be committing on the server, the planner records it and only looks it up thereafter. An empty lookup does not prove a failed write.
+
+poll reads only a well-formed decision: the one asked for, at a version no older than the last one read (the lookup's
+included), with a status from STATUSES and only an offered option selected. Anything else raises InvalidDecision, which
+is not a DecisionsUnavailable: it is never an answer, and never an outage either. The client always connects directly
+to the configured origin, whatever *_proxy variables say, and never follows a redirect.
+
+The planner keeps the plan's side in engineer_plans (ask, attach, answer) and records question_record(question) as the
+result of the decide:<key> step before any remote call, from which a local answer (engineer_requests) checks its
+option. credential is a callable that returns a bearer token, and NO_CREDENTIAL, the default, reads nothing and makes
+every call unavailable. Standard library only."""
 
 from dataclasses import dataclass
 import hashlib
@@ -21,7 +31,7 @@ import json
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from engineer_update_policy import Reason
 
@@ -31,14 +41,35 @@ TAG = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")  # Decisions tags are lowercase hyp
 OPTION_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 OPTION_LIMITS = (2, 10)
 TITLE_LIMIT, LABEL_LIMIT, DESCRIPTION_LIMIT = 200, 160, 400
-ANSWER_WINDOW_MINUTES = 60  # the longest chat answer window the API accepts
 SEARCH_PAGES = 5
+# Every status the Decisions API gives a decision; proposed is the only open one.
+STATUSES = frozenset({"proposed", "accepted", "rejected", "superseded", "withdrawn"})
 TIMEOUT = 10
-
-
 class DecisionsUnavailable(Exception):
     """The Decisions API cannot be used now: no identity, no connection, or an answer it should not give. The plan
     keeps what it has prepared and tries again on a later run."""
+
+
+class InvalidDecision(Exception):
+    """The API returned a decision the Engineer cannot read as its own question's: never taken as an answer, and not
+    an outage. The planner keeps polling, on a slower schedule, until the decision reads as its own again or a person
+    answers it locally."""
+
+
+class DecisionMissing(DecisionsUnavailable):
+    """The configured service has no visible record at this ID."""
+
+
+class ProposalRefused(DecisionsUnavailable):
+    """The API definitively refused a proposal without committing it."""
+
+    def __init__(self, status, problem):
+        super().__init__(f"Decisions API answered {status}")
+        self.status, self.problem = status, problem
+
+
+class CreateUncertain(DecisionsUnavailable):
+    """A create may still be committing on the server: the search found nothing yet, and no other create is sent."""
 
 
 def NO_CREDENTIAL():
@@ -70,6 +101,7 @@ class Question:
     recommended: str
     deferral: str
     paths: tuple  # the settings it affects, each a tuple of keys
+    tested_pair: bool = False  # Production proved both options. Omit the false default when serialising old digests.
 
     def __post_init__(self):
         ids = [option.id for option in self.options]
@@ -77,6 +109,8 @@ class Question:
             raise ValueError("A decision needs two to ten distinct options")
         if self.recommended not in ids:
             raise ValueError("The recommendation must be one of the options")
+        if self.tested_pair and (self.reason is not Reason.BEHAVIOUR_CHOICE or set(ids) != {"prepare", "keep"}):
+            raise ValueError("A tested pair needs the production prepare/keep choices")
 
     @property
     def key(self):
@@ -114,15 +148,18 @@ def recorded_options(step):
     return tuple(option for option in options if isinstance(option, str)) if isinstance(options, list) else ()
 
 
-def decision_body(question, *, project_id, assignee_id, agent, decided_on):
-    """POST /api/v1/decisions's body for question, assigned to the installation's admin, answerable over chat."""
-    name, model = agent
+def decision_body(question, *, project_id, decided_on, agent, assignee_id=None):
+    """Propose a Decision as the enrolled service agent (agent: its name and model), without captain-only chat
+    settings. Without assignee_id, enrolment's assignee applies."""
+    if len({option.label for option in question.options}) != len(question.options):
+        raise InvalidDecision("A proposal needs distinct labels")
     title = f"Update for {question.installation}: choose how to proceed"
     if len(title) > TITLE_LIMIT:
         title = title[:TITLE_LIMIT - 1] + "…"
     tested = "\n".join(f"- {option.label}: {option.evidence}" for option in question.options)
     return {
-        "projectId": project_id, "assigneeId": assignee_id, "title": title, "decidedOn": decided_on,
+        "projectId": project_id, "title": title, "decidedOn": decided_on,
+        **({"assigneeId": assignee_id} if assignee_id is not None else {}),
         "decision": f"{question.proposed}\n\nRecommended: {question.recommended}.",
         "context": f"Installation: {question.installation}\nCurrent behaviour: {question.current}\n\n"
                    f"Tested options:\n{tested}",
@@ -130,8 +167,9 @@ def decision_body(question, *, project_id, assignee_id, agent, decided_on):
         "choices": {"options": [{"id": option.id, "label": option.label, "description": option.evidence}
                                 for option in question.options],
                     "recommendedOptionId": question.recommended},
-        "tags": [question.tag], "status": "proposed", "madeByType": "agent", "madeByAgentName": name,
-        "madeByAgentModel": model, "chatAnswerWindowMinutes": ANSWER_WINDOW_MINUTES,
+        "tags": [question.tag], "status": "proposed",
+        "madeByType": "agent", "madeByAgentName": agent[0], "madeByAgentRank": "crew",
+        "madeByAgentModel": agent[1],
     }
 
 
@@ -146,7 +184,14 @@ def checked_base(url):
     if (not parts.hostname or parts.username is not None or parts.query or parts.fragment
             or parts.path not in ("", "/") or not (parts.scheme == "https" or parts.scheme == "http" and loopback)):
         raise ValueError("The Decisions API needs an HTTPS origin")
-    return url.rstrip("/")
+    host = parts.hostname.rstrip(".").encode("idna").decode("ascii").lower()
+    if not host:
+        raise ValueError("The Decisions API needs a host")
+    if ":" in host:
+        host = f"[{ipaddress.IPv6Address(host)}]"
+    port = parts.port
+    suffix = "" if port is None or port == (443 if parts.scheme == "https" else 80) else f":{port}"
+    return f"{parts.scheme}://{host}{suffix}"
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -158,13 +203,17 @@ class DecisionsClient:
     """The few Decisions API calls the Engineer makes, each signed with the credential's bearer token."""
 
     def __init__(self, base_url, credential=NO_CREDENTIAL, timeout=TIMEOUT):
-        self.open = build_opener(NoRedirect()).open
+        # ProxyHandler({}) replaces urllib's default, which reads *_proxy from the environment: the bearer token goes
+        # to the configured origin, loopback included, and nowhere else.
+        self.open = build_opener(ProxyHandler({}), NoRedirect()).open
         self.base, self.credential, self.timeout = checked_base(base_url), credential, timeout
 
-    def call(self, method, path, body=None):
+    def call(self, method, path, body=None, *, before_send=None):
         request = Request(self.base + path, method=method, data=None if body is None else json.dumps(body).encode(),
                           headers={"Accept": "application/json", "Content-Type": "application/json",
                                    "Authorization": f"Bearer {self.credential()}"})
+        if before_send is not None:
+            before_send()
         try:
             with self.open(request, timeout=self.timeout) as response:
                 raw = response.read(4 * 1024 * 1024 + 1)
@@ -175,7 +224,12 @@ class DecisionsClient:
                     raise DecisionsUnavailable("Expected a Decisions API object")
                 return result
         except HTTPError as error:
-            error.close()
+            with error:
+                if method == "GET" and error.code == 404:
+                    raise DecisionMissing("Decisions API answered 404") from None
+                if method == "POST" and error.code in (400, 401, 403, 404, 405, 409, 413, 415, 422):
+                    kind = error.headers.get("Subspace-Problem-Type") if error.headers else None
+                    raise ProposalRefused(error.code, kind) from None
             # Only the status: a problem body can quote what was sent.
             raise DecisionsUnavailable(f"Decisions API answered {error.code}") from None
         except (HTTPException, URLError, OSError, ValueError) as error:
@@ -200,35 +254,109 @@ class DecisionsClient:
                 return None
         raise DecisionsUnavailable("Too many decisions to search")
 
-    def create(self, body):
-        return self.call("POST", "/api/v1/decisions", body)
+    def create(self, body, *, before_send=None):
+        return self.call("POST", "/api/v1/decisions", body, before_send=before_send)
 
     def get(self, decision_id):
         return self.call("GET", f"/api/v1/decisions/{quote(decision_id, safe='')}")
 
 
-def ensure(client, question, body):
-    """The question's decision: found by its tag, or created once. A create whose response is lost raises; the next
-    run finds it."""
+def ensure(client, question, body, *, may_create=True, before_send=None):
+    """The question's decision: found by its tag, or created once. The caller holds the question's key alone (the
+    planner's claim under updates.lock). Without may_create, a decision not found raises CreateUncertain: an earlier
+    create may still be committing. When a create fails in any way, after the API may have committed it, the same
+    search reconciles it before anything is sent again: found, it is the decision; not found, the failure is raised. A
+    create is never repeated in the same call."""
     if body.get("tags") != [question.tag]:
         raise ValueError("The body must carry only the question's tag")
-    return client.find(body["projectId"], question.tag) or client.create(body)
+    found = client.find(body["projectId"], question.tag)
+    if found is not None:
+        return found
+    if not may_create:
+        raise CreateUncertain("An earlier proposal may still be committing; it is looked up again")
+    try:
+        return client.create(body, before_send=before_send)
+    except ProposalRefused:
+        raise
+    except DecisionsUnavailable:
+        found = client.find(body["projectId"], question.tag)
+        if found is not None:
+            return found
+        raise
+
+
+NAME = re.compile(r"[\x21-\x7e]{1,100}")  # printable ASCII without spaces, as plan names allow
+
+
+@dataclass(frozen=True)
+class Attached:
+    id: str
+    identifier: str | None
+    version: int
+
+
+def attached(decision):
+    """The found or created decision's ID, identifier and version, checked before any of them is stored: an ID or a
+    version the Engineer can't use raises InvalidDecision, and an identifier it can't record is left out."""
+    decision_id, identifier, version = decision.get("id"), decision.get("identifier"), decision.get("version")
+    if not isinstance(decision_id, str) or not NAME.fullmatch(decision_id):
+        raise InvalidDecision("The Decisions API returned a decision without a usable ID")
+    if type(version) is not int or version < 1:
+        raise InvalidDecision("The Decisions API returned a decision without a usable version")
+    usable = isinstance(identifier, str) and bool(NAME.fullmatch(identifier))
+    return Attached(decision_id, identifier if usable else None, version)
+
+
+@dataclass(frozen=True)
+class Pending:
+    version: int  # the version read, which a later poll may not go back from
 
 
 @dataclass(frozen=True)
 class Answer:
-    option: str | None  # None when the decision was rejected rather than answered
+    option: str  # one of the offered options
     version: int
 
 
-def poll(client, decision_id, options):
-    """The decision's Answer once it is accepted with one of options or rejected; None while it is open."""
+@dataclass(frozen=True)
+class Closed:
+    status: str  # rejected, withdrawn or superseded: no remote answer
+    version: int
+
+
+def verified_proposal(decision, expected, recorder):
+    """Check the detailed response, not the summary returned by the tag search."""
+    keys = ("projectId", "title", "decision", "context", "implications", "choices", "tags",
+            "madeByType", "madeByAgentRank", "madeByAgentModel")
+    name = decision.get("madeByAgentName")
+    if (not isinstance(name, str) or name.lower() != expected["madeByAgentName"].lower()
+            or any(decision.get(key) != expected[key] for key in keys)):
+        raise InvalidDecision("The proposal or tested options no longer match the question")
+    if recorder is not None and decision.get("recordedByUserId") != recorder:
+        raise InvalidDecision("The proposal does not belong to the enrolled recorder")
+
+
+def poll(client, decision_id, options, seen_version, *, observe=None):
+    """The decision as one result: Pending while it is proposed, Answer once it is accepted with one of options,
+    Closed once it is rejected, withdrawn or superseded. InvalidDecision for anything else: another decision's ID, a
+    version that is not an integer or is older than seen_version, a status that is not one of STATUSES, a selected
+    option that was not offered, or an accepted decision without one."""
     decision = client.get(decision_id)
     status, selected, version = decision.get("status"), decision.get("selectedOptionId"), decision.get("version")
-    if status == "accepted" and selected in options:
+    if decision.get("id") != decision_id:
+        raise InvalidDecision("The Decisions API returned another decision")
+    if type(version) is not int or version < 1 or version < seen_version:
+        raise InvalidDecision("The decision's version is not a later one")
+    if observe is not None:
+        observe(decision)
+    if not isinstance(status, str) or status not in STATUSES:
+        raise InvalidDecision("The decision has a status the Engineer does not know")
+    if selected is not None and selected not in options:
+        raise InvalidDecision("The decision has an answer the Engineer did not offer")
+    if status == "proposed":
+        return Pending(version)
+    if status == "accepted":
+        if selected is None:
+            raise InvalidDecision("The decision was accepted without an offered answer")
         return Answer(selected, version)
-    if status == "rejected":
-        return Answer(None, version)
-    if status in ("proposed", None) or (status == "accepted" and selected is None):
-        return None
-    raise DecisionsUnavailable("The decision has an answer the Engineer did not offer")
+    return Closed(status, version)

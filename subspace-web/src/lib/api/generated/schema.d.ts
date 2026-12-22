@@ -1873,6 +1873,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/documents/{reference}/revisions/{number}/human-approval-evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["documents.revisionApprovalEvidence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project}/documents": {
         parameters: {
             query?: never;
@@ -1929,6 +1945,38 @@ export interface paths {
             cookie?: never;
         };
         get: operations["projectDocuments.read"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project}/documents/{documentId}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["projectDocuments.revisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project}/documents/{documentId}/revisions/{number}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["projectDocuments.revision"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2581,6 +2629,23 @@ export interface paths {
         put?: never;
         /** @description Service identity enrolment is unavailable in this release. Returns 409 for an organisation administrator and 403 for anyone else. */
         post: operations["serviceIdentities.enrolServiceIdentity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/service-identities/{agentId}/assignee": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description An organisation administrator replaces the person a service identity's proposals are assigned to. Its project never changes. 403 for anyone but a person who administers the organisation; 400 for an assignee who cannot answer in its project; 404 for an agent that is not a service identity; 409 when version is not the agent's current version. */
+        put: operations["serviceIdentities.reassignServiceIdentity"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3416,6 +3481,20 @@ export interface components {
             redeemPath: "/api/v1/pairing/redeem";
             deviceToken: components["schemas"]["DeviceTokenProfile"] | null;
         };
+        ServiceIdentityAssigned: {
+            /** Format: uuid */
+            agentId: string;
+            /** Format: uuid */
+            projectId: string;
+            /** Format: uuid */
+            assigneeId: string;
+            version: number;
+        };
+        ServiceIdentityAssignee: {
+            /** Format: uuid */
+            assigneeId: string;
+            version?: number;
+        };
         AgentEnrolmentCheckResult: {
             items: {
                 name: string;
@@ -3621,6 +3700,7 @@ export interface components {
                     ruleVersion?: string | null;
                 };
             };
+            humanApprovalRuleModes?: ("any" | "all")[] | null;
         };
         FleetRepository: {
             repository: string;
@@ -3733,14 +3813,6 @@ export interface components {
                     revisionNotes?: string | null;
                 } | null;
             } | null;
-            approvalProgress?: {
-                /** @enum {string} */
-                mode: "any" | "all";
-                approvers: string[];
-                /** Format: uuid */
-                ruleVersion: string;
-                approvedBy: string[];
-            } | null;
             selectedOptionId?: string | null;
             chatExpiresAt?: string | null;
             chatAnswerSource?: {
@@ -3770,6 +3842,22 @@ export interface components {
                 available: boolean;
                 /** @enum {string} */
                 kind: "human" | "agent";
+            } | null;
+            requiredApprovers?: {
+                /** Format: uuid */
+                userId: string;
+                displayName: string;
+                available: boolean;
+                /** @enum {string} */
+                kind: "human" | "agent";
+            }[] | null;
+            approvalProgress?: {
+                /** @enum {string} */
+                mode: "any" | "all";
+                approvers: string[];
+                /** Format: uuid */
+                ruleVersion: string;
+                approvedBy: string[];
             } | null;
             hasChoices?: boolean | null;
             canAnswer: boolean;
@@ -3934,6 +4022,22 @@ export interface components {
                 available: boolean;
                 /** @enum {string} */
                 kind: "human" | "agent";
+            } | null;
+            requiredApprovers?: {
+                /** Format: uuid */
+                userId: string;
+                displayName: string;
+                available: boolean;
+                /** @enum {string} */
+                kind: "human" | "agent";
+            }[] | null;
+            approvalProgress?: {
+                /** @enum {string} */
+                mode: "any" | "all";
+                approvers: string[];
+                /** Format: uuid */
+                ruleVersion: string;
+                approvedBy: string[];
             } | null;
             hasChoices?: boolean | null;
             canAnswer: boolean;
@@ -20239,14 +20343,6 @@ export interface operations {
                                     revisionNotes?: string | null;
                                 } | null;
                             } | null;
-                            approvalProgress?: {
-                                /** @enum {string} */
-                                mode: "any" | "all";
-                                approvers: string[];
-                                /** Format: uuid */
-                                ruleVersion: string;
-                                approvedBy: string[];
-                            } | null;
                             selectedOptionId?: string | null;
                             chatExpiresAt?: string | null;
                             chatAnswerSource?: {
@@ -20276,6 +20372,22 @@ export interface operations {
                                 available: boolean;
                                 /** @enum {string} */
                                 kind: "human" | "agent";
+                            } | null;
+                            requiredApprovers?: {
+                                /** Format: uuid */
+                                userId: string;
+                                displayName: string;
+                                available: boolean;
+                                /** @enum {string} */
+                                kind: "human" | "agent";
+                            }[] | null;
+                            approvalProgress?: {
+                                /** @enum {string} */
+                                mode: "any" | "all";
+                                approvers: string[];
+                                /** Format: uuid */
+                                ruleVersion: string;
+                                approvedBy: string[];
                             } | null;
                             hasChoices?: boolean | null;
                             canAnswer: boolean;
@@ -22091,6 +22203,132 @@ export interface operations {
             };
         };
     };
+    "documents.revisionApprovalEvidence": {
+        parameters: {
+            query?: {
+                limit?: string;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                reference: string;
+                number: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            decisionId: string;
+                            identifier: string;
+                            /** Format: uuid */
+                            projectId: string;
+                            /** @enum {string} */
+                            currentStatus: "proposed" | "accepted" | "rejected" | "superseded" | "withdrawn";
+                            outcomes: {
+                                /** @enum {string} */
+                                answer: "approved" | "changesRequested";
+                                answeredAt: string;
+                                /** Format: uuid */
+                                answeredByUserId: string;
+                                approvalProgress: {
+                                    /** @enum {string} */
+                                    mode: "any" | "all";
+                                    approvers: string[];
+                                    /** Format: uuid */
+                                    ruleVersion: string;
+                                    approvedBy: string[];
+                                } | null;
+                                answerNotes: string | null;
+                                revisionNotes: string | null;
+                            }[];
+                        }[];
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
     "projectDocuments.list": {
         parameters: {
             query?: {
@@ -22585,6 +22823,226 @@ export interface operations {
                             isActive: boolean;
                         } | null;
                         content: string;
+                    };
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "projectDocuments.revisions": {
+        parameters: {
+            query?: {
+                limit?: string;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                project: string;
+                documentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            number: number;
+                            title: string;
+                            createdAt: string;
+                            authorUserId: string | null;
+                            latestRevisionNumber: number;
+                        }[];
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "projectDocuments.revision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project: string;
+                documentId: string;
+                number: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        title: string;
+                        version: number;
+                        revisionNumber: number;
+                        archivedAt: string | null;
+                        documentType: {
+                            /** Format: uuid */
+                            id: string;
+                            name: string;
+                            isActive: boolean;
+                        } | null;
+                        content: string;
+                        createdAt: string;
+                        authorUserId: string | null;
+                        latestRevisionNumber: number;
                     };
                 };
             };
@@ -28614,6 +29072,104 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+        };
+    };
+    "serviceIdentities.reassignServiceIdentity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServiceIdentityAssignee"];
+            };
+        };
+        responses: {
+            /** @description ServiceIdentityAssigned */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceIdentityAssigned"];
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
                 };
             };
         };

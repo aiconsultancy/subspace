@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_plans import PlanStore  # noqa: E402
+from engineer_plans import PlanState, PlanStore  # noqa: E402
 from engineer_journal import Journal  # noqa: E402
 from engineer_jobs import snapshot  # noqa: E402
 from engineer_update_entry import Submission, installed_planner, planner, ready, request_update  # noqa: E402
@@ -43,10 +43,15 @@ class EntryTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             app = Path(directory)
             for source, destination, _, optional in parse((base / "lib/payload.list").read_text()):
-                if not optional and destination.startswith("lib/") and destination.endswith(".py"):
+                if not optional and destination.startswith("lib/"):
                     target = app / destination
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes((base / source).read_bytes())
+            # The installer checkout contains more modules than the service payload.
+            program = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                       "import engineer, engineer_status_export, engineer_installed_pins, engineer_deploy_apply, "
+                       "engineer_deploy_scope_verify")
+            subprocess.run([sys.executable, "-IB", "-c", program, str(app / "lib")], cwd=app, check=True)
             subprocess.run([sys.executable, "-EBs", planner(app), "--help"], cwd=app,
                            stdout=subprocess.DEVNULL, check=True)
 
@@ -86,7 +91,7 @@ class EntryTest(unittest.TestCase):
             self.assertIs(request_update(run=command), Submission.QUEUED)
             command.assert_called_once()
 
-    def test_status_is_read_only_and_returns_only_plan_counts(self):
+    def test_status_is_read_only_and_counts_decisions_only_on_unfinished_plans(self):
         with TemporaryDirectory() as temp:
             work = Path(temp)
             database = work / "fixture.sqlite3"
@@ -97,11 +102,20 @@ class EntryTest(unittest.TestCase):
             self.assertFalse(database.exists())
             with closing(sqlite3.connect(database)) as db:
                 plans = PlanStore(db)
-                plans.create("example", {"commit": "1" * 40, "repo": "https://example.test/fixture"}, {})
+                first = plans.create("example", {"commit": "1" * 40, "repo": "https://example.test/fixture"}, {})
                 plans.create("example", {"commit": "2" * 40}, {})
+                plans.ask(first.id, "private-question")
+                plans.ask(first.id, "private-second")
+                plans.answer(first.id, "private-second", "private-answer", by="private-actor")
+                old = plans.create("previous", {"commit": "3" * 40}, {})
+                plans.ask(old.id, "obsolete")
+                self.assertTrue(plans.transition(old, PlanState.ABANDONED))
             before = database.read_bytes()
             with Journal.read_only(database) as journal:
-                self.assertEqual(status(journal.db)["plans"], {"preparing": 1, "queued": 1})
+                result = status(journal.db)
+                self.assertEqual(result["plans"], {"preparing": 1, "queued": 1, "abandoned": 1})
+                self.assertEqual(result["decisions"], {"unanswered": 1, "answered": 1})
+                self.assertNotIn("private-", repr(result))
             self.assertEqual(database.read_bytes(), before)
 
 if __name__ == "__main__":

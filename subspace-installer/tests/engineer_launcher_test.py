@@ -119,12 +119,19 @@ class LauncherTest(unittest.TestCase):
         return result
 
     def run_systemctl(self, *args, **kwargs):
-        self.assertEqual(args, ("/usr/bin/systemctl", "show", "--property=ActiveState,LoadState,Job", "--",
+        self.assertEqual(args, ("/usr/bin/systemctl", "show", "--property=Id,ActiveState,LoadState,Job", "--",
                                 "subspace-fleet-engineer-attempt-4.service"))
         self.assertTrue(kwargs["capture"])
-        output = ("ActiveState=active\nLoadState=loaded\n" if self.active
+        output = f"Id={args[-1]}\n" + ("ActiveState=active\nLoadState=loaded\n" if self.active
                   else "ActiveState=inactive\nLoadState=not-found\n") + "Job=0\n"
         return subprocess.CompletedProcess(args, self.systemctl_rc, "" if self.systemctl_rc else output)
+
+    def test_active_attempt_requires_the_requested_unit_and_complete_evidence(self):
+        exact = f"Id={launcher.unit_name(4)}\nActiveState=inactive\nLoadState=not-found\nJob=0\n"
+        self.assertFalse(launcher.active_attempt(lambda *_a, **_kw: subprocess.CompletedProcess([], 4, exact), 4))
+        for output in (exact.replace(launcher.unit_name(4), "other.service"), exact.replace("LoadState=not-found\n", ""),
+                       exact.replace("Job=0", "Job=42")):
+            self.assertTrue(launcher.active_attempt(lambda *_a, **_kw: subprocess.CompletedProcess([], 0, output), 4))
 
     def root(self, *args, **kwargs):
         self.transients.append(args)

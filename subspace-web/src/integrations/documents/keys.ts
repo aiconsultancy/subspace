@@ -9,6 +9,8 @@ export const documentKeys = {
   issueDocuments: ["document"] as const,
   projectList: (projectKey: string) =>
     [...projectKeys.project(projectKey), "documents"] as const,
+  catalogue: (projectKey: string) =>
+    [...projectKeys.project(projectKey), "document-catalogue"] as const,
   projectDocument: (projectKey: string, documentId: string) =>
     [...projectKeys.project(projectKey), "document", documentId] as const,
   document: (reference: string) =>

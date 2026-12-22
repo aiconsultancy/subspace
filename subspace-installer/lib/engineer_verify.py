@@ -88,8 +88,12 @@ def api_migrations(root):
 
 def site(receipt, at):
     ok = None if receipt.outcome in ("notRun", "launchFailed") else receipt.outcome == "exited" and receipt.exit_code == 0
-    detail = {"notRun": "not run", "timedOut": "timed out", "launchFailed": "could not start"}.get(
-        receipt.outcome, f"exit {receipt.exit_code}")
+    if receipt.outcome == "failed":
+        # Only a failed run has a unit result; a receipt without one (an older or fake runner's) still fails.
+        detail = f"failed ({getattr(receipt, 'unit_result', None) or 'unknown result'})"
+    else:
+        detail = {"notRun": "not run", "timedOut": "timed out", "launchFailed": "could not start"}.get(
+            receipt.outcome, f"exit {receipt.exit_code}")
     return check(f"site:{receipt.name}", ok, detail, at)
 
 

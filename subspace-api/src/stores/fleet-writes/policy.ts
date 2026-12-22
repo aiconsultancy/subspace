@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type { CreateFleet, RenameShip, UpdateFleet } from "../../fleets";
 import type { Member } from "../../identity";
-import { problem, validationProblem } from "../../problems";
+import { problem, staleVersion, validationProblem } from "../../problems";
 import { fleetReadDto, shipDto, type FleetRow } from "../fleet-reads/reads";
 import { normaliseFleetApiUrl } from "./api-url";
 import type { FleetChanges, FleetWriteStore, FleetWriteTransaction } from "./contract";
@@ -9,12 +9,6 @@ import type { FleetChanges, FleetWriteStore, FleetWriteTransaction } from "./con
 const duplicateFleet = "A fleet already has that slug.";
 const duplicateShip = "A ship in this fleet already has that name.";
 const shipChannelAdminOnly = "Setting a ship's channel requires organisation admin access.";
-const stale = (resource: string, version: number) =>
-  problem(
-    409,
-    `The ${resource} changed. Reload it and retry. Current version is ${version}.`,
-    version,
-  );
 
 function normaliseFields<T extends { fleetApiUrl?: string | null; agentsViewUrl?: string | null }>(
   fields: T,
@@ -93,7 +87,7 @@ export const prepareFleetUpdate = (
         const old = yield* store.findFleet(organisationId, reference, true);
         if (!old) return yield* Effect.fail(problem(404, "Fleet not found."));
         if (version !== undefined && version !== old.version)
-          return yield* Effect.fail(stale("fleet", old.version));
+          return yield* Effect.fail(staleVersion("fleet", old.version));
         if (Object.entries(fields).every(([key, value]) => old[key as keyof FleetRow] === value))
           return old;
         const row = yield* store.updateFleet(old.id, old.version, fields);
@@ -147,7 +141,7 @@ export const renameShipWith = (
         const old = yield* store.lockShip(member.organisationId, id);
         if (!old) return yield* Effect.fail(problem(404, "Ship not found."));
         if (payload.version !== undefined && payload.version !== old.version)
-          return yield* Effect.fail(stale("ship", old.version));
+          return yield* Effect.fail(staleVersion("ship", old.version));
         const channel = payload.channel === undefined ? old.channel : payload.channel;
         if (old.channel !== channel && member.role !== "admin")
           return yield* Effect.fail(problem(403, shipChannelAdminOnly));

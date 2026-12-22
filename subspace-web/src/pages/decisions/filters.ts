@@ -29,6 +29,7 @@ export interface DecisionsSearch {
   readonly project?: string | undefined;
   readonly maker?: string | undefined;
   readonly assignedToMe?: boolean | undefined;
+  readonly assigneeId?: string | undefined;
   readonly q?: string | undefined;
 }
 
@@ -41,6 +42,7 @@ function readStatus(value: string | undefined) {
 /** The filters in the address; unknown values fall back to the defaults. */
 export function readFilters(search: DecisionsSearch): DecisionFilters {
   const project = search.project?.trim().toUpperCase() ?? "";
+  const assignee = search.assigneeId?.toLowerCase() ?? "";
   const maker = makers.find((item) => item === search.maker) ?? null;
 
   return {
@@ -48,6 +50,11 @@ export function readFilters(search: DecisionsSearch): DecisionFilters {
     project: project === "" ? null : project,
     maker,
     assignedToMe: search.assignedToMe === true,
+    assigneeId:
+      search.assignedToMe !== true &&
+      /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(assignee)
+        ? assignee
+        : null,
     q: search.q?.trim() ?? "",
   };
 }
@@ -58,6 +65,7 @@ export function hasFilters(filters: DecisionFilters) {
     filters.project !== null ||
     filters.maker !== null ||
     filters.assignedToMe ||
+    filters.assigneeId !== null ||
     filters.q !== ""
   );
 }
@@ -77,6 +85,9 @@ export function searchFor(filters: DecisionFilters): DecisionsSearch {
     project: filters.project ?? undefined,
     maker: filters.maker ?? undefined,
     assignedToMe: filters.assignedToMe ? true : undefined,
+    assigneeId: filters.assignedToMe
+      ? undefined
+      : (filters.assigneeId ?? undefined),
     q: filters.q === "" ? undefined : filters.q,
   };
 }

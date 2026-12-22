@@ -19,7 +19,7 @@ from engineer_plan_model import PLAN_SCHEMA  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 from engineer_report import rollout_line  # noqa: E402
 from engineer_rollout_model import FINAL, RolloutState, TargetState  # noqa: E402
-from engineer_rollouts import Resume, Role, RolloutStore, rollout_key  # noqa: E402
+from engineer_rollouts import Resume, Role, RolloutStore, fleet_local, rollout_key, running_target  # noqa: E402
 from engineer_rollout_fakes import FakeDeploy  # noqa: E402
 from irc_client import LINE_LIMIT  # noqa: E402
 
@@ -459,6 +459,25 @@ class ResumeTest(Store):
             with self.subTest(status=status):
                 self.assertEqual(self.store.resume_from_observed(rollout.id, "fleet-b", status), Resume.SUBMIT)
         self.assertEqual(self.store.target(rollout.id, "fleet-b").state, TargetState.PENDING)
+
+    def test_only_a_proven_shared_component_is_left_out_of_a_fleet_observation(self):
+        stargate = {"component": "stargate", "kind": "vm", "host": "fleet-b"}
+        rollout = self.create(shared=[stargate])
+        absent = {**published(), "components": {"subspace": {"running": "a" * 40}}}
+        for status in (absent, published(stargate=None), published(stargate="0" * 40)):
+            with self.subTest(status=status):
+                self.assertEqual(self.store.resume_from_observed(rollout.id, "fleet-a", status), Resume.SUBMIT)
+        self.assertEqual(self.store.resume_from_observed(rollout.id, "fleet-a", absent, shared=[stargate]),
+                         Resume.HEALTHY)
+        self.assertEqual(self.store.target(rollout.id, "fleet-a").verification["revisions"], {"subspace": "a" * 40})
+
+    def test_the_fleet_local_selection_is_a_new_dict_and_an_empty_one_never_passes(self):
+        selected = {"components": {"subspace": {"commit": "a" * 40}}, "settings": {}}
+        before = repr(selected)
+        local = fleet_local(selected, [{"component": "subspace", "kind": "pipeline"}])
+        self.assertEqual((local, repr(selected)), ({"components": {}}, before))
+        self.assertFalse(running_target(local, published()))
+        self.assertEqual(fleet_local({"components": "x"}, []), {"components": {}})
 
     def test_a_held_target_stays_held_and_a_shared_target_is_refused(self):
         rollout = self.create()

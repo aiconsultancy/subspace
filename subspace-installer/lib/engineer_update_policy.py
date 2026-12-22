@@ -7,6 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
 import json
+from typing import NamedTuple
 
 MISSING = object()
 REDACTED = "[redacted]"  # how effective-config reports a credential: such a value is never written back
@@ -31,6 +32,41 @@ class Change:
     kind: str  # added, removed, changed-default (the inputs do not set it) or changed-explicit
     before: object = MISSING
     after: object = MISSING
+
+
+class InputPath(NamedTuple):
+    """Where an evaluated runtime's validate() reads a setting it reports at another root: the raw input path, and
+    whether the reported value is that input's own (same_shape) or reshaped from it."""
+    input: tuple[str, ...]
+    same_shape: bool
+
+
+def input_paths_from(report):
+    """An effective-config report's inputPaths ({root: {"input": [...], "sameShape": bool}}) as {root: InputPath};
+    ValueError for anything else. A runtime that does not say gives {}."""
+    if not isinstance(report, dict):
+        raise ValueError("An effective-config report's inputPaths must be an object.")
+    paths = {}
+    for root, entry in report.items():
+        if (not isinstance(entry, dict) or entry.keys() != {"input", "sameShape"}
+                or type(entry["sameShape"]) is not bool or not isinstance(entry["input"], (list, tuple))
+                or not entry["input"]
+                or not all(isinstance(key, str) for key in entry["input"])):
+            raise ValueError("An effective-config report names an input path it cannot have.")
+        paths[root] = InputPath(tuple(entry["input"]), entry["sameShape"])
+    return paths
+
+
+def raw_input(path, input_paths):
+    """(raw input path, writable) for the effective setting at path, with the evaluated runtime's input_paths
+    ({root: InputPath}): a root it does not name is set where it is reported. A reshaped setting is set by its whole
+    raw input, so only that input names it, and nothing can be written back there (writable False)."""
+    entry = input_paths.get(path[0]) if path else None
+    if entry is None:
+        return path, True
+    if entry.same_shape:
+        return (*entry.input, *path[1:]), True
+    return entry.input, False
 
 
 def _at(value, path):
@@ -72,8 +108,9 @@ def _same(left, right):
     return left == right
 
 
-def settings_diff(before, after, inputs):
-    """{path: Change} for every setting that differs, descending into objects; lists compare whole."""
+def settings_diff(before, after, inputs, input_paths):
+    """{path: Change} for every setting that differs, descending into objects; lists compare whole. A change is
+    explicit when the raw inputs set it (raw_input, with the evaluated runtime's input_paths)."""
     result = {}
 
     def visit(path, old, new):
@@ -84,7 +121,8 @@ def settings_diff(before, after, inputs):
                 visit((*path, key), old.get(key, MISSING), new.get(key, MISSING))
             return
         kind = ("added" if old is MISSING else "removed" if new is MISSING else
-                "changed-default" if _at(inputs, path) is MISSING else "changed-explicit")
+                "changed-explicit" if _at(inputs, raw_input(path, input_paths)[0]) is not MISSING
+                else "changed-default")
         result[path] = Change(kind, old, new)
 
     visit((), before, after)
@@ -99,28 +137,35 @@ def _has_redacted(value):
     return value == REDACTED
 
 
-def preserve_defaults(before, candidate, inputs, validate_candidate):
-    """({path: old value} to set explicitly in the inputs, the remaining diff). A changed default is kept only when
-    validate_candidate (inputs -> redacted settings, or None if refused) accepts the old value and nothing else
-    moves."""
+def preserve_defaults(before, candidate, inputs, validate_candidate, input_paths, *, baseline=None):
+    """({raw input path: old value} to set explicitly in the inputs, the remaining diff, by effective path). A changed
+    default is kept only when validate_candidate (inputs -> redacted settings, or None if refused) accepts the old
+    value at its raw input path (raw_input, with the candidate runtime's input_paths) and nothing else moves."""
     configured = deepcopy(inputs)
     preserved = {}
-    for path, change in settings_diff(before, candidate, inputs).items():
-        if (change.kind != "changed-default" or not path or path[0] in GENERATED_ROOTS
+    for path, change in settings_diff(before, candidate, inputs, input_paths).items():
+        if baseline is not None:
+            installed, report = baseline
+            # A fresh-install report cannot prove which defaults an existing installation used.
+            # Nor is an omitted explicit input permission to restore it as an old default.
+            if not report.upgrade or _at(installed, raw_input(path, report.input_paths)[0]) is not MISSING:
+                continue
+        raw, writable = raw_input(path, input_paths)
+        if (change.kind != "changed-default" or not path or path[0] in GENERATED_ROOTS or not writable
                 or _has_redacted(change.before) or _has_redacted(change.after)):
             continue
         trial = deepcopy(configured)
-        if not set_default_at(trial, path, change.before):
+        if not set_default_at(trial, raw, change.before):
             continue
         effective = validate_candidate(deepcopy(trial))
         if effective is None or not _same(_at(effective, path), change.before):
             continue
         # All other effective values must remain identical, including earlier restorations.
-        if set(settings_diff(candidate, effective, {})) != {path}:
+        if set(settings_diff(candidate, effective, {}, {})) != {path}:
             continue
         configured, candidate = trial, effective
-        preserved[path] = deepcopy(change.before)
-    return preserved, settings_diff(before, candidate, inputs)
+        preserved[raw] = deepcopy(change.before)
+    return preserved, settings_diff(before, candidate, inputs, input_paths)
 
 
 class Reason(str, Enum):
@@ -171,6 +216,17 @@ def decision_reason(situation):
     if situation.old_behaviour_refused:
         return Reason.OLD_BEHAVIOUR_UNAVAILABLE
     first, *others = unique.values()
-    if any(path and path[0] in DECISION_ROOTS for other in others for path in settings_diff(first, other, {})):
+    if any(path and path[0] in DECISION_ROOTS for other in others for path in settings_diff(first, other, {}, {})):
         return Reason.BEHAVIOUR_CHOICE
     return None
+
+
+def refusal_action(status, problem):
+    """Only allowlisted conflict types affect advice. Never journal response text."""
+    if status != 409:
+        return "check enrolment or answer locally"
+    if problem == "urn:subspace:problem:decision-project-archived":
+        return "unarchive the project or answer locally"
+    if problem == "urn:subspace:problem:decision-service-assignee-unavailable":
+        return "ask an administrator to replace the service assignee or answer locally"
+    return "check the project in Subspace Decisions or answer locally"

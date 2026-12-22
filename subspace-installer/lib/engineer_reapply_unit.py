@@ -43,7 +43,7 @@ from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ENGINEER_
                             UNRECORDED, UNSTAGED, reapply_paths, receipt_path)
 from fleet_validate import mapping
 from payload import manifest_text, parse, read_payload  # The installed copy, beside this file: never the tree's.
-from systemd_show import main_exit, queued_job, show_blocks
+from systemd_show import absent, main_exit, queued_job, show_blocks
 
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
 ROOT = 0
@@ -357,11 +357,6 @@ def unit_properties(run, names):
         return None
     blocks = show_blocks(shown.stdout)
     return {name: blocks[name] for name in names} if names <= blocks.keys() else None
-
-
-def absent(props):
-    return (props.get("LoadState") == "not-found" and props.get("ActiveState") == "inactive"
-            and "Job" in props and queued_job(props) is None)
 
 
 def finished(props):

@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploys as deploys  # noqa: E402
 from engineer_deploys import DeployRefused, DeployWaiting, deploy_key  # noqa: E402
 from engineer_deploy_model import EDGES, STEP, DeployState  # noqa: E402
+import engineer_deploy_executor as executor  # noqa: E402
 import engineer_journal  # noqa: E402
 from engineer_journal import JOB_SCHEMA, SCHEMA, Journal  # noqa: E402
 from engineer_plan_model import PLAN_SCHEMA  # noqa: E402
@@ -26,12 +27,12 @@ from engineer_rollout_model import ROLLOUT_SCHEMA  # noqa: E402
 S = DeployState
 # The last main journal before the deploy group: pin the source, not a moving branch.
 PRE_DEPLOY_MAIN = "83b7e867fa028834940056ff2c314166be8a7d0f"
-CONFIG = {"fleet": "fleet-a", "shared": {"irc": "fleet-a", "hub": "fleet-a", "api": "fleet-b"}}
+CONFIG = {"fleet": "fleet-a", "components": {"subspace": {}}, "shared": {"irc": "fleet-a", "hub": "fleet-a", "api": "fleet-b"}}
 TO_APPLYING = (S.QUIESCING, S.CAPTURING, S.APPLYING)
 
 
 def selected(commit="a" * 40):
-    return {"components": {name: {"repository": f"example-oss/{name}", "commit": commit}
+    return {"components": {name: {"repository": f"https://github.com/example-oss/{name}", "commit": commit}
                            for name in ("subspace", "irc", "hub", "api")}}
 
 
@@ -150,11 +151,52 @@ class MigrationTest(unittest.TestCase):
 
 
 class SubmitTest(Store):
+    def test_missing_inventory_cannot_displace_work_but_allows_idempotent_lookup(self):
+        first = self.submit()
+        config = {name: value for name, value in CONFIG.items() if name != "components"}
+        other = self.ready(selected("b" * 40))
+        with self.assertRaises(deploys.DeployRefused):
+            deploys.submit(self.db, other.id, digest(other.selected), config=config, clock=self.clock)
+        reused = deploys.submit(self.db, self.plan.id, digest(self.plan.selected), config=config, clock=self.clock)
+        self.assertEqual(reused, (*first[:2], True))
+        self.assertEqual(deploys.active(self.db)["id"], first[0])
+
+    def test_admit_the_planners_upgrade_marker_without_changing_the_tested_target(self):
+        for private in (False, True):
+            with self.subTest(private=private):
+                inputs = {**selected(), "upgrade": True}
+                if private:
+                    inputs["deployment"] = {"repository": "https://github.com/example-org/fleet.git", "commit": "f" * 40}
+                plan = self.ready(inputs)
+                unmarked = {k: v for k, v in inputs.items() if k != "upgrade"}
+                with self.assertRaises(deploys.DeployRefused):
+                    deploys.submit(self.db, plan.id, digest(unmarked), config=CONFIG, clock=self.clock)
+                deploy_id, key, reused = self.submit(plan)
+                self.assertFalse(reused)
+                deploy = self.get(id=deploy_id)
+                self.assertEqual(deploy["target"], inputs)
+                writes = deploys.WriteSet(("subspace",), private, ())
+                settings = dict(CONFIG)
+                if private:
+                    self.assertIsNone(executor.admitted(self.db, deploy, CONFIG))
+                    settings["deploymentRepositoryUrl"] = inputs["deployment"]["repository"]
+                self.assertEqual(executor.admitted(self.db, deploy, settings), writes)
+                self.assertIsNone(executor.admitted(self.db, {**deploy, "target": unmarked}, settings))
+                self.assertEqual(self.submit(plan), (deploy_id, key, True))
+
+    def test_only_the_literal_upgrade_marker_is_admitted(self):
+        for mode in (False, 1, "true", None, {}, []):
+            with self.subTest(mode=mode), self.assertRaises(deploys.DeployRefused):
+                self.submit(self.ready({**selected(), "upgrade": mode}))
+        with self.assertRaises(deploys.DeployRefused):
+            self.submit(self.ready({**selected(), "upgrade": True, "unknown": True}))
+
     def test_the_key_and_scope_come_from_the_fleet_the_components_and_the_target(self):
         target = digest(self.plan.selected)
         deploy_id, key, reused = self.submit()
-        self.assertEqual((key, reused), (deploy_key("fleet-a", "fleet", target), False))
-        self.assertEqual(key, digest({"fleet": "fleet-a", "scope": "fleet", "target": target}))
+        self.assertEqual((key, reused), (deploy_key("fleet-a", "fleet", target, excluded=CONFIG["shared"]), False))
+        self.assertEqual(key, digest({"fleet": "fleet-a", "scope": {
+            "name": "fleet", "excluded": ["api", "hub", "irc"]}, "target": target}))
         record = self.get(key=key)
         self.assertEqual((record["id"], record["scope"], record["state"], record["attempts"], record["trigger"]),
                          (deploy_id, "fleet", "queued", 1, "plan"))
@@ -180,7 +222,7 @@ class SubmitTest(Store):
                  (lambda: self.submit(components="irc"), "list of component names"),
                  (lambda: self.submit(components=["irc,hub"]), "not valid"),
                  (lambda: deploys.submit(self.db, self.plan.id, digest(self.plan.selected),
-                                         config={"fleet": "fleet-a", "shared": {"a,b": "fleet-a"}}), "shared map"),
+                                         config={"fleet": "fleet-a", "components": {"subspace": {}}, "shared": {"a,b": "fleet-a"}}), "shared map"),
                  (lambda: deploys.submit(self.db, self.plan.id, digest(self.plan.selected), config={}), "no fleet")]
         for attempt, why in cases:
             with self.subTest(why), self.assertRaisesRegex(DeployRefused, why):

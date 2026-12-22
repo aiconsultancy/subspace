@@ -41,6 +41,7 @@ const ownerOptions: readonly Option[] = [
 
 export interface FiltersPanelProps {
   readonly filters: IssueFilters;
+  readonly trackersOnly?: boolean | undefined;
   readonly onChange: (patch: IssueFilters) => void;
   readonly onClear: () => void;
   /** The label catalogue, by name. */
@@ -56,6 +57,7 @@ export interface FiltersPanelProps {
 /** The toolbar's filters: type, priority, (assignee, owner,) label, and Clear filters. */
 export function FiltersPanel({
   filters,
+  trackersOnly,
   onChange,
   onClear,
   labels,
@@ -79,14 +81,16 @@ export function FiltersPanel({
       id="issue-filters"
       className="flex flex-wrap items-end gap-4 rounded-lg border border-line bg-background p-4"
     >
-      <FilterSelect
-        label="Type"
-        value={filters.type ?? ""}
-        options={typeOptions}
-        onChange={(value) => {
-          onChange({ type: readIssueType(value) });
-        }}
-      />
+      {trackersOnly ? null : (
+        <FilterSelect
+          label="Type"
+          value={filters.type ?? ""}
+          options={typeOptions}
+          onChange={(value) => {
+            onChange({ type: readIssueType(value) });
+          }}
+        />
+      )}
       <FilterSelect
         label="Priority"
         value={filters.priority === undefined ? "" : String(filters.priority)}

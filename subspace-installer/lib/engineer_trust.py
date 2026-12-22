@@ -62,10 +62,11 @@ def refusal(path, info, trusted, ancestor, link=False):
     return None
 
 
-def walk(path, trusted, kind=FILE):
+def walk(path, trusted, kind=FILE, *, require_parent=False):
     """(descriptor, None) for a trusted path whose last component is a regular file (kind FILE, opened to read) or
     a directory (kind DIRECTORY, an O_PATH descriptor); (None, None) if it is absent; or (None, why) if it is
-    refused. The caller closes the descriptor."""
+    refused. With require_parent, a missing or writable (even sticky) immediate parent is refused.
+    The caller closes the descriptor."""
     path = Path(path)
     if not plain_absolute(path):
         return None, f"{path} is not a plain absolute path"
@@ -79,13 +80,15 @@ def walk(path, trusted, kind=FILE):
                 return None, why
             target = target / part
             held.append(os.open(part, directory, dir_fd=held[-1]))
-            why = refusal(target, os.fstat(held[-1]), trusted, True)
+            why = refusal(target, os.fstat(held[-1]), trusted, not (require_parent and target == path.parent))
         if why:
             return None, why
         target = path
         flags = directory if kind == DIRECTORY else os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
         descriptor = os.open(path.name, flags, dir_fd=held[-1])
     except FileNotFoundError:
+        if require_parent and target != path:
+            return None, f"{target} is missing"
         return None, None
     except OSError as error:
         if error.errno in (errno.ELOOP, errno.ENOTDIR):
@@ -157,11 +160,11 @@ def untrusted_tree(path, name, parent, trusted, depth):
     return None
 
 
-def read_trusted(path, trusted, max_bytes=MAX_JSON):
+def read_trusted(path, trusted, max_bytes=MAX_JSON, *, require_parent=False):
     """(text, None) of a trusted regular file, (None, None) if it is absent, or (None, why) if it is refused,
     unreadable or larger than max_bytes, judged by its size first and then by reading at most max_bytes + 1 bytes
     (it may grow meanwhile)."""
-    descriptor, why = walk(path, trusted)
+    descriptor, why = walk(path, trusted, require_parent=require_parent)
     if descriptor is None:
         return None, why
     try:

@@ -1,10 +1,10 @@
 import { cn } from "cn";
 
 import { FileTiles, Markdown } from "@/components/content/index.ts";
-import { Avatar } from "@/components/patterns/Avatar.tsx";
-import { DateText } from "@/components/patterns/DateText.tsx";
+import { useCommentAnchor } from "@/lib/hooks/use-comment-anchor.ts";
 import { issueFiles } from "@/pages/issues/components/issue-files.ts";
 
+import { CommentAuthor } from "./CommentAuthor.tsx";
 import { CommentActions } from "./CommentActions.tsx";
 import { CommentForm } from "./CommentForm.tsx";
 
@@ -32,27 +32,19 @@ export function CommentArticle({
   canDiscuss,
   userId,
 }: CommentArticleProps) {
+  const { id, tabIndex, ref } = useCommentAnchor(comment.id);
   const author = comment.actualAuthor;
   const deleted = comment.deletedAt !== null;
   const editing = conversation.editingId === comment.id;
 
   return (
-    <article className="flex flex-col gap-1.5">
-      <header className="flex flex-wrap items-center gap-2 text-[13px]">
-        <Avatar
-          name={author.displayName}
-          kind={author.kind}
-          size="sm"
-          decorative
-        />
-        <strong className="font-semibold">{author.displayName}</strong>
-        <span className="text-muted-foreground">
-          <DateText value={comment.displayCreatedAt} format="datetime" />
-        </span>
-        {comment.editedAt === null ? null : (
-          <span className="text-muted-foreground">edited</span>
-        )}
-      </header>
+    <article
+      id={id}
+      tabIndex={tabIndex}
+      ref={ref}
+      className="flex flex-col gap-1.5 rounded-sm focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+    >
+      <CommentAuthor comment={comment} />
       {deleted ? (
         <p className="text-[13px] text-muted-foreground">
           This comment was deleted.

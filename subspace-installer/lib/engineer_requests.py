@@ -21,6 +21,7 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from dataclasses import asdict, fields
 from enum import Enum
 import json
+import os
 from pathlib import Path
 import socket
 import sqlite3
@@ -31,6 +32,7 @@ import time
 import uuid
 
 import engineer_grant
+from fleet_validate import LINUX_USER
 import engineer_update_entry as updates
 import people
 from engineer_journal import BUSY_MS, Journal, JournalDataError, RequestReused, contention
@@ -42,6 +44,9 @@ SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
 # even with every byte escaped).
 MAX_FRAME = 16 * 1024
 ORIGIN = "local"
+# The caller who may answer an update decision: root, the installation's administrator. Other granted requesters may
+# ask for repairs and updates, not choose how the installation changes. Any automation running as root may answer too.
+ADMINISTRATOR = 0
 TIMEOUT = 2
 # How long a client waits for each reply, the hello included. The server reads a body within TIMEOUT, and admission
 # waits up to BUSY_MS for each journal lock it takes, the write lock and then the commit, so that a request made
@@ -109,15 +114,15 @@ def decode_receipt(body):
     return Receipt(**{**body, "state": JobState(body["state"])})
 
 
-def decode_request(who, frame):
-    return Request(who, canonical_request_id(frame.get("requestID")), frame.get("text"))
+def decode_request(peer, frame):
+    return Request(peer.channel, canonical_request_id(frame.get("requestID")), frame.get("text"))
 
 
-def decode_status(who, frame):
+def decode_status(peer, frame):
     """(who, number): every caller, root included, sees only their own requests."""
     if not valid_request_number(frame.get("id")):
         raise ValueError("Invalid request number")
-    return who, frame["id"]
+    return peer.channel, frame["id"]
 
 
 def submit_request(journal, request):
@@ -132,7 +137,7 @@ def request_status(journal, query):
     return (Reply.NOT_FOUND, {}) if receipt is None else (Reply.RECEIPT, receipt_body(receipt))
 
 
-def decode_update(_who, frame):
+def decode_update(_peer, frame):
     if frame.keys() != {"op"}:
         raise ValueError("An update check takes no arguments")
     return None
@@ -150,39 +155,53 @@ def answered(body):
     return body["answer"]
 
 
-def decode_answer(who, frame):
-    """(plan, key, option) of a local answer to an update decision, when the Decisions API cannot take it."""
+def decode_answer(peer, frame):
+    """(channel, admitted, plan, key, option) of a local answer to an update decision, when the Decisions API cannot
+    take it. The channel is the caller (local:UID:account) and, from the root-run client, the sudo user who ran it:
+    only root's answer is admitted, so that name is as trustworthy as root."""
     import engineer_decisions  # Only answers need update preparation's modules, which ship with it (PR 13).
 
     plan, key, option = frame.get("plan"), frame.get("key"), frame.get("option")
+    sudo = frame.get("sudoUser")
     if not valid_request_number(plan) or not isinstance(key, str) or not engineer_decisions.KEY.fullmatch(key):
         raise ValueError("Invalid decision")
     if not isinstance(option, str) or not engineer_decisions.OPTION_ID.fullmatch(option):
         raise ValueError("Invalid option")
-    return plan, key, option
+    if sudo is not None and (not isinstance(sudo, str) or not LINUX_USER.fullmatch(sudo)):
+        raise ValueError("Invalid sudo user")
+    channel = f"{peer.channel}:sudo={sudo}" if sudo else peer.channel
+    return channel, peer.uid == ADMINISTRATOR, plan, key, option
 
 
 def answer_decision(journal, query):
-    """Record the answer if the plan asked the question and offered the option. A decision keeps its first answer,
-    which the reply carries, so an answer that came first through the Decisions API is shown, not replaced."""
+    """Record the answer, and the channel that gave it, if the caller is the administrator and the plan asked the
+    question and offered the option. A decision keeps its first answer, which the reply carries, so an answer that came
+    first through the Decisions API is shown, not replaced."""
     import engineer_decisions
     from engineer_plans import PlanStore
 
-    plan, key, option = query
+    channel, admitted, plan, key, option = query
+    if not admitted:
+        return Reply.NOT_AUTHORISED, {}
     plans = PlanStore(journal.db)
     step = next((step for step in plans.steps(plan) if step.name == engineer_decisions.decide_step(key)), None)
     if plans.decision(plan, key) is None or step is None:
         return Reply.NOT_FOUND, {}
     if option not in engineer_decisions.recorded_options(step):
         return Reply.INVALID, {}
-    plans.answer(plan, key, option)
-    return Reply.ANSWERED, {"answer": plans.decision(plan, key).answer}
+    # The decide step may be waiting on a slow schedule: it becomes due now, to take the answer.
+    plans.answer(plan, key, option, by=channel, wake=engineer_decisions.decide_step(key))
+    recorded = plans.decision(plan, key)
+    if recorded.answer is None:  # Existing but no longer answerable; preserve the protocol's existing refusal.
+        return Reply.NOT_FOUND, {}
+    return Reply.ANSWERED, {"answer": recorded.answer}
 
 
-# Each operation decodes (caller, frame) into a query and handles (journal, query) to produce a reply. An operation
+# Each operation decodes (peer, frame) into a query and handles (journal, query) to produce a reply. An operation
 # can also return any COMMON reply. Anything else leaves the result unconfirmed.
 HELLO = {Reply.READY: bare, Reply.NOT_AUTHORISED: bare}
 COMMON = {Reply.RETRY: bare, Reply.INVALID: bare, Reply.UNAVAILABLE: bare}
+Peer = namedtuple("Peer", "uid channel")
 Operation = namedtuple("Operation", "name writes decode handle replies")
 OPERATIONS = {op.name: op for op in (
     Operation("request", True, decode_request, submit_request, {Reply.ADMITTED: admitted, Reply.REUSED: bare}),
@@ -191,7 +210,8 @@ OPERATIONS = {op.name: op for op in (
 )}
 # A local answer to an update decision. Not in OPERATIONS until update preparation is enabled (SUB-174 PR 13), with
 # answer_verb. Its single short IMMEDIATE transaction is the plan store's own, so it takes no request write slot.
-ANSWER = Operation("answer", False, decode_answer, answer_decision, {Reply.ANSWERED: answered, Reply.NOT_FOUND: bare})
+ANSWER = Operation("answer", False, decode_answer, answer_decision,
+                   {Reply.ANSWERED: answered, Reply.NOT_FOUND: bare, Reply.NOT_AUTHORISED: bare})
 
 
 def replies(operation):
@@ -275,13 +295,13 @@ def log(op, reason):
     print(f"Engineer local request not answered: {op} {reason}", file=sys.stderr, flush=True)
 
 
-def handle(conn, journal, grant_path, credentials=peer_uid):
+def handle(conn, journal, grant_path, credentials=None):
     """Answer one caller. True only after an operation reply is delivered, which resets the listener's backoff; a busy
     journal asks the caller to retry. Other SQLite errors also restart the listener; malformed stored data makes just
     that request unavailable."""
     conn.settimeout(TIMEOUT)
     try:
-        uid = credentials(conn)
+        uid = (credentials or peer_uid)(conn)
         # Authorise before the client sends its body: the peer's UID, and the name it has now, as the grant in
         # effect now names it. No claimed identity is consulted.
         name = authorised_name(grant_path, uid)
@@ -289,11 +309,11 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
             reply(conn, HELLO, Reply.NOT_AUTHORISED)
             return False
         reply(conn, HELLO, Reply.READY)
-        who = caller(uid, name)
+        peer = Peer(uid, caller(uid, name))
         try:
             frame = receive(conn)
             operation = OPERATIONS[frame.get("op")]
-            query = operation.decode(who, frame)
+            query = operation.decode(peer, frame)
         except (KeyError, TypeError, ValueError, RecursionError):
             reply(conn, COMMON, Reply.INVALID)
             return False
@@ -503,7 +523,9 @@ def lookup(args):
 
 def send_answer(args):
     """Answer plan args.plan's decision args.key with args.option, and say which answer stands."""
-    kind, answer = exchange_or_retry({"op": "answer", "plan": args.plan, "key": args.key, "option": args.option})
+    sudo = os.environ.get("SUDO_USER")
+    kind, answer = exchange_or_retry({"op": "answer", "plan": args.plan, "key": args.key, "option": args.option,
+                                      **({"sudoUser": sudo} if sudo else {})})
     if kind is Reply.ANSWERED:
         if answer != args.option:
             sys.exit(f"Already answered: {answer}")

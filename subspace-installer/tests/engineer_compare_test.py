@@ -47,6 +47,27 @@ class CompareTests(unittest.TestCase):
         git("commit", "-qm", subject, cwd=repo)
         return git("rev-parse", "HEAD", cwd=repo)
 
+    def test_shared_blob_budget_stops_before_reading_excess_sql(self):
+        base = self.commit(self.upstream, "Base", {"package.json": "{}"})
+        candidate = self.commit(self.upstream, "New", {"package.json": "{ }",
+                                                       "subspace-api/drizzle/001.sql": "SELECT 1;"})
+        with self.cache.work_store(self.upstream.as_uri()) as store:
+            reads = []
+
+            def objects(*args, **kwargs):
+                if args[:2] == ("cat-file", "blob"):
+                    reads.append(args[-1])
+                return store.objects(*args, **kwargs)
+
+            span = engineer_compare.Span(engineer_compare.blob_reader(objects, 5), base, candidate)
+            manifest = engineer_compare.Change("M", "package.json", "package.json")
+            sql = engineer_compare.Change("A", None, "subspace-api/drizzle/001.sql")
+            engineer_compare.dependency_rows(span, manifest)
+            with self.assertRaisesRegex(ComparisonError, "aggregate input budget"):
+                engineer_compare.migration_rows(span, sql)
+            self.assertEqual(len(reads), 2)
+            self.assertEqual(len(compare(store.objects, base, candidate)["migrations"]), 1)
+
     def test_full_range_includes_skipped_releases_patches_and_both_sides_of_renames(self):
         base = self.commit(self.upstream, "Original", {"old config": "A\nB\n", "subspace-api/src/auth.ts": "Original"})
         fork = self.root / "fork"
@@ -209,7 +230,7 @@ class CompareTests(unittest.TestCase):
         commit = self.commit(self.upstream, "Original", {"README": "Original"})
         into = self.root / "fork-fixture.git"
         ref = "refs/heads/engineer/tested"
-        with self.cache.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+        with self.cache.persistent_work_store(self.upstream.as_uri(), into):
             git("update-ref", ref, commit, cwd=into)
         lock = into / f"{ref}.lock"
         def stuck(argv, *args, **kwargs):
@@ -219,7 +240,7 @@ class CompareTests(unittest.TestCase):
             return run(argv, *args, **kwargs)
 
         with patch.object(self.cache, "runner", side_effect=stuck), self.assertRaisesRegex(StoreBusy, "quarantined"), \
-                self.cache.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+                self.cache.persistent_work_store(self.upstream.as_uri(), into):
             self.fail("an uncertain copy must not lend the persistent store")
         self.assertEqual(into.with_name(f"{into.name}.lock").read_text(), "123456 \n")
         restart = self.root / "new-sources"
@@ -227,13 +248,13 @@ class CompareTests(unittest.TestCase):
         fresh = SourceCache(restart, run, schemes=("file",))
         with patch("engineer_repository_lease.group_exists", return_value=True) as alive, \
                 self.assertRaisesRegex(StoreBusy, "quarantined"), \
-                fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+                fresh.persistent_work_store(self.upstream.as_uri(), into):
             self.fail("live writer must prevent clearing the lock")
         alive.assert_called_once_with(123456)
         self.assertTrue(lock.exists())
         self.assertEqual(list(restart.iterdir()), [], "do not start any source Git while the destination is quarantined")
         with patch("engineer_repository_lease.group_exists", return_value=False), \
-                fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+                fresh.persistent_work_store(self.upstream.as_uri(), into):
             self.assertFalse(lock.exists())
             self.assertEqual(git("rev-parse", ref, cwd=into), commit)
             # The same guard covers a Git operation after the mirror copy, during integration or publication.
@@ -245,7 +266,7 @@ class CompareTests(unittest.TestCase):
             return run(argv, *args, **kwargs)
 
         with patch.object(fresh, "runner", side_effect=stuck_update), self.assertRaisesRegex(StoreBusy, "quarantined"), \
-                fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True) as store:
+                fresh.persistent_work_store(self.upstream.as_uri(), into) as store:
             store.objects("update-ref", ref, commit)
         self.assertEqual(into.with_name(f"{into.name}.lock").read_text(), "123457 \n")
 
@@ -272,7 +293,7 @@ class CompareTests(unittest.TestCase):
 
                 with patch.object(self.cache, "runner", side_effect=stuck), \
                         patch.object(os, "pwrite", side_effect=fail), self.assertRaisesRegex(StoreNeedsReconciliation, "Reconcile"), \
-                        self.cache.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+                        self.cache.persistent_work_store(self.upstream.as_uri(), into):
                     self.fail("an uncertain copy must not lend the persistent store")
                 self.assertEqual(into.with_name(f"{into.name}.lock").read_bytes(),
                                  (b"123" if partial else b"").ljust(STAMP_BYTES, b"\0"))
@@ -280,7 +301,7 @@ class CompareTests(unittest.TestCase):
                 fresh_dir.mkdir(mode=0o700)
                 fresh = SourceCache(fresh_dir, self.fail, schemes=("file",))
                 with self.assertRaisesRegex(StoreNeedsReconciliation, "truncate that lock file"), \
-                        fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+                        fresh.persistent_work_store(self.upstream.as_uri(), into):
                     self.fail("an unrecorded group must not permit recovery")
                 self.assertTrue(marker.exists())
                 self.assertTrue(lock.exists())
@@ -375,7 +396,7 @@ def runner(argv, *args, **kwargs):
         sys.stdin.buffer.read(1)
     return run(argv, *args, **kwargs)
 source = cache.SourceCache(Path({str(self.cache.root)!r}), runner, schemes=("file",))
-with source.persistent_work_store({self.upstream.as_uri()!r}, Path({str(into)!r}), recover_locks=True) as store:
+with source.persistent_work_store({self.upstream.as_uri()!r}, Path({str(into)!r})) as store:
     if {operation == 'writer'!r}:
         store.objects("update-ref", "-d", "refs/heads/engineer/fixture")
     else:
@@ -405,7 +426,7 @@ with source.persistent_work_store({self.upstream.as_uri()!r}, Path({str(into)!r}
             finally:
                 if process.poll() is None:
                     process.kill()
-        with self.cache.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+        with self.cache.persistent_work_store(self.upstream.as_uri(), into):
             self.assertFalse(intent_path(into).exists())
 
     def test_killed_owner_requires_proof_then_recovers_for_stopped_scope_or_new_boot(self):
@@ -429,7 +450,7 @@ with source.persistent_work_store({self.upstream.as_uri()!r}, Path({str(into)!r}
                 self.assertTrue(intent_path(into).exists())
                 with patch("engineer_repository_lease.CGROUP_ROOT", scopes):
                     with self.assertRaises(StoreNeedsReconciliation), \
-                            self.cache.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+                            self.cache.persistent_work_store(self.upstream.as_uri(), into):
                         self.fail("a populated scope does not prove that the stopped owner's writers are gone")
                     if reboot:
                         boot = self.root / "new-boot"
@@ -440,7 +461,7 @@ with source.persistent_work_store({self.upstream.as_uri()!r}, Path({str(into)!r}
                         events.write_text("populated 0\n")
                         from contextlib import nullcontext
                         evidence = nullcontext()
-                    with evidence, self.cache.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+                    with evidence, self.cache.persistent_work_store(self.upstream.as_uri(), into):
                         self.assertFalse(intent_path(into).exists())
 
     def test_failed_destination_init_never_publishes_a_partial_repository(self):

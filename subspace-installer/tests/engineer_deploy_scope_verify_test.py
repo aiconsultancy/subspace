@@ -87,7 +87,8 @@ class Prove(unittest.TestCase):
         self.plan(7, selected)
         self.db.execute("INSERT INTO deploys (id, key, plan, trigger, scope, target, state, phase, phase_inputs, "
                         "created, updated) VALUES (3, ?, 7, 'plan', 'fleet', ?, 'done', ?, ?, 900, 1000)",
-                        (deploy_key("fleet-a", "fleet", digest(selected)), encoded(selected), encoded(PHASE),
+                        (deploy_key("fleet-a", "fleet", digest(selected),
+                                    excluded=shared.keys() & selected["components"].keys()), encoded(selected), encoded(PHASE),
                          encoded(inputs(self.local, **frozen))))
         self.db.execute("INSERT INTO deploy_checks (id, requested, run, at, verification) VALUES (1, ?, 9, ?, ?)",
                         (REQUESTED, AT, stored(self.verification())))
@@ -126,6 +127,29 @@ class Prove(unittest.TestCase):
                      "gathered": self.gathered() if gathered is UNSET else gathered,
                      "drift": DRIFT, "max_age": 300, "now": NOW, **changes}
         return prove(**arguments)
+
+    def test_merged_deployment_requires_a_fresh_local_sample_on_this_request(self):
+        target = {**selection("subspace", deployment=True), "upgrade": True}
+        self.use(target, deployment=True)
+        repo = target["deployment"]["repository"]
+        sample = scope_verify.InstalledDeployment(request=ADMITTED, repository=repo, commit=A, at=GATHERED)
+        gathered = self.gathered()._replace(deployment=sample)
+        self.assertIs(self.prove(gathered=gathered), Reason.SCOPE)
+        self.config["deploymentRepositoryUrl"] = repo + ".git"
+        alias = sample._replace(repository="git@github.com:example-oss/deployment.git")
+        self.assertIsInstance(self.prove(gathered=gathered._replace(deployment=alias)), Proof)
+        self.assertIs(self.prove(), Reason.UNCOVERED)
+        self.assertEqual(self.prove(gathered=gathered).deployment_commit, A)
+        for changes, reason in (({"request": ADMITTED._replace(run=8)}, Reason.EVIDENCE_MISSING),
+                                ({"commit": B}, Reason.PIN_MISMATCH),
+                                ({"repository": repo + "-other"}, Reason.PIN_MISMATCH),
+                                ({"at": REQUESTED}, Reason.EVIDENCE_STALE),
+                                ({"at": AT + 1}, Reason.EVIDENCE_STALE)):
+            with self.subTest(changes):
+                observed = gathered._replace(deployment=sample._replace(**changes))
+                self.assertIs(self.prove(gathered=observed), reason)
+        replay = gathered._replace(request=ADMITTED._replace(run=8))
+        self.assertIs(self.prove(gathered=replay), Reason.EVIDENCE_MISSING)
 
     def test_a_new_good_proof_is_read_from_the_journal_and_names_its_identity(self):
         proof = self.prove()
@@ -246,7 +270,11 @@ class Prove(unittest.TestCase):
         for statement, reason in cases:
             with self.subTest(statement=statement):
                 self.setUp()
+                # Inject damaged data (including a dangling plan), then prove
+                # the reader rejects it under the usual journal settings.
+                self.db.execute("PRAGMA foreign_keys = OFF")
                 self.store(statement)
+                self.db.execute("PRAGMA foreign_keys = ON")
                 self.assertIs(self.prove(), reason)
         self.setUp()
         self.store("UPDATE deploys SET target=? WHERE id=3", encoded(selection("other")))

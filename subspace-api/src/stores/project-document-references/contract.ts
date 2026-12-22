@@ -14,14 +14,21 @@ export type ProjectProblem = ReturnType<typeof problem>;
 type ReadError = EffectDrizzleQueryError | ProjectProblem;
 type Query<A> = Effect.Effect<A, ReadError>;
 
-/** A document with the title of its current revision and its type, when it has one. */
+/** A document with the title of the selected revision and its type, when it has one. */
 export type DocumentSummary = {
   readonly document: DocumentRow;
   readonly title: string;
   readonly documentType: DocumentType | null;
 };
 export type ListedDocument = DocumentSummary & { readonly linkedDocumentId: string | null };
-export type ReadDocument = DocumentSummary & { readonly content: string };
+export type RevisionMetadata = {
+  readonly number: number;
+  readonly title: string;
+  readonly createdAt: Date;
+  readonly authorId: string;
+  readonly latestRevisionNumber: number;
+};
+export type ReadDocument = DocumentSummary & { readonly content: string; readonly createdAt: Date };
 export type RecentDocument = DocumentSummary & { readonly edited: Date };
 
 export type DocumentInsert = {
@@ -34,8 +41,8 @@ export type DocumentInsert = {
 };
 
 /**
- * The reads of one request, as one caller. A document is visible when a readable project is one of
- * its sources, so every listing and read takes the caller's scope with `policy`.
+ * The reads of one request, as one caller. A scoped caller must be able to read every
+ * source project, so every listing and read takes the caller's scope with `policy`.
  */
 export type ProjectDocumentReads = {
   readonly scope: () => Effect.Effect<InitiativePolicy | null, ReadError>;
@@ -53,7 +60,15 @@ export type ProjectDocumentReads = {
     projectId: string,
     documentId: string,
     policy: InitiativePolicy | null,
+    revision?: number,
   ) => Query<ReadDocument | undefined>;
+  readonly revisions: (
+    projectId: string,
+    documentId: string,
+    policy: InitiativePolicy | null,
+    limit: number,
+    before?: number,
+  ) => Query<RevisionMetadata[]>;
   readonly recent: (projectId: string, policy: InitiativePolicy | null) => Query<RecentDocument[]>;
 };
 

@@ -51,6 +51,27 @@ for (const theme of ["dark", "light"] as const) {
       await expectNoViolations(page);
     });
 
+    test("fits the custom answer and changes on a narrow screen", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await open(page, "D-00035-PLAT");
+      const outcome = page.getByRole("region", { name: "Outcome" });
+      const changes = page.getByRole("region", { name: "Answer changes" });
+      await expect(outcome).toContainText("Use cursors for live lists");
+      await expect(changes).toContainText("Opaque cursors");
+
+      for (const section of [outcome, changes]) {
+        expect(
+          await section.evaluate(
+            (element) => element.scrollWidth <= element.clientWidth,
+          ),
+        ).toBe(true);
+      }
+
+      await expectNoViolations(page);
+    });
+
     test("has no violations for a viewer", async ({ page }) => {
       await open(page, "D-00031-PLAT", "as=viewer&latency=0");
       await expect(

@@ -57,7 +57,7 @@ from engineer_model import BOOTSTRAP_CHECKOUT
 from engineer_observe import (Observed, Roster, containers, observe_deployed, observe_gateway, process_reader,
                               read_input, read_unit)
 from engineer_repository_lease import SourceError
-from engineer_source_cache import credential_config, source_cache
+from engineer_source_cache import credential_config, source_cache, survey_path
 import engineer_trust
 from engineer_trust import named_uids, trusted_uids
 from fleet_validate import Invalid, plain_absolute
@@ -112,7 +112,9 @@ Assessment = namedtuple("Assessment", "status drift unknown")
 # The organisation's own remote, the source model, and why upstream cannot be checked, if it cannot.
 Provenance = namedtuple("Provenance", "organisation model why")
 # The report before network I/O, with explicit release-selection facts outside its wire format.
-LocalReport = namedtuple("LocalReport", "report upstream derived provenance installed incorporated", defaults=(None, None))
+LocalReport = namedtuple("LocalReport", "report upstream derived provenance installed incorporated observed_installation",
+                         defaults=(None, None, None))
+RunningRevision = namedtuple("RunningRevision", "commit repository")
 InventorySnapshot = namedtuple("InventorySnapshot", "report components deployment_head", defaults=(None,))
 
 
@@ -126,6 +128,14 @@ def redact(value):
     if isinstance(value, dict):
         return {key: redact(item) for key, item in value.items()}
     return value
+
+
+def deployment_inventory_path(config):
+    """Read the fleet's own survey snapshot, or a named repository directly for local-only inventory."""
+    if config.get("deploymentRepositoryUrl"):
+        return survey_path(config["stateDir"])
+    path = config.get("deploymentRepository")
+    return Path(path) if path else None
 
 
 def host_for(config, runner=run, fetch=True, *, schemes=("https",), process=None, credentials=()):
@@ -439,6 +449,18 @@ def derived_pin(desired, declared):
     return desired is not None and any(d.derived_from and d.commit == desired.commit for d in declared)
 
 
+def running_revision(observed):
+    """Clean deployed or running evidence, independent of any declaration of what should run."""
+    commit = consensus(observed)
+    if commit is None:
+        return None
+    repositories = {remote_key(seen.repo) for seen in observed.observations if seen.repo is not None}
+    if None in repositories or len(repositories) > 1:
+        return None
+    # A gateway's trusted launch record can prove its commit without naming an origin.
+    return RunningRevision(commit, next(iter(repositories), None))
+
+
 def proved_revision(desired, status, deployed, live):
     """The raw declaration only when a matching, clean deployed or live revision proves it."""
     if status != "match" or desired is None or remote_key(desired.repo) is None:
@@ -466,7 +488,8 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
     derived = derived_pin(desired, declared)
     if derived and any(d.state is State.PIN and d.commit == desired.commit and d.repo is not None for d in declared):
         decision = decision._replace(unknown=(*decision.unknown, "a remote is also declared for the payload-derived IRC pin"))
-    assessed = assess(decision, Observed.merge(live, payload))
+    observed = Observed.merge(live, payload)
+    assessed = assess(decision, observed)
     if omitted(decision, assessed):
         return None
     for unit, directory, running in live.launches:
@@ -502,7 +525,9 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
             "status": assessed.status, "evidence": evidence,
             "findings": {"drift": list(assessed.drift), "unknown": list(assessed.unknown)}}
     upstream = (desired, oss) if source is not None and source.why is None else None
-    return LocalReport(report, upstream, derived, source, proved_revision(desired, assessed.status, deployed, live))
+    running = running_revision(observed) if deployed is None or deployed.state is Presence.READ else None
+    return LocalReport(report, upstream, derived, source, proved_revision(desired, assessed.status, deployed, live),
+                       observed_installation=running)
 
 
 def irc_parent(subspace):
@@ -550,7 +575,7 @@ def inventory(config, host, *, deployment_failure=None, plans=None):
 def inventory_snapshot(config, host, *, deployment_failure=None, plans=None):
     """The inventory of every component a validated configuration and the installed files name."""
     entries = inventory_components(config["components"])
-    deployment_path = config.get("deploymentRepository")
+    deployment_path = deployment_inventory_path(config)
     repositories = Repositories(host, {deployment_path: (PINS,)} if deployment_path else {})
     evidence = list(host.notes)
     pinned, named, deployment, deployment_head = NOTHING, (), None, None

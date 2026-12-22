@@ -85,6 +85,9 @@ services:
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-}
       MCP_AUTHORIZATION_SERVERS: ${MCP_AUTHORIZATION_SERVERS:-}
+    healthcheck:
+      # Cover the migration retry window and leave five minutes for DDL/startup.
+      start_period: "5m${SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS:-300}s"
     ports:
       - "127.0.0.1:${API_PORT:-3000}:3000"
     depends_on:

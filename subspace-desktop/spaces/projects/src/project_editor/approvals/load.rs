@@ -161,7 +161,7 @@ impl Approvals {
             let mode_picker = self
                 .original_rules
                 .is_some()
-                .then(|| approval_mode(mode, window, cx));
+                .then(|| approval_mode(mode, self.supports_all, window, cx));
             let ids = group.map_or_else(
                 || vec![original_id.to_owned()],
                 |rule| rule.approvers.clone(),
@@ -229,17 +229,31 @@ fn reviewer_options(options: &[(String, String)], ids: &[String]) -> Vec<(String
     choices
 }
 
-fn approval_mode(mode: &str, window: &mut Window, cx: &mut Context<Approvals>) -> super::Choices {
-    let chooser = select(
-        &[
-            ("single", "Single reviewer or any human"),
-            ("any", "Any named reviewer"),
-            ("all", "All named reviewers"),
-        ],
-        mode,
-        window,
-        cx,
-    );
+fn approval_mode(
+    mode: &str,
+    supports_all: bool,
+    window: &mut Window,
+    cx: &mut Context<Approvals>,
+) -> super::Choices {
+    let mut options = vec![
+        ("single", "Single reviewer or any human"),
+        ("any", "Any named reviewer"),
+    ];
+    if supports_all || mode == "all" {
+        options.push(("all", "All named reviewers"));
+    }
+    let chooser = select(&options, mode, window, cx);
     cx.observe(&chooser, |_, _, cx| cx.notify()).detach();
     chooser
+}
+
+pub(super) fn supports_all(modes: Option<&[String]>) -> bool {
+    modes.is_some_and(|modes| modes.iter().any(|mode| mode == "all"))
+}
+
+#[test]
+fn projects_only_offer_new_unanimous_rules_when_advertised() {
+    assert!(!supports_all(None));
+    assert!(!supports_all(Some(&["any".into()])));
+    assert!(supports_all(Some(&["any".into(), "all".into()])));
 }

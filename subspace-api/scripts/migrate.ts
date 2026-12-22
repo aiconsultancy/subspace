@@ -7,7 +7,7 @@ import {
   MigrationConfigurationError,
   MigrationLocksBusy,
   migrationLockRetrySeconds,
-  migratePostgres,
+  openMigratedPostgres,
   postgresMigrationStatus,
 } from "../src/db/postgres-migrations";
 import { databaseSelection, type DatabaseSelection } from "../src/db/settings";
@@ -25,25 +25,6 @@ const pendingExitCode = 3;
 const busyExitCode = 4; // Also recognised by the fleet installer's external --migrate step.
 const configurationExitCode = 5;
 const clientsPresentExitCode = 6;
-
-const migration = (retrySeconds: number, requireIdle: boolean) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    yield* migratePostgres(db, { retrySeconds, requireIdle }).pipe(
-      Effect.tapError((error) =>
-        error instanceof MigrationClientsPresent
-          ? Effect.sync(() => {
-              for (const client of error.clients)
-                console.error(`PostgreSQL client session: ${JSON.stringify(client)}`);
-            })
-          : Effect.void,
-      ),
-    );
-    // After the schema change has committed, so no lock on the users table is held meanwhile.
-    // People need the operator's reserved names, which only the runtime configuration holds, so
-    // the backfill runs here rather than in a SQL migration, in short transactions of its own.
-    yield* backfillUsernames(db, reserved);
-  });
 
 function showStatus(status: MigrationStatus | undefined) {
   if (!status) {
@@ -102,7 +83,14 @@ try {
       const retrySeconds = migrationLockRetrySeconds(
         process.env.SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS,
       );
-      await Effect.runPromise(migration(retrySeconds, requireIdle).pipe(Effect.provide(layer)));
+      // Backfill in short transactions after schema changes have committed.
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.flatMap(openMigratedPostgres(database.url, retrySeconds, requireIdle), (db) =>
+            backfillUsernames(db, reserved),
+          ),
+        ),
+      );
     }
   }
 } catch (error) {
@@ -121,5 +109,16 @@ try {
         ? "Could not read the database's migration history. Check the database settings and its permissions."
         : "Database migration failed. Check the database settings, migration files and permissions.",
   );
+  if (error instanceof MigrationClientsPresent) {
+    for (const client of error.clients)
+      console.error(`PostgreSQL client session: ${JSON.stringify(client)}`);
+  } else if (error instanceof MigrationLocksBusy) {
+    if (error.holders === undefined)
+      console.error("Could not inspect current PostgreSQL relation locks.");
+    else if (!error.holders.length)
+      console.error("No possible relation-lock blockers remain visible.");
+    for (const holder of error.holders ?? [])
+      console.error(`Possible migration lock blocker: ${JSON.stringify(holder)}`);
+  }
   process.exitCode = code;
 }

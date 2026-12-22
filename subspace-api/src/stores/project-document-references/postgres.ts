@@ -44,11 +44,11 @@ function sourceScope(member: Member, policy: InitiativePolicy | null) {
 function readsPostgres(db: Db, member: Member): ProjectDocumentReads {
   const organisationId = member.organisationId;
   const query = projectDocumentQueries(tables, organisationId);
-  const documentRows = <T extends DocumentFields<typeof postgres>>(fields: T) =>
+  const documentRows = <T extends DocumentFields<typeof postgres>>(fields: T, revision?: number) =>
     db
       .select({ document: documents, documentType: types, ...fields })
       .from(documents)
-      .innerJoin(revisions, query.revisionJoin)
+      .innerJoin(revisions, query.revisionJoin(revision))
       .leftJoin(types, query.typeJoin);
   return {
     scope: () => postgresInitiativeAuthorisation(db).scoped(member),
@@ -62,11 +62,29 @@ function readsPostgres(db: Db, member: Member): ProjectDocumentReads {
             search ? postgresLiteralSearch(search)(revisions.title) : undefined,
           ),
         ),
-    read: (projectId, documentId, policy) =>
-      documentRows({ title: revisions.title, content: revisions.content })
+    read: (projectId, documentId, policy, revision) =>
+      documentRows(
+        { title: revisions.title, content: revisions.content, createdAt: revisions.createdAt },
+        revision,
+      )
         .innerJoin(links, query.linkJoin(projectId))
         .where(query.read(documentId, sourceScope(member, policy)))
         .pipe(Effect.map(([row]) => row)),
+    revisions: (projectId, documentId, policy, limit, before) =>
+      db
+        .select({
+          number: revisions.number,
+          title: revisions.title,
+          createdAt: revisions.createdAt,
+          authorId: documents.authorId,
+          latestRevisionNumber: documents.revisionNumber,
+        })
+        .from(documents)
+        .innerJoin(revisions, query.historyJoin(before))
+        .innerJoin(links, query.linkJoin(projectId))
+        .where(query.read(documentId, sourceScope(member, policy)))
+        .orderBy(desc(revisions.number))
+        .limit(limit),
     recent: (projectId, policy) =>
       documentRows({ title: revisions.title, edited: revisions.createdAt })
         .innerJoin(links, query.linkJoin(projectId))

@@ -201,6 +201,10 @@ export function toItem(record: FixtureDecision): Decision {
     identifier: record.identifier,
     title: record.title,
     status: record.status,
+    requiredApprovers: proposed
+      ? (record.approvalProgress?.approvers.flatMap((id) => member(id) ?? []) ??
+        [])
+      : [],
     requiredApprover:
       proposed && approvalOf(record) !== null
         ? member(record.requiredApproverId)
@@ -209,6 +213,7 @@ export function toItem(record: FixtureDecision): Decision {
     canAnswer: proposed && answerRefusal(record) === null,
     canChangeAnswer: mayChangeAnswer(record, project),
     ...lifecycleFields(record),
+    customAnswer: record.customAnswer ?? null,
     answerNotes: record.answerNotes,
     decidedOn: record.decidedOn,
     projectId: project?.id ?? "",
@@ -275,7 +280,7 @@ export function toDetail(record: FixtureDecision): DecisionDetail {
 
   return {
     ...item,
-    answerChanges: [],
+    answerChanges: record.answerChanges ?? [],
     decision: record.decision,
     context: record.context,
     why: record.why,

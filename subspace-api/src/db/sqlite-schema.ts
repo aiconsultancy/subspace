@@ -618,6 +618,7 @@ export const agentCredentials = sqliteTable(
     id: id(),
     organisationId: organisationId(),
     userId: uuid("user_id").notNull(),
+    restoreService: bool("restore_service").notNull().default(false),
     fingerprint: text().notNull(),
     algorithm: text({ enum: credentialAlgorithms }).notNull(),
     certificate: text().notNull(),
@@ -645,6 +646,7 @@ export const agentCredentials = sqliteTable(
       t.pairingInviteId,
       t.revokedById,
     ),
+    boolCheck("agent_credentials", t.restoreService),
     unique("agent_credentials_scope_id").on(t.organisationId, t.id),
     foreignKey({
       columns: [t.organisationId, t.userId],
@@ -2731,6 +2733,7 @@ export const serviceIdentitySwitch = sqliteTable(
   {
     id: integer().notNull(),
     enabled: bool("enabled").notNull().default(false),
+    retirementReceipt: text("retirement_receipt"),
     changedAt: timestamp("changed_at").notNull().default(epochMilliseconds),
   },
   (t) => [

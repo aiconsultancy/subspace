@@ -1,13 +1,14 @@
 import { supportsFleetAccess } from "@/integrations/fleets/support.ts";
+import { useIdentity } from "@/integrations/identity/queries.ts";
 import { usePendingAccess } from "@/integrations/people/queries.ts";
 
-import type { Identity } from "@/integrations/identity/identity.ts";
-
-/** Administration links and the pending People badge for the current identity. */
-export function useRailAdministration(identity: Identity) {
+/** The rail’s current identity, admin links and pending access count. */
+export function useRailAccess() {
+  const identity = useIdentity();
   const pending = usePendingAccess(identity);
 
   return {
+    identity,
     admin: identity.me.isAdmin,
     fleetAccess: supportsFleetAccess(identity.me),
     pending: pending.data,

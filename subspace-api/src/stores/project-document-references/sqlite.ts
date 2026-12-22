@@ -41,11 +41,11 @@ function sourceScope(member: Member, policy: InitiativePolicy | null) {
 function readsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentReads {
   const organisation = canonical(member.organisationId);
   const query = projectDocumentQueries(sqlite, organisation);
-  const documentRows = <T extends DocumentFields<typeof sqlite>>(fields: T) =>
+  const documentRows = <T extends DocumentFields<typeof sqlite>>(fields: T, revision?: number) =>
     tx
       .select({ document: documents, documentType: types, ...fields })
       .from(documents)
-      .innerJoin(revisions, query.revisionJoin)
+      .innerJoin(revisions, query.revisionJoin(revision))
       .leftJoin(types, query.typeJoin);
   return {
     scope: () => sqliteInitiativeAuthorisation(tx).scoped(member),
@@ -59,11 +59,29 @@ function readsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentRead
             search ? sqliteRawLiteralSearch(search)(revisions.title) : undefined,
           ),
         ),
-    read: (projectId, documentId, policy) =>
-      documentRows({ title: revisions.title, content: revisions.content })
+    read: (projectId, documentId, policy, revision) =>
+      documentRows(
+        { title: revisions.title, content: revisions.content, createdAt: revisions.createdAt },
+        revision,
+      )
         .innerJoin(links, query.linkJoin(canonical(projectId)))
         .where(query.read(canonical(documentId), sourceScope(member, policy)))
         .pipe(Effect.map(([row]) => row)),
+    revisions: (projectId, documentId, policy, limit, before) =>
+      tx
+        .select({
+          number: revisions.number,
+          title: revisions.title,
+          createdAt: revisions.createdAt,
+          authorId: documents.authorId,
+          latestRevisionNumber: documents.revisionNumber,
+        })
+        .from(documents)
+        .innerJoin(revisions, query.historyJoin(before))
+        .innerJoin(links, query.linkJoin(canonical(projectId)))
+        .where(query.read(canonical(documentId), sourceScope(member, policy)))
+        .orderBy(desc(revisions.number))
+        .limit(limit),
     recent: (projectId, policy) =>
       documentRows({ title: revisions.title, edited: revisions.createdAt })
         .innerJoin(links, query.linkJoin(canonical(projectId)))

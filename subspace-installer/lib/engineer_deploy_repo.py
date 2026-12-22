@@ -21,17 +21,19 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 from types import MappingProxyType
 from typing import NamedTuple
 
-from engineer_checks import LIMIT, MANIFEST, Check, CheckReceipt, check_root, parse_checks
+from engineer_checks import MANIFEST, MANIFEST_BYTES, Check, CheckReceipt, check_root, parse_checks
 from engineer_compare import TEMPLATE
 from engineer_git import (FILE_MODES, MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, git_mode,
                           git_output, object_id, read_entry, require_commit)
 from engineer_paths import (Absent, Obstructed, UnsafePath, check_regular_tree, create_new, open_existing, remove,
                             remove_directory)
 from engineer_plans import digest
+from engineer_systemd import command, pair_lifetime, run_transient
 from engineer_update_policy import set_default_at
 from fleet_validate import COMMIT_SHA
 
@@ -59,12 +61,34 @@ GIVE_BACK = (
 )
 
 
-class DeployRepoError(RuntimeError):
-    """The update cannot be prepared from these inputs; receipt is the failed script's CheckReceipt, if one failed."""
+RECLAIM_SECONDS = 60
 
-    def __init__(self, message, receipt=None):
+
+def reclaim_as_root(path, *, spawn=subprocess.Popen, run=command):
+    """Remove path, which a killed script's dynamic user may have left holding directories only it could open, in a
+    root unit that can write nothing but path's parent, follows no link and stays on path's filesystem. spawn and
+    run must reach the system manager as root: the update service passes its sudo launchers."""
+    properties = ("ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes",
+                  "PrivateNetwork=yes", "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER",
+                  f"ReadWritePaths={path.parent}", *pair_lifetime(path))
+    outcome = run_transient("subspace-engineer-reclaim", properties,
+                            ("/usr/bin/rm", "-rf", "--one-file-system", "--", str(path)), RECLAIM_SECONDS,
+                            spawn=spawn, run=run)
+    return outcome.status == "exited" and outcome.exit_code == 0
+
+
+class DeployRepoError(RuntimeError):
+    """The update cannot be prepared from these inputs; receipt is the failed script's CheckReceipt, if one failed,
+    and cleanup what else failed meanwhile: reclaiming the scratch area (DeploymentStore.reclaiming)."""
+
+    def __init__(self, message, receipt=None, cleanup=()):
         super().__init__(message)
         self.receipt = receipt
+        self.cleanup = list(cleanup)
+
+
+class WriterUnconfirmed(DeployRepoError):
+    """Only the supervisor can safely reclaim this invocation after stopping all writers."""
 
 
 checked_git = partial(git_output, error=DeployRepoError)
@@ -200,13 +224,14 @@ def safely(relative):
         raise DeployRepoError(f"{relative} cannot be used safely") from None
 
 
-def read_opened(fd, limit=MAX_BLOB):
-    """The bytes of the regular file open at fd (open_existing), refused above limit, and its mode; fd is closed."""
+def read_opened(fd, limit=MAX_BLOB, name="a file"):
+    """The bytes of the regular file open at fd (open_existing), refused above limit, and its mode; fd is closed. name
+    is the file's, for the refusal."""
     with os.fdopen(fd, "rb") as stream:
         mode = git_mode(os.fstat(stream.fileno()).st_mode)
         data = stream.read(limit + 1)
     if len(data) > limit:
-        raise DeployRepoError(f"a file is larger than {limit} bytes")
+        raise DeployRepoError(f"{name} is larger than {limit} bytes")
     return data, mode
 
 
@@ -218,22 +243,29 @@ def deployed(root, relative):
         return found
     if isinstance(found, Obstructed):
         return Blocked(found.where, found.where == relative)
-    data, mode = read_opened(found)
+    data, mode = read_opened(found, name=relative)
     return Present(mode, object_id("blob", data))
 
 
-def read_regular(root, relative, limit=MAX_BLOB):
-    """The bytes of the regular file at relative, or None when it is absent (engineer_paths.open_existing)."""
+def read_tree_file(root, relative, limit=MAX_BLOB):
+    """(bytes, Git mode) of the regular file at relative, or None when it is absent (engineer_paths.open_existing:
+    a link anywhere on the path is refused)."""
     with safely(relative):
         found = open_existing(root, relative, os.O_RDONLY)
     if isinstance(found, Obstructed):
         raise DeployRepoError(f"{relative} is not a regular file")
-    return None if isinstance(found, Absent) else read_opened(found, limit)[0]
+    return None if isinstance(found, Absent) else read_opened(found, limit, relative)
+
+
+def read_tree_bytes(root, relative, limit=MAX_BLOB):
+    """The bytes of the regular file at relative, or None when it is absent (read_tree_file)."""
+    entry = read_tree_file(root, relative, limit)
+    return None if entry is None else entry[0]
 
 
 def read_required(root, relative, limit=MAX_BLOB):
-    """read_regular, refusing a missing file."""
-    data = read_regular(root, relative, limit)
+    """read_tree_bytes, refusing a missing file."""
+    data = read_tree_bytes(root, relative, limit)
     if data is None:
         raise DeployRepoError(f"{relative} is missing")
     return data
@@ -388,17 +420,12 @@ def copy_regular_tree(source, target, limit=MAX_BLOB):
             (target / relative / name).mkdir(mode=0o700)
         for name in files:
             path = (relative / name).as_posix()
+            entry = read_tree_file(source, path, limit)
+            if entry is None:
+                raise DeployRepoError(f"{path} is not a regular file")
+            data, mode = entry
             with safely(path):
-                fd = os.open(source / path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    os.close(fd)
-                    raise DeployRepoError(f"{path} is not a regular file")
-                with os.fdopen(fd, "rb") as stream:
-                    executable = os.fstat(stream.fileno()).st_mode & stat.S_IXUSR
-                    data = stream.read(limit + 1)
-                if len(data) > limit:
-                    raise DeployRepoError(f"{path} is larger than {limit} bytes")
-                write_regular(target, path, data, 0o750 if executable else 0o640, create=True)
+                write_regular(target, path, data, 0o750 if mode == "100755" else 0o640, create=True)
 
 
 @dataclass(frozen=True)
@@ -423,6 +450,64 @@ class DeploymentStore:
     private: Path
     check_group: int
     plain_runner: Callable[..., Result]
+    # Removes what the Engineer itself cannot: path -> whether it ran (reclaim_as_root, through the service's own
+    # launchers: the caller supplies them).
+    reclaim_root: Callable[[Path], bool]
+
+    def reclaim(self, path):
+        """Remove path from the scratch area. A script killed before its hand-back can leave directories there that
+        only its dynamic user could open; those go through reclaim_root, and what is still left refuses the update
+        instead of keeping the bounded scratch occupied."""
+        try:
+            # A script may have replaced it with a link or a file: remove that, never what it points to.
+            if path.is_symlink() or not path.is_dir():
+                path.unlink()
+            else:
+                shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            pass
+        if not self.reclaim_root(path) or os.path.lexists(path):
+            raise DeployRepoError(f"could not reclaim {path.name} from the scratch area")
+
+    @contextmanager
+    def reclaiming(self, *paths):
+        """Reclaim paths only when no deployment writer can remain. An error from the block, and its
+        receipt, is what the caller sees, with any reclaim failure in its cleanup (a note, on another exception);
+        otherwise the first reclaim failure is raised, with the others in its cleanup."""
+        try:
+            yield
+        except WriterUnconfirmed:
+            raise
+        except BaseException as error:
+            if getattr(error, "_writer_unconfirmed", False):
+                raise
+            failures = [str(failure) for failure in self._reclaim_all(paths)]
+            if isinstance(error, DeployRepoError):
+                error.cleanup.extend(failures)
+            else:
+                for failure in failures:
+                    error.add_note(failure)
+            raise
+        if failures := self._reclaim_all(paths):
+            first, *others = failures
+            first.cleanup.extend(str(other) for other in others)
+            raise first
+
+    def _reclaim_all(self, paths):
+        """Reclaim every one of paths, whatever fails: the failures, as DeployRepoErrors."""
+        failures = []
+        for path in paths:
+            try:
+                self.reclaim(path)
+            except DeployRepoError as failure:
+                failures.append(failure)
+            except Exception as failure:  # noqa: BLE001 - every path is still reclaimed, and this one reported
+                failures.append(DeployRepoError(f"could not reclaim {path.name} from the scratch area: "
+                                                f"{type(failure).__name__}"))
+        return failures
 
     def share(self, path, *, writable=False):
         """Give path, and everything in it, to the check group, closed to everyone else: directories 0750, files
@@ -442,11 +527,9 @@ class DeploymentStore:
     def scratch(self, root):
         """A fresh scratch area for prepare() in root, shared with the check group (share), removed afterwards."""
         workdir = Path(tempfile.mkdtemp(prefix="deployment-", dir=root))
-        try:
+        with self.reclaiming(workdir):
             self.share(workdir)
             yield workdir
-        finally:
-            shutil.rmtree(workdir, ignore_errors=True)
 
     def objects(self, store=None, *, work_tree=None, index=None):
         """A reader of store's objects (the deployment store by default), as engineer_git's helpers take one."""
@@ -485,12 +568,23 @@ class DeploymentStore:
         copy_regular_tree(copy.tree, projection)
         self.share(projection, writable=True)
         made = inode(projection)
-        try:
+        with self.reclaiming(projection, copy.tree.with_name("incoming")):
             run = ("/bin/sh", "-c", GIVE_BACK, str(self.check_group), "/usr/bin/env", *env, "python3", "-B", path,
                    *args)
-            receipt = self.run_check(Check(name, run, SCRIPT_SECONDS), copy.workdir, writable=projection)
+            try:
+                receipt = self.run_check(Check(name, run, SCRIPT_SECONDS), copy.workdir, writable=projection)
+            except OSError as error:
+                raise WriterUnconfirmed(
+                    f"the deployment's {path} ({name}) could not be run to an end: {type(error).__name__}",
+                    cleanup=("cleanup deferred until the supervisor confirms all deployment writers stopped",),
+                ) from error
+            except BaseException as error:
+                # Preserve cancellation and unexpected launcher errors through both scratch scopes.
+                error._writer_unconfirmed = True
+                raise
             if receipt.outcome != "exited" or receipt.exit_code != 0:
-                result = receipt.outcome if receipt.outcome != "exited" else f"exit {receipt.exit_code}"
+                result = (f"exit {receipt.exit_code}" if receipt.outcome == "exited"
+                          else f"failed ({receipt.unit_result})" if receipt.outcome == "failed" else receipt.outcome)
                 raise DeployRepoError(f"the deployment's {path} ({name}) did not succeed: {result}", receipt)
             if inode(projection) != made:
                 raise DeployRepoError("the deployment projection was replaced while the script ran", receipt)
@@ -499,9 +593,6 @@ class DeploymentStore:
             shutil.rmtree(copy.tree)
             incoming.rename(copy.tree)
             self.share(copy.tree)
-        finally:
-            shutil.rmtree(projection, ignore_errors=True)
-            shutil.rmtree(copy.tree.with_name("incoming"), ignore_errors=True)
         return receipt
 
     def tag_mirror(self, workdir, name, pin):
@@ -590,7 +681,7 @@ class DeploymentStore:
         if not settings:
             return ()
         try:
-            raw = read_regular(tree, FLEET_INPUTS)
+            raw = read_tree_bytes(tree, FLEET_INPUTS)
             text = raw.decode("utf-8") if raw is not None else ""
             data = json.loads(text) if raw is not None else None
         except (UnicodeDecodeError, ValueError):
@@ -660,7 +751,7 @@ class DeploymentStore:
     def manifest(self, commit):
         """The checks commit's own manifest declares, read from commit itself (engineer_checks.parse_checks), or
         DeployRepoError for one that is not valid."""
-        text, why = commit_file(self.objects(), commit, MANIFEST, LIMIT)
+        text, why = commit_file(self.objects(), commit, MANIFEST, MANIFEST_BYTES)
         try:
             if why:
                 raise ValueError(why)

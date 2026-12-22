@@ -1,7 +1,39 @@
 import { collectPages } from "@/lib/api/pages.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
-import type { DocumentRevision, ProjectDocumentSummary } from "./types.ts";
+import type {
+  CataloguePageQuery,
+  DocumentRevision,
+  ProjectDocumentSummary,
+} from "./types.ts";
+
+export async function fetchProjectDocumentPage(
+  api: ApiClient,
+  project: string,
+  query: CataloguePageQuery,
+  signal?: AbortSignal,
+) {
+  return api.unwrap(
+    api.client.GET("/api/v1/projects/{project}/documents", {
+      params: { path: { project }, query },
+      ...(signal && { signal }),
+    }),
+  );
+}
+
+export async function fetchProjectIssueDocumentPage(
+  api: ApiClient,
+  reference: string,
+  query: CataloguePageQuery,
+  signal: AbortSignal,
+) {
+  return api.unwrap(
+    api.client.GET("/api/v1/projects/{reference}/issue-documents", {
+      params: { path: { reference }, query },
+      signal,
+    }),
+  );
+}
 
 /** Every document of a project, archived ones included, every page up to the cap. */
 export async function fetchProjectDocuments(
@@ -9,14 +41,7 @@ export async function fetchProjectDocuments(
   projectKey: string,
 ): Promise<readonly ProjectDocumentSummary[]> {
   const { items } = await collectPages(async (page) =>
-    api.unwrap(
-      api.client.GET("/api/v1/projects/{project}/documents", {
-        params: {
-          path: { project: projectKey },
-          query: page,
-        },
-      }),
-    ),
+    fetchProjectDocumentPage(api, projectKey, page),
   );
 
   return items;

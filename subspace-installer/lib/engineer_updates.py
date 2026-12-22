@@ -3,7 +3,7 @@
 one plan for it in the plan store, and moves that plan step by step to READY, with exact build inputs, or to the
 state that says what it waits on. It never deploys: SUB-175 deploys a READY plan.
 
-    check(db, steps, scope=…, base=…, state_dir=…, decisions=None)   one run, under updates.lock
+    check(db, steps, scope=…, baseline=…, state_dir=…, decisions=None)   one run, under updates.lock
     show(db, plan_id)                                                the plan, its steps and decisions
     status(db)                                                       the plans in flight and the latest ready ones
     target_digest(selected)                                          what a rollout pins a READY plan by
@@ -16,7 +16,7 @@ engineer_update_deploy.DeployRepoStep. A step is re-run only when what it reads 
 (recover_running) and never settled twice.
 
 selected, a READY plan's exact build inputs:
-    {"components": {name: {"repository", "commit"}}, "deployment"?: {"repository", "commit"}, "settings"?: {...}}
+    {"components": {name: {"repository", "commit"}}, "deployment"?: {"repository", "commit"}, "settings"?: {...}, "upgrade"?: True}
 
 The installed check entry point remains release-gated. Standard library only."""
 
@@ -25,25 +25,37 @@ from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 import fcntl
+from functools import partial
 import json
 from pathlib import Path
 import sqlite3
 import sys
 import time
+from typing import TYPE_CHECKING, Literal
 
 from engineer_compare import bounded_record, compare
-from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
-                                question_record)
-from engineer_plan_model import FINAL, PlanState, StepState
+from engineer_decisions import (Answer, Closed, DecisionMissing, DecisionsUnavailable, InvalidDecision, Option, Pending,
+                                ProposalRefused, Question, attached, decide_step, decision_body, ensure, poll,
+                                question_record, verified_proposal)
+from engineer_forge import (RECONCILIATION_SECONDS, CreateRejected, CredentialUnavailable, HTTPFailure,
+                            PublicationPrerequisite, PublicationScopeError, PushRejected, ReconciliationUnavailable,
+                            RetryableForgeError)
+from engineer_plan_model import PLAN_FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
 from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, Stream, recommended_stargate, release_candidates
 from engineer_repository_lease import RetryableStoreError
-from engineer_update_policy import Reason, preserve_defaults
+from engineer_update_policy import Reason, preserve_defaults, refusal_action
 from fleet_validate import COMMIT_SHA
+from git_source import remote_key
 
+if TYPE_CHECKING:
+    from engineer_update_deploy import DeploymentContext
+
+NAMES = ("subspace", "stargate")
 LOCK = "updates.lock"
 BACKOFF = (3600, 6 * 3600)  # after a failed step; then it waits until what it reads changes
 HELD = 2 ** 62
+CONFIRM_DEPLOYMENT = "pair-test:deployment-confirmation"
 LINE_LIMIT = 300
 WAITS = {StepState.WAITING: PlanState.WAITING, StepState.BLOCKED: PlanState.BLOCKED,
          StepState.FAILED: PlanState.FAILED}
@@ -61,12 +73,83 @@ class Outcome:
     external: dict | None = None
     retry_after: int = 0
     selected: dict | None = None
-    backoff: bool = False
+    block: Literal["operator", "refusal"] | None = None
+    hold: bool = False
+    withdraw: str | None = None
+
+    def __post_init__(self):
+        if (self.state is StepState.BLOCKED) != (self.block is not None):
+            raise ValueError("Classify a blocked outcome as an operator prerequisite or a refusal")
+
+    @classmethod
+    def blocked(cls, result, external=None, *, operator: bool):
+        return cls(StepState.BLOCKED, result, external, retry_after=3600 if operator else 0,
+                   block="operator" if operator else "refusal")
+
+
+# How long a decision the Engineer cannot read as its own waits before it is read again.
+INVALID_DECISION_RETRY = 15 * 60
 
 
 def error_text(error):
     """An error's message, bounded, as a step's result keeps it."""
     return str(error)[:ERROR_TEXT]
+
+
+def credential_blocked(error):
+    """Credential changes are external to plan inputs; never exhaust the plan's retry budget on them."""
+    return Outcome.blocked({"action": f"Configure the scoped publication credential: {error_text(error)}"}, operator=True)
+
+
+def scope_blocked(error):
+    return Outcome.blocked({"action": f"Verify the recorded publication repository scope: {error_text(error)}"}, operator=True)
+
+
+def forge_outcome(error, noun="Engineer"):
+    if isinstance(error, CredentialUnavailable):
+        return credential_blocked(error)
+    if isinstance(error, PublicationScopeError):
+        return scope_blocked(error)
+    if isinstance(error, PublicationPrerequisite):
+        return Outcome.blocked({"action": error.action(noun)}, operator=True)
+    if isinstance(error, ReconciliationUnavailable):
+        return Outcome.blocked({"action": error_text(error), "reason": "ReconciliationUnavailable"}, operator=False)
+    if isinstance(error, (PushRejected, CreateRejected)):
+        return Outcome.blocked({"action": error_text(error)}, operator=False)
+    if isinstance(error, RetryableForgeError):
+        return Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=error.retry_after)
+    if isinstance(error, HTTPFailure) and error.code >= 500:
+        return Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
+    return Outcome(StepState.FAILED, {"error": error_text(error), "reason": type(error).__name__})
+
+
+MAX_RECONCILIATION_PASSES = 60  # A wall-clock rollback cannot buy an unlimited number of calls.
+
+
+def reconciliation_left(started, now):
+    return RECONCILIATION_SECONDS - max(0, now - started)
+
+
+def recovery_due(started, now):
+    """Leave a full retry interval after expiry before looking for a restored pull request."""
+    return type(started) is int and started >= 0 and reconciliation_left(started, now) <= -60
+
+
+def start_reconciliation(started, passes, now):
+    """Reserve one attempt in a bounded window, before any forge I/O."""
+    if started is None and passes == 0:
+        started = now
+    if (type(started) is not int or started < 0 or type(passes) is not int
+            or not 0 <= passes < MAX_RECONCILIATION_PASSES or reconciliation_left(started, now) <= 0):
+        raise ReconciliationUnavailable()
+    return {"reconcile_started": started, "reconcile_passes": passes + 1}
+
+
+def bound_reconciliation(outcome, started, now):
+    """Wake at the durable deadline even if a transport retry asks for a longer delay."""
+    if started is not None and outcome.state is StepState.WAITING:
+        return replace(outcome, retry_after=min(outcome.retry_after or 60, max(1, reconciliation_left(started, now))))
+    return outcome
 
 
 def done(result=None, external=None, *, selected=None):
@@ -93,6 +176,21 @@ class ForkInput:
 
 
 @dataclass(frozen=True)
+class Baseline:
+    """Produce a fresh base, or independently prove that a recorded one still describes the installation."""
+    fresh: Callable[[], dict]
+    proves: Callable[[dict], bool]
+
+    @classmethod
+    def fixed(cls, base: dict):
+        return cls(lambda: base, lambda _: False)
+
+
+class UnprovedBaseline(ValueError):
+    """The current installation cannot supply a fresh base for this scope."""
+
+
+@dataclass(frozen=True)
 class Steps:
     """The planner's seams, each with typed inputs: base and target are the plan's, answers {key: option}."""
     resolve: Callable[[dict], dict | None]  # base -> target {component: {repository, tag, commit}}, or None
@@ -100,7 +198,9 @@ class Steps:
     effective: Callable[[dict, dict, dict], Outcome]  # (base, candidate revisions, answers) -> settings or question
     pair_test: Callable[[dict], Outcome]  # selected -> the pair test's receipts
     integrate: Callable[[object, str, StepContext], Outcome] | None = None
-    deploy_repo: Callable[[object, dict, StepContext], Outcome] | None = None  # (plan, selected, context)
+    deploy_repo: Callable[[object, dict, "DeploymentContext"], Outcome] | None = None
+    deployment_head: str | None = None  # freshly surveyed, never taken from the plan's baseline
+    guarded_deployment: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,9 +208,10 @@ class Decisions:
     """Where the planner asks: the Decisions client, the installation's project and admin, and who asks."""
     client: object
     project_id: str
-    assignee_id: str
+    assignee_id: str | None
     agent: tuple
     today: Callable[[], str]
+    recorder: str | None = None
 
 
 def target_digest(selected):
@@ -133,17 +234,40 @@ def updates_lock(state_dir):
 def question_from(record):
     return Question(Reason(record["reason"]), record["installation"], record["current"], record["proposed"],
                     tuple(Option(**option) for option in record["options"]), record["recommended"],
-                    record["deferral"], tuple(map(tuple, record["paths"])))
+                    record["deferral"], tuple(map(tuple, record["paths"])), tested_pair=record.get("tested_pair") is True)
 
 
 def question_json(question):
-    return {**asdict(question), "reason": Reason(question.reason).value}
+    result = {**asdict(question), "reason": Reason(question.reason).value}
+    if not question.tested_pair:
+        del result["tested_pair"]  # Keep historic ordinary question digests unchanged.
+    return result
 
 
 def selected_revision(entry, repository):
     return (isinstance(entry, dict) and isinstance(repository, str) and bool(repository)
             and entry.get("repository") == repository and isinstance(entry.get("commit"), str)
             and COMMIT_SHA.fullmatch(entry["commit"]))
+
+
+def recorded_revision(entry, repository):
+    key = remote_key(repository)
+    return (key is not None and isinstance(entry, dict) and remote_key(entry.get("repository")) == key
+            and isinstance(entry.get("commit"), str) and COMMIT_SHA.fullmatch(entry["commit"]))
+
+
+def history_key(prior):
+    """Only complete, canonical evidence can authorise another publication of the same target."""
+    base, selected = prior.base, prior.selected
+    if not all(isinstance(s, dict) and isinstance(s.get("components"), dict)
+               and s["components"].keys() == set(NAMES) for s in (base, selected)):
+        return None
+    for name in (*NAMES, "deployment"):
+        old, new = (s.get(name) if name == "deployment" else s["components"][name] for s in (base, selected))
+        repo = old.get("repository") if isinstance(old, dict) else None
+        if not recorded_revision(old, repo) or not recorded_revision(new, repo):
+            return None
+    return remote_key(base["deployment"]["repository"])
 
 
 class UnprovedRevision(ValueError):
@@ -158,12 +282,6 @@ def integrated_revision(selection, component, repository):
     return {"repository": entry["repository"], "commit": entry["commit"]}
 
 
-def tested_behaviour_choice(question):
-    """A production prepare/keep choice records its effective settings before asking, not in its answer."""
-    return (question.reason is Reason.BEHAVIOUR_CHOICE
-            and {option.id for option in question.options} == {"prepare", "keep"})
-
-
 def fork_inputs(base):
     """Decode the serialized fork declarations at the planner boundary."""
     return {name: ForkInput(entry["repository"], entry.get("branch")) if isinstance(entry, dict)
@@ -176,9 +294,246 @@ class Planner:
         self.store = PlanStore(db, clock)
         self.steps, self.decisions, self.clock = steps, decisions, clock
 
-    def check(self, scope, base):
+    def check(self, scope, baseline: Baseline):
         """Plan the scope's newest candidate and advance its plan in flight: {"plan", "state"}, or no plan."""
-        self.store.invalidate_ready(scope, base)
+        unproved = None
+        try:
+            fresh = baseline.fresh()
+        except UnprovedBaseline as error:
+            unproved = error
+            fresh = None  # No scope-level discovery, invalidation or new work without fresh inputs.
+
+        if self.steps.guarded_deployment:
+            self.review_ready_scope(scope, fresh)
+        installed = self.discover(scope, fresh) if fresh is not None else None
+        plan = self.store.active(scope)
+        if plan is None and fresh is not None:
+            plan = self.store.promote(scope)
+        if plan is None:
+            if unproved is not None:
+                raise unproved
+            return {"plan": None, "state": None}
+        predecessor = self.review_predecessor(plan)
+        if predecessor is not None:
+            # This review never publishes. A held historical question must not pin the release stream.
+            if self.executable_successor(plan) and self.replaceable(plan):
+                return self.supersede(plan)
+            return self.check_ready_history(plan, predecessor)
+        if installed is not None and all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
+            return self.supersede(plan)
+        deployment = None
+        if self.steps.guarded_deployment:
+            for name in ("deploy-repo", CONFIRM_DEPLOYMENT):
+                try:
+                    receipt = self.store.step(plan.id, name)
+                except json.JSONDecodeError:
+                    return self.invalid_receipt(plan)
+                if receipt is None:
+                    continue
+                if any(value is not None and not isinstance(value, dict)
+                       for value in (receipt.result, receipt.external, receipt.selected)):
+                    return self.invalid_receipt(plan)
+                if (fresh and receipt.due == HELD and (receipt.result or {}).get("reason") == "PublicationWithdrawn"
+                        and self.executable_successor(plan)):
+                    return self.supersede(plan)
+                if name == "deploy-repo":
+                    deployment = receipt
+                    if deployment.due == HELD:
+                        break
+        if deployment is not None and deployment.due == HELD:
+            result = deployment.result or {}
+            action = result.get("action") or "The deployment publication could not be verified; reconcile the pull request or reset the plan"
+            if not result.get("reason") and "reset" not in action:
+                action = f"{action}; reconcile the pull request or reset the plan"
+            return self.finish(plan, PlanState.BLOCKED, action=action, reason=result.get("reason", "PublicationHeld"))
+        may_select = fresh == plan.base or bool(deployment and baseline.proves(plan.base))
+        if not may_select and fresh is None:
+            raise unproved
+        # A recorded deployment keeps its identity until the deploy operation reconciles it. A known PR is not
+        # a permission to refresh and prepare the same update again merely because the installed base changed.
+        base = plan.base if deployment and deployment.external else fresh
+        if base is None:
+            raise unproved
+        if not self.steps.guarded_deployment and self.store.queued(scope) and plan.base == base and self.replaceable(plan):
+            self.supersede(plan)
+            plan = self.store.active(scope) or self.store.promote(scope)
+            if all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
+                return self.supersede(plan)
+        if plan.base != base:
+            self.store.refresh_base(plan, base)
+            may_select = True
+        # A saved DONE confirmation is only valid in the check that observed it.
+        self.store.recover_running(plan.id, confirmation=CONFIRM_DEPLOYMENT if self.steps.guarded_deployment else None)
+        state, selected, report = self.advance_with_report(self.store.get(plan.id), may_select=may_select,
+                                                          may_create=fresh == base)
+        plan = self.store.get(plan.id)  # Evaluation moves the version: transition from what is stored now.
+        result = self.finish(plan, state, selected, report.get("action"), report.get("reason"))
+        if not self.steps.guarded_deployment and fresh is not None and state in PLAN_FINAL:
+            self.store.promote(scope)
+        return result
+
+    def finish(self, plan, state, selected=None, action=None, reason=None):
+        if state is not plan.state:
+            def report(run_id):
+                if reason and action:
+                    message = f"Engineer #{run_id}: update plan {plan.id} is {state.value} ({reason}): {action}"
+                    return "".join(char if char.isprintable() else " " for char in message)[:LINE_LIMIT]
+                return self.report(run_id, plan, state)
+
+            self.store.transition(plan, state, selected, report=report)
+            plan = self.store.get(plan.id)
+        return {"plan": plan.id, "state": plan.state.value,
+                **({"action": action} if action else {}), **({"reason": reason} if reason else {})}
+
+    def invalid_receipt(self, plan):
+        return self.finish(plan, PlanState.BLOCKED, reason="PublicationIdentityUnproved",
+                           action="Unreadable deployment receipt; verify it or reset the plan")
+
+    def executable_successor(self, plan):
+        def commits(item):
+            return {name: entry["commit"] for name, entry in item.target.items()}
+        # A new baseline must run the full retest even when the upstream commits are identical.
+        return any(self.review_predecessor(other) is None and
+                   (commits(other) != commits(plan) or any("retestOf" in item for item in other.target.values()))
+                   for other in self.store.queued(plan.scope))
+
+    def review_successor(self, predecessor, base):
+        active = self.store.active(predecessor.scope)
+        for other in (active, *self.store.queued(predecessor.scope)):
+            if other and self.review_predecessor(other) == predecessor:
+                return other
+        target = {name: {**entry, "replacesPlan": predecessor.id, "reviewVersion": predecessor.version}
+                  for name, entry in predecessor.target.items()}
+        return self.store.create(predecessor.scope, target, base)
+
+    def review_predecessor(self, plan):
+        if not self.steps.guarded_deployment:
+            return None
+        ids = {entry.get("replacesPlan") for entry in plan.target.values()}
+        if len(ids) != 1:
+            return None
+        old = next(iter(ids))
+        prior = self.store.get(old) if type(old) is int and old < plan.id else None
+        return prior if prior and prior.scope == plan.scope and (prior.selected or {}).get("deployment") else None
+
+    def deployment_receipt(self, plan):
+        """Decode one historical receipt for both the scope sweep and the claimed review."""
+        from engineer_update_deploy import Checkpoint, has_publication
+        if history_key(plan) is None:
+            return None
+        step = self.store.step(plan.id, "deploy-repo")
+        if (not step or (step.result is not None and not isinstance(step.result, dict))
+                or (step.external is not None and not isinstance(step.external, dict))):
+            return None
+        try:
+            proof = Checkpoint.load(step.external)
+        except ValueError:
+            return None
+        if (step.result or {}).get("unchanged") is True:
+            unchanged = plan.selected["deployment"]["commit"] == plan.base["deployment"]["commit"]
+            return step if unchanged and not has_publication(proof) and not proof.pending else None
+        if Checkpoint.published(step.external) and isinstance(proof.head, str) and COMMIT_SHA.fullmatch(proof.head):
+            return step
+        return None
+
+    def check_ready_history(self, plan, predecessor):
+        name = CONFIRM_DEPLOYMENT
+        inputs = digest(["review earlier deployment selection", predecessor.id, predecessor.selected])
+        self.store.recover_running(plan.id)
+        self.store.evaluate(plan.id, {name: inputs})
+        step = self.store.step(plan.id, name)
+        def operation(current, context, steps):
+            from engineer_update_deploy import publication_hold
+            try:
+                prior = self.deployment_receipt(predecessor)
+            except json.JSONDecodeError:
+                prior = None
+            if prior is None:
+                return publication_hold("PublicationIdentityUnproved",
+                                        "Unreadable deployment receipt; verify it or reset the plan")
+            return self.perform_deployment(current, context, steps, mode="withdrawal", prior=prior,
+                                           selected=predecessor.selected, may_select=False, may_create=False,
+                                           source=predecessor)
+
+        outcome = self.run(plan, name, inputs, {name: step}, operation,
+                           predecessor=predecessor if predecessor.state is PlanState.READY else None)
+        report = (outcome.result if outcome is not None else step.result) or {}
+        if report.get("reason") == "PublicationAlreadySelected":
+            return self.supersede(self.store.get(plan.id))
+        state = self.waiting(name, outcome.state if outcome is not None else step.state)
+        return self.finish(self.store.get(plan.id), state, action=report.get("action"), reason=report.get("reason"))
+
+    @staticmethod
+    def changed_installation(prior, base):
+        old_key = history_key(prior) if base else None
+        if old_key is None:
+            return False
+        if base.get("deployment"):
+            new_key = remote_key(base["deployment"]["repository"])
+            if new_key is None:
+                return False
+            if old_key != new_key:
+                return True
+        if any(prior.base.get(key) != base.get(key) for key in ("settingsDigest", "forks")):
+            return True
+        old = prior.base["components"]
+        if old.keys() != base["components"].keys():
+            return True
+        for name, entry in base["components"].items():
+            if entry == old[name]:
+                continue
+            applied = prior.selected["components"][name]
+            if not recorded_revision(applied, entry["repository"]):
+                return True
+            if (entry["commit"] == old[name]["commit"] or entry["commit"] != applied["commit"]
+                    or entry.get("branch") != old[name].get("branch")):
+                return True
+            if name in base.get("forks", {}) and entry.get("incorporatedUpstream") != prior.target.get(name, {}).get("commit"):
+                return True
+        return False
+
+    def review_ready_scope(self, scope, base):
+        """Check older READY selections even when discovery names a different release.
+
+        This read-only sweep never creates a plan, repairs a branch or treats a failed read as withdrawal.
+        The matching target uses the journalled successor for uncertain observations.
+        """
+        for prior in self.store.ready_for_scope(scope):
+            try:
+                reason, context = self.withdrawal_inputs(prior, base)
+            except json.JSONDecodeError:
+                # Never leave unverifiable evidence eligible. Storage and execution failures propagate.
+                reason = "unreadable deployment evidence; verify the installation and reset the plan"
+            else:
+                if context is not None:
+                    observed = self.steps.deploy_repo(prior, prior.selected, context)
+                    reason = observed.withdraw
+                    if (observed.result or {}).get("reason") == "PublicationIdentityUnproved":
+                        reason = "unproved deployment identity; verify the installation and reset the plan"
+            if reason:
+                self.store.withdraw_ready(prior, reason)
+
+    def withdrawal_inputs(self, prior, base):
+        from engineer_update_deploy import DeploymentContext
+        deployment = (prior.selected or {}).get("deployment")
+        if not deployment or not self.steps.deploy_repo:
+            return None, None
+        invalid = "the recorded deployment selection is incomplete; verify the installation and reset the plan"
+        if self.changed_installation(prior, base):
+            return "the installed baseline changed", None
+        step = self.deployment_receipt(prior)
+        if step is None:
+            return invalid, None
+        context = DeploymentContext(mode="withdrawal", guarded=True, may_select=False, may_create=False,
+                                    clock=self.store.now, deployment_head=self.steps.deployment_head,
+                                    evidence=step.external, unchanged=(step.result or {}).get("unchanged") is True,
+                                    selected_commit=deployment["commit"])
+        return None, context
+
+    def discover(self, scope, base):
+        """Discover and queue only against the fresh scope baseline."""
+        if not self.steps.guarded_deployment:
+            self.store.invalidate_ready(scope, base)
         try:
             target = self.steps.resolve(base)
         except Exception:
@@ -189,34 +544,30 @@ class Planner:
         if target is not None and any(entry["commit"] != installed.get(name) for name, entry in target.items()):
             # An invalidated build remains immutable. Distinguish the replacement from its historical target.
             previous = self.store.find(scope, target)
+            while self.steps.guarded_deployment and previous and (previous.selected or {}).get("deployment"):
+                if previous.state is PlanState.SUPERSEDED and self.changed_installation(previous, base):
+                    # An installation change needs a full new comparison, independent of the old PR's status.
+                    target = {name: {**entry, "retestOf": previous.id} for name, entry in target.items()}
+                    previous = self.store.find(scope, target)
+                    continue
+                self.review_successor(previous, base)
+                return installed
             while previous and previous.state is PlanState.SUPERSEDED and previous.selected is not None:
                 target = {name: {**entry, "replacesPlan": previous.id} for name, entry in target.items()}
                 previous = self.store.find(scope, target)
             self.store.create(scope, target, base)
-        plan = self.store.active(scope) or self.store.promote(scope)
-        if plan is None:
-            return {"plan": None, "state": None}
-        if all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
-            self.store.transition(plan, PlanState.SUPERSEDED,
-                                  report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
-            return {"plan": plan.id, "state": PlanState.SUPERSEDED.value}
-        if (plan.state in (PlanState.FAILED, PlanState.BLOCKED) and plan.base == base and self.store.queued(scope)
-                and any(step.state in (StepState.FAILED, StepState.BLOCKED) and step.due == HELD
-                        for step in self.store.steps(plan.id))):
-            self.store.transition(plan, PlanState.SUPERSEDED,
-                                  report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
-            plan = self.store.active(scope) or self.store.promote(scope)
-        if plan.base != base:
-            self.store.refresh_base(plan, base)
-        self.store.recover_running(plan.id)
-        state, selected = self.advance(self.store.get(plan.id))
-        plan = self.store.get(plan.id)  # Evaluation moves the version: transition from what is stored now.
-        if state is not plan.state:
-            self.store.transition(plan, state, selected, report=lambda run_id: self.report(run_id, plan, state))
-            plan = self.store.get(plan.id)
-        if plan.state in FINAL:
-            self.store.promote(scope)
-        return {"plan": plan.id, "state": plan.state.value}
+        return installed
+
+    def replaceable(self, plan):
+        return (plan.state in (PlanState.FAILED, PlanState.BLOCKED)
+                and any(step.state in (StepState.FAILED, StepState.BLOCKED)
+                        and step.due == HELD
+                        for step in self.store.steps(plan.id)))
+
+    def supersede(self, plan):
+        self.store.transition(plan, PlanState.SUPERSEDED,
+                              report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
+        return {"plan": plan.id, "state": PlanState.SUPERSEDED.value}
 
     @staticmethod
     def report(run_id, plan, state):
@@ -227,19 +578,31 @@ class Planner:
         return "".join(char if char.isprintable() else " " for char in line)[:LINE_LIMIT]
 
     def advance(self, plan):
-        """Run due steps in order until one is not done: (the plan's state, its selected inputs when READY)."""
+        """Advance a plan through the existing state-and-selection seam."""
+        state, selected, _ = self.advance_with_report(plan)
+        return state, selected
+
+    def advance_with_report(self, plan, *, may_select=True, may_create=True):
+        """Run due steps in order until one is not done, returning its status or the READY selection."""
         while True:
             wanted = self.wanted(plan, {step.name: step for step in self.store.steps(plan.id)})
             self.store.evaluate(plan.id, wanted)
             steps = {step.name: step for step in self.store.steps(plan.id)}
             pending = next((name for name in wanted if steps[name].state is not StepState.DONE), None)
             if pending is None:
-                return PlanState.READY, self.selected(plan, steps)
-            outcome = self.run(plan, pending, wanted[pending], steps)
+                return PlanState.READY, self.selected(plan, steps), {}
+            perform = self.perform
+            if pending in ("deploy-repo", CONFIRM_DEPLOYMENT):
+                perform = partial(self.perform_deployment, may_select=may_select, may_create=may_create,
+                                  mode="confirm" if pending == CONFIRM_DEPLOYMENT else "execute")
+            outcome = self.run(plan, pending, wanted[pending], steps, perform)
             if outcome is None:  # Not due: still backing off, or settled by a concurrent run.
-                return self.waiting(pending, steps[pending].state), None
+                previous = steps[pending]
+                report = previous.result if pending == CONFIRM_DEPLOYMENT else None
+                return self.waiting(pending, previous.state), None, report or {}
             if outcome.state is not StepState.DONE:
-                return self.waiting(pending, outcome.state), None
+                report = (outcome.result or {}) if outcome.hold or pending == CONFIRM_DEPLOYMENT else {}
+                return self.waiting(pending, outcome.state), None, report
 
     def answers(self, plan):
         """{question key: option} for each of the plan's answered decisions."""
@@ -283,18 +646,20 @@ class Planner:
             asked = question_from(question)
             decision = decide_step(asked.key)
             inputs = [plan.base, plan.target, question]
-            if tested_behaviour_choice(asked):
-                inputs.append("keep-holds-installation")  # Re-evaluate an older settled decision under this rule.
             wanted[decision] = digest(inputs)
             if not ok(decision):
                 return wanted
         partial = self.deployment_inputs(plan, steps)
         if plan.base.get("deployment"):
-            wanted["deploy-repo"] = digest(partial)
+            head = self.steps.deployment_head
+            wanted["deploy-repo"] = digest([partial, head] if head and not self.steps.guarded_deployment else partial)
             if not ok("deploy-repo"):
                 return wanted
             partial = self.selected(plan, steps)
         wanted["pair-test"] = digest(partial)
+        if self.steps.guarded_deployment and ok("pair-test") and partial.get("deployment"):
+            receipt = steps["pair-test"]
+            wanted[CONFIRM_DEPLOYMENT] = digest([receipt.input_digest, receipt.result, receipt.attempts])
         return wanted
 
     def effective_inputs(self, plan, candidate, previous):
@@ -303,7 +668,7 @@ class Planner:
             saved = (previous.result or {}).get("question")
             if saved is not None:
                 question = question_from(saved)
-                if tested_behaviour_choice(question):
+                if question.tested_pair:
                     before_answer = {key: value for key, value in answers.items() if key != question.key}
                     recorded = digest([plan.base, candidate, before_answer])
                     if recorded == previous.input_digest:
@@ -347,11 +712,14 @@ class Planner:
                 selected["components"][component] = integrated_revision(part, component, forks[component].repository)
             elif stage == "deploy-repo" and plan.base.get("deployment"):
                 selected["deployment"] = part["deployment"]
-            elif stage == "effective" and part.get("settings"):
-                selected["settings"] = part["settings"]
+            elif stage == "effective":
+                if part.get("settings"):
+                    selected["settings"] = part["settings"]
+                if "upgrade" in part:
+                    selected["upgrade"] = part["upgrade"]
         return selected
 
-    def run(self, plan, name, inputs, steps):
+    def run(self, plan, name, inputs, steps, perform, *, predecessor=None):
         """Claim the step, perform it and settle it for exactly those inputs; None if it was not startable."""
         claim = self.store.start_step(plan.id, name, inputs)
         if claim is None:
@@ -359,21 +727,25 @@ class Planner:
         try:
             context = StepContext(name, inputs, claim.token, steps[name], self.store, lambda external: self.store.checkpoint_step(
                 plan.id, name, inputs, external, claim=claim.token))
-            outcome = self.perform(plan, context, steps)
+            outcome = perform(plan, context, steps)
         except DecisionsUnavailable as error:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": error_text(error)})
         except RetryableStoreError as error:
             outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
         except UnprovedRevision as error:
-            outcome = Outcome(StepState.BLOCKED, {"action": str(error)}, backoff=True)
+            outcome = Outcome.blocked({"action": str(error)}, operator=False)
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
             outcome = Outcome(StepState.FAILED, {"error": type(error).__name__})
-        due = int(self.clock()) + outcome.retry_after if outcome.state is StepState.WAITING and outcome.retry_after else 0
-        if outcome.state is StepState.FAILED or (outcome.state is StepState.BLOCKED and outcome.backoff):
+        charged = outcome.state is StepState.FAILED or outcome.block == "refusal"
+        due = int(self.clock()) + outcome.retry_after if outcome.retry_after else 0
+        if charged:
             failure = claim.failures + 1  # Polls of a waiting step and recovered claims are not failures.
             due = int(self.clock()) + BACKOFF[failure - 1] if failure <= len(BACKOFF) else HELD
+        if outcome.hold or name == "deploy-repo" and (outcome.result or {}).get("reason") == "ReconciliationUnavailable":
+            due = HELD  # Do not back off again after a durable observation budget is exhausted.
         self.store.finish_step(plan.id, name, inputs, outcome.state, outcome.result, outcome.external, due,
-                               claim=claim.token, selected=outcome.selected)
+                               claim=claim.token, selected=outcome.selected, charged=charged,
+                               withdrawal=(predecessor, outcome.withdraw) if predecessor and outcome.withdraw else None)
         return outcome
 
     def perform(self, plan, context, steps):
@@ -387,31 +759,46 @@ class Planner:
             question = (outcome.result or {}).get("question")
             if isinstance(question, Question):
                 outcome = replace(outcome, result={**outcome.result, "question": question_json(question)})
-            settings = (outcome.selected or {}).get("settings")
-            return replace(outcome, selected={"settings": settings} if settings else None)
+            selected = {key: value for key, value in (outcome.selected or {}).items()
+                        if key == "upgrade" or (key == "settings" and value)}
+            return replace(outcome, selected=selected or None)
         if stage == "integrate":
             if self.steps.integrate is None:
-                return Outcome(StepState.BLOCKED, {"action": "configure fork integration"})
+                return Outcome.blocked({"action": "configure fork integration"}, operator=True)
             outcome = self.steps.integrate(plan, qualifier, context)
             if outcome.state is StepState.DONE:
                 component = integrated_revision(outcome.selected, qualifier, fork_inputs(plan.base)[qualifier].repository)
                 return replace(outcome, selected={"components": {qualifier: component}})
             return outcome
         if stage == "decide":
-            return self.decide(plan, question_from(steps["effective"].result["question"]))
-        if stage == "deploy-repo":
-            if self.steps.deploy_repo is None:
-                return Outcome(StepState.BLOCKED, {"action": "configure deployment repository updates"})
-            outcome = self.steps.deploy_repo(plan, self.deployment_inputs(plan, steps), context)
-            if outcome.state is StepState.DONE:
-                deployment = (outcome.selected or {}).get("deployment", {})
-                if not selected_revision(deployment, plan.base["deployment"]["repository"]):
-                    return Outcome(StepState.BLOCKED, {"action": "verify the merged deployment revision"})
-                return replace(outcome, selected={"deployment": deployment})
-            return outcome
+            return self.decide(plan, question_from(steps["effective"].result["question"]), context)
         return replace(self.steps.pair_test(self.selected(plan, steps)), selected=None)
 
-    def decide(self, plan, question):
+    def perform_deployment(self, plan, context, steps, *, mode, may_select, may_create, source=None, prior=None, selected=None):
+        from engineer_update_deploy import DeploymentContext
+
+        if self.steps.deploy_repo is None:
+            return Outcome.blocked({"action": "configure deployment repository updates"}, operator=True)
+        if mode == "confirm":
+            selected, prior = self.selected(plan, steps), steps.get("deploy-repo")
+        elif mode == "execute":
+            selected = self.deployment_inputs(plan, steps)
+        deploy = DeploymentContext(plans=context.store, external=context.previous.external, save=context.save,
+                                   deployment_head=self.steps.deployment_head, clock=context.store.now,
+                                   attempts=context.previous.attempts, prior_action=(context.previous.result or {}).get("action"),
+                                   may_select=may_select, may_create=may_create, guarded=self.steps.guarded_deployment,
+                                   mode=mode, evidence=prior.external if prior else None,
+                                   unchanged=bool(prior and (prior.result or {}).get("unchanged") is True),
+                                   selected_commit=(selected.get("deployment") or {}).get("commit"))
+        outcome = self.steps.deploy_repo(source or plan, selected, deploy)
+        if mode == "execute" and outcome.state is StepState.DONE:
+            deployment = (outcome.selected or {}).get("deployment", {})
+            if not selected_revision(deployment, plan.base["deployment"]["repository"]):
+                return Outcome.blocked({"action": "verify the merged deployment revision"}, operator=False)
+            return replace(outcome, selected={"deployment": deployment})
+        return outcome
+
+    def decide(self, plan, question, context):
         """Ask once, find the answer: a standing answer, a local one, or the Decisions API's."""
         key = question.key
         record = {**question_record(question), "key": key}
@@ -419,44 +806,102 @@ class Planner:
         def answered(option, external=None):
             result = {**record, "answer": option}
             if option not in record["options"]:
-                return Outcome(StepState.BLOCKED, {**result, "action": "verify the recorded decision answer"}, external)
-            if tested_behaviour_choice(question) and option == "keep":
-                return Outcome(StepState.BLOCKED, {**result, "action": "the administrator kept the current installation"},
-                               external)
+                return Outcome.blocked({**result, "action": "verify the recorded decision answer"}, external, operator=True)
+            if question.tested_pair and option == "keep":
+                return Outcome.blocked({**result, "action": "the administrator kept the current installation"},
+                                       external, operator=False)
             return done(result, external)
+
+        def recorded(option, by, external=None):
+            """Record option unless an answer is already there, and act on the one the journal holds."""
+            self.store.answer(plan.id, key, option, by=by)
+            return answered(self.store.decision(plan.id, key).answer, external)
+
         decision = self.store.ask(plan.id, key)
         standing = self.store.standing_answer(key)
         if decision.answer is None and standing is not None and standing.answer in record["options"]:
-            self.store.answer(plan.id, key, standing.answer)
-            decision = self.store.decision(plan.id, key)
+            return recorded(standing.answer, f"standing:{standing.plan}")
         if decision.answer is not None:
             return answered(decision.answer)
         if self.decisions is None:
-            return Outcome(StepState.BLOCKED, {**record, "action": "give the Engineer a Subspace Decisions identity"})
-        if decision.decision_id is None:
-            body = decision_body(question, project_id=self.decisions.project_id,
-                                 assignee_id=self.decisions.assignee_id, agent=self.decisions.agent,
-                                 decided_on=self.decisions.today())
-            found = ensure(self.decisions.client, question, body)
-            self.store.attach(plan.id, key, found["id"], found.get("identifier"))
-            decision = self.store.decision(plan.id, key)
-        external = {"decision": decision.decision_id, "identifier": decision.identifier}
-        answer = poll(self.decisions.client, decision.decision_id, record["options"])
-        if answer is None:
+            return Outcome(StepState.WAITING, {**record, "action": "answer locally or configure a Decisions identity"})
+        try:
+            body = decision_body(question, project_id=self.decisions.project_id.lower(), assignee_id=self.decisions.assignee_id,
+                                 agent=self.decisions.agent, decided_on=self.decisions.today())
+            if not self.store.offer(plan.id, context, record):
+                raise DecisionsUnavailable("Lost claim before offering the question")
+            client = self.decisions.client
+            scope = digest([client.base, body["projectId"]])
+            history = self.store.proposal_history(context.name, scope)
+            identity = next((old["decision"] for old in history if old.get("verified")), None)
+            identifier = decision.identifier if identity == decision.decision_id else None
+            floor = 1
+            if identity is None:
+                found = self.propose(plan, context, body, question, history, scope)
+                identity, identifier, floor = found.id, found.identifier, found.version
+            for old in history:
+                if old.get("decision") == identity:
+                    floor = max(floor, old.get("version", 1))
+
+            def observe(row):
+                nonlocal decision, external
+                external = {"scope": scope, "decision": identity, "identifier": identifier, "version": row["version"]}
+                # Even a rejected edit must prevent an older acceptance from being replayed.
+                if not self.store.save_proposal(plan.id, context, scope, external):
+                    raise DecisionsUnavailable("Lost claim while recording the decision version")
+                verified_proposal(row, body, self.decisions.recorder)
+                if not self.store.save_proposal(plan.id, context, scope, external, verified=attached(row)):
+                    raise DecisionsUnavailable("Lost claim before decision attachment")
+                decision = self.store.decision(plan.id, key)
+
+            external = {"scope": scope, "decision": identity, "identifier": identifier, "version": floor}
+            if not self.store.save_proposal(plan.id, context, scope, external):
+                raise DecisionsUnavailable("Lost claim before reading the decision")
+            result = poll(client, identity, record["options"], floor, observe=observe)
+        except ProposalRefused as error:
+            self.store.save_proposal(plan.id, context, scope, {})
+            action = refusal_action(error.status, error.problem)
+            return Outcome(StepState.WAITING, {**record, "error": error_text(error), "action": action}, {}, retry_after=60)
+        except DecisionsUnavailable as error:
+            return Outcome(StepState.WAITING, {**record, "error": error_text(error), "action": "retry or answer locally"})
+        except InvalidDecision as error:
+            # Never an answer and never an outage: polled again on a slower schedule, and woken by a local answer.
+            return Outcome(StepState.WAITING, {**record, "error": error_text(error),
+                                               "action": "verify the decision in Subspace Decisions"},
+                           retry_after=INVALID_DECISION_RETRY)
+        if isinstance(result, Pending):
             return Outcome(StepState.WAITING, record, external)
-        if answer.option is None:
-            return Outcome(StepState.BLOCKED, {**record, "action": "the decision was rejected; ask again"}, external)
-        self.store.answer(plan.id, key, answer.option)
-        return answered(answer.option, external)
+        if isinstance(result, Closed):
+            return Outcome.blocked({**record, "action": f"the decision was {result.status}. Answer locally"},
+                                   external, operator=False)
+        assert isinstance(result, Answer)
+        return recorded(result.option, f"decisions:{decision.identifier or decision.decision_id}", external)
+
+    def propose(self, plan, context, body, question, history, scope):
+        def reserve():
+            # A scoped tag match wins. Only check old unscoped IDs when a POST would otherwise follow.
+            # An edited attachment can veto a duplicate but must never override the current answer.
+            for candidate in self.store.legacy_proposals(context.name):
+                try:
+                    self.decisions.client.get(candidate)
+                except DecisionMissing:
+                    continue
+                raise InvalidDecision("Check the existing decision whose question tag is missing")
+            intent = {"creating": int(self.clock()), "scope": scope}
+            if not self.store.save_proposal(plan.id, context, scope, intent):
+                raise DecisionsUnavailable("Lost claim before proposing")
+
+        may_create = not any("creating" in old or "decision" in old for old in history)
+        return attached(ensure(self.decisions.client, question, body, before_send=reserve, may_create=may_create))
 
 
-def check(db, steps, *, scope, base, state_dir, decisions=None, clock=time.time):
+def check(db, steps, *, scope, baseline: Baseline, state_dir, decisions=None, clock=time.time):
     """One planner run under updates.lock; busy if locked or initial discovery needs a retry."""
     with updates_lock(state_dir) as held:
         if not held:
             return {"busy": True}
         try:
-            return Planner(db, steps, decisions, clock).check(scope, base)
+            return Planner(db, steps, decisions, clock).check(scope, baseline)
         except RetryableStoreError:
             return {"busy": True}
 
@@ -482,8 +927,9 @@ def status(db):
     """The plans not yet final, and the latest ready plan of each scope: the `updates` part of status."""
     store = PlanStore.reader(db)
     if store is None:
-        return {"plans": {}, "updates": []}
-    return {"plans": store.counts(), "updates": [{"plan": plan.id, "scope": plan.scope, "state": plan.state.value}
+        return {"plans": {}, "updates": [], "decisions": {"unanswered": 0, "answered": 0}}
+    return {"plans": store.counts(), "decisions": store.decision_counts(),
+            "updates": [{"plan": plan.id, "scope": plan.scope, "state": plan.state.value}
                         for plan in (*store.unfinished(), *store.latest_ready())]}
 
 
@@ -525,10 +971,12 @@ def compared(cache, save_detail):
     return run
 
 
-def kept_defaults(before, candidate, inputs, validate_candidate):
+def kept_defaults(before, candidate, inputs, validate_candidate, input_paths, *, baseline=None):
     """The effective outcome when no option needs a person: each changed default kept by setting its old value
-    explicitly (preserve_defaults), and what still differs."""
-    preserved, remaining = preserve_defaults(before, candidate, inputs, validate_candidate)
+    explicitly at its raw input path (preserve_defaults, with the candidate runtime's input_paths), and what still
+    differs."""
+    preserved, remaining = preserve_defaults(before, candidate, inputs, validate_candidate, input_paths,
+                                               baseline=baseline)
     settings = {".".join(path): value for path, value in preserved.items()}
     return done({"remaining": sorted(".".join(path) for path in remaining)},
                 selected={"settings": settings} if settings else None)

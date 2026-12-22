@@ -2,6 +2,7 @@ import { collectPages } from "@/lib/api/pages.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
+  ChangeAnswerBody,
   DecisionFilters,
   DecisionQuery,
   DecisionRevision,
@@ -25,6 +26,7 @@ export function countsQuery(filters: DecisionFilters): DecisionQuery {
   if (filters.maker !== null) query.madeByType = filters.maker;
 
   if (filters.assignedToMe) query.assignedToMe = "true";
+  else if (filters.assigneeId !== null) query.assigneeId = filters.assigneeId;
 
   if (filters.q !== "") query.q = filters.q;
 
@@ -124,6 +126,19 @@ export async function changeDecisionStatus(
 ) {
   return api.unwrap(
     api.client.PUT("/api/v1/decisions/{id}/status", {
+      params: { path: { id: reference } },
+      body,
+    }),
+  );
+}
+
+export async function changeAnswer(
+  api: ApiClient,
+  reference: string,
+  body: ChangeAnswerBody,
+) {
+  return api.unwrap(
+    api.client.PUT("/api/v1/decisions/{id}/answer", {
       params: { path: { id: reference } },
       body,
     }),

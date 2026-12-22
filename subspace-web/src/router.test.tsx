@@ -9,15 +9,18 @@ const pages = [
   ["/sign-in", "/sign-in", "Sign in"],
   ["/awaiting-access", "/awaiting-access", "Waiting for access"],
   ["/problem", "/problem", "Problem"],
+  ["/inbox", "/_shell/inbox", "Inbox"],
   ["/issues/mine", "/_shell/issues/mine", "My issues"],
   ["/issues?project=SUB&view=board", "/_shell/issues/", "Issues"],
   ["/issues/WEB-1", "/_shell/issues/$issueKey", "WEB-1"],
+  ["/trackers?project=PLAT", "/_shell/trackers", "Trackers"],
   [
     "/project-evidence?project=PLAT",
     "/_shell/project-evidence/",
     "Project evidence",
   ],
   ["/projects?initiative=core", "/_shell/projects/", "Projects"],
+  ["/documents", "/_shell/documents/", "Documents"],
   ["/projects/SUB", "/_shell/projects/$projectKey/", "SUB"],
   [
     "/projects/SUB/documents/doc-1",

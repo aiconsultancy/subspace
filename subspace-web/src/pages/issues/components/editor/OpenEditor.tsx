@@ -27,6 +27,7 @@ export function OpenEditor({
   onReload,
 }: IssueEditorDrawerProps) {
   const edit = mode.kind === "edit";
+  const tracker = mode.kind === "create" && mode.tracker === true;
   const { values, start, set, filledIn, rebase } = useEditorForm(mode);
 
   const { register, focusField } = useFieldFocus(
@@ -58,8 +59,12 @@ export function OpenEditor({
       caption={choices.caption}
       title={drawerTitle(mode)}
       formId={formId}
-      question={edit ? "Discard your changes?" : "Discard this issue?"}
-      submitLabel={submitLabel(save.submitting, edit)}
+      question={
+        edit
+          ? "Discard your changes?"
+          : `Discard this ${tracker ? "tracker" : "issue"}?`
+      }
+      submitLabel={submitLabel(save.submitting, mode)}
       submitting={save.submitting}
     >
       <form
@@ -89,6 +94,7 @@ export function OpenEditor({
           ) : null}
           <IssueEditorFields
             values={values}
+            fixedType={tracker}
             set={set}
             errors={save.errors}
             register={register}

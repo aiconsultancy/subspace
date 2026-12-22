@@ -6,7 +6,6 @@ import io
 import ipaddress
 import json
 import os
-import pwd
 import re
 import shutil
 import ssl
@@ -66,13 +65,6 @@ def selection_args(verb, work):
     return ["--stage", str(stage)]
 
 
-def engineer_grant_under(work):
-    """The Engineer admission grant under work/etc, owned by the test's user: a run never reads or locks the host's
-    grant, which a fleet VM with the Engineer installed has, and the lock beside it."""
-    return patch.multiple(runtime.engineer_grant, OWNER=os.getuid(),
-                          PATH=work / "etc" / runtime.engineer_grant.FILENAME)
-
-
 # Tests never reach the network: Git's anonymous repository check is replaced here; RepositoryAccessTests
 # checks the real one.
 readable_without_credentials = runtime.readable_without_credentials
@@ -115,19 +107,135 @@ def extra_snapshot(cfg, directory, previous, prune, installed=None, *, deferred=
     return runtime.extra_snapshot(cfg, directory, previous, prune, installed=installed, deferred=deferred)
 
 
+# The last commit on main before the Engineer's effective-config report gave addresses as text.
+MERGE_BASE = "d11d0c620717defdabc005054370b744c0d4924b"
+
+
 class EffectiveConfigTests(unittest.TestCase):
     @staticmethod
-    def effective_config(config, private):
-        """The effective-config verb's output for config and private, run as the installer runs it."""
+    def effective_config(config, private, installed=None, *, lib=None, check=True, installed_path=None):
+        """The effective-config verb's output for config and private, run as the installer runs it (from lib, if
+        given, instead of this checkout's)."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            files = (("fleet.json", config), ("secrets.json", private), ("installed.json", installed))
+            for name, value in files:
+                if value is not None:
+                    target = path / name
+                    target.write_text(json.dumps(value))
+                    target.chmod(0o600)
+            program = Path(lib or Path(runtime.__file__).parent) / "runtime.py"
+            argv = [sys.executable, "-B", str(program), "effective-config", "--config", str(path / "fleet.json"),
+                    "--secrets", str(path / "secrets.json")]
+            if installed is not None:
+                argv += ["--installed", str(path / "installed.json")]
+            if installed_path is not None:
+                argv += ["--installed", str(installed_path)]
+            return subprocess.run(argv, capture_output=True, text=True, check=check)
+
+    def test_effective_config_reports_cidr_egress_and_gateway_addresses_as_text(self):
+        config, private = self.featured()
+        config["agentEgress"] = ["10.30.0.0/24:443", "[fd00:1::/64]:8443"]
+        site = {"address": "10.20.0.6", "certificate": "fleet.crt", "key": "fleet.key", "allow": ["10.20.1.5/32"]}
+        config["sites"].append({**site, "name": "gateway", "hosts": ["gateway.fleet.example.com"], "upstream": 845,
+                                "upstreamHost": "gateway.fleet.example.com"})
+        config["loopbackGateway"] = {"user": "fleetgateway", "port": 845, "services": ["stargate"], "officers": [],
+                                     "httpsEgress": ["10.20.1.5", "fd00::5"]}
+        settings = json.loads(self.effective_config(config, private).stdout)["settings"]
+        self.assertEqual(settings["agentEgress"], [["10.30.0.0/24", 443], ["fd00:1::/64", 8443]])
+        self.assertEqual(settings["loopbackGateway"]["httpsEgress"], ["10.20.1.5", "fd00::5"])
+
+    def test_every_option_the_engineer_interface_declares_is_registered(self):
+        # Thermo F1: the production engineer_pair.interface, on this repository's own runtime.py, reads exactly what
+        # it declares; and each entry is an option its verb parses.
+        import engineer_pair
+
+        tree = Path(runtime.__file__).resolve().parents[2]
+        self.assertEqual(engineer_pair.interface(tree), frozenset(runtime.ENGINEER_INTERFACE))
+        self.assertIn(engineer_pair.INSTALLED, runtime.ENGINEER_INTERFACE)
+        self.assertIn(engineer_pair.OFFLINE, runtime.ENGINEER_INTERFACE)
+        self.assertIn(engineer_pair.PLAN_INSTALLED, runtime.ENGINEER_INTERFACE)
+        actions = runtime.installer_actions()
+        for entry in runtime.ENGINEER_INTERFACE:
+            with self.subTest(entry=entry):
+                verb, option = entry.split(" ")
+                self.assertTrue(any(option in action.option_strings for action in actions[verb]._actions))
+
+    def test_effective_config_follows_the_installed_snapshot_it_is_given(self):
+        # An upgrade from a local IRC fleet without Fleet Audit keeps it off; a fresh install defaults it on.
+        config, private = example_config(), officer_secrets()
+        config["irc"] = {"mode": "local", "allowedAccounts": ["operator"],
+                         "compose": {"operator": "ircop", "ref": "0" * 40}}
+        private["ircOperatorPassword"] = "fixture-operator-password"
+        fresh = json.loads(self.effective_config(config, private).stdout)["settings"]["irc"]
+        self.assertEqual(fresh["auditChannel"], "#example-fleet-audit")
+        for previous, expected in ((False, None), (True, "#example-fleet-audit")):
+            with self.subTest(fleetAudit=previous):
+                installed = {"irc": {"mode": "local", "fleetAudit": previous}}
+                upgrade = json.loads(self.effective_config(config, private, installed).stdout)["settings"]["irc"]
+                self.assertEqual(upgrade["auditChannel"], expected)
+
+    def test_an_installed_snapshot_that_is_not_an_object_is_refused(self):
+        # Sol P3: --installed with JSON null, a list or a string is no installed fleet, never a fresh install.
+        config, private = example_config(), officer_secrets()
+        for installed in (None, [], "fleet"):
+            with self.subTest(installed=installed), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "installed.json"
+                path.write_text(json.dumps(installed))
+                path.chmod(0o600)
+                completed = self.effective_config(config, private, lib=None, check=False, installed_path=path)
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertEqual(completed.stdout, "")
+                self.assertIn("Could not validate effective configuration.", completed.stderr)
+
+    @unittest.skipUnless(subprocess.run(("git", "-C", str(Path(__file__).parent), "cat-file", "-e",
+                                         f"{MERGE_BASE}^{{commit}}"), capture_output=True).returncode == 0,
+                         "needs the merge-base commit's installer in this clone's history")
+    def test_the_merge_base_installer_cannot_report_an_egress_address(self):
+        # Sol P2, Opus P3-2: the installer before this report cannot give an address in agentEgress, so a fleet
+        # with one blocks with UNREPORTED_BASE and points to offline verification.
+        config, private = self.featured()
+        config["agentEgress"] = ["10.30.0.0/24:443"]
+        with tempfile.TemporaryDirectory() as directory:
+            archive = subprocess.run(("git", "-C", str(Path(__file__).resolve().parents[2]), "archive", MERGE_BASE,
+                                      "subspace-installer/lib"), capture_output=True, check=True).stdout
+            subprocess.run(("tar", "-x", "-C", directory), input=archive, check=True)
+            lib = Path(directory) / "subspace-installer/lib"
+            legacy = self.effective_config(config, private, lib=lib, check=False)
+            self.assertNotEqual(legacy.returncode, 0)
+            self.assertEqual(legacy.stdout, "")
+        self.assertEqual(self.effective_config(config, private).returncode, 0, "this report gives it as text")
+
+    def test_effective_config_never_reads_the_hosts_engine_ports(self):
+        config, private = example_config(), officer_secrets()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             for name, value in (("fleet.json", config), ("secrets.json", private)):
-                target = path / name
-                target.write_text(json.dumps(value))
-                target.chmod(0o600)
-            argv = [sys.executable, "-B", runtime.__file__, "effective-config", "--config", str(path / "fleet.json"),
-                    "--secrets", str(path / "secrets.json")]
-            return subprocess.run(argv, capture_output=True, text=True, check=True)
+                (path / name).write_text(json.dumps(value))
+                (path / name).chmod(0o600)
+            options = SimpleNamespace(config=path / "fleet.json", secrets=path / "secrets.json", installed=None)
+            with (patch.object(runtime, "engine_ports", side_effect=AssertionError("read host state")) as host,
+                  contextlib.redirect_stdout(io.StringIO()) as printed):
+                runtime.print_effective_config(options)
+        host.assert_not_called()
+        self.assertIn("secretLengths", json.loads(printed.getvalue()))
+
+    def test_a_runtime_with_an_older_effective_helper_refuses_instead_of_reporting(self):
+        # An interrupted upgrade can publish runtime.py before engineer_effective.py. The older helper has no
+        # effective_report, so the verb fails closed with no settings rather than use the older projection.
+        older = ('import json\n'
+                 'def monitoring_summary(watches):\n    return watches\n'
+                 'def redacted_report(effective, credentials, private_paths):\n'
+                 '    return json.dumps({"settings": effective, "secretLengths": []}, default=str)\n')
+        config, private = example_config(), officer_secrets()
+        with tempfile.TemporaryDirectory() as directory:
+            lib = Path(directory) / "lib"
+            shutil.copytree(Path(runtime.__file__).parent, lib, ignore=shutil.ignore_patterns("__pycache__"))
+            (lib / "engineer_effective.py").write_text(older)
+            completed = self.effective_config(config, private, lib=lib, check=False)
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(completed.stdout, "")
+        self.assertIn("Could not validate effective configuration.", completed.stderr)
 
     def test_effective_config_verb_never_prints_secret_values(self):
         config, private = example_config(), officer_secrets()
@@ -142,6 +250,27 @@ class EffectiveConfigTests(unittest.TestCase):
         self.assertEqual(body["settings"]["name"], "[redacted]")
         self.assertEqual(body["settings"]["proxy"]["key"], "[redacted]")
         self.assertIn({"path": ["proxyKey"], "length": len(private["proxyKey"])}, body["secretLengths"])
+
+    def test_a_credential_in_a_secrets_file_name_refuses_the_whole_report(self):
+        # secretLengths names each credential by its path in the secrets file: a monitoring variable whose name
+        # holds another credential would publish it there, so nothing is reported.
+        config, private = example_config(), officer_secrets()
+        private["incidentMonitoringEnv"] = {f"STARGATE_MONITOR_{private['proxyKey'].upper()}": "fixture-monitor-value"}
+        private["proxyKey"] = private["proxyKey"].upper()
+        completed = self.effective_config(config, private, check=False)
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(completed.stdout, "")
+        self.assertIn("Could not validate effective configuration.", completed.stderr)
+        self.assertNotIn(private["proxyKey"], completed.stderr)
+
+    def test_a_credential_named_by_an_input_path_refuses_the_whole_report(self):
+        # inputPaths are published as they are: a credential equal to a raw input's name would be there in clear.
+        config, private = example_config(), officer_secrets()
+        private["incidentMonitoringEnv"] = {"STARGATE_MONITOR_EXAMPLE": "githubPolicy"}
+        completed = self.effective_config(config, private, check=False)
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(completed.stdout, "")
+        self.assertIn("Could not validate effective configuration.", completed.stderr)
 
     def test_enabled_engineer_reports_request_users_in_stable_order(self):
         config, private = example_config(), officer_secrets()
@@ -749,6 +878,13 @@ def copy_installer_payload(copy):
     for name, data in read_payload(package, optional=False).items():
         (copy / name).parent.mkdir(parents=True, exist_ok=True)
         (copy / name).write_bytes(data)
+
+
+def fresh_host_installer(copy):
+    """copy_installer_payload, with the copy's install.sh and runtime.py pointed at a directory no runner has for
+    every installed path (setup_stubs.hostless_installer), for a test that runs its whole dry run."""
+    copy_installer_payload(copy)
+    setup_stubs.hostless_installer(copy, setup_stubs.ABSENT)
 
 
 class FleetPolicyTests(unittest.TestCase):
@@ -1709,7 +1845,7 @@ class FleetPolicyTests(unittest.TestCase):
         # The installer script stops with the same words before it changes anything.
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
-            copy_installer_payload(copy)
+            fresh_host_installer(copy)
             script = copy / "install.sh"
             secrets = Path(directory) / "fleet.secrets.json"
             secrets.write_text(json.dumps(api_secrets()))
@@ -1750,7 +1886,7 @@ class FleetPolicyTests(unittest.TestCase):
         config["api"] = {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
-            copy_installer_payload(copy)
+            fresh_host_installer(copy)
             script = copy / "install.sh"
             secrets = Path(directory) / "fleet.secrets.json"
             secrets.write_text(json.dumps(api_secrets()))
@@ -3860,9 +3996,8 @@ class PlainNamesTests(setup_stubs.OfflineStargateTest):
                 path.chmod(0o600)
             # On a new VM the installer stops before anything else, dry run or not.
             for verb in ("plan", "prepare"):
-                with self.subTest(verb), patch.object(runtime, "ETC", work / "etc"), \
-                        patch.object(runtime, "STATE", work / "state"), patch.object(runtime, "SESSIONS", work / "none"), \
-                        engineer_grant_under(work), \
+                with self.subTest(verb), setup_stubs.empty_host(work), \
+                        patch.object(runtime, "SESSIONS", work / "none"), \
                         self.assertRaisesRegex(Invalid, "Crew vireo claude-1, vireo claude-2, vireo codex-1, vireo codex-2 "
                                                "have no name"):
                     runtime.main([verb, *selection_args(verb, work), *map(str, paths), "false"])
@@ -4105,16 +4240,121 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
         (self.work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
         (self.work / "fleet.secrets.json").chmod(0o600)
 
-    def main(self, verb, readable):
+    def main(self, verb, readable, *options):
         output = io.StringIO()
         (self.work / "stage").mkdir(exist_ok=True)
-        with patch.object(runtime, "ETC", self.work / "etc"), patch.object(runtime, "STATE", self.work / "state"), \
-                engineer_grant_under(self.work), \
+        with setup_stubs.empty_host(self.work), \
                 patch.object(runtime, "readable_without_credentials", side_effect=readable) as check, \
                 patch.object(runtime, "require_officer_tool_sources"), contextlib.redirect_stdout(output):
-            runtime.main([verb, *selection_args(verb, self.work), str(self.work / "fleet.json"),
+            runtime.main([verb, *options, *selection_args(verb, self.work), str(self.work / "fleet.json"),
                           str(self.work / "fleet.secrets.json"), "false"])
         return output.getvalue(), [call.args[0] for call in check.call_args_list]
+
+    def test_an_offline_plan_reaches_nothing_and_names_what_it_leaves_to_the_real_run(self):
+        # The Engineer's pair plan has no network: an unprobed repository is unverified, not unreadable, Fleet Audit
+        # on a remote IRC server is not probed, and Stargate comes only from the supplied checkout.
+        config = json.loads((self.work / "fleet.json").read_text())
+        config["irc"]["fleetAudit"] = True
+        (self.work / "fleet.json").write_text(json.dumps(config))
+        checkout = self.work / "stargate-checkout"
+        checkout.mkdir()
+
+        def imported(repo, ref, source, target):
+            self.assertEqual(source, checkout)
+            return setup_stubs.staged_files(runtime)(repo, ref, target)
+
+        with patch.object(runtime.stargate_source_tools, "import_checkout", side_effect=imported), \
+                patch.object(runtime, "check_remote_audit", side_effect=AssertionError("probed Fleet Audit")):
+            text, probed = self.main("plan", AssertionError("probed a repository"), "--offline",
+                                     "--stargate-checkout", str(checkout))
+        self.assertEqual(probed, [])
+        self.assertIn("Not verified offline: Fleet Audit's channel modes on irc.example.com. The real run checks "
+                      "before it changes anything.", text)
+        self.assertIn("Not verified offline: whether Git can read project, library without credentials. "
+                      "The real run checks before it changes anything.", text)
+        self.assertNotIn("Git cannot read", text)
+        with self.assertRaisesRegex(Invalid, "An offline plan needs --stargate-checkout"):
+            self.main("plan", AssertionError("probed a repository"), "--offline")
+        import engineer_pair
+        with self.assertRaisesRegex(Invalid, "cannot write --plan-result"):
+            self.main("plan", AssertionError("probed a repository"), "--offline", "--stargate-checkout",
+                      str(checkout), "--plan-result", str(self.work / "fleet.json"))
+        self.assertEqual(json.loads((self.work / "fleet.json").read_text()), config)
+        self.assertIn("--offline", map(str, engineer_pair._plan_command()))
+        self.assertNotIn("--offline", map(str, engineer_pair._plan_command(offline=False)))
+
+    def test_pair_fixture_defers_host_credentials_only_inside_an_isolated_offline_plan(self):
+        import engineer_pair_stage
+        checkout = self.work / "stargate-checkout"
+        checkout.mkdir()
+        config = json.loads((self.work / "fleet.json").read_text())
+        config["sites"] = [{"name": "sessions", "hosts": ["sessions.example.com"], "address": "10.1.2.3",
+                            "upstream": "agentsview", "certificate": "fleet.crt", "key": "fleet.key",
+                            "allow": ["10.1.2.4/32"]}]
+        (self.work / "fleet.json").write_text(json.dumps(config))
+        args = ["--no-systemd", "--stargate-checkout", str(checkout)]
+        marker = self.work / "pair"
+
+        def imported(repo, ref, source, target):
+            return setup_stubs.staged_files(runtime)(repo, ref, target)
+
+        with patch.object(engineer_pair_stage, "PAIR_MARKER", marker), \
+                patch.object(runtime.stargate_source_tools, "import_checkout", side_effect=imported), \
+                patch.object(runtime, "host_inputs", side_effect=AssertionError("read host credentials")):
+            with self.assertRaisesRegex(Invalid, "--fixture-host"):
+                self.main("plan", None, *args, "--offline", "--fixture-host")
+            marker.mkdir()
+            with self.assertRaisesRegex(Invalid, "--fixture-host"):
+                self.main("plan", None, *args, "--fixture-host")
+            with self.assertRaisesRegex(Invalid, "--fixture-host"):
+                self.main("plan", None, *args[1:], "--offline", "--fixture-host")
+            with self.assertRaisesRegex(Invalid, "--fixture-host"):
+                self.main("plan", None, *args, "--offline", "--fixture-host", "--secrets-dir", str(self.work))
+            with patch.object(runtime.web, "check_listeners") as listeners, \
+                    patch.object(runtime, "snapshot_file_inputs") as snapshot:
+                with self.assertRaisesRegex(AssertionError, "read host credentials"):
+                    self.main("plan", None, *args, "--offline")
+                listeners.assert_called_once()
+                snapshot.assert_called_once()
+            text, probed = self.main("plan", None, *args, "--offline", "--fixture-host",
+                                     "--installed", str(self.work / "fleet.json"))
+            self.assertIn("Not verified in the pair sandbox", text)
+            self.assertIn("sessions.example.com", text)
+            self.assertEqual(probed, [])
+            config["sites"][0]["address"] = "0.0.0.0"
+            (self.work / "fleet.json").write_text(json.dumps(config))
+            with self.assertRaisesRegex(Invalid, "every address"):
+                self.main("plan", None, *args, "--offline", "--fixture-host")
+
+    def test_a_plan_given_an_installed_fleet_validates_as_the_upgrade_from_it(self):
+        # Sol P1: the Engineer's pair plan is the upgrade from the synthetic installed fleet it passes, never the
+        # host's, so its validation sees the defaults the comparison saw.
+        checkout = self.work / "stargate-checkout"
+        checkout.mkdir()
+        installed = self.work / "installed.json"
+        snapshot = json.loads((self.work / "fleet.json").read_text())
+        snapshot["irc"]["fleetAudit"] = False
+        installed.write_text(json.dumps(snapshot))
+        installed.chmod(0o600)
+        seen = []
+        real = runtime.validate
+
+        def validate(config, private, *args, **kwargs):
+            seen.append(kwargs.get("installed"))
+            return real(config, private, *args, **kwargs)
+
+        def imported(repo, ref, source, target):
+            return setup_stubs.staged_files(runtime)(repo, ref, target)
+
+        with patch.object(runtime.stargate_source_tools, "import_checkout", side_effect=imported), \
+                patch.object(runtime, "validate", side_effect=validate):
+            self.main("plan", AssertionError("probed a repository"), "--offline", "--stargate-checkout",
+                      str(checkout), "--installed", str(installed))
+        self.assertEqual(seen[0], snapshot)
+        installed.unlink()
+        with self.assertRaisesRegex(Invalid, "given with --installed does not exist"):
+            self.main("plan", AssertionError("probed a repository"), "--offline", "--stargate-checkout",
+                      str(checkout), "--installed", str(installed))
 
     def test_the_dry_run_and_the_real_run_both_stop_before_cloning_and_say_how_to_go_on(self):
         private = lambda url: "library" not in url  # noqa: E731
@@ -4229,9 +4469,9 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
             credentials.assert_not_called()
             self.assertEqual(read["callerUid"], 2001)
             self.assertEqual(read["checkoutUid"], 2006)
-            self.assertEqual(read["checkout"], "/var/lib/subspace-fleet/references/atlas/private")
+            self.assertEqual(read["checkout"], f"{runtime.STATE}/references/atlas/private")
             self.assertEqual(read["gitRunner"], ["/usr/sbin/runuser", "-u", "ss-fleet-repos", "--"])
-            self.assertEqual(public["expectedOrigin"], "/var/lib/subspace-fleet/repositories/public.git")
+            self.assertEqual(public["expectedOrigin"], f"{runtime.STATE}/repositories/public.git")
             write = runtime.repository_refresh_policy("refresh_origin", "private", "2001")
             self.assertEqual(write["gitEnvironment"]["fixture"], "bounded")
             credentials.assert_called_once_with(runtime.APP / "lib/github_app.py",
@@ -4532,9 +4772,7 @@ class OfficerModelTests(setup_stubs.OfflineStargateTest):
         def main(verb):
             output = io.StringIO()
             (work / "stage").mkdir(exist_ok=True)
-            with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
-                    engineer_grant_under(work), \
-                    contextlib.redirect_stdout(output):
+            with setup_stubs.empty_host(work), contextlib.redirect_stdout(output):
                 runtime.main([verb, *selection_args(verb, work), str(work / "fleet.json"),
                               str(work / "fleet.secrets.json"), "false"])
             return output.getvalue()
@@ -4697,7 +4935,7 @@ class IrcCertificateTests(setup_stubs.OfflineStargateTest):
         cfg = validate(self.config, self.SECRETS)
         for person in cfg["members"]:
             registration, environment = runtime.irc_agent(cfg, person, {"directory": "/w"})
-            self.assertEqual(registration["clientPemFile"], f"/etc/subspace-fleet/irc-certs/{person['id']}.pem")
+            self.assertEqual(registration["clientPemFile"], f"{runtime.IRC_CERTS}/{person['id']}.pem")
             self.assertNotIn("passwordEnv", registration)
             self.assertEqual(environment, {})
             entry = runtime.irc_officer(cfg, stargate_features(cfg), person, registration)
@@ -4717,7 +4955,7 @@ class IrcCertificateTests(setup_stubs.OfflineStargateTest):
         self.config["captains"][0].update(harness={"type": "claude-sdk", "family": "claude"},
                                           crew={"claude": {"count": 0}, "codex": {"count": 0}})
         cfg = validate(self.config, self.SECRETS)
-        me = pwd.getpwuid(os.getuid())
+        me = fixture.this_account()
         owners = {runtime.GATEWAY: me, "ss-ouzel": me}
 
         certs = self.work / "irc-certs"
@@ -4891,6 +5129,13 @@ class PayloadInstallTests(unittest.TestCase):
                 self.assertEqual(result.stdout.splitlines(), expected)
                 self.assertEqual("the Chief Engineer survey did not start" in result.stderr, rc != 0)
 
+    def test_update_cleanup_refuses_an_untrusted_systemctl(self):
+        path = Path("/usr/bin/systemctl")
+        with patch.object(runtime.engineer_install, "walk", return_value=(None, "untrusted owner")) as walk:
+            with self.assertRaisesRegex(Invalid, "protected root-owned systemctl"):
+                runtime.engineer_install.checked_cleanup_program(path)
+        walk.assert_called_once_with(path, {0})
+
     def test_engineer_units_reconcile_after_sudo_even_if_the_fleet_check_fails(self):
         installer = Path(__file__).resolve().parents[1]
         script = (installer / "install.sh").read_text()
@@ -4903,7 +5148,10 @@ class PayloadInstallTests(unittest.TestCase):
         activate = script[render:script.index('\n', check + 1)]
         # Exercise retirement even with a mount left by an enabled build. The shipped dormant build does not
         # emit that mount. The daily check, survey, update preparation and mount units have no [Install].
-        with patch.object(runtime.engineer_install, "UPDATE_ENABLED", True):
+        # This test simulates systemd. The pair namespace deliberately maps the real systemctl's
+        # owner to nobody, so provide the simulated cleanup command only while rendering its units.
+        with (patch.object(runtime.engineer_install, "UPDATE_ENABLED", True),
+              patch.object(runtime.engineer_install, "checked_cleanup_program", return_value=Path("/usr/bin/systemctl"))):
             files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                                         Path("/etc/subspace-fleet/engineer.json"),
                                                         Path("/opt/subspace-fleet"), owner=(990, 990), memory_mib=4096, kernel="6.1")
@@ -5796,7 +6044,7 @@ install_releases "$scratch"
         self.assertIn('runtime=${installer_lib:?}/runtime.py', dispatch)
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
-            copy_installer_payload(copy)
+            fresh_host_installer(copy)
             (copy / "lib/web.py").unlink()
             fleet = Path(directory) / "fleet.json"
             fleet.write_text(json.dumps(example_config()))
@@ -5811,7 +6059,7 @@ install_releases "$scratch"
     def test_dry_run_never_writes_bytecode_into_the_payload_even_on_refusal(self):
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
-            copy_installer_payload(copy)
+            fresh_host_installer(copy)
             (copy / "lib/runtime.py").write_text("import os, payload\nraise SystemExit(int(os.environ['FIXTURE_EXIT']))\n")
             fleet = Path(directory) / "fleet.json"
             fleet.write_text("{}")

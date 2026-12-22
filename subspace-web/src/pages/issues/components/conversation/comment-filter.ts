@@ -3,6 +3,7 @@
  * often post many progress notes, and a person's question or decision
  * should not be lost among them.
  */
+import { useTargetComment } from "@/lib/hooks/use-comment-anchor.ts";
 import { useState } from "react";
 
 import type { Thread } from "@/integrations/issues/api.ts";
@@ -67,13 +68,18 @@ export function filterThreads(
  * to one that shows the comment.
  */
 export function useCommentFilter() {
-  const [filter, setFilter] = useState(defaultCommentFilter);
+  const target = useTargetComment();
+  const defaultFilter = target === undefined ? defaultCommentFilter : "all";
+  const [selection, setSelection] = useState<CommentFilter>();
+  const filter = selection ?? defaultFilter;
 
   return {
     filter,
-    handleFilterChange: setFilter,
+    handleFilterChange: setSelection,
     handlePosted: (comment: Comment) => {
-      setFilter((current) => filterShowing(current, comment.actualAuthor.kind));
+      setSelection((current) =>
+        filterShowing(current ?? defaultFilter, comment.actualAuthor.kind),
+      );
     },
   };
 }

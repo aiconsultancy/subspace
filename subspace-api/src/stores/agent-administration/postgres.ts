@@ -1,7 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
-import { lockOrganisation } from "../../organisation-lock";
+import { organisationTransaction } from "../../organisation-lock";
 import { agentCredentials, fleets, organisations, ships, users } from "../../schema";
 import {
   agentEditsPostgres,
@@ -74,11 +74,8 @@ export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdi
 export function agentAdministrationPostgres(db: Db): AgentAdministrationStore {
   return {
     transaction: (organisationId, work) =>
-      db.transaction((tx) =>
-        Effect.andThen(
-          lockOrganisation(tx, organisationId),
-          work(agentAdministrationEditsPostgres(tx)),
-        ),
+      organisationTransaction(db, organisationId, (tx) =>
+        work(agentAdministrationEditsPostgres(tx)),
       ),
   };
 }

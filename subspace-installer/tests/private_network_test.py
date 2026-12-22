@@ -1173,7 +1173,8 @@ class AuditTests(unittest.TestCase):
     def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None,
               isolation="", key_vault=False, fleet_output=None, fleet_policy=None, sudoers=None, engineer=False,
               sudo_applies=True, engineer_enabled=None, engineer_unit=True, sudo_includes=True,
-              sudoers_symlink=False, sudoers_fifo=False, registered_uid=990, engineer_group_member=None):
+              sudoers_symlink=False, sudoers_fifo=False, registered_uid=990, engineer_group_member=None,
+              answers_mode=0o600):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bin_dir = root / "bin"
@@ -1219,6 +1220,7 @@ esac
                 (bin_dir / command).symlink_to("fixture")
             answers = root / "answers.json"
             answers.touch(mode=0o600)
+            answers.chmod(answers_mode)
             if key_vault:
                 answers.write_text('{"keyVault": "https://vault.example.com"}')
             (root / "subspace-private-network").mkdir()
@@ -1292,9 +1294,11 @@ engineer.main(sys.argv[1:], state=state)
             program = (VM / "audit.sh").read_text().replace("export PATH=", f'export PATH="{bin_dir}":', 1)
             program = re.sub(r"^here=.*$", 'here="$AUDIT_VM"', program, flags=re.M)
             program = re.sub(r"^\(\( EUID == 0 \)\).*$", "", program, flags=re.M)
-            # Use only fixtures, never live host files or firewall. The fixture owns its answers, not root.
-            program = program.replace('/root/fleet', str(root)).replace('[[ $owner != root ]]',
-                                                                         '[[ $owner != "$(id -un)" ]]')
+            # Use only fixtures, never live host files or firewall. The fixture owns its answers, not root: compared
+            # by UID, as audit.sh compares root's, so a check user with no passwd entry owns them too.
+            check = '[[ $owner != 0 ]]'
+            self.assertEqual(program.count(check), 1, "audit.sh compares the owner's UID with root's")
+            program = program.replace('/root/fleet', str(root)).replace(check, f'[[ $owner != {os.getuid()} ]]')
             for path in ("/etc/subspace-lockdown", "/etc/subspace-fleet", "/etc/subspace-private-network", "/root/irc"):
                 program = program.replace(path, str(root / Path(path).name))
             script = root / "audit.sh"
@@ -1310,6 +1314,13 @@ engineer.main(sys.argv[1:], state=state)
                 "AUDIT_SUDOERS_D": str(root / "sudoers.d"),
                 "AUDIT_ENGINEER_HELPER": str(helper),
             })
+
+    def test_secret_files_are_checked_by_owner_uid_and_mode(self):
+        # The fixture's answers belong to the test's UID, which stands in for root's; it may have no passwd entry.
+        self.assertNotIn("must be root-owned and private", self.audit("", choice="").stdout)
+        exposed = self.audit("", choice="", answers_mode=0o644).stdout
+        self.assertIn(f"answers.json is owned by UID {os.getuid()} with mode 644; it must be root-owned and private.",
+                      exposed)
 
     def test_only_the_chief_engineers_own_sudoers_rule_is_expected(self):
         rule = "ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n"

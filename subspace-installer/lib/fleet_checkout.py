@@ -3,7 +3,6 @@
 from contextlib import closing, contextmanager
 import hashlib
 import json
-import os
 import re
 import secrets
 import sqlite3
@@ -13,6 +12,7 @@ import time
 import uuid
 from urllib.parse import urlencode
 
+from fleet_drain import MaintenanceDrain, drain_source
 from fleet_sections import STARGATE_MAIN
 from fleet_validate import Invalid
 from github_policy import github_repository_key
@@ -184,52 +184,17 @@ def wait_for(predicate, seconds):
         time.sleep(2)
 
 
-_DRAIN = """
-const [source, action] = Bun.argv.slice(1);
-const { claimMaintenanceDrain, writeMaintenanceDrain } = await import(source);
-const record = JSON.parse(await Bun.stdin.text());
-await (action === "claim" ? claimMaintenanceDrain : writeMaintenanceDrain)(record);
-"""
-
-
-def drain_source(stargate):
-    paths = ("src/automation/maintenance/maintenance-drain.ts", "src/maintenance/maintenance-drain.ts")
-    source = next((stargate / path for path in paths if (stargate / path).is_file()), None)
-    if source is None:
-        raise Invalid("The installed Stargate does not support a fleet checkout maintenance drain.")
-    return source
-
-
 @contextmanager
 def hold_admission(bun, source, users):
     """Use Stargate's own admission barrier in the gateway and each officer's home."""
-    now = int(time.time() * 1000)
-    record = {
-        "schema": "stargate.maintenance.drain.v1",
-        "runID": f"fleet-checkout-{secrets.token_hex(8)}",
-        "pid": os.getpid(),
-        "job": "operator-update",
-        "services": ["gateway", "opencode"],
-        "startedAt": now,
-        "deadlineAt": now + 1_800_000,
-        "phase": "draining",
-    }
-
-    def update(user, action, phase):
-        subprocess.run(["runuser", "-u", user, "--", bun, "-e", _DRAIN, str(source), action],
-                       input=json.dumps({**record, "phase": phase}), text=True, timeout=15, check=True)
-
-    owners = []
+    pause = MaintenanceDrain(bun, source, users)
+    pause.claim(f"fleet-checkout-{secrets.token_hex(8)}")
     phase = "aborted"
     try:
-        for user in users:
-            update(user, "claim", "draining")
-            owners.append(user)
         yield
         phase = "completed"
     finally:
-        for user in reversed(owners):
-            try:
-                update(user, "write", phase)
-            except (OSError, subprocess.SubprocessError):
-                print(f"Could not release the fleet checkout drain for {user}.", file=sys.stderr)
+        try:
+            pause.release(phase)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            print("Maintenance release unconfirmed. Check officer admission after installer exit.", file=sys.stderr)

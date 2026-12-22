@@ -1,3 +1,5 @@
+import { useDecisionComment } from "@/integrations/decisions/comments.ts";
+import { useTargetComment } from "@/lib/hooks/use-comment-anchor.ts";
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
@@ -32,6 +34,13 @@ export function DecisionDiscussion({
     write,
     add,
   } = useDecisionDiscussion(decision);
+
+  const target = useTargetComment();
+
+  const linkedComment = useDecisionComment(
+    decision.id,
+    supported ? target : undefined,
+  );
 
   if (!supported || failure?.kind === "notFound") return null;
 
@@ -89,6 +98,11 @@ export function DecisionDiscussion({
             key={root.id}
             project={decision.projectKey}
             root={root}
+            linkedReply={
+              linkedComment.data?.parentCommentId === root.id
+                ? target
+                : undefined
+            }
             user={me.userId}
             administrator={me.isAdmin}
             writable={writable}

@@ -159,8 +159,13 @@ export function preloadDecisionListReads<
         }
       }
     }
-    if (memberIds.length) yield* reads.preloadMembers(memberIds);
     if (targetRefs.length) yield* reads.preloadDocumentTypes(targetRefs);
+    for (const { decision, project } of items) {
+      if (decision.status !== "proposed") continue;
+      const progress = yield* approvalProgressWith(reads, decision, project, true);
+      if (progress) memberIds.push(...progress.approvers);
+    }
+    if (memberIds.length) yield* reads.preloadMembers(memberIds);
     if (initiativeIds.length) yield* reads.preloadPlacements(initiativeIds);
   });
 }
@@ -173,15 +178,7 @@ export function decisionAccessWith<R extends ApprovalReads>(
   return Effect.gen(function* () {
     const policy = yield* authorisation.scoped(member);
     const actionPolicy = yield* decisionActionPolicyWith(authorisation, member, policy);
-    // A service identity reads no approval target: it names issues and documents (`service-identity.ts`).
-    const scopedReads: R = member.service ? { ...reads, hidesApprovals: true } : reads;
-    return {
-      member,
-      authorisation,
-      reads: scopedReads,
-      policy,
-      actionPolicy,
-    } satisfies DecisionAccess;
+    return { member, authorisation, reads, policy, actionPolicy } satisfies DecisionAccess;
   });
 }
 
@@ -229,6 +226,7 @@ export function decisionDto(
     status: record.status,
     hasChoices: record.choices !== null,
     requiredApprover,
+    requiredApprovers: requiredApprover ? [requiredApprover] : [],
     approvalProgress: exposeApproval ? record.approvalProgress : null,
     canAnswer,
     canChangeAnswer,
@@ -366,14 +364,21 @@ export function decisionViewWith(
       mayManage && mayWithdrawDecision(access.member, row.decision),
       canChangeAnswer,
     );
+    const approvalProgress = yield* approvalProgressWith(
+      access.reads,
+      row.decision,
+      row.project,
+      exposed,
+    );
+    if (approvalProgress && row.decision.status === "proposed") {
+      for (const id of approvalProgress.approvers) {
+        const member = yield* access.reads.member(id);
+        if (member) mapped.requiredApprovers.push(decisionMember(member));
+      }
+    }
     return {
       ...(!mayReadAnswerNotes(access.member, row.decision) ? withoutAnswerComment(mapped) : mapped),
-      approvalProgress: yield* approvalProgressWith(
-        access.reads,
-        row.decision,
-        row.project,
-        exposed,
-      ),
+      approvalProgress,
     };
   });
 }
@@ -579,6 +584,7 @@ function redactRevision(
         : null,
     choices: canReadApproval ? saved.choices : null,
     requiredApprover: canReadApproval ? saved.requiredApprover : null,
+    requiredApprovers: canReadApproval ? (saved.requiredApprovers ?? []) : [],
     approvalProgress: canReadApproval ? (saved.approvalProgress ?? null) : null,
     selectedOptionId: canReadApproval ? saved.selectedOptionId : null,
     customAnswer: canReadApproval ? (saved.customAnswer ?? null) : null,

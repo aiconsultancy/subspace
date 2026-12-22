@@ -11,19 +11,22 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 from tempfile import NamedTemporaryFile, mkdtemp
 from threading import Thread
 import time
 from unittest.mock import patch
 from uuid import uuid4
 
-from engineer_evidence import Failure, defer_interrupts
+from engineer_acceptance import acceptance_lock
+from engineer_evidence import Evidence, Failure, defer_interrupts, interrupt_on_termination
 import engineer_grant
 from engineer_install import UPDATE_START_TIMEOUT, pair_mount, provision_check_group, update_unit
 from engineer_journal import Journal
 from engineer_model import ENGINEER_CHECK_GROUP, mount_unit_name
 import engineer_requests as requests
 from engineer_scratch import share_check_export
+from installer_io import NotRegular, TooLarge, read_regular
 from engineer_systemd import update_writers, wait_for_unit, writer_prefix, writer_slice
 from engineer_update_entry import Submission, planner
 from payload import MANIFEST, managed_paths, parse
@@ -32,6 +35,26 @@ from payload_manifest import MANIFEST_HEADER
 SYSTEMCTL = "/usr/bin/systemctl"
 UNITS = Path("/run/systemd/system")
 REPO = Path(__file__).resolve().parents[2]
+
+
+def run_prepare_update(*, yes, paths, run, clock):
+    """Run the scenario after the entry point has proved its archive; fixtures can call this directly."""
+    if not yes:
+        sys.exit("engineer-prepare-update: prepare-update changes the VM: pass --yes")
+    try:
+        require_disposable(paths.marker)
+        with (interrupt_on_termination(), acceptance_lock(paths.lock),
+              Evidence(paths.out, "prepare-update", run, clock) as evidence):
+            summary = exercise(paths.marker, run)
+            evidence.write("update-status.json", summary)
+            print(json.dumps(summary, sort_keys=True))
+        return int(bool(evidence.failures))
+    except Failure as error:
+        print(f"engineer-prepare-update: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("engineer-prepare-update: interrupted", file=sys.stderr)
+        return 1
 
 
 def require_disposable(marker):
@@ -71,17 +94,35 @@ def emit_unit(path, text, units):
 PAYLOAD_TABLE = Path("subspace-installer/lib/payload.list")
 
 
-def archive_input(repo, source):
+# The largest fixture input the harness reads: well above any shipped module or script.
+MAX_INPUT_BYTES = 4 * 1024 * 1024
+
+
+def archive_input(repo, source, owner=0):
+    """A regular file of the trusted archive, read without following a link and at most MAX_INPUT_BYTES, and still
+    owner's and closed to other writers as it is opened (engineer_prepare_update.untrusted_source checked the
+    installer's own tree before)."""
     path = repo / source
-    if not stat.S_ISREG(path.lstat().st_mode) or any((repo / parent).is_symlink() for parent in source.parents):
-        raise Failure("a fixture input is not a regular archive file")
-    return path.read_bytes()
+    if any((repo / parent).is_symlink() for parent in source.parents):
+        raise Failure(f"fixture input {source} is not a regular archive file")
+    try:
+        data, info = read_regular(path, MAX_INPUT_BYTES)
+    except (OSError, NotRegular):
+        raise Failure(f"fixture input {source} is missing or not a regular archive file") from None
+    except TooLarge:
+        raise Failure(f"fixture input {source} is larger than {MAX_INPUT_BYTES} bytes") from None
+    if info.st_uid != owner:
+        raise Failure(f"fixture input {source} is not root-owned")
+    if info.st_mode & 0o022:
+        raise Failure(f"fixture input {source} is writable by others than its owner")
+    return data
 
 
-def fixture_sources(repo, read=None):
-    """Copy only ordinary files explicitly shipped in the installer or named as fixture inputs."""
+def fixture_sources(repo, owner=0):
+    """Copy only ordinary files explicitly shipped in the installer or named as fixture inputs (the payload table, read
+    from the archive at repo, owner's)."""
     installer = Path("subspace-installer")
-    table = read(PAYLOAD_TABLE) if read else archive_input(repo, PAYLOAD_TABLE)
+    table = archive_input(repo, PAYLOAD_TABLE, owner)
     entries = parse(table.decode("utf-8"))
     managed_paths(entries)
     libs = (installer / source for source, target, _, optional in entries if source == target and not optional
@@ -93,69 +134,14 @@ def fixture_sources(repo, read=None):
     return (*libs, *tests, Path("deployment-repo/template/scripts/update-pins.py"))
 
 
-def checkout_git(repo):
-    """Git may use checkout-local configuration. Run every read without root privileges."""
-    uid = repo.stat().st_uid
-    if uid == 0:
-        raise Failure("use an unprivileged-owned checkout or a clean source archive")
-    prefix = ()
-    if os.geteuid() == 0:
-        try:
-            gid = pwd.getpwuid(uid).pw_gid
-        except KeyError:
-            raise Failure("the fixture checkout owner has no local account") from None
-        if gid == 0:
-            raise Failure("the fixture checkout owner must have a non-root primary group")
-        prefix = ("/usr/bin/setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups", "--no-new-privs",
-                  "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all", "--")
-    elif os.geteuid() != uid or os.getuid() != uid:
-        raise Failure("the fixture checkout must belong to the unprivileged caller")
-    git = (*prefix, "/usr/bin/git", "--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false",
-           "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never")
-    env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
-           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1",
-           "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
-    def invoke(*args):
-        result = subprocess.run((*git, *args), cwd=repo, env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30, check=False)
-        if result.returncode:
-            raise Failure("cannot read fixture inputs from the committed checkout")
-        return result.stdout
-
-    return invoke
-
-
-def checkout_inputs(repo):
-    """Pin HEAD once and read only regular blob objects, never the index or working tree."""
-    git = checkout_git(repo)
-    commit = git("rev-parse", "--verify", "HEAD^{commit}").strip().decode("ascii")
-    entries = {}
-    for row in git("ls-tree", "-rz", commit, "--", "subspace-installer/lib", "subspace-installer/tests",
-                   "deployment-repo/template/scripts/update-pins.py").split(b"\0"):
-        if row:
-            meta, path = row.split(b"\t", 1)
-            mode, kind, oid = meta.split()
-            if kind == b"blob" and mode in (b"100644", b"100755"):
-                entries[Path(os.fsdecode(path))] = oid.decode("ascii")
-
-    def read(path):
-        oid = entries.get(path)
-        if oid is None:
-            raise Failure("a fixture input is missing from the commit or is not a regular blob")
-        return git("cat-file", "blob", oid)
-
-    return read
-
-
 def fixture_tree(root):
-    """Stage from an archive or the committed tree; never copy working tree changes."""
+    """Stage from the trusted archive the harness runs from (engineer_prepare_update.untrusted_source)."""
     repo = root / "fixture"
     installer = repo / "subspace-installer"
-    read = checkout_inputs(REPO) if os.path.lexists(REPO / ".git") else lambda source: archive_input(REPO, source)
-    for source in fixture_sources(REPO, read):
+    for source in fixture_sources(REPO):
         target = repo / source
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(read(source))
+        target.write_bytes(archive_input(REPO, source))
     for path in (repo, *repo.rglob("*")):
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() else 0o644)
