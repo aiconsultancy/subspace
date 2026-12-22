@@ -2753,6 +2753,7 @@ STARGATE_FEATURES = {
     "usage_guard": Feature(USAGE_GUARD_SOURCE),
     "usage_collector": Feature("src/backends/quota/collector-snapshot.ts"),
     "officer_model": Feature(IRC_SCHEMA, "officerModel: Schema.optional"),
+    "engineer_probe": Feature(IRC_SCHEMA, "engineerProbe: Schema.optional"),
     "pr_close": Feature("scripts/github-officer.ts", '"pr-close": ['),
     "peer_merge_authors": Feature("plugins/opencode/github/local-app.ts",
                                   "trustedRemoteAuthors: Schema.optionalKey", also=(
@@ -3852,6 +3853,9 @@ def irc_officer(cfg, source, person, registration):
             "model": model_ref(harness["family"], harness["model"]),
             **({"reasoningEffort": harness["effort"]} if harness["effort"] else {}),
         }
+    if role == "rear_admiral" and cfg["engineer"] and source.has("engineer_probe"):
+        # The Chief Engineer's live round trip (engineer_round_trip.py) asks only the rear admiral, as its own account.
+        model_profile["engineerProbe"] = {"account": cfg["engineer"]["account"]}
     return {
         # Crew have no IRC registrations: their captain reaches them through Stargate's crew plugin.
         **registration, **model_profile, "server": server, "channels": channels, "access": access,

@@ -48,10 +48,45 @@ class IrcSettings:
                    ca_file=absolute(config["caFile"], "irc.caFile") if "caFile" in config else None)
 
 
+def escape_tag(value):
+    """An IRCv3 message-tag value, escaped."""
+    return (value.replace("\\", "\\\\").replace(";", "\\:").replace(" ", "\\s")
+            .replace("\r", "\\r").replace("\n", "\\n"))
+
+
+def unescape_tag(value):
+    out, chars = [], iter(value)
+    for char in chars:
+        if char != "\\":
+            out.append(char)
+            continue
+        nxt = next(chars, "")
+        out.append({":": ";", "s": " ", "r": "\r", "n": "\n"}.get(nxt, nxt))
+    return "".join(out)
+
+
+def parse_line(line):
+    """(tags, source nick, verb, args) of a server line; tags is {key: unescaped value}."""
+    tags = {}
+    if line.startswith("@"):
+        raw, _, line = line.partition(" ")
+        for item in raw[1:].split(";"):
+            key, _, value = item.partition("=")
+            if key:
+                tags[key] = unescape_tag(value)
+    source = ""
+    if line.startswith(":"):
+        prefix, _, line = line.partition(" ")
+        source = prefix[1:].split("!", 1)[0]
+    verb, _, args = line.partition(" ")
+    return tags, source, verb, args
+
+
 class IRC:
     def __init__(self, sock):
         self.sock = sock
         self.stream = sock.makefile("rb")
+        self.tags_enabled = False
 
     def send(self, line):
         if any(char in line for char in ("\r", "\n", "\0")):
@@ -89,7 +124,7 @@ class IRC:
                 raise IrcError("IRC closed the connection.")
         raise IrcError("IRC did not confirm the command.")
 
-    def register(self, account, password, channel, realname):
+    def register(self, account, password, channel, realname, message_tags=False):
         self.nick = account
         self.send("CAP LS 302")
         self.send(f"NICK {account}")
@@ -100,6 +135,12 @@ class IRC:
         self.wait(lambda verb, args, _: verb == "CAP" and args.split()[1:2] == ["ACK"]
                   and {"sasl", "echo-message"} <= set(args.split(" :", 1)[-1].split()),
                   registration_errors, rejected_cap=True)
+        if message_tags:  # Opt in, separately, so a server without it still signs in.
+            self.send("CAP REQ :message-tags")
+            answer = []
+            self.wait(lambda verb, args, _: verb == "CAP" and args.split()[1:2] in (["ACK"], ["NAK"])
+                      and "message-tags" in args.split(" :", 1)[-1].split() and not answer.append(args.split()[1]))
+            self.tags_enabled = answer == ["ACK"]
         self.send("AUTHENTICATE PLAIN")
         self.wait(lambda verb, args, _: (verb, args) == ("AUTHENTICATE", "+"), sasl_errors)
         encoded = base64.b64encode(f"\0{account}\0{password}".encode()).decode()
@@ -113,6 +154,33 @@ class IRC:
         self.send(f"JOIN {channel}")
         self.wait(lambda verb, args, _: verb == "366" and args.split()[1:2] == [channel],
                   ("403", "405", "437", "451", "461", "471", "473", "474", "475", "476", "477", "489"))
+
+    def tagmsg(self, target, tags):
+        """Send a TAGMSG with escaped tag values to target."""
+        require(self.tags_enabled, "IRC message-tags were not negotiated")
+        text = ";".join(f"{key}={escape_tag(value)}" for key, value in tags.items())
+        self.send(f"@{text} TAGMSG {target}")
+
+    def messages(self, deadline):
+        """Yield (tags, source nick, verb, target, rest) for each server line until the monotonic deadline, answering
+        PING. Ends at the deadline, EOF or ERROR."""
+        while (remaining := deadline - monotonic()) > 0:
+            self.sock.settimeout(remaining)
+            try:
+                raw = self.stream.readline(SERVER_LINE_LIMIT + 1)
+            except TimeoutError:
+                return
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if not raw or len(line) > SERVER_LINE_LIMIT:
+                return
+            tags, source, verb, args = parse_line(line)
+            if verb == "PING":
+                self.send(f"PONG {args}")
+                continue
+            if verb == "ERROR":
+                return
+            target, _, rest = args.partition(" ")
+            yield tags, source, verb, target, rest
 
     def announce(self, channel, message):
         args = f"{channel} :{message}"
@@ -136,9 +204,9 @@ def server_socket(config: IrcSettings, timeout=TIMEOUT):
 
 
 @contextmanager
-def connection(config: IrcSettings, realname):
+def connection(config: IrcSettings, realname, message_tags=False):
     with server_socket(config) as sock:
         irc = IRC(sock)
         with irc.stream:
-            irc.register(config.account, config.password, config.channel, realname)
+            irc.register(config.account, config.password, config.channel, realname, message_tags=message_tags)
             yield irc

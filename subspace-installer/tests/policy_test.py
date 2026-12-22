@@ -2615,6 +2615,18 @@ class StandardChannelTests(unittest.TestCase):
         self.assertEqual(compatible["officerModel"].get("reasoningEffort"), harness["effort"])
         self.assertEqual(compatible["fleetPolicy"], older["fleetPolicy"])
 
+    def test_the_engineer_probe_is_rendered_only_for_the_rear_admiral_of_an_engineer_fleet(self):
+        config = {**self.config, "engineer": {"enabled": True, "account": "example-engineer"}}
+        for engineer, supported, expected in ((True, True, True), (True, False, False), (False, True, False)):
+            with self.subTest(engineer=engineer, supported=supported):
+                cfg = validate(config if engineer else self.config, self.secrets)
+                with feature("engineer_probe", supported):
+                    rear, *captains = self.officers(cfg)
+                self.assertEqual("engineerProbe" in rear, expected)
+                if expected:
+                    self.assertEqual(rear["engineerProbe"], {"account": "example-engineer"})
+                self.assertFalse(any("engineerProbe" in captain for captain in captains))
+
     def test_the_standard_set_is_always_present_and_joined(self):
         cfg = validate(self.config, self.secrets)
         command = f"#example-fleet-{standard_channels.COMMAND_SUFFIX}"
