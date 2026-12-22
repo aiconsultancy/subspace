@@ -307,7 +307,8 @@ class Planner:
             self.store.refresh_base(plan, base)
             may_select = True
         self.store.recover_running(plan.id)
-        state, selected, report = self.advance(self.store.get(plan.id), may_select=may_select, may_create=fresh == base)
+        state, selected, report = self.advance_with_report(self.store.get(plan.id), may_select=may_select,
+                                                          may_create=fresh == base)
         plan = self.store.get(plan.id)  # Evaluation moves the version: transition from what is stored now.
         result = self.finish(plan, state, selected, report.get("action"), report.get("reason"))
         if not self.steps.guarded_deployment and fresh is not None and state in PLAN_FINAL:
@@ -399,7 +400,12 @@ class Planner:
         line = f"Engineer #{run_id}: update plan {plan.id} for {plan.scope} is {state.value}; next: {hint}"
         return "".join(char if char.isprintable() else " " for char in line)[:LINE_LIMIT]
 
-    def advance(self, plan, *, may_select=True, may_create=True):
+    def advance(self, plan):
+        """Advance a plan through the existing state-and-selection seam."""
+        state, selected, _ = self.advance_with_report(plan)
+        return state, selected
+
+    def advance_with_report(self, plan, *, may_select=True, may_create=True):
         """Run due steps in order until one is not done, returning its status or the READY selection."""
         while True:
             wanted = self.wanted(plan, {step.name: step for step in self.store.steps(plan.id)})
