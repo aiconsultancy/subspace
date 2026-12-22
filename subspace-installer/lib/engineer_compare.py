@@ -27,6 +27,7 @@ AUTH_PARTS = frozenset(AUTH_NAMES)
 AUTH_FILE = re.compile(r"(?:" + "|".join(map(re.escape, AUTH_NAMES)) + r")(?:[-_.].*)?\Z")
 MAX_RECORD = 1024 * 1024
 MAX_INPUT_BLOB = 8 * MAX_RECORD
+MAX_INPUT_TOTAL = 64 * MAX_RECORD  # Dependency and migration blobs per component, both sides combined.
 MAX_EVIDENCE = 8 * MAX_RECORD  # Hard cap while assembling, separate from the inline journal threshold.
 MAX_ENTRIES = 6000
 MAX_SUBJECT = 200
@@ -206,17 +207,30 @@ def local_patches(objects, base, candidate, fork):
     return patches
 
 
-def read_file(objects, commit, path):
+def blob_reader(objects, limit=MAX_INPUT_TOTAL):
+    """Bound dependency and SQL input to the Python analysers, including malformed text.
+    Git's internal rename scoring and diff machinery are separate from these cat-file reads.
+    """
+    remaining = limit
+
+    def charge(size):
+        nonlocal remaining
+        if size > remaining:
+            raise ComparisonError("the comparison exceeds the aggregate input budget")
+        remaining -= size
+
+    def read(commit, path):
+        return commit_file(objects, commit, path, MAX_INPUT_BLOB, charge=charge)
+
+    return read
+
+
+def read_file(span, commit, path):
     """The text of a regular file in commit, None when absent."""
-    text, why = commit_file(objects, commit, path, MAX_INPUT_BLOB)
+    text, why = span.read(commit, path)
     if why is not None:
         raise ComparisonError(why)
     return text
-
-
-def blob_pair(objects, base, candidate, change):
-    return (read_file(objects, base, change.before) if change.before else None,
-            read_file(objects, candidate, change.after) if change.after else None)
 
 
 def entry_delta(before, after):
@@ -311,7 +325,8 @@ def dependency_rows(span, change):
     path = next(path for path in (change.after, change.before) if path and dependency_parser(path))
     old = change.before and dependency_parser(change.before)
     new = change.after and dependency_parser(change.after)
-    before, after = blob_pair(span.objects, span.base, span.candidate, change)
+    before = read_file(span, span.base, change.before) if old else None
+    after = read_file(span, span.candidate, change.after) if new else None
     try:
         delta = entry_delta(old(before) if old and before else {}, new(after) if new and after else {})
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
@@ -391,16 +406,16 @@ def migration_rows(span, change):
     """The risk of a migration the candidate can run: SQL at a migration path in the candidate."""
     if not (change.after and change.after.startswith(MIGRATIONS) and change.after.endswith(".sql")):
         return []
-    risk, reasons = migration_risk(span.objects, span.candidate, change)
+    risk, reasons = migration_risk(span, change)
     return [{"path": change.after, "status": change.status, "risk": risk, "reasons": reasons}]
 
 
-def migration_risk(objects, candidate, change):
+def migration_risk(span, change):
     """(risk, reasons) for a migration the candidate can run: a new path (added, renamed or copied), or an applied
     migration edited in place, which needs review whatever it holds. Unreadable SQL needs review, never passes."""
     if change.status[:1] == "M":
         return REVIEW, ["an existing migration was edited"]
-    text, _ = commit_file(objects, candidate, change.after, MAX_INPUT_BLOB)
+    text, _ = span.read(span.candidate, change.after)
     if text is None:
         return REVIEW, ["the SQL could not be read"]
     if (code := sql_code(text, sqlite=change.after.startswith("subspace-api/drizzle-sqlite/"))) is None:
@@ -430,7 +445,7 @@ def template_rows(deployment, span, change):
 @dataclass(frozen=True)
 class Span:
     """The commit range every analyser reads, through the work store's offline reader."""
-    objects: Callable[..., Result]
+    read: Callable[[str, str], tuple[str | None, str | None]]
     base: str
     candidate: str
 
@@ -506,7 +521,7 @@ def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_ca
     upstream = changes(objects, base, candidate)
     upstream_paths = {path for change in upstream for path in change.paths()}
     patches = local_patches(objects, base, candidate, fork) if fork is not None else []
-    classes, span = path_classes(contracts, deployment), Span(objects, base, candidate)
+    classes, span = path_classes(contracts, deployment), Span(blob_reader(objects), base, candidate)
     evidence = Evidence({"base": base, "candidate": candidate, "fork": fork, "commits": [], "paths": [],
                          "localPatches": [], "overlap": [], "dependencies": [], "migrations": [],
                          "templateDrift": [] if deployment is not None else None}, evidence_limit)

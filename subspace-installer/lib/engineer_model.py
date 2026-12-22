@@ -47,6 +47,7 @@ MODEL_WORKER = "subspace-fleet-engineer-model.service"
 # The source survey (engineer_survey.py), apart from repairs: at activation and with each daily check.
 SURVEY = "subspace-fleet-engineer-survey.service"
 UPDATE = "subspace-fleet-engineer-update.service"
+UPDATE_START_TIMEOUT = 1200
 UPDATE_SCRATCH = STATE / "engineer/pairs"
 FORGE_CREDENTIAL = "engineer-forge-token"
 DECISIONS_CREDENTIAL = "engineer-decisions-key"

@@ -47,6 +47,27 @@ class CompareTests(unittest.TestCase):
         git("commit", "-qm", subject, cwd=repo)
         return git("rev-parse", "HEAD", cwd=repo)
 
+    def test_shared_blob_budget_stops_before_reading_excess_sql(self):
+        base = self.commit(self.upstream, "Base", {"package.json": "{}"})
+        candidate = self.commit(self.upstream, "New", {"package.json": "{ }",
+                                                       "subspace-api/drizzle/001.sql": "SELECT 1;"})
+        with self.cache.work_store(self.upstream.as_uri()) as store:
+            reads = []
+
+            def objects(*args, **kwargs):
+                if args[:2] == ("cat-file", "blob"):
+                    reads.append(args[-1])
+                return store.objects(*args, **kwargs)
+
+            span = engineer_compare.Span(engineer_compare.blob_reader(objects, 5), base, candidate)
+            manifest = engineer_compare.Change("M", "package.json", "package.json")
+            sql = engineer_compare.Change("A", None, "subspace-api/drizzle/001.sql")
+            engineer_compare.dependency_rows(span, manifest)
+            with self.assertRaisesRegex(ComparisonError, "aggregate input budget"):
+                engineer_compare.migration_rows(span, sql)
+            self.assertEqual(len(reads), 2)
+            self.assertEqual(len(compare(store.objects, base, candidate)["migrations"]), 1)
+
     def test_full_range_includes_skipped_releases_patches_and_both_sides_of_renames(self):
         base = self.commit(self.upstream, "Original", {"old config": "A\nB\n", "subspace-api/src/auth.ts": "Original"})
         fork = self.root / "fork"

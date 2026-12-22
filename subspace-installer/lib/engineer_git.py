@@ -189,6 +189,19 @@ def run(args, env=None, timeout=GIT_TIMEOUT, binary=False, umask=-1, *, grouped=
     return Result(done.returncode, stdout, done.stderr.decode("utf-8", "replace"))
 
 
+def git_operation(command):
+    """The verb of git()'s command after its global flags, paths and configuration pairs."""
+    if not command or command[0] != "git":
+        return None
+    args = iter(command[1:])
+    for arg in args:
+        if arg == "-c":
+            next(args, None)
+        elif not arg.startswith("-"):
+            return arg
+    return None
+
+
 def git(runner, git_dir, *args, work_tree=None, config=(), env=None, binary=False, umask=-1, grouped=False, timeout=GIT_TIMEOUT):
     """The one way the Engineer runs Git: on exactly git_dir (and work_tree), hardened, with GIT_ENV and env, plus
     the caller's (key, value) config pairs, such as a fetch cache's transport allow-list. binary asks the runner for
@@ -416,13 +429,13 @@ def commit_entry(run_git, commit, path):
     return next((entry for entry in entries if entry.path == path), None), None
 
 
-def commit_file(run_git, commit, path, max_bytes=MAX_BLOB):
+def commit_file(run_git, commit, path, max_bytes=MAX_BLOB, *, charge=None):
     """blob()'s answer for one path in commit."""
     entry, why = commit_entry(run_git, commit, path)
-    return (None, why) if entry is None else read_entry(run_git, entry, commit, max_bytes)
+    return (None, why) if entry is None else read_entry(run_git, entry, commit, max_bytes, charge=charge)
 
 
-def read_entry(run_git, entry, commit, max_bytes):
+def read_entry(run_git, entry, commit, max_bytes, *, charge=None):
     """(text, None) of a listed file, or (None, why): one that is not a regular file, larger than max_bytes (never
     read), whose size Git could not read, that does not read back at its listed size, or that is not UTF-8."""
     path = entry.path
@@ -432,6 +445,8 @@ def read_entry(run_git, entry, commit, max_bytes):
         return None, f"{path} at {commit[:12]} cannot be read: Git could not read its size"
     if entry.size > max_bytes:
         return None, f"{path} at {commit[:12]} is larger than {max_bytes} bytes"
+    if charge is not None:
+        charge(entry.size)
     shown = run_git("cat-file", "blob", entry.oid, binary=True)
     if not shown.ok:
         return None, f"cannot read {path} at {commit[:12]}: Git exit {shown.returncode}"

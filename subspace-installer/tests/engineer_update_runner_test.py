@@ -20,6 +20,7 @@ from urllib.request import HTTPSHandler
 from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import engineer_git  # noqa: E402
 import engineer_update_runner as runner  # noqa: E402
 import github_app  # noqa: E402
 from engineer_checks import CheckReceipt  # noqa: E402
@@ -556,6 +557,45 @@ def validate(config, *args, **kwargs):
 
 
 class InputTests(unittest.TestCase):
+    def test_transfers_share_one_deadline_but_local_commands_remain_available(self):
+        times = iter((0, 900, 1080, 1080, 1081))
+        calls = []
+
+        def execute(args, env, **options):
+            calls.append((args[-1], options["timeout"]))
+            return engineer_git.Result(124 if args[-1] == "fetch" else 0)
+
+        launch = runner.transfer_runner(1080, clock=lambda: next(times), execute=execute)
+        engineer_git.git(launch, "/repo", "ls-remote", config=(("custom.name", "push"),))
+        for verb in ("fetch", "push", "clone"):
+            with self.assertRaises(runner.RetryableStoreError):
+                engineer_git.git(launch, "/repo", verb, timeout=600)
+        engineer_git.git(launch, "/repo", "diff")
+        self.assertEqual(calls, [("ls-remote", 120), ("fetch", 180), ("diff", 120)])
+
+    def test_check_after_lease_and_preserve_unconfirmed_push(self):
+        now = [0]
+        timeout = engineer_git.Result(124)
+        launch = runner.transfer_runner(10, clock=lambda: now[0], execute=lambda *a, **kw: timeout)
+        self.assertIs(engineer_git.git(launch, "/repo", "push"), timeout)
+
+        def lease(*args, **options):
+            now[0] = 11
+            return launch(*args, **options)
+
+        with self.assertRaises(runner.RetryableStoreError):
+            engineer_git.git(lease, "/repo", "push", grouped=True)
+
+    def test_installed_check_limits_transfers_from_start(self):
+        with patch.multiple(runner, installed_gate=lambda: True, check_inventory=lambda _: {"stateDir": "/tmp"},
+                            read_object=lambda *_: {}, bounded_scratch=lambda *_: None), \
+                patch.object(runner.UpdateInputs, "from_json"), patch.object(runner, "transfer_runner") as launch, \
+                patch.object(runner, "host_for") as host, patch.object(runner.time, "monotonic", return_value=7), \
+                patch.object(runner.sqlite3, "connect", side_effect=OSError), self.assertRaises(OSError):
+            runner.check_installation(runner.ENGINEER_CONFIG)
+        launch.assert_called_once_with(1087)
+        self.assertIs(host.call_args.kwargs["runner"], launch.return_value)
+
     def test_update_entry_reports_persistent_quarantine_and_reuses_busy_shape(self):
         with TemporaryDirectory() as work:
             state = Path(work)

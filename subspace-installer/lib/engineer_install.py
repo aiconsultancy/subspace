@@ -16,7 +16,7 @@ from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, IRC_C
 from engineer_model import (DAILY_CHECK, DAILY_TIMER, DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL, ENGINEER_CHECK_GROUP,
                             ENGINEER_PAIR_MOUNT, ENGINEER_SERVICE,
                             FORGE_CREDENTIAL, INSTALLED_UNITS, MODEL_WORKER,
-                            PAIR_MEMORY_CEILING_MIB, RUNUSER, SUDO, SURVEY, UNITS, UPDATE, UPDATE_SCRATCH)
+                            PAIR_MEMORY_CEILING_MIB, RUNUSER, SUDO, SURVEY, UNITS, UPDATE, UPDATE_SCRATCH, UPDATE_START_TIMEOUT)
 from engineer_trust import DIRECTORY, walk
 from engineer_update_entry import UPDATE_ENABLED, planner
 from engineer_update_credentials import app_credentials
@@ -286,7 +286,6 @@ def probe_sudo():
 
 
 SUPERVISOR_MEMORY_CEILING_MIB = 4096
-UPDATE_START_TIMEOUT = 1200
 SURVEY_START_TIMEOUT = 1200  # Bound a daily update's wait for the survey, allowing multiple bounded Git fetches.
 
 
