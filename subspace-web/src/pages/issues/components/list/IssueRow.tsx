@@ -18,6 +18,7 @@ export interface IssueRowProps {
   readonly showDate?: boolean;
   /** The open preview's id, while the row's preview is open. */
   readonly describedBy?: string | undefined;
+  readonly indentForExpansion?: boolean;
 }
 
 /**
@@ -25,9 +26,18 @@ export interface IssueRowProps {
  * priority, owner and assignee, and the last change. Three lines on narrow
  * screens. Nothing inside is interactive.
  */
-export function IssueRow({ row, showDate = true, describedBy }: IssueRowProps) {
+export function IssueRow({
+  row,
+  showDate = true,
+  describedBy,
+  indentForExpansion = false,
+}: IssueRowProps) {
   const { issue, depth } = row;
-  const { step, start, style } = useRowIndent(depth);
+
+  const { step, start, style } = useRowIndent(
+    depth,
+    indentForExpansion ? 24 : 0,
+  );
 
   return (
     <Link

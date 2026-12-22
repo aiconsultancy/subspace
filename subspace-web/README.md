@@ -191,6 +191,19 @@ this browser. A project in the address takes precedence. Choose **All projects**
 to group the list by state type across workflows. The board and manually
 ordered backlog are available for one project at a time.
 
+## Trackers
+
+Choose **Trackers** to see tracker issues in the selected project or across
+all readable projects. A project's tracker board shows the tracker cards
+by state. The list can also show their sub-issues. Use the chevron beside
+a tracker to expand or collapse its sub-issues without changing your
+**Show sub-issues** preference. Filters keep the parent in the list when
+a sub-issue matches, with just the matching sub-issues under it.
+
+Use **New tracker** to create a tracker in a project where you can edit.
+Project, view and filter choices in the address are restored when you
+return with the browser's Back button.
+
 ## Issue comments: newest or oldest first
 
 An issue's comments open newest first: the thread started most recently is

@@ -16,9 +16,10 @@ import type { useIssueListView } from "@/pages/issues/use-issue-list.ts";
 
 export interface IssueListSectionProps extends Pick<
   FiltersPanelProps,
-  "fields" | "filters" | "onChange"
+  "fields" | "filters" | "onChange" | "trackersOnly"
 > {
   readonly controls: ListControls;
+  readonly hideSubIssuesToggle?: boolean;
   readonly list: ReturnType<typeof useIssueListView>;
   readonly tabs: ReactNode;
   /** A control before the search (the project select). */
@@ -41,12 +42,14 @@ export interface IssueListSectionProps extends Pick<
 /** The toolbar, the Filters panel and the list, as both list pages lay them out. */
 export function IssueListSection({
   controls,
+  hideSubIssuesToggle,
   list,
   tabs,
   before,
   search,
   searchPlaceholder,
   fields,
+  trackersOnly,
   filters,
   onChange,
   filtered,
@@ -80,13 +83,18 @@ export function IssueListSection({
         before={before}
         searchPlaceholder={searchPlaceholder}
         search={search}
+        searchLabel={trackersOnly ? "Search trackers" : "Search issues"}
         filtersOpen={controls.filtersOpen}
         onToggleFilters={controls.handleToggleFilters}
         filterCount={activeCount}
         subIssuesShown={controls.subIssues}
-        onToggleSubIssues={() => {
-          controls.setSubIssues(!controls.subIssues);
-        }}
+        onToggleSubIssues={
+          hideSubIssuesToggle
+            ? undefined
+            : () => {
+                controls.setSubIssues(!controls.subIssues);
+              }
+        }
       />
       {controls.filtersOpen ? (
         <FiltersPanel
@@ -99,6 +107,7 @@ export function IssueListSection({
           labels={labels.data ?? []}
           owners={owners}
           fields={fields}
+          trackersOnly={trackersOnly}
           activeCount={activeCount}
         />
       ) : null}
@@ -113,6 +122,8 @@ export function IssueListSection({
           emptyText={emptyText}
           filtered={filtered}
           onShowSubIssues={handleShowSubIssues}
+          onToggleTracker={controls.handleToggleTracker}
+          trackersOnly={trackersOnly}
           onRetry={onRetry}
         />
       )}

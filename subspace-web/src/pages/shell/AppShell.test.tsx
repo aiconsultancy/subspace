@@ -53,6 +53,7 @@ describe("the shell", () => {
     ).toStrictEqual([
       "My issues",
       "Issues",
+      "Trackers",
       "Decisions",
       "Projects",
       "Project evidence",

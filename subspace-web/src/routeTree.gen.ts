@@ -17,6 +17,7 @@ import { Route as SignInRouteImport } from "./routes/sign-in.tsx"
 import { Route as ShellIndexRouteImport } from "./routes/_shell/index.tsx"
 import { Route as ShellSplatRouteImport } from "./routes/_shell/$.tsx"
 import { Route as ShellAdminRouteImport } from "./routes/_shell/admin.tsx"
+import { Route as ShellTrackersRouteImport } from "./routes/_shell/trackers.tsx"
 import { Route as AuthCallbackRouteImport } from "./routes/auth/callback.tsx"
 import { Route as ShellAdminIndexRouteImport } from "./routes/_shell/admin/index.tsx"
 import { Route as ShellAdminSplatRouteImport } from "./routes/_shell/admin/$.tsx"
@@ -72,6 +73,11 @@ const ShellSplatRoute = ShellSplatRouteImport.update({
 const ShellAdminRoute = ShellAdminRouteImport.update({
   id: "/admin",
   path: "/admin",
+  getParentRoute: () => ShellRoute,
+} as any)
+const ShellTrackersRoute = ShellTrackersRouteImport.update({
+  id: "/trackers",
+  path: "/trackers",
   getParentRoute: () => ShellRoute,
 } as any)
 const AuthCallbackRoute = AuthCallbackRouteImport.update({
@@ -172,6 +178,7 @@ export interface FileRoutesByFullPath {
   "/sign-in": typeof SignInRoute
   "/$": typeof ShellSplatRoute
   "/admin": typeof ShellAdminRouteWithChildren
+  "/trackers": typeof ShellTrackersRoute
   "/auth/callback": typeof AuthCallbackRoute
   "/admin/$": typeof ShellAdminSplatRoute
   "/admin/access": typeof ShellAdminAccessRoute
@@ -196,6 +203,7 @@ export interface FileRoutesByTo {
   "/problem": typeof ProblemRoute
   "/sign-in": typeof SignInRoute
   "/$": typeof ShellSplatRoute
+  "/trackers": typeof ShellTrackersRoute
   "/auth/callback": typeof AuthCallbackRoute
   "/": typeof ShellIndexRoute
   "/admin/$": typeof ShellAdminSplatRoute
@@ -224,6 +232,7 @@ export interface FileRoutesById {
   "/sign-in": typeof SignInRoute
   "/_shell/$": typeof ShellSplatRoute
   "/_shell/admin": typeof ShellAdminRouteWithChildren
+  "/_shell/trackers": typeof ShellTrackersRoute
   "/auth/callback": typeof AuthCallbackRoute
   "/_shell/": typeof ShellIndexRoute
   "/_shell/admin/$": typeof ShellAdminSplatRoute
@@ -253,6 +262,7 @@ export interface FileRouteTypes {
     | "/sign-in"
     | "/$"
     | "/admin"
+    | "/trackers"
     | "/auth/callback"
     | "/admin/$"
     | "/admin/access"
@@ -277,6 +287,7 @@ export interface FileRouteTypes {
     | "/problem"
     | "/sign-in"
     | "/$"
+    | "/trackers"
     | "/auth/callback"
     | "/"
     | "/admin/$"
@@ -304,6 +315,7 @@ export interface FileRouteTypes {
     | "/sign-in"
     | "/_shell/$"
     | "/_shell/admin"
+    | "/_shell/trackers"
     | "/auth/callback"
     | "/_shell/"
     | "/_shell/admin/$"
@@ -389,6 +401,13 @@ declare module "@tanstack/react-router" {
       path: "/admin"
       fullPath: "/admin"
       preLoaderRoute: typeof ShellAdminRouteImport
+      parentRoute: typeof ShellRoute
+    }
+    "/_shell/trackers": {
+      id: "/_shell/trackers"
+      path: "/trackers"
+      fullPath: "/trackers"
+      preLoaderRoute: typeof ShellTrackersRouteImport
       parentRoute: typeof ShellRoute
     }
     "/auth/callback": {
@@ -536,6 +555,7 @@ const ShellAdminRouteWithChildren = ShellAdminRoute._addFileChildren(
 interface ShellRouteChildren {
   ShellSplatRoute: typeof ShellSplatRoute
   ShellAdminRoute: typeof ShellAdminRouteWithChildren
+  ShellTrackersRoute: typeof ShellTrackersRoute
   ShellIndexRoute: typeof ShellIndexRoute
   ShellAdminFleetAccessRoute: typeof ShellAdminFleetAccessRoute
   ShellDecisionsDecisionIdRoute: typeof ShellDecisionsDecisionIdRoute
@@ -553,6 +573,7 @@ interface ShellRouteChildren {
 const ShellRouteChildren: ShellRouteChildren = {
   ShellSplatRoute: ShellSplatRoute,
   ShellAdminRoute: ShellAdminRouteWithChildren,
+  ShellTrackersRoute: ShellTrackersRoute,
   ShellIndexRoute: ShellIndexRoute,
   ShellAdminFleetAccessRoute: ShellAdminFleetAccessRoute,
   ShellDecisionsDecisionIdRoute: ShellDecisionsDecisionIdRoute,

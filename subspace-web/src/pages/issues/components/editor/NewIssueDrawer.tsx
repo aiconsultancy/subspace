@@ -18,6 +18,7 @@ export interface NewIssueDrawerProps {
   readonly projectKey: string | null;
   /** The state to start in, else the project's default. */
   readonly stateId?: string | undefined;
+  readonly tracker?: boolean | undefined;
 }
 
 /**
@@ -31,6 +32,7 @@ export function NewIssueDrawer({
   projects,
   projectKey,
   stateId,
+  tracker,
 }: NewIssueDrawerProps) {
   const create = useCreateIssue();
   const { sessionResets } = useServices();
@@ -41,7 +43,7 @@ export function NewIssueDrawer({
     <IssueEditorDrawer
       open={open}
       onOpenChange={onOpenChange}
-      mode={{ kind: "create", projects, projectKey, stateId }}
+      mode={{ kind: "create", projects, projectKey, stateId, tracker }}
       onSubmit={async (values, effective, _start, files) => {
         const scope = sessionResets.scope();
 

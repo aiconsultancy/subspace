@@ -19,6 +19,7 @@ export const filters = [
 const searchPages = [
   { to: "/issues/mine", title: "My issues" },
   { to: "/issues", title: "Issues" },
+  { to: "/trackers", title: "Trackers" },
   { to: "/decisions", title: "Decisions" },
   { to: "/projects", title: "Projects" },
   { to: "/project-evidence", title: "Project evidence" },

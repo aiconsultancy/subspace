@@ -12,13 +12,14 @@ export interface IssueToolbarProps {
   /** A control before the search, such as the project select. */
   readonly before?: ReactNode;
   readonly searchPlaceholder: string;
+  readonly searchLabel: string;
   readonly search: SearchDraft;
   readonly filtersOpen: boolean;
   readonly onToggleFilters: () => void;
   /** Filters set (not the search), for the badge. */
   readonly filterCount: number;
   readonly subIssuesShown: boolean;
-  readonly onToggleSubIssues: () => void;
+  readonly onToggleSubIssues?: (() => void) | undefined;
 }
 
 /** Tabs on the left; search, Filters and the sub-issues toggle on the right. */
@@ -26,6 +27,7 @@ export function IssueToolbar({
   tabs,
   before,
   searchPlaceholder,
+  searchLabel,
   search,
   filtersOpen,
   onToggleFilters,
@@ -39,7 +41,7 @@ export function IssueToolbar({
       <div className="ml-auto flex flex-wrap items-center gap-2">
         {before}
         <UrlSearchBox
-          label="Search issues"
+          label={searchLabel}
           placeholder={searchPlaceholder}
           search={search}
           maxLength={maxSearchLength}
@@ -60,10 +62,12 @@ export function IssueToolbar({
               </span>
             ) : null}
           </Button>
-          <Button variant="outline" size="sm" onClick={onToggleSubIssues}>
-            <IndentGlyph />
-            {subIssuesShown ? "Hide sub-issues" : "Show sub-issues"}
-          </Button>
+          {onToggleSubIssues ? (
+            <Button variant="outline" size="sm" onClick={onToggleSubIssues}>
+              <IndentGlyph />
+              {subIssuesShown ? "Hide sub-issues" : "Show sub-issues"}
+            </Button>
+          ) : null}
         </div>
       </div>
     </div>

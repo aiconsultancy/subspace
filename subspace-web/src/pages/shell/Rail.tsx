@@ -51,6 +51,13 @@ export function Rail({
   const location = useLocation();
   const active = activeRailItem(location.pathname, location.search);
   const collapsed = collapsedSetting && !phone;
+  const project = location.search["project"];
+
+  const projectScope =
+    (active === "issues" || active === "trackers") &&
+    typeof project === "string"
+      ? { project }
+      : undefined;
 
   const badge =
     pending && pending.count > 0 ? (
@@ -98,9 +105,19 @@ export function Rail({
           collapsed={collapsed}
           onNavigate={onNavigate}
           to="/issues"
+          search={projectScope}
           label="Issues"
           icon="issues"
           active={active === "issues"}
+        />
+        <RailItem
+          collapsed={collapsed}
+          onNavigate={onNavigate}
+          to="/trackers"
+          search={projectScope}
+          label="Trackers"
+          icon="trackers"
+          active={active === "trackers"}
         />
         <RailItem
           collapsed={collapsed}

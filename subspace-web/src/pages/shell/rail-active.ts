@@ -15,6 +15,8 @@ export function activeRailItem(
 
   if (under("/issues")) return "issues";
 
+  if (under("/trackers")) return "trackers";
+
   if (under("/projects")) {
     const initiative = search["initiative"];
 

@@ -9,6 +9,7 @@ const glyphs = {
     </>
   ),
   issues: <path d="M4 6h16M4 12h16M4 18h10" />,
+  trackers: <path d="M3 5h18M6 5v13h4m-4-7h4m4 0h7m-7 7h7" />,
   projects: (
     <>
       <rect x="3" y="4" width="18" height="16" rx="2" />

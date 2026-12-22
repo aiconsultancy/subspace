@@ -1,0 +1,22 @@
+# Trackers in Subspace Web
+
+Open **Trackers** in the main menu to focus on tracker issues. Trackers uses
+the existing project, view and filter controls. It offers the list and the
+board for one project, and the list for **All projects**.
+
+Each tracker with matching sub-issues has a chevron in the list. Activate
+it with a click, Enter or Space. The override applies to that tracker
+until you leave the page or change **Show sub-issues**. When a filter
+matches a sub-issue, its tracker stays visible for context. The sub-issues
+listed under the tracker are the matches.
+
+**New tracker** opens the same creation drawer with the selected project
+and the Tracker type. The action appears where you can create issues.
+
+The mock captures show the Trackers work view and the new disclosure in
+the Issues list in both themes.
+
+- [Trackers in the dark theme](evidence/view-dark.png)
+- [Trackers in the light theme](evidence/view-light.png)
+- [Issues comparison in the dark theme](evidence/expand-dark.png)
+- [Issues comparison in the light theme](evidence/expand-light.png)

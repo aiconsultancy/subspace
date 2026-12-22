@@ -45,6 +45,8 @@ export interface IssueRowModel {
   readonly marks: readonly TreeMark[];
   /** Nested rows follow directly: draw a short stem down from the state icon. */
   readonly stem: boolean;
+  /** Whether this tracker shows its children, when it has rows to expand. */
+  readonly expanded?: boolean;
   /** The row this one is nested under. */
   readonly nestedUnder: ParentRef | null;
   /** The parent of a sub-issue shown on its own, for the parent marker. */
@@ -73,6 +75,10 @@ export interface IssueListModel {
 
 export interface TreeOptions {
   readonly showSubIssues: boolean;
+  /** Overrides the shared preference for individual trackers. */
+  readonly trackerExpansion?: ReadonlyMap<string, boolean> | undefined;
+  /** Trackers keep their visible children together in the parent's group. */
+  readonly keepChildrenWithParents?: boolean | undefined;
   /** "state" for one project's workflow states, "stateType" across projects. */
   readonly groupBy: "state" | "stateType";
   /** Overrides the default of folding closed groups. */
@@ -198,6 +204,7 @@ function layOut(
   entries: readonly Entry[],
   children: ReadonlyMap<string, readonly Entry[]>,
   folded: readonly boolean[],
+  keepChildrenWithParents: boolean,
 ): Layout {
   const branches: Placement[][] = entries.map(() => []);
   const nested = folded.map(() => 0);
@@ -221,7 +228,9 @@ function layOut(
 
       // An open row under a folded parent starts again in its own group.
       const restart =
-        folded[visit.anchor.group] === true && folded[entry.group] !== true;
+        !keepChildrenWithParents &&
+        folded[visit.anchor.group] === true &&
+        folded[entry.group] !== true;
 
       const here: Visit = restart
         ? { entry, anchor: entry, depth: 0, guides: [], under: null }
@@ -308,19 +317,22 @@ function rowOf(
   stem: boolean,
   options: TreeOptions,
   byId: ReadonlyMap<string, IssueSummary>,
+  expandable: ReadonlySet<string>,
 ): IssueRowModel {
   const { issue, depth, guides, under } = placement;
 
-  const parent =
-    options.showSubIssues && depth === 0
-      ? parentRefOf(issue, byId, options.parents)
-      : null;
+  const parent = depth === 0 ? parentRefOf(issue, byId, options.parents) : null;
 
   return {
     issue,
     depth,
     marks: treeMarks(depth, guides),
     stem,
+    ...(expandable.has(issue.id) &&
+      options.trackerExpansion !== undefined && {
+        expanded:
+          options.trackerExpansion.get(issue.id) ?? options.showSubIssues,
+      }),
     nestedUnder: under ? refOf(under) : null,
     parent,
     done: isDoneType(issue.state.type),
@@ -332,7 +344,21 @@ export function buildIssueList(
   items: readonly IssueSummary[],
   options: TreeOptions,
 ): IssueListModel {
-  const { visible, hiddenCount } = visibleRows(items, options.showSubIssues);
+  const { showSubIssues, trackerExpansion } = options;
+  const expandable = new Set<string>();
+  let hiddenCount = 0;
+
+  const visible = items.filter(({ parentId }) => {
+    if (parentId === null) return true;
+
+    expandable.add(parentId);
+    const overridden = trackerExpansion?.get(parentId);
+
+    if (overridden === undefined && !showSubIssues) hiddenCount++;
+
+    return overridden ?? showSubIssues;
+  });
+
   const groups = groupRows(visible, options);
 
   const { isInitiallyFolded = isClosedType } = options;
@@ -343,8 +369,15 @@ export function buildIssueList(
   );
 
   const indexed = entries.map((entry, index) => ({ ...entry, index }));
-  const children = options.showSubIssues ? childrenOf(indexed) : new Map();
-  const layout = layOut(indexed, children, folded);
+  const children = childrenOf(indexed);
+
+  const layout = layOut(
+    indexed,
+    children,
+    folded,
+    options.keepChildrenWithParents ?? false,
+  );
+
   const byId = new Map(items.map((issue) => [issue.id, issue]));
   const rows: IssueRowModel[][] = groups.map(() => []);
 
@@ -360,6 +393,7 @@ export function buildIssueList(
           next !== undefined && next.depth > placement.depth,
           options,
           byId,
+          expandable,
         ),
       );
     }

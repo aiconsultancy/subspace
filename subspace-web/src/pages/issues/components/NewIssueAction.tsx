@@ -15,6 +15,7 @@ export interface NewIssueActionProps {
   readonly projectKey: string | null;
   /** The state a new issue starts in, else the project's default. */
   readonly stateId?: string | undefined;
+  readonly tracker?: boolean;
 }
 
 /** The list pages' header action: New issue, and the drawer it opens. */
@@ -25,6 +26,7 @@ export function NewIssueAction({
   projects,
   projectKey,
   stateId,
+  tracker,
 }: NewIssueActionProps) {
   if (!canCreate) return null;
 
@@ -36,7 +38,7 @@ export function NewIssueAction({
           onOpenChange(true);
         }}
       >
-        New issue
+        {tracker ? "New tracker" : "New issue"}
       </Button>
       <NewIssueDrawer
         open={open}
@@ -44,6 +46,7 @@ export function NewIssueAction({
         projects={projects}
         projectKey={projectKey}
         stateId={stateId}
+        tracker={tracker}
       />
     </>
   );

@@ -10,7 +10,7 @@ export interface PageHeaderProps {
   /** The page's `h1`, shown in the top bar. */
   readonly title: string;
   /** One line under the title (hidden on narrow screens). */
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** Buttons at the top right of the page. */
   readonly actions?: ReactNode;
   /** The main column's width (default "wide"). */

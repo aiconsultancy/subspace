@@ -7,6 +7,7 @@ import { ProjectTabs } from "./board/ProjectTabs.tsx";
 import { IssueListSection } from "./list/IssueListSection.tsx";
 import { usePreviewGuards } from "./preview/use-preview-guards.ts";
 
+import type { IssueView } from "@/pages/issues/query.ts";
 import type { IssueLayout } from "@/lib/issue-layout.ts";
 import type { ProjectIssues } from "@/pages/issues/use-project-issues.ts";
 import type { IssueListSectionProps } from "./list/IssueListSection.tsx";
@@ -24,6 +25,7 @@ export interface ProjectIssuesSectionProps extends Pick<
 > {
   readonly page: ProjectIssues;
   readonly layout: IssueLayout;
+  readonly onViewChange: (view: IssueView) => void;
   readonly onLayoutChange: (layout: IssueLayout) => void;
 }
 
@@ -40,6 +42,7 @@ export function ProjectIssuesSection({
   layout,
   before,
   onLayoutChange,
+  onViewChange,
 }: ProjectIssuesSectionProps) {
   const { project } = page;
 
@@ -72,6 +75,7 @@ export function ProjectIssuesSection({
       tabs={
         <ProjectTabs
           view={page.view}
+          onViewChange={onViewChange}
           layout={layout}
           canUseBoard={!page.all}
           onLayoutChange={onLayoutChange}
@@ -81,6 +85,8 @@ export function ProjectIssuesSection({
       search={search}
       searchPlaceholder={project ? `Search ${project.name}` : "Search issues"}
       fields={page.fields}
+      trackersOnly={page.trackersOnly}
+      hideSubIssuesToggle={page.trackersOnly && board !== undefined}
       filters={page.applied}
       onChange={onChange}
       filtered={page.filtered}

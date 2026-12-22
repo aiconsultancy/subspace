@@ -27,6 +27,8 @@ export interface IssueListProps {
   /** A search or filter narrows the list. */
   readonly filtered: boolean;
   readonly onShowSubIssues: () => void;
+  readonly onToggleTracker: (id: string, shown: boolean) => void;
+  readonly trackersOnly?: boolean | undefined;
   readonly onRetry: () => void;
 }
 
@@ -40,6 +42,8 @@ function IssueListContent({
   emptyText,
   filtered,
   onShowSubIssues,
+  onToggleTracker,
+  trackersOnly,
   onRetry,
 }: IssueListProps) {
   if (model === undefined && error !== null)
@@ -60,13 +64,21 @@ function IssueListContent({
         <EmptyState
           framed
           level={3}
-          heading={filtered ? "No issues match" : "Nothing here"}
+          heading={
+            filtered
+              ? `No ${trackersOnly ? "trackers" : "issues"} match`
+              : "Nothing here"
+          }
         >
           {filtered ? "Try other words or clear the filters." : emptyText}
         </EmptyState>
       ) : (
         model.groups.map((group) => (
-          <IssueGroup key={group.key} group={group} />
+          <IssueGroup
+            key={group.key}
+            group={group}
+            onToggleTracker={onToggleTracker}
+          />
         ))
       )}
     </div>

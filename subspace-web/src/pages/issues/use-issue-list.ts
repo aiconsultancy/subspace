@@ -10,6 +10,8 @@ import type { IssueQuery, IssueSummary } from "@/integrations/issues/types.ts";
 export interface IssueListOptions extends Omit<TreeOptions, "parents"> {
   /** Where to look for parents missing from the list; null for every project. */
   readonly trackerProject: string | null;
+  readonly trackerChildren?: IssueQuery | null;
+  readonly keepTrackerContext?: boolean;
 }
 
 function missesParent(items: readonly IssueSummary[]) {
@@ -29,17 +31,38 @@ export function useIssueListView(
   query: IssueQuery | null,
   options: IssueListOptions,
 ) {
+  const { trackerChildren = null, keepTrackerContext } = options;
+  const withChildren = trackerChildren !== null;
   const rows = useIssueList(query);
+  const children = useIssueList(trackerChildren);
+
+  const childItems =
+    withChildren && !children.isPlaceholderData && !rows.isPlaceholderData
+      ? children.data
+      : undefined;
 
   // A failed query has no placeholder: its data is gone unless it loaded before.
   const failed = rows.isError && rows.data === undefined;
 
   const items = failed ? undefined : rows.data;
 
+  const needsContext =
+    keepTrackerContext === true &&
+    items !== undefined &&
+    childItems !== undefined &&
+    missesParent([...items, ...childItems]);
+
   const trackers = useTrackers(
     options.trackerProject,
-    options.showSubIssues && items !== undefined && missesParent(items),
+    (options.showSubIssues && items !== undefined && missesParent(items)) ||
+      needsContext,
   );
+
+  const childrenPending =
+    withChildren &&
+    (children.isPending ||
+      children.isPlaceholderData ||
+      (needsContext && trackers.isPending));
 
   const parents = useMemo(
     () =>
@@ -56,20 +79,63 @@ export function useIssueListView(
     [trackers.data],
   );
 
-  const { showSubIssues, groupBy, states, isInitiallyFolded } = options;
+  const {
+    showSubIssues,
+    groupBy,
+    states,
+    isInitiallyFolded,
+    trackerExpansion,
+  } = options;
+
+  const listItems = useMemo(() => {
+    if (items === undefined || (childrenPending && items.length === 0))
+      return null;
+
+    if (childItems === undefined) return items;
+
+    const ids = new Set(items.map(({ id }) => id));
+    const childParents = new Set(childItems.map(({ parentId }) => parentId));
+
+    const context = keepTrackerContext
+      ? (trackers.data ?? []).filter(
+          ({ id }) => !ids.has(id) && childParents.has(id),
+        )
+      : [];
+
+    for (const { id } of context) ids.add(id);
+
+    return [
+      ...items,
+      ...context,
+      ...childItems.filter(
+        ({ parentId }) => parentId !== null && ids.has(parentId),
+      ),
+    ];
+  }, [items, childItems, keepTrackerContext, trackers.data, childrenPending]);
 
   const model = useMemo(
     () =>
-      items === undefined
+      listItems === null
         ? undefined
-        : buildIssueList(items, {
+        : buildIssueList(listItems, {
             showSubIssues,
+            trackerExpansion,
+            keepChildrenWithParents: withChildren,
             groupBy,
             states,
             isInitiallyFolded,
             parents,
           }),
-    [items, showSubIssues, groupBy, states, isInitiallyFolded, parents],
+    [
+      listItems,
+      showSubIssues,
+      trackerExpansion,
+      withChildren,
+      groupBy,
+      states,
+      isInitiallyFolded,
+      parents,
+    ],
   );
 
   return {
@@ -79,7 +145,10 @@ export function useIssueListView(
     /** Parents named from the trackers, for sub-issues whose parent is not listed. */
     parents,
     error: rows.error === null ? null : toApiError(rows.error),
-    refreshFailed: rows.isRefetchError && !failed,
+    refreshFailed:
+      (rows.isRefetchError && !failed) ||
+      (withChildren && children.isError) ||
+      (needsContext && trackers.isError),
     refetch: rows.refetch,
   };
 }

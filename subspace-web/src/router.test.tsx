@@ -12,6 +12,7 @@ const pages = [
   ["/issues/mine", "/_shell/issues/mine", "My issues"],
   ["/issues?project=SUB&view=board", "/_shell/issues/", "Issues"],
   ["/issues/WEB-1", "/_shell/issues/$issueKey", "WEB-1"],
+  ["/trackers?project=PLAT", "/_shell/trackers", "Trackers"],
   [
     "/project-evidence?project=PLAT",
     "/_shell/project-evidence/",
