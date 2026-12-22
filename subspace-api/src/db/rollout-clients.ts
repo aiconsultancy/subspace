@@ -1,8 +1,8 @@
 import { isIP, SocketAddress } from "node:net";
 
-export const commitRevision = /^[a-f0-9]{40}$/u;
+import { apiApplicationName, commitRevision, isApiApplicationName } from "./api-revision";
+
 const digest = /^sha256:[a-f0-9]{64}$/u;
-const application = /^subspace-api\/[a-f0-9]{40}$/u;
 const maxObservationAge = 60_000;
 const observedTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/u;
 
@@ -85,10 +85,7 @@ export function classifyDatabaseClients(
     const row = record(client);
     const ip = address(row?.clientAddress);
     // application_name is self-reported. Do not retain arbitrary text in the evidence.
-    const applicationName =
-      typeof row?.applicationName === "string" && application.test(row.applicationName)
-        ? row.applicationName
-        : null;
+    const applicationName = isApiApplicationName(row?.applicationName) ? row.applicationName : null;
     const backendStart =
       typeof row?.backendStart === "string" &&
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u.test(row.backendStart) &&
@@ -103,7 +100,7 @@ export function classifyDatabaseClients(
           ? "backend start not visible"
           : row?.role !== role
             ? "unexpected database role"
-            : applicationName !== `subspace-api/${revision}`
+            : applicationName !== apiApplicationName(revision)
               ? "unrecognised application or different revision"
               : !pods.has(ip)
                 ? "client address is not a verified API pod"

@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { commitRevision } from "./rollout-clients";
+import { apiApplicationName, commitRevision } from "./api-revision";
 
 type PostgresSelection = { readonly backend: "postgres"; readonly url: string };
 type SqliteSelection = { readonly backend: "sqlite"; readonly path: string };
@@ -39,5 +39,5 @@ export function databaseSettings(env: NodeJS.ProcessEnv): DatabaseSettings {
   if (revision === undefined) return { ...selection, poolSize };
   if (!commitRevision.test(revision))
     throw new Error("SUBSPACE_API_REVISION must be a full lowercase commit SHA.");
-  return { ...selection, poolSize, applicationName: `subspace-api/${revision}` };
+  return { ...selection, poolSize, applicationName: apiApplicationName(revision) };
 }
