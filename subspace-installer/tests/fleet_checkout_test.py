@@ -122,7 +122,14 @@ class FleetCheckoutTests(unittest.TestCase):
     def test_partial_drain_claim_releases_users_that_were_already_held(self):
         events = []
 
+        markers = {}
         def run(bun, source, user, action, record):
+            if action == "read":
+                return markers.get(user)
+            if action == "claim":
+                markers[user] = [record[k] for k in ("runID", "pid", "startedAt")]
+            else:
+                del markers[user]
             events.append((user, action, record["phase"]))
             if user == "ss-second" and action == "claim":
                 raise subprocess.CalledProcessError(1, [bun])
@@ -140,6 +147,7 @@ class FleetCheckoutTests(unittest.TestCase):
         self.assertEqual(events, [
             ("ss-first", "claim", "draining"),
             ("ss-second", "claim", "draining"),
+            ("ss-second", "write", "aborted"),
             ("ss-first", "write", "aborted"),
         ])
 

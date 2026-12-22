@@ -23,15 +23,15 @@ class FleetDrainTests(unittest.TestCase):
         self.idle = self.enterContext(patch.object(drain.fleet_checkout, "local_work_idle", return_value=True))
         self.enterContext(patch.object(drain.fleet_checkout, "drain_source", return_value="drain.ts"))
         self.port = drain.FleetDrain("bun", "source", "gateway", "database", {"officer": {}}, {"irc"})
-        self.enterContext(patch.object(self.port, "request", side_effect=self.request))
+        self.enterContext(patch.object(self.port.pause, "request", side_effect=self.request))
 
-    def request(self, user, action):
+    def request(self, user, action, phase="draining"):
         if action == "read":
             return self.markers.get(user)
         if action == "claim":
             if user in self.markers:
                 raise OSError("another owner")
-            row = self.port.record
+            row = self.port.pause.record
             self.markers[user] = [row["runID"], row["pid"], row["startedAt"]]
             if self.fail_after_claim == user:
                 raise subprocess.TimeoutExpired("claim", 15)
@@ -65,7 +65,7 @@ class FleetDrainTests(unittest.TestCase):
 
     def test_another_owner_is_never_released_on_a_partial_claim(self):
         self.markers["officer"] = ["foreign", 1, 2]
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(drain.fleet_checkout.Invalid):
             self.port.apply(ENTRY)
         self.assertEqual(self.markers, {"officer": ["foreign", 1, 2]})
 
@@ -78,12 +78,12 @@ class FleetDrainTests(unittest.TestCase):
 
     def test_lost_release_reply_and_missing_markers_allow_new_entries(self):
         self.port.apply(ENTRY)
-        def lost(user, action):
+        def lost(user, action, phase="draining"):
             result = self.request(user, action)
-            if action == "release":
+            if action == "write":
                 raise subprocess.TimeoutExpired("release", 15)
             return result
-        self.port.request.side_effect = lost
+        self.port.pause.request.side_effect = lost
         self.port.undo(ENTRY)
         self.port.apply(OTHER)
         self.markers.clear()
@@ -95,7 +95,7 @@ class FleetDrainTests(unittest.TestCase):
         account = SimpleNamespace(pw_uid=42, pw_gid=43, pw_dir="/example")
         fc = drain.fleet_checkout
         with patch.object(fc.pwd, "getpwnam", return_value=account), patch.object(fc.os, "getgrouplist", return_value=[43]), \
-                patch.object(fc.subprocess, "run", return_value=SimpleNamespace(stdout="null")) as run:
+                patch.object(fc.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="null")) as run:
             self.assertIsNone(fc.drain_request("/bin/bun", "source", "officer", "read", None))
         args, kwargs = run.call_args
         self.assertEqual(args[0][0], "/bin/bun")
@@ -106,7 +106,9 @@ class FleetDrainTests(unittest.TestCase):
         self.idle.return_value = False
         with patch.object(drain.time, "monotonic", return_value=self.port.deadline):
             self.assertIsNone(observe(self.port, ENTRY))
+            self.idle.return_value = True
+            self.assertIsNone(observe(self.port, ENTRY))
         with patch.object(drain.os, "getpid", return_value=-1):
-            self.assertIs(self.port.observe(ENTRY), Pause.NONE)
+            self.assertIsNone(observe(self.port, ENTRY))
             self.port.undo(ENTRY)
         self.assertEqual(len(self.markers), 2)

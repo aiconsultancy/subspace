@@ -189,6 +189,7 @@ _DRAIN = """
 const [source, action] = Bun.argv.slice(1);
 const api = await import(source);
 if (action === "read") {
+    if (typeof api.drainState !== "function") process.exit(78);
     const { state, record } = api.drainState();
     if (state === "unknown") throw new Error("Unreadable maintenance marker");
     console.log(JSON.stringify(state === "active" ? [record.runID, record.pid, record.startedAt] : null));
@@ -203,6 +204,8 @@ if (action === "read") {
 
 def drain_request(bun, source, user, action, record):
     """Run Bun directly so timeout kills and reaps the actual marker writer before rollback."""
+    if not os.path.isabs(bun):
+        raise Invalid("Maintenance requires the installed Bun path.")
     account = pwd.getpwnam(user)
     if not account.pw_uid or not account.pw_gid:
         raise Invalid("A maintenance participant must be a service account.")
@@ -210,7 +213,10 @@ def drain_request(bun, source, user, action, record):
         [str(bun), "-e", _DRAIN, str(source), action], user=account.pw_uid, group=account.pw_gid,
         extra_groups=os.getgrouplist(user, account.pw_gid), cwd="/",
         env={"HOME": account.pw_dir, "USER": user, "LOGNAME": user, "PATH": "/usr/bin:/bin"},
-        input=json.dumps(record), text=True, timeout=15, check=True, capture_output=True)
+        input=json.dumps(record), text=True, timeout=15, capture_output=True)
+    if result.returncode == 78:
+        raise Invalid("The installed Stargate does not expose maintenance state.")
+    result.check_returncode()
     return json.loads(result.stdout) if action == "read" else None
 
 
@@ -236,25 +242,57 @@ def drain_record(run_id):
     }
 
 
+class MaintenanceDrain:
+    """One process-owned generation across the gateway and officer homes."""
+
+    def __init__(self, bun, source, users):
+        self.bun, self.source, self.users = bun, source, tuple(users)
+        self.record = None
+
+    def request(self, user, action, phase="draining"):
+        record = {**self.record, "phase": phase} if self.record else None
+        return drain_request(self.bun, self.source, user, action, record)
+
+    def held(self, user):
+        return self.request(user, "read") == [self.record[key] for key in ("runID", "pid", "startedAt")]
+
+    def claim(self, run_id):
+        if self.record is not None or any(self.request(user, "read") is not None for user in self.users):
+            raise Invalid("Maintenance already in progress")
+        self.record = drain_record(run_id)
+        try:
+            for user in self.users:
+                self.request(user, "claim")
+            if not all(self.held(user) for user in self.users):
+                raise Invalid("Maintenance claim is not confirmed")
+        except BaseException:
+            self.release("aborted")
+            raise
+
+    def release(self, phase):
+        if self.record is None:
+            return
+        if self.record["pid"] != os.getpid():
+            raise Invalid("Maintenance belongs to another process")
+        for user in reversed(self.users):
+            try:
+                if self.held(user):
+                    self.request(user, "write", phase)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass  # Only the final read can distinguish a lost reply from a failed release.
+        if any(self.held(user) for user in self.users):
+            raise Invalid("Maintenance release is not confirmed")
+        self.record = None
+
+
 @contextmanager
 def hold_admission(bun, source, users):
     """Use Stargate's own admission barrier in the gateway and each officer's home."""
-    record = drain_record(f"fleet-checkout-{secrets.token_hex(8)}")
-
-    def update(user, action, phase):
-        drain_request(bun, source, user, action, {**record, "phase": phase})
-
-    owners = []
+    pause = MaintenanceDrain(bun, source, users)
+    pause.claim(f"fleet-checkout-{secrets.token_hex(8)}")
     phase = "aborted"
     try:
-        for user in users:
-            update(user, "claim", "draining")
-            owners.append(user)
         yield
         phase = "completed"
     finally:
-        for user in reversed(owners):
-            try:
-                update(user, "write", phase)
-            except (OSError, subprocess.SubprocessError):
-                print(f"Could not release the fleet checkout drain for {user}.", file=sys.stderr)
+        pause.release(phase)
