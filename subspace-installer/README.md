@@ -3553,21 +3553,29 @@ hierarchy (cgroup v2), which Ubuntu 24.04 and Debian 12 use.
 ### Scheduling heavy checks
 
 Captains and crew share a [build procedure](lib/roles/captain/TOOLS.md#shared-build-capacity).
-They run each heavy check, build or suite with `fleet-job run` and each push
-with `fleet-job push` ([Fleet jobs](#fleet-jobs)), so every job is in the
-ledger, and the rear admiral reads `fleet-job status` instead of asking each
-ship. `sharedBuildCapacity` in `fleet.json` defaults to `"coordinated"`. The
-rear admiral grants slots for heavy work on the VM, and a job that finds the
-fleet lock busy exits 75 at once, recorded as refused.
+They run each heavy check, build or suite with `fleet-job run`, and each
+ordinary heavy Git push with `fleet-job push --remote REMOTE` from a clean
+checkout of the pinned branch at that head, after checking the approved push
+URL and ref ([Fleet jobs](#fleet-jobs)). A configured signed-publication route
+stays as it is, with its heavy checks scheduled the same way. Every job is
+then in the ledger, and the rear admiral reads `fleet-job status`; it asks
+each ship only when the fleet lock is held by a job outside the ledger.
+`sharedBuildCapacity` in `fleet.json` defaults to `"coordinated"`. The rear
+admiral grants slots for heavy work on the VM, and a ship granted the next
+place queues with `--wait --timeout SECONDS`. Without a grant, a job that
+finds the fleet lock busy exits 75 at once by default, recorded as refused.
 
-Light checks, such as targeted tests, lint or a push the router gives no
-project checks, take no fleet lock and do not go through `fleet-job`; nothing
-is wrapped in a raw `flock` on `/opt/subspace-fleet`.
+Light checks take no fleet lock and do not go through `fleet-job`: work known
+to be cheap end to end, such as targeted tests, lint or a single test module.
+A push is light only when the repository's pre-push routing, where it has
+one, selects no project checks for that exact update and no other expensive
+hook runs. If unsure, treat it as heavy. Nothing is wrapped in a raw `flock`
+on `/opt/subspace-fleet`, and every hook and check still runs.
 
 Set `"sharedBuildCapacity": "flock"` on a Linux fleet to use the lock for
 routine heavy foreground jobs. Captains and crew check host and engine
-headroom, then run the approved command through `fleet-job`, which waits for
-the lock and shows as waiting meanwhile. With `--no-wait` it exits 75
+headroom, then run the approved command through `fleet-job`, which by default
+waits for the lock and shows as waiting meanwhile. With `--no-wait` it exits 75
 instead: keep working on light tasks and retry at the next check-in. The rear
 admiral handles conflicts and persistent pressure. Each operator must maintain
 the same lock path across the fleet. Reduce parallel build workers when

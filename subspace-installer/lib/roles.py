@@ -376,48 +376,57 @@ BUILD_CAPACITY = {
     "coordinated": {
         "build_captain": "Coordinate with the rear\nadmiral before dispatch and release the slot when the job ends.",
         "build_missing_start": "and release any unused shared slot.",
-        "build_admission": "The captain requests a slot in fleet command with the ship, job, head\n"
-                           "   and expected duration. Wait for the rear admiral's grant. Never occupy\n"
-                           "   a slot while waiting for a worker, quota, review or dependency.",
-        "build_lock": "Start a job only with the grant. If the fleet lock is busy, the job\n"
-                      "   exits 75 at once and is recorded `refused`, with the job that held it.\n"
-                      "   If the grant is for the next slot while another job still runs, add\n"
-                      "   `--wait` so the job queues and takes the lock when it frees.",
-        "build_busy": "If busy, report back and requeue.",
-        "build_handoff": "Release the slot in the same thread on completion, failure, interruption\n"
-                         "   or inability to start.",
+        "build_admission": "The captain requests a slot in fleet command with the job, pinned head\n"
+                           "   and expected duration. Wait for the rear admiral's grant, which names\n"
+                           "   the holder and the order. Never occupy a slot while waiting for a\n"
+                           "   worker, quota, review or dependency.",
+        "build_lock": "The holder runs the job through `fleet-job` with a label naming the job\n"
+                      "   and head, such as `check:desktop-1a2b3c4`. A ship granted the next\n"
+                      "   place queues with `--wait --timeout SECONDS`. Without a grant, a busy\n"
+                      "   lock makes the job exit 75 at once by default, recorded `refused` with\n"
+                      "   the holder, if known.",
+        "build_busy": "If busy without a grant, keep to light work, report back and requeue.",
+        "build_handoff": "The rear admiral confirms the start and end from `fleet-job status`; the\n"
+                         "   slot is free when the job leaves its running list. Still post one\n"
+                         "   result in the same thread: the outcome, the failed step if any and the\n"
+                         "   pushed head, including when the job never started.",
         "build_rear": """For ships sharing a VM, sequence heavy builds, full suites, database runs
-and expensive hooked pushes in one fleet command thread. Read
-`fleet-job status` for the running, waiting and recently ended jobs
-instead of asking each ship. Use `--json` for every field and `--since HOURS`
-for older endings. Let running jobs finish and keep light work moving. Grant
-one ready ship at a time unless the operator provides independent capacity.
-Name the holder, job, pinned head and next check-in. Use request order
-among ready ships. Requeue a ship waiting for a worker, quota or headroom.
-Confirm release, and that `fleet-job status` shows the job ended, before
-granting the next slot. If a holder goes quiet, check `fleet-job status` and
-actual activity before reassigning. Arrange an approved runner for recurring
-pressure and report the failed step.""",
+and expensive hooked pushes in one fleet command thread. A captain requests
+a slot with the job, pinned head and expected duration. Grant one ready ship
+at a time unless the operator provides independent capacity, and name the
+holder and the order. Use request order among ready ships. Never grant a
+ship waiting for a review, quota or worker. The holder runs through
+`fleet-job` with a label naming the job and head; a ship granted the next
+place queues with `--wait --timeout SECONDS`. Confirm the start and end
+from `fleet-job status`, not from the captain's turn: the slot is free when
+the job leaves the running list. `--json` gives the full report within the
+`--since HOURS` window. The captain still posts one result: the outcome,
+the failed step if any and the pushed head, including when the job never
+started. If status says the fleet lock is held by a job outside the
+ledger, ask each ship which job holds it. If a holder goes quiet, check
+`fleet-job status` and actual activity before reassigning. Arrange an
+approved runner for recurring pressure and report the failed step.""",
     },
     "flock": {
         "build_captain": "Run routine heavy jobs through `fleet-job`, under the shared host lock.",
         "build_missing_start": "and check for a surviving job before retrying.",
         "build_admission": "For routine heavy work, acquiring the shared lock authorises the run\n"
                            "   without a chat grant. Attempt the lock only when ready to start.",
-        "build_lock": "If the fleet lock is busy, the job waits for it and `fleet-job status`\n"
-                      "   shows it waiting. It exits 75 only if it leaves the queue (`--timeout`)\n"
-                      "   or, with `--no-wait`, is refused at once.",
+        "build_lock": "By default a busy fleet lock makes the job wait, and `fleet-job status`\n"
+                      "   shows it waiting. With `--no-wait`, a busy lock is refused at once\n"
+                      "   with exit 75.",
         "build_busy": "If you cannot wait, use `--no-wait`, continue light work and retry at\n"
                       "   your next check-in.",
         "build_handoff": "Let the job release the lock when it ends. Report the\n"
                          "   outcome in the task hand-back or regular check-in.",
         "build_rear": """Captains and crew run routine heavy work through `fleet-job`, under the
 shared host lock. Read `fleet-job status` for the running, waiting and
-recently ended jobs. Use `--json` for every field and `--since HOURS` for
-older endings. Handle priority conflicts, recurring contention and suspected
-abandoned jobs. Check `fleet-job status` and actual activity before
-intervening. Arrange an approved runner if the host cannot support the
-required checks.""",
+recently ended jobs; `--json` gives the full report within the
+`--since HOURS` window. Handle priority conflicts, recurring contention and
+suspected abandoned jobs. Check `fleet-job status` and actual activity
+before intervening. If status says the fleet lock is held by a job outside
+the ledger, ask each ship which job holds it. Arrange an approved runner if
+the host cannot support the required checks.""",
     },
 }
 

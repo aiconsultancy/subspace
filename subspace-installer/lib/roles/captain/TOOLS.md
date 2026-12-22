@@ -69,11 +69,14 @@ On a shared VM coordinate one heavy job at a time unless the operator
 provides independent capacity. Include pushes with expensive hooks, large
 builds, full suites and database test runs. Continue light work in parallel.
 
-Light checks take no fleet lock and do not go through `fleet-job`: targeted
-tests, lint, a type check, a single test module, or a light push that the
-router gives no project checks. Only heavy jobs do: full suites, large
-builds, database runs and pushes with expensive hooks. Never wrap anything
-in a raw `flock` on `/opt/subspace-fleet`.
+Light checks take no fleet lock and do not go through `fleet-job`. Light
+means known to be cheap end to end: targeted tests, lint, a single test
+module, or a type check only when it is incremental, not a cold workspace
+build. A push is light only when the repository's pre-push routing, where
+it has one, selects no project checks for that exact update and no other
+expensive hook runs. A branch that merged `main` is heavy. If unsure, treat
+it as heavy and use `fleet-job`. Never wrap anything in a raw `flock` on
+`/opt/subspace-fleet`, and keep every hook and check either way.
 
 1. Prepare the checkout and pin the head first. Crew ask their captain.
    $build_admission
@@ -88,20 +91,32 @@ in a raw `flock` on `/opt/subspace-fleet`.
 3. Run each heavy check, build or suite through `fleet-job`, so the fleet
    sees it in the job ledger. For example,
    `fleet-job run --label check:desktop -- env CARGO_BUILD_JOBS=2 make check`.
-   Push a pinned head with
-   `env CARGO_BUILD_JOBS=2 fleet-job push --repo KEY --branch NAME --head SHA`.
-   A captain that delegates coding has its crew run the push. Add
-   `--ship-lock NAME` for a lock local to your ship. Substitute the actual
-   approved command when needed. Keep normal hooks and all checks, and never
-   use `--no-verify`. The fleet lock only coordinates participants on the
-   same filesystem.
+   Put options before `--` and substitute the approved command. Crew add
+   `--crew ID`. `--ship-lock NAME` takes a lock local to your ship.
+   For an ordinary heavy Git push, first check that the approved push URL
+   and ref are the ones the remote will use, for example with
+   `git remote get-url --push REMOTE`. Then, from a clean checkout of the
+   pinned branch at that head, run
+   `fleet-job push --remote REMOTE --repo KEY --branch BRANCH --head SHA`.
+   Leave that checkout alone until the push ends: a changed checkout is
+   recorded as failed. A captain that delegates coding has its crew run the
+   push. A configured signed-publication route stays as it is, with its
+   heavy checks scheduled the same way; `--signed` is refused for now.
+   Keep normal hooks and all checks, and never use `--no-verify`. The fleet
+   lock only coordinates participants on the same filesystem.
    $build_lock
    $build_busy
-   A job can also exit 75 itself, so check its state in `fleet-job status`.
-   If `fleet-job` is unavailable, coordinate directly through the rear admiral.
-4. $build_handoff Record the head, step, exit status, peak usage
-   if known and whether anything was published. Check for surviving jobs
-   before handing over. A closed task can leave a build running. If you
+   `--timeout SECONDS` limits only the wait for the locks, not the run. A
+   waiter that times out or is stopped exits 75 as `left-queue`, and a busy
+   ship or checkout lock acts like the fleet lock. A job can also exit 75
+   itself, so check its state in `fleet-job status`. A job outlives the
+   shell that started it: before retrying, check `fleet-job status` for the
+   earlier one. If `fleet-job` is unavailable, coordinate directly through
+   the rear admiral.
+4. $build_handoff
+   Record the head, step, exit status, peak usage if known and whether
+   anything was published. Check for surviving jobs before handing over.
+   A closed task can leave a build running. If you
    cannot safely stop your own abandoned job, report the process, checkout
    and task to the operator. After a resource stop, change conditions before
    retrying. Arrange a quiet window or approved runner for that exact head.

@@ -2197,10 +2197,74 @@ class CaptainPolicyTests(unittest.TestCase):
                         compile(launcher, "review-example", "exec")
             prompt = roles.role_documents(cfg, rear, None, Path("/h"))["claudePrompt"]
             self.assertIn("isolated test services", prompt)
-            self.assertIn("Confirm release", prompt)
+            self.assertIn("Confirm the start and end", prompt)
             self.assertNotIn("pg_ctl", prompt)
 
     def test_shared_build_capacity_selects_one_consistent_policy_for_all_roles(self):
+        # Whole sentences, whatever the line wrapping: each safety rule is checked as it is worded.
+        shared = (
+            "Light checks take no fleet lock and do not go through `fleet-job`. Light means known to be cheap end "
+            "to end: targeted tests, lint, a single test module, or a type check only when it is incremental, not a "
+            "cold workspace build.",
+            "A push is light only when the repository's pre-push routing, where it has one, selects no project "
+            "checks for that exact update and no other expensive hook runs.",
+            "A branch that merged `main` is heavy. If unsure, treat it as heavy and use `fleet-job`.",
+            "Never wrap anything in a raw `flock` on `/opt/subspace-fleet`, and keep every hook and check either way.",
+            "`fleet-job run --label check:desktop -- env CARGO_BUILD_JOBS=2 make check`.",
+            "Crew add `--crew ID`. `--ship-lock NAME` takes a lock local to your ship.",
+            "For an ordinary heavy Git push, first check that the approved push URL and ref are the ones the remote "
+            "will use",
+            "Then, from a clean checkout of the pinned branch at that head, run "
+            "`fleet-job push --remote REMOTE --repo KEY --branch BRANCH --head SHA`.",
+            "Leave that checkout alone until the push ends: a changed checkout is recorded as failed.",
+            "A configured signed-publication route stays as it is, with its heavy checks scheduled the same way; "
+            "`--signed` is refused for now.",
+            "Keep normal hooks and all checks, and never use `--no-verify`.",
+            "`--timeout SECONDS` limits only the wait for the locks, not the run.",
+            "A waiter that times out or is stopped exits 75 as `left-queue`, and a busy ship or checkout lock acts "
+            "like the fleet lock.",
+            "A job can also exit 75 itself, so check its state in `fleet-job status`.",
+            "A job outlives the shell that started it: before retrying, check `fleet-job status` for the earlier one.",
+        )
+        coordinated = (
+            "Wait for the rear admiral's grant, which names the holder and the order.",
+            "The holder runs the job through `fleet-job` with a label naming the job and head",
+            "A ship granted the next place queues with `--wait --timeout SECONDS`.",
+            "Without a grant, a busy lock makes the job exit 75 at once by default, recorded `refused` with the "
+            "holder, if known.",
+            "If busy without a grant, keep to light work, report back and requeue.",
+            "The rear admiral confirms the start and end from `fleet-job status`; the slot is free when the job "
+            "leaves its running list.",
+            "Still post one result in the same thread: the outcome, the failed step if any and the pushed head, "
+            "including when the job never started.",
+        )
+        flock = (
+            "acquiring the shared lock authorises the run without a chat grant.",
+            "By default a busy fleet lock makes the job wait, and `fleet-job status` shows it waiting.",
+            "With `--no-wait`, a busy lock is refused at once with exit 75.",
+        )
+        rear_shared = (
+            "`--json` gives the full report within the `--since HOURS` window.",
+            "If status says the fleet lock is held by a job outside the ledger, ask each ship which job holds it.",
+        )
+        rear_coordinated = (
+            "A captain requests a slot with the job, pinned head and expected duration.",
+            "Grant one ready ship at a time unless the operator provides independent capacity, and name the holder "
+            "and the order.",
+            "Never grant a ship waiting for a review, quota or worker.",
+            "The holder runs through `fleet-job` with a label naming the job and head; a ship granted the next "
+            "place queues with `--wait --timeout SECONDS`.",
+            "Confirm the start and end from `fleet-job status`, not from the captain's turn: the slot is free when "
+            "the job leaves the running list.",
+            "The captain still posts one result: the outcome, the failed step if any and the pushed head, including "
+            "when the job never started.",
+            "If a holder goes quiet, check `fleet-job status` and actual activity before reassigning.",
+        )
+        rear_flock = (
+            "Read `fleet-job status` for the running, waiting and recently ended jobs;",
+            "Handle priority conflicts, recurring contention and suspected abandoned jobs.",
+            "Check `fleet-job status` and actual activity before intervening.",
+        )
         for mode in ("coordinated", "flock"):
             with self.subTest(mode=mode):
                 cfg = captain_fleet(sharedBuildCapacity=mode)
@@ -2208,35 +2272,22 @@ class CaptainPolicyTests(unittest.TestCase):
                 docs = roles.role_documents(cfg, captain, None, Path("/h"))
                 rear_docs = roles.role_documents(cfg, rear, None, Path("/h"))
                 for name in ("fleet-captain", "fleet-crew"):
-                    guide = docs["skills"][name]
-                    self.assertIn("`fleet-job run --label check:desktop -- env CARGO_BUILD_JOBS=2 make check`", guide)
-                    self.assertIn("`env CARGO_BUILD_JOBS=2 fleet-job push --repo KEY --branch NAME --head SHA`", guide)
-                    self.assertIn("`--ship-lock NAME`", guide)
-                    self.assertIn("check its state in `fleet-job status`", guide)
-                    self.assertIn("use `--no-verify`", guide)
-                    self.assertIn("Light checks take no fleet lock and do not go through `fleet-job`", guide)
-                    self.assertIn("Never wrap anything\nin a raw `flock` on `/opt/subspace-fleet`.", guide)
+                    guide = " ".join(docs["skills"][name].split())
                     self.assertIn("memory.pressure", guide)
                     self.assertIn("$HOME/.local/state/subspace/handoffs", guide)
-                    self.assertEqual("Wait for the rear admiral's grant" in guide, mode == "coordinated")
-                    self.assertEqual("without a chat grant" in guide, mode == "flock")
-                    self.assertEqual("Release the slot in the same thread" in guide, mode == "coordinated")
-                    # Exit 75: refused at once under coordinated; under flock the job waits.
-                    self.assertEqual("exits 75 at once and is recorded `refused`" in guide, mode == "coordinated")
-                    self.assertEqual("add\n   `--wait` so the job queues and takes the lock when it frees" in guide,
-                                     mode == "coordinated")
-                    self.assertEqual("the job waits for it" in guide, mode == "flock")
-                    self.assertEqual("with `--no-wait`, is refused at once" in guide, mode == "flock")
-                rear_skill = rear_docs["skills"]["fleet-rear-admiral"]
-                self.assertIn("Read\n`fleet-job status`" if mode == "coordinated" else "Read `fleet-job status`",
-                              rear_skill)
-                self.assertIn("Use `--json` for every field and `--since HOURS`", rear_skill)
-                self.assertNotIn("fleet-job push", rear_skill)  # The rear admiral may run only status.
-                self.assertEqual("Confirm release" in rear_skill, mode == "coordinated")
-                self.assertEqual("instead of asking each ship" in rear_skill, mode == "coordinated")
-                self.assertEqual("check `fleet-job status` and\nactual activity before reassigning" in rear_skill,
-                                 mode == "coordinated")
-                self.assertEqual("priority conflicts, recurring contention" in rear_skill, mode == "flock")
+                    for sentence in shared:
+                        self.assertIn(sentence, guide)
+                    for sentence in coordinated:
+                        self.assertEqual(sentence in guide, mode == "coordinated", sentence)
+                    for sentence in flock:
+                        self.assertEqual(sentence in guide, mode == "flock", sentence)
+                rear_skill = " ".join(rear_docs["skills"]["fleet-rear-admiral"].split())
+                for sentence in rear_shared:
+                    self.assertIn(sentence, rear_skill)
+                for sentence in rear_coordinated:
+                    self.assertEqual(sentence in rear_skill, mode == "coordinated", sentence)
+                for sentence in rear_flock:
+                    self.assertEqual(sentence in rear_skill, mode == "flock", sentence)
                 # fleet-job is always installed, so no rendered guide still runs a raw flock.
                 for person in cfg["members"]:
                     rendered = json.dumps(roles.role_documents(cfg, person, None, Path("/h")))
