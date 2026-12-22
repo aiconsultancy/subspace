@@ -891,6 +891,16 @@ class Run:
                 self.suspend_reconciliation()
                 pending = self.checkpoint.pending
             if recovery_due(pending.reconcile_started, int(self.clock())):
+                # A crash can leave only the durable push intent. Prove that exact first
+                # push landed before starting a separate window for the first PR lookup.
+                if (checkpoint.pull is None and checkpoint.head is None and pending.attempted
+                        and not (pending.delivered or pending.create_attempted or pending.visibility_polls)
+                        and not self.step.forge.observing
+                        and self.step.forge.remote_head(checkpoint.branch) == pending.intended):
+                    self.mark_delivered()
+                    self.suspend_reconciliation()
+                    self.start_reconciliation()
+                    return self.bind_pending(self.publication())
                 pull = self.publication().recover(checkpoint.pull, pending.intended)
                 self.confirm(pull)
                 return pull
@@ -907,6 +917,13 @@ class Run:
             return closed
         if pending.delivered:
             return self.observe_delivered_pull(publication, pull) if pull is not None else self.bind_pending(publication)
+        if self.step.forge.observing and not (checkpoint.pull or pending.attempted or pending.create_attempted):
+            pull = publication.find(pending.intended, remember=self.remember_pull)
+            if pull is None:
+                self.suspend_reconciliation()
+                return Outcome(StepState.WAITING, {"action": "Waiting for the publishing fleet"}, retry_after=60)
+            self.confirm(pull)
+            return pull
         seen = self.step.forge.remote_head(checkpoint.branch)
         if seen == pending.intended:
             self.mark_delivered()

@@ -338,6 +338,9 @@ locally and follow the matching pull request, including after a restart.
 Leaving the setting out selects the local fleet for a standalone install.
 Stop the old writer and reconcile pending publications before transferring
 ownership. An unavailable writer does not trigger an automatic takeover.
+Shared publication requires byte-identical tested commits and immutable
+heads. A different head, including a manual repair, requires a fresh
+reviewed plan. Never treat another fleet’s repair as locally tested.
 
 `engineer.update` can opt in to `loadForgeApp` and `loadDecisionsKey`.
 They default off. `forgeRepositories` names the exact GitHub fork and

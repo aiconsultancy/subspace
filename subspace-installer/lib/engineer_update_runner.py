@@ -42,7 +42,7 @@ from engineer_update_deploy import DeployRepoStep, publication_access_failure, p
 from engineer_update_policy import Reason
 from engineer_updates import (NAMES, Baseline, Decisions, Outcome, Steps, UnprovedBaseline, check, compared, forge_outcome, kept_defaults,
                               release_target, show)
-from fleet_validate import COMMIT_SHA, plain_absolute
+from fleet_validate import COMMIT_SHA, SLUG, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern
 from stargate_source import StargateSelection, file_digest
@@ -566,7 +566,6 @@ def configured_publication(config):
         return None
     local = config["fleet"]
     publisher = settings.get("fleet", local)
-    from fleet_validate import SLUG
     if not all(isinstance(slug, str) and SLUG.fullmatch(slug) for slug in (local, publisher)):
         raise ValueError("Invalid publication fleet")
     return PublicationCredentials(settings["mode"], settings["repositories"], writer=local == publisher)

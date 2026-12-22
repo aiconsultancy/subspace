@@ -407,8 +407,12 @@ class Forge:
     def push_url(self):
         return f"https://github.com/{self.repository}.git"
 
+    @property
+    def observing(self):
+        return self._writer is not True
+
     def require_writer(self):
-        if self._writer is not True:
+        if self.observing:
             raise RetryableForgeError("Waiting for the designated fleet to publish the tested branch and pull request")
 
     def push_environment(self):
@@ -579,7 +583,6 @@ class Publication:
             yield objects
 
     def _write_head(self, objects, commit, previous, before_write):
-        self.forge.require_writer()
         env = self.forge.push_environment()
         if before_write is not None:
             before_write()
@@ -595,6 +598,9 @@ class Publication:
         previous = commit_sha(previous) if previous is not None else None
         if previous is None and (existing := self.find(commit, remember=remember)) is not None:
             return existing
+        # A peer must not record a delivered push just because the branch exists.
+        # Its first evidence is the writer's matching pull, even after a crash between push and POST.
+        self.forge.require_writer()
         with self._checked_push(store, runner, commit, previous) as objects:
             remote = self.forge.remote_head(self.branch)
             if remote == commit:

@@ -717,10 +717,19 @@ class ProductionDeployTests(ProductionDeployFixture):
         self.assertFalse(self.forge.pulls(REPO))
         state = self.root / "writer"
         state.mkdir(mode=0o700)
-        with closing(sqlite3.connect(state / "engineer.sqlite3")) as db, patch.object(self, "state", state), \
-                patch.object(self, "db", db):
-            writer = self.production(self.deployment_forge, cache="writer-cache")
-            self.assertEqual(self.plan_with(writer)["state"], "waiting")
+        def write():
+            with closing(sqlite3.connect(state / "engineer.sqlite3")) as db, patch.object(self, "state", state), \
+                    patch.object(self, "db", db):
+                return self.plan_with(self.production(self.deployment_forge, cache="writer-cache"))
+        self.die_after_push = True
+        with self.assertRaises(SystemExit):
+            write()
+        for _ in range(engineer_update_deploy.DELIVERY_POLLS + 2):
+            self.clock.now += 61
+            self.assertEqual(self.plan_with(self.production(peer))["state"], "waiting")
+            self.assertFalse(self.forge.pulls(REPO))
+        self.clock.now += 7200  # The writer lost its push reply and its original write window expired.
+        self.assertEqual(write()["state"], "waiting")
         pull, = self.forge.pulls(REPO)
         self.clock.now += 3600
         self.assertEqual(self.plan_with(self.production(peer))["state"], "waiting")
