@@ -383,7 +383,7 @@ class Rollouts:
                 self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
             target = self.store.target(rollout.id, name)
             run = (self.deploy.get(self.db, key=target.deploy_key, consumer=(rollout.id, rollout.key))
-                   if target.deploy_key else None)
+                   if target.deploy_key and self.own_plan(rollout, name, target, plan) else None)
             if name == self.settings.fleet and name in canary:
                 target = self.recovered(rollout, target, local, snapshot)
             if run is None and name == self.settings.fleet and target.deploy_key:
@@ -401,6 +401,8 @@ class Rollouts:
                     run = None
                 # Keep the canary receipt even without a current observation. Its gate
                 # checks both independently and must still detect receipt expiry.
+            if name == self.settings.fleet and name in canary:
+                target = self.unhealthy(rollout, target, run)
             if not finished and self.record_run(rollout, target, run):
                 target = self.store.target(rollout.id, name)
             # The fleet's run relays its fleet-local revisions; a hosted shared target only its own, if selected.
@@ -438,6 +440,20 @@ class Rollouts:
                 check = {"healthy": False, "at": self.now()}
         return {"checkRun": run_id, "checkNow": check if names is None else relayed(check, names)}
 
+    def own_plan(self, rollout, name, target, plan):
+        """Whether target's deploy, found by its key, was made for this rollout's own READY plan. A done deploy of
+        another plan with the same selection (the key omits the plan) never stands in for this one: it is noted once
+        as a local status for the operator, and the target shows no run, so nothing advances on it."""
+        found = self.deploy.receipt_identity(self.db, target.deploy_key)
+        other = found.get("plan") if isinstance(found, dict) else found
+        key, reason = f"rollout {rollout.key} {name}", None
+        if found is not None and other != plan.id:
+            reason = (f"{name}: its deploy {str(target.deploy_key)[:12]} was made for plan {other}, not plan {plan.id};"
+                      " it is never reused for this plan and needs a new rollout or operator action")
+        if self.store.journal.status(key) != reason:
+            self.store.journal.set_status(key, reason)
+        return reason is None
+
     def recovered(self, rollout, target, local, snapshot):
         """target, noting locally (once per drift) a fresh observation of its plan's pins after a canary's drift: the
         evidence that a later drift is a new one. Never relayed."""
@@ -446,6 +462,23 @@ class Rollouts:
         if (target.state is not TargetState.FAILED or type(drift) is not int or not self.recent(observed)
                 or observed <= drift or type(since) is int and since > drift or not running_target(local, snapshot)
                 or not self.store.record_failure_retry(target, rollout.id, {**seen, "recovered": observed})):
+            return target
+        return self.store.target(rollout.id, target.name)
+
+    def unhealthy(self, rollout, target, run):
+        """target, noting locally the latest fresh observation of other pins on a canary that drifted (failed, or
+        healed by a proof; run is the member's own failed run for that same drift) and newer than all it records: a
+        proof needs a check requested after it. Never relayed."""
+        seen, verification = target.verification or {}, (run or {}).get("verification")
+        observed = verification.get("at") if gate(run) is TargetState.FAILED and type(verification) is dict else None
+        floor = [at for at in (seen.get("driftAt"), seen.get("at"), seen.get("unhealthyAt")) if type(at) is int]
+        if (target.state not in (TargetState.FAILED, TargetState.HEALTHY) or type(seen.get("driftAt")) is not int
+                or type(observed) is not int
+                or verification.get("healthy") is not False or verification.get("driftAt") not in (
+                    seen["driftAt"], observed if target.state is TargetState.HEALTHY else None)
+                or observed <= max(floor) or run.get("key") != target.deploy_key
+                or run.get("attempts") != seen.get("attempt")
+                or not self.store.note_verification(target, rollout.id, {**seen, "unhealthyAt": observed})):
             return target
         return self.store.target(rollout.id, target.name)
 
@@ -462,13 +495,16 @@ class Rollouts:
         return observed if type(observed) is int and any(drift < at < observed for at in evidence) else drift
 
     def withheld_drift(self, target, plan, local, snapshot, canary):
-        """For a drift-marked target whose done receipt the port withholds: a newer fresh observation of other pins
-        as a failed run on that receipt's identity (this plan's fleet deploy, key and attempt), with the drift's time
-        only, never the receipt's success; else None."""
+        """For a drift-marked target whose done receipt the port withholds: a fresh observation of other pins newer
+        than everything this attempt already records (its drift, the receipt and the target's own verification,
+        such as a healed canary's proof) as a failed run on that receipt's identity (this plan's fleet deploy, key
+        and attempt), with the drift's time only, never the receipt's success; else None."""
         receipt, seen = self.deploy.receipt_identity(self.db, target.deploy_key), target.verification or {}
         observed, times = (snapshot.get("health") or {}).get("at"), (seen.get("driftAt"), (receipt or {}).get("at"))
-        if (not isinstance(receipt, dict) or not all(type(at) is int for at in (*times, seen.get("attempt")))
-                or not self.recent(observed) or observed <= max(times) or running_target(local, snapshot) or (
+        floor = max(times + ((seen["at"],) if type(seen.get("at")) is int else ())) if all(
+            type(at) is int for at in times) else None
+        if (not isinstance(receipt, dict) or floor is None or type(seen.get("attempt")) is not int
+                or not self.recent(observed) or observed <= floor or running_target(local, snapshot) or (
                     receipt.get("key"), receipt.get("state"), receipt.get("plan"), receipt.get("scope"),
                     receipt.get("attempts")) != (target.deploy_key, "done", plan.id, "fleet", seen.get("attempt"))):
             return None
@@ -923,14 +959,15 @@ class Rollouts:
                 verdict = TargetState.FAILED
         if verdict is None:
             seen, previous = (target.verification or {}).get("attempt"), (target.verification or {}).get("driftAt")
-            drift = (run["verification"] or {}).get("driftAt") if gate(run) is TargetState.FAILED else None
+            verification = run.get("verification") if gate(run) is TargetState.FAILED else None
+            drift = verification.get("driftAt") if isinstance(verification, dict) else None
             if (target.state is TargetState.FAILED and type(drift) is int and target.deploy_key
                     and target.name in rollout.waves[0]
                     and run.get("key") == target.deploy_key and run.get("attempts") == seen
                     and (type(previous) is not int or drift > previous)):
                 # A canary's later drift on the same attempt: keep its time, so any proof of the earlier one lapses.
                 # Its member reports a new time only after healthy evidence, so a persistent drift records nothing.
-                return self.store.record_failure_retry(target, rollout.id, {**run["verification"], "attempt": seen})
+                return self.store.record_failure_retry(target, rollout.id, {**verification, "attempt": seen})
             # Observing attempt N in progress proves all prior attempts have ended.
             if (target.state is TargetState.FAILED and isinstance(run, dict) and target.deploy_key
                     and run.get("key") == target.deploy_key and type(run.get("attempts")) is int

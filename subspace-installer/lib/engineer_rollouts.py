@@ -376,6 +376,19 @@ class RolloutStore:
                               (encoded(verification), self.now(), rollout_id, target.name, TargetState.FAILED.value,
                                target.deploy_key, encoded(target.verification), *values)).rowcount > 0
 
+    def note_verification(self, target, rollout_id, verification):
+        """Replace a failed or healthy target's local verification as read, without changing its state or reporting
+        anything: a canary's private record of what it has observed of its own drift."""
+        if target.state not in (TargetState.FAILED, TargetState.HEALTHY):
+            return False
+        states, values = in_clause(FINAL)
+        with self.write() as db:
+            return db.execute("UPDATE rollout_targets SET verification=?, updated=? WHERE rollout=? AND target=? "
+                              "AND state=? AND deploy_key=? AND verification IS ? AND rollout IN "
+                              f"(SELECT id FROM rollouts WHERE state NOT IN {states})",
+                              (encoded(verification), self.now(), rollout_id, target.name, target.state.value,
+                               target.deploy_key, encoded(target.verification), *values)).rowcount > 0
+
     def set_target(self, rollout_id, target, state, expected, deploy_key=None, verification=None, report=None):
         """Move a target from expected, the state it was read in, to state, if TARGET_ALLOWED permits it and its
         rollout is not final. deploy_key is the key stream A's submit returned (B never makes one); once recorded it

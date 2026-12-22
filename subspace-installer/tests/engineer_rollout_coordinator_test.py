@@ -627,17 +627,50 @@ class LeaseTest(Rollout):
         self.run_until(lambda: self.state() == S.HALTED.value)
 
         def recorded():
-            """The rollout document without its lease, and each fleet's own record of the drifted target."""
+            """The rollout document without its lease, and each fleet's own record of the drifted target but the
+            canary's private latest observation of the drift, which only moves forward and is never relayed."""
             document = {key: value for key, value in self.document().items() if key != "lease"}
-            return document, [f.store.target(f.local().id, drifted).verification for name, f in fleet.items()
-                              if name != "fleet-c"]
+            return document, [{k: v for k, v in (f.store.target(f.local().id, drifted).verification or {}).items()
+                               if k != "unhealthyAt"} for name, f in fleet.items() if name != "fleet-c"]
+
+        def latest():
+            return (own.store.target(own.local().id, drifted).verification or {}).get("unhealthyAt")
 
         self.round()
-        before = recorded()
+        before, seen = recorded(), latest()
         self.assertIn("driftAt", before[0]["failedAttempts"][drifted])
         for _ in range(5):  # a fresh survey of the same drift each tick
             self.round()
             self.assertEqual(recorded(), before)
+            if drifted == "fleet-a":
+                self.assertGreater(latest(), seen or 0)
+                seen = latest()
+            else:
+                self.assertIsNone(latest(), "only a canary keeps it")
+
+    def test_a_peer_failure_without_a_usable_verification_is_kept_and_never_raises(self):
+        self.fleets(outcomes={"fleet-a": ["failed"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        write = self.exchange.write_status
+        for shape in ("omitted", None, "text", ["list"]):
+            with self.subTest(verification=shape):
+                def reshaped(fleet, status, version, shape=shape):
+                    status = copy.deepcopy(status)
+                    run = ((status.get("targets") or {}).get("fleet-a") or {}).get("run")
+                    if isinstance(run, dict):
+                        if shape == "omitted":
+                            run.pop("verification", None)
+                        else:
+                            run["verification"] = shape
+                    return write(fleet, status, version)
+
+                self.exchange.write_status = reshaped
+                before = self.document()["failedAttempts"]
+                for _ in range(3):  # the same failed attempt, again and again
+                    self.round()
+                self.assertEqual((self.state(), self.document()["failedAttempts"]), (S.HALTED.value, before))
+                self.assertEqual(self.submits("fleet-b"), [])
+        self.exchange.write_status = write
 
     def test_a_persistent_drift_of_a_later_wave_keeps_the_rollout_unchanged(self):
         self.assert_a_persistent_drift_changes_nothing("fleet-b")

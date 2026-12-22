@@ -17,8 +17,8 @@ B takes a Settled(Proof) naming exactly that context, requested after the drift 
 rechecks it on every use in one read of the main schema, never inside a transaction the caller has open: the done
 fleet deploy row and its attempt, the READY plan, the committed healthy check showing the proof's pins, and this
 fleet's own canary target in that exact rollout (id and key, plan and digest), with that key, attempt and drift,
-failed or healed by a proof. A proof lives at most max_age from its request. get() shows its time and pins on the
-unchanged done receipt. While no proof holds, a canary target that records a drift its receipt predates publishes no
+failed or healed by a proof, and requested after the latest observation of other pins the target records. A proof
+lives at most max_age from its request. get() shows its time and pins on the unchanged done receipt. While no proof holds, a canary target that records a drift its receipt predates publishes no
 run: an old receipt never stands in for a recheck; receipt_identity() still lets the member see a later drift.
 Nothing is written to A's rows and nothing private is published.
 """
@@ -164,7 +164,9 @@ def holds(context, proof, fleet, seen, now, max_age):
             or type(verification.get("attempt")) is not int or verification.get("driftAt") != context.drift
             or type(verification.get("driftAt")) is not int):
         return False
-    floor = verification.get("at")
+    floor, cutoff = verification.get("at"), verification.get("unhealthyAt")
+    if cutoff is not None and not (type(cutoff) is int and context.request.requested > cutoff):
+        return False  # The fleet was seen off its pins after this check was requested.
     return target == "failed" or target == "healthy" and (type(floor) is not int or floor <= proof.at)
 
 

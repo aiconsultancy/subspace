@@ -1183,6 +1183,54 @@ class GitAcceptanceTest(GitRollout):
         self.assertEqual(self.deploy_row(a.db, original["id"]), row, "the done row is never rewritten")
         self.assertEqual(a.db.execute("SELECT count(*) FROM deploys").fetchone()[0], deploys)
 
+    def test_a_check_committing_after_a_newer_unhealthy_observation_releases_nobody(self):
+        a = self.fleets(shared=())["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST)
+        a.deploy.running = dict(PREVIOUS)  # B sees other pins throughout: it never notes a recovery
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        local = a.local()
+        target = a.store.target(local.id, "fleet-a")
+        original, done, row = self.done_row(a, target)
+        identity, submissions = self.rollout_identity(), {name: list(self.submits(name)) for name in self.fleet}
+        deploys = a.db.execute("SELECT count(*) FROM deploys").fetchone()[0]
+        proofs = WinningProofs(a.name, self.clock, a.rollouts.settings.stale_seconds)
+        get = a.deploy.get
+        a.deploy.get = lambda db, key=None, id=None, consumer=None: proofs.project(
+            db, get(db, key=key, id=id), consumer)
+
+        def context(request):
+            return ProofContext(local.id, local.key, original["id"], target.deploy_key, target.verification["attempt"],
+                                target.verification["driftAt"], Held(a.plan.id, DIGEST), request)
+
+        recheck, _, request = self.recheck(a, original, target, done)
+
+        def sampled_then_observed(pins, at):
+            """A's samples are healthy; before its settlement commits, B's normal tick sees other pins again."""
+            self.round()
+            return dict.fromkeys(pins, at)
+
+        stale = recheck(sampled=sampled_then_observed)
+        self.assertIsInstance(self.committed_proof(stale), Proof, "a genuine committing result")
+        seen = a.store.target(local.id, "fleet-a").verification
+        self.assertEqual(seen["driftAt"], target.verification["driftAt"], "the drift episode is unchanged")
+        self.assertGreater(seen["unhealthyAt"], request.requested)
+        self.assertFalse(proofs.accept(a.db, stale, context(request)), "it was requested before that observation")
+        self.assertNotIn("unhealthyAt", self.document()["failedAttempts"]["fleet-a"], "never relayed")
+        a.deploy.running = dict(TARGET)
+        for _ in range(3):
+            self.round()
+        self.assertEqual((self.state(), self.rollout_identity()), (S.HALTED.value, identity))
+        self.assertEqual({name: list(self.submits(name)) for name in self.fleet}, submissions)
+        recheck, _, request = self.recheck(a, original, a.store.target(local.id, "fleet-a"), done)
+        won = recheck()
+        self.assertIsInstance(self.committed_proof(won), Proof)
+        self.assertTrue(proofs.accept(a.db, won, context(request)))
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.rollout_identity(), identity)
+        self.assertEqual(self.submits("fleet-a"), submissions["fleet-a"], "the canary is never deployed again")
+        self.assertEqual(self.deploy_row(a.db, original["id"]), row, "the done row is never rewritten")
+        self.assertEqual(a.db.execute("SELECT count(*) FROM deploys").fetchone()[0], deploys)
+
     @staticmethod
     def deploy_row(db, deploy):
         """Every column of the deploys row, as SQLite holds it."""

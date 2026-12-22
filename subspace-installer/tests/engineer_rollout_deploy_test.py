@@ -513,6 +513,67 @@ class ProofTest(Harness):
         self.assertEqual(self.shown(a, target.deploy_key, consumer=(context.rollout, context.rollout_key)),
                          settled.verdict.at, "the proof stays with the rollout it was taken for")
 
+    def test_a_delayed_survey_older_than_the_healing_proof_reopens_nothing(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        rollout = a.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+        healed = {"healthy": True, "at": settled.verdict.at, "attempt": context.attempt, "driftAt": context.drift}
+        self.assertTrue(a.store.set_target(rollout.id, "fleet-a", TargetState.HEALTHY, TargetState.FAILED,
+                                           verification=healed))
+        a.record.discard_proofs()  # the proof is lost after healing
+
+        def surveyed(at):
+            a.record._snapshot = lambda db: {
+                "fleet": "fleet-a", "components": {name: {"running": commit} for name, commit in PREVIOUS.items()},
+                "health": {"at": at, "ok": True, "failing": []}}
+
+        surveyed(settled.verdict.at - 1)  # other pins, but seen before the proof's own samples
+        self.time += 10
+        self.round()
+        self.assertEqual((a.target("fleet-a").state, a.target("fleet-a").verification),
+                         (TargetState.HEALTHY, healed), "a survey older than the proof reopens no drift")
+        self.assertIsNone(self.exchange.read_status("fleet-a").document["targets"]["fleet-a"]["run"],
+                          "nor is it relayed as one")
+        surveyed(self.time)  # a genuinely newer observation of other pins is still a drift, with no proof held
+        self.round()
+        later = a.target("fleet-a").verification
+        self.assertEqual(later, {**healed, "unhealthyAt": self.time - 10}, "kept as the cutoff for any proof")
+        run = self.exchange.read_status("fleet-a").document["targets"]["fleet-a"]["run"]
+        self.assertEqual((run["verification"]["healthy"], run["verification"]["at"]), (False, self.time - 10))
+        self.assertNotEqual(self.state(), S.ROLLING.value)
+        self.assertFalse(a.record.accept_proof(a.db, settled, context), "a check requested before it answers nothing")
+
+    def test_a_reused_done_deploy_of_another_ready_plan_releases_nothing_and_says_why(self):
+        fleet = self.fleets(shared=())
+        a = fleet["fleet-a"]
+        self.run_until(lambda: self.state() == S.DONE.value)
+        rows = {name: self.all_rows(name) for name in fleet}
+        done = self.row(a, deploys.deploy_key("fleet-a", "fleet", DIGEST))
+        # A second scope's READY plan of the identical selection: the same fleet deploy keys, other plan ids.
+        other, exchange, pins = "subspace+other", MemoryExchange(), FakePins()
+        ticking = {}
+        for name, member in fleet.items():
+            plans = PlanStore(member.db, self.clock)
+            plan = plans.create(other, SELECTED, {"subspace": {"commit": "0" * 40}})
+            plans.transition(plan, PlanState.READY, selected=SELECTED)
+            settings = Settings(name, other, WAVES, (), "fleet-a", "fleet-b", "#fixture-engineer", 600, 300)
+            ticking[name] = Rollouts(member.db, settings, member.record, exchange, pins, self.clock)
+        for _ in range(10):
+            for name, rollouts in ticking.items():
+                rollouts.tick()
+                fleet[name].execute()
+            self.time += 10
+            self.assertNotIn((exchange.read_rollout(other).document or {}).get("state"),
+                             (S.ROLLING.value, S.SHARED.value, S.COMPAT.value, S.DONE.value))
+            run = (((exchange.read_status("fleet-a").document or {}).get("targets") or {}).get("fleet-a") or {})
+            self.assertIsNone(run.get("run"), "the other plan's done receipt is never shown")
+        second = ticking["fleet-a"].store.rollouts("WHERE scope=? ORDER BY id DESC LIMIT 1", other)[0]
+        reason = ticking["fleet-a"].store.journal.status(f"rollout {second.key} fleet-a")
+        self.assertIn(f"made for plan {a.plan.id}, not plan {second.plan}", reason)
+        self.assertEqual({name: self.all_rows(name) for name in fleet}, rows, "nothing is deployed again")
+        self.assertEqual(self.row(a, deploys.deploy_key("fleet-a", "fleet", DIGEST)), done, "the receipt is kept")
+
     def test_an_open_caller_transaction_is_never_read_and_never_ended(self):
         a, target = self.drifted()
         settled, context = self.request(a, target, commit=False)
