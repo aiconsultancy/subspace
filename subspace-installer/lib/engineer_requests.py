@@ -73,7 +73,9 @@ class Reply(str, Enum):
     ANSWERED = "answered"
     REASKED = "reask-recorded"
     DEPLOY = "deploy-admitted"
-    DEPLOY_STATUS = "deploy-status"
+    DEPLOY_STATUS = "deploy-records"
+    WAITING = "supersede-requested"
+    REFUSED = "control-refused"
     CHECK = "check-admitted"
     REPAIR = "repair-admitted"
     DEFER = "deferred"
@@ -82,7 +84,9 @@ class Reply(str, Enum):
     UPDATE_UNCONFIRMED = "update-unconfirmed"
 
 
-REFUSALS = {Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid request or oversized body",
+REFUSALS = {Reply.WAITING: "Supersession requested. Check deployment status before submitting again.",
+            Reply.REFUSED: "Deployment control refused. Check the plan, target and active deployment.",
+            Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid request or oversized body",
             Reply.UNAVAILABLE: "Engineer request unavailable.",
             Reply.REUSED: "That request ID was already used for other text. Send it without --request-id.",
             Reply.NOT_FOUND: "Request not found"}
@@ -255,25 +259,37 @@ def deploy_operations():
 
     def operation(name, action, success, parse_body, *, admin):
         def decode(peer, frame):
-            return peer.uid == ADMINISTRATOR or not admin, controls.decode(peer, frame)
+            channel = peer.channel
+            if admin and "sudoUser" in frame:
+                sudo = frame.pop("sudoUser")
+                if not isinstance(sudo, str) or not LINUX_USER.fullmatch(sudo):
+                    raise ValueError("Invalid sudo user")
+                channel += f":sudo={sudo}"
+            return peer.uid == ADMINISTRATOR or not admin, channel, controls.decode(peer, frame)
 
         def handle_control(journal, query):
-            allowed, args = query
+            allowed, channel, args = query
             if not allowed:
                 return Reply.NOT_AUTHORISED, {}
             try:
-                return success, action(journal.db, **args)
+                result = success, action(journal.db, **args)
             except controls.deploys.DeployWaiting:
-                return Reply.RETRY, {}
-            except LookupError:
+                result = Reply.WAITING, {}
+            except controls.UnknownRun:
                 return Reply.NOT_FOUND, {}
             except controls.deploys.DeployRefused:
-                return Reply.INVALID, {}
-            except (OSError, ValueError):
+                return Reply.REFUSED, {}
+            except (OSError, ValueError, LookupError):
                 return Reply.UNAVAILABLE, {}
+            if admin:
+                print(f"Engineer {name} by {channel} {result[0].value} "
+                      f"key={result[1].get('key', args.get('key', 'fleet'))}", file=sys.stderr, flush=True)
+            return result
 
-        return Operation(name, False, decode, handle_control,
-                         {success: parse_body, Reply.NOT_FOUND: bare, Reply.NOT_AUTHORISED: bare})
+        allowed = {success: parse_body, Reply.NOT_FOUND: bare, Reply.NOT_AUTHORISED: bare, Reply.REFUSED: bare}
+        if name == "deploy":
+            allowed[Reply.WAITING] = bare
+        return Operation(name, False, decode, handle_control, allowed)
 
     def read_runs(db, **args):
         return controls.lookup(db, MAX_FRAME, **args)
@@ -568,6 +584,8 @@ def exchange_or_retry(request):
 def deploy_control(args):
     request = {k: v for k, v in vars(args).items() if k not in ("handler", "verb") and v is not None}
     request["op"] = args.verb
+    if args.verb in ("deploy", "defer", "resume") and os.environ.get("SUDO_USER"):
+        request["sudoUser"] = os.environ["SUDO_USER"]
     if args.verb == "repair":
         request.setdefault("requestID", str(uuid.uuid4()))
     kind, body = exchange_or_retry(request)

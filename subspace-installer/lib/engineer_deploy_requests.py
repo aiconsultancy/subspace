@@ -11,6 +11,10 @@ from engineer_model import Request, valid_request_number, valid_text
 from engineer_plans import checked_name, digest
 
 
+class UnknownRun(LookupError):
+    """The requested deployment does not exist."""
+
+
 def require(condition):
     if not condition:
         raise ValueError("Invalid deployment control")
@@ -72,7 +76,7 @@ def lookup(db, limit, **args):
     if "rollout" not in args:
         row = deploys.get(db, **args)
         if not row:
-            raise LookupError
+            raise UnknownRun
         rows = [row]
     else:
         rows = deploys.reading(db, time.time, "d.rollout=? AND d.id>?",
@@ -89,14 +93,23 @@ def lookup(db, limit, **args):
     return {"runs": runs}
 
 
+def change_hold(action, db, args):
+    try:
+        return action(db, **args)
+    except LookupError as error:
+        if type(error) is LookupError:
+            raise UnknownRun from error
+        raise
+
+
 def hold(db, **args):
-    if not deploys.hold(db, **args):
+    if not change_hold(deploys.hold, db, args):
         raise deploys.DeployRefused("Too late to hold this run")
     return {}
 
 
 def release(db, **args):
-    deploys.release(db, **args)
+    change_hold(deploys.release, db, args)
     return {}
 
 

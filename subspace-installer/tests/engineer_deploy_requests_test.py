@@ -2,6 +2,7 @@
 """Exercise the gated deployment verbs through the normal peer and journal path."""
 
 from contextlib import closing
+import os
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -93,6 +94,15 @@ class Controls(socket_tests.Fixture):
         self.assertNotIn("after", rest)
         self.assertEqual([r["id"] for r in page["runs"] + rest["runs"]], list(range(1, 36)))
 
+    def test_waiting_refusal_and_audit(self):
+        with patch.object(controls.deploys, "submit", side_effect=controls.deploys.DeployWaiting):
+            reply = self.send("deploy", sudoUser="example-user", **self.args)
+            self.assertEqual(reply["reply"], "supersede-requested")
+            self.assertIn("local:0:root:sudo=example-user", socket_tests.sys.stderr.getvalue())
+        self.assertEqual(self.send("deploy", plan=999, targetDigest="a"*64)["reply"], "control-refused")
+        self.assertEqual(self.send("resume", key="f"*64)["reply"], "not-found")
+
+    @patch.dict(os.environ, {"SUDO_USER": ""})
     def test_cli_and_response_bound(self):
         with patch.object(intake.updates, "UPDATE_ENABLED", True):
             parser = intake.parser()
