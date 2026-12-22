@@ -12,8 +12,7 @@ no tracked link but one to a file the same pass verified. Git failure diagnostic
 """
 
 from collections import namedtuple
-from contextlib import contextmanager, suppress
-from contextvars import ContextVar
+from contextlib import suppress
 from itertools import dropwhile
 import hashlib
 import os
@@ -190,17 +189,17 @@ def run(args, env=None, timeout=GIT_TIMEOUT, binary=False, umask=-1, *, grouped=
     return Result(done.returncode, stdout, done.stderr.decode("utf-8", "replace"))
 
 
-_transfers = ContextVar("transfer_deadline", default=None)
-
-
-@contextmanager
-def transfer_budget(seconds, retry, *, clock=time.monotonic):
-    """Limit Git transfers for this synchronous invocation only. Local reads and cleanup stay available."""
-    token = _transfers.set((clock() + seconds, clock, retry))
-    try:
-        yield
-    finally:
-        _transfers.reset(token)
+def git_operation(command):
+    """The verb of git()'s command after its global flags, paths and configuration pairs."""
+    if not command or command[0] != "git":
+        return None
+    args = iter(command[1:])
+    for arg in args:
+        if arg == "-c":
+            next(args, None)
+        elif not arg.startswith("-"):
+            return arg
+    return None
 
 
 def git(runner, git_dir, *args, work_tree=None, config=(), env=None, binary=False, umask=-1, grouped=False, timeout=GIT_TIMEOUT):
@@ -213,17 +212,7 @@ def git(runner, git_dir, *args, work_tree=None, config=(), env=None, binary=Fals
     tree = [f"--work-tree={work_tree}", "-c", f"safe.directory={work_tree}"] if work_tree else []
     command = ["git", "--no-optional-locks", f"--git-dir={git_dir}", "-c", f"safe.directory={git_dir}", *tree,
                *GIT_SAFE, *extra, *args]
-    budget = _transfers.get() if args and args[0] in ("fetch", "ls-remote", "push", "clone") else None
-    if budget:
-        deadline, clock, retry = budget
-        remaining = deadline - clock()
-        if remaining <= 0:
-            raise retry("Update transfer budget exhausted")
-        timeout = min(timeout, remaining)
-    result = runner(command, {**GIT_ENV, **(env or {})}, binary=binary, umask=umask, grouped=grouped, timeout=timeout)
-    if budget and result.returncode == 124 and clock() >= deadline:
-        raise retry("Update transfer budget exhausted")
-    return result
+    return runner(command, {**GIT_ENV, **(env or {})}, binary=binary, umask=umask, grouped=grouped, timeout=timeout)
 
 
 def read_ref(gitdir, trusted):
@@ -440,10 +429,10 @@ def commit_entry(run_git, commit, path):
     return next((entry for entry in entries if entry.path == path), None), None
 
 
-def commit_file(run_git, commit, path, max_bytes=MAX_BLOB):
+def commit_file(run_git, commit, path, max_bytes=MAX_BLOB, *, charge=None):
     """blob()'s answer for one path in commit."""
     entry, why = commit_entry(run_git, commit, path)
-    return (None, why) if entry is None else read_entry(run_git, entry, commit, max_bytes)
+    return (None, why) if entry is None else read_entry(run_git, entry, commit, max_bytes, charge=charge)
 
 
 def read_entry(run_git, entry, commit, max_bytes, *, charge=None):

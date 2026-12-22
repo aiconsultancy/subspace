@@ -10,7 +10,7 @@ import os
 from pathlib import PurePosixPath
 import re
 
-from engineer_git import Result, commit_entry, git_output, read_entry, require_commit, tree_entries
+from engineer_git import Result, commit_file, git_output, require_commit, tree_entries
 from fleet_validate import COMMIT_SHA
 from stargate_source import CONTRACT, ReleaseRow, feature_pattern
 from toolchains import jsonc, mise_versions, toml_load
@@ -208,7 +208,9 @@ def local_patches(objects, base, candidate, fork):
 
 
 def blob_reader(objects, limit=MAX_INPUT_TOTAL):
-    """One allowance per comparison. Charge before cat-file, including malformed text."""
+    """Bound dependency and SQL input to the Python analysers, including malformed text.
+    Git's internal rename scoring and diff machinery are separate from these cat-file reads.
+    """
     remaining = limit
 
     def charge(size):
@@ -218,8 +220,7 @@ def blob_reader(objects, limit=MAX_INPUT_TOTAL):
         remaining -= size
 
     def read(commit, path):
-        entry, why = commit_entry(objects, commit, path)
-        return (None, why) if entry is None else read_entry(objects, entry, commit, MAX_INPUT_BLOB, charge=charge)
+        return commit_file(objects, commit, path, MAX_INPUT_BLOB, charge=charge)
 
     return read
 

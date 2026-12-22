@@ -558,30 +558,43 @@ def validate(config, *args, **kwargs):
 
 class InputTests(unittest.TestCase):
     def test_transfers_share_one_deadline_but_local_commands_remain_available(self):
-        times = iter((0, 0, 900, 1080, 1080, 1081))
+        times = iter((0, 900, 1080, 1080, 1081))
         calls = []
 
         def execute(args, env, **options):
             calls.append((args[-1], options["timeout"]))
             return engineer_git.Result(124 if args[-1] == "fetch" else 0)
 
-        with runner.transfer_budget(1080, runner.RetryableStoreError, clock=lambda: next(times)):
-            engineer_git.git(execute, "/repo", "ls-remote")
-            for verb in ("fetch", "push", "clone"):
-                with self.assertRaises(runner.RetryableStoreError):
-                    engineer_git.git(execute, "/repo", verb, timeout=600)
-            engineer_git.git(execute, "/repo", "diff")
-        engineer_git.git(execute, "/repo", "push")
-        self.assertEqual(calls, [("ls-remote", 120), ("fetch", 180), ("diff", 120), ("push", 120)])
+        launch = runner.transfer_runner(1080, clock=lambda: next(times), execute=execute)
+        engineer_git.git(launch, "/repo", "ls-remote", config=(("custom.name", "push"),))
+        for verb in ("fetch", "push", "clone"):
+            with self.assertRaises(runner.RetryableStoreError):
+                engineer_git.git(launch, "/repo", verb, timeout=600)
+        engineer_git.git(launch, "/repo", "diff")
+        self.assertEqual(calls, [("ls-remote", 120), ("fetch", 180), ("diff", 120)])
 
-    def test_installed_check_limits_transfers_even_after_inventory(self):
-        with patch.object(runner, "check_with_budget") as check:
-            def verify(path):
-                def execute(args, env, **options):
-                    return engineer_git.Result(0, options["timeout"])
-                return engineer_git.git(execute, "/repo", "fetch", timeout=2000).stdout
-            check.side_effect = verify
-            self.assertTrue(1070 < runner.check_installation(runner.ENGINEER_CONFIG) <= 1080)
+    def test_check_after_lease_and_preserve_unconfirmed_push(self):
+        now = [0]
+        timeout = engineer_git.Result(124)
+        launch = runner.transfer_runner(10, clock=lambda: now[0], execute=lambda *a, **kw: timeout)
+        self.assertIs(engineer_git.git(launch, "/repo", "push"), timeout)
+
+        def lease(*args, **options):
+            now[0] = 11
+            return launch(*args, **options)
+
+        with self.assertRaises(runner.RetryableStoreError):
+            engineer_git.git(lease, "/repo", "push", grouped=True)
+
+    def test_installed_check_limits_transfers_from_start(self):
+        with patch.multiple(runner, installed_gate=lambda: True, check_inventory=lambda _: {"stateDir": "/tmp"},
+                            read_object=lambda *_: {}, bounded_scratch=lambda *_: None), \
+                patch.object(runner.UpdateInputs, "from_json"), patch.object(runner, "transfer_runner") as launch, \
+                patch.object(runner, "host_for") as host, patch.object(runner.time, "monotonic", return_value=7), \
+                patch.object(runner.sqlite3, "connect", side_effect=OSError), self.assertRaises(OSError):
+            runner.check_installation(runner.ENGINEER_CONFIG)
+        launch.assert_called_once_with(1087)
+        self.assertIs(host.call_args.kwargs["runner"], launch.return_value)
 
     def test_update_entry_reports_persistent_quarantine_and_reuses_busy_shape(self):
         with TemporaryDirectory() as work:
