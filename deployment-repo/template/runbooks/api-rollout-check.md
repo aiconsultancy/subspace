@@ -34,7 +34,7 @@ an old successful report when a new check fails. Run
 `python3 -B scripts/test-check-api-rollout.py` explicitly in CI. Use a fresh
 private working directory per run. Keep both checks on the same runner and
 pass only the file produced in that run. Compare the digest and target
-coordinates with the trusted deployment outputs before consuming either
+coordinates with the trusted deployment outputs before relying on either
 report. The database command checks the revision and freshness, and relies
 on the workflow for this binding. A different target can run the same revision.
 
@@ -85,8 +85,9 @@ backend start and attribution result. A loopback, Unix socket, unknown
 address, wrong role or revision, or invisible backend start fails the check.
 A session older than its container or a pod using the host network also fails.
 An empty result cannot establish that the API is running. SQLite is unsupported.
-The one-minute freshness budget includes both scans. Use the platform image
-digest reported by the runtime. An index digest alone may not match.
+The one-minute freshness budget includes both scans. Pin the platform image
+digest from the trusted build output and require the runtime to match it.
+Never derive the expected digest from the cluster. An index digest alone may not match.
 
 These are observations, not an activation command or a fence. They detect
 unexpected live backends and clients in scope; they cannot prove that a
