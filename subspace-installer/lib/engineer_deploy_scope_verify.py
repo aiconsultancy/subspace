@@ -1,6 +1,6 @@
 """Fleet-local proof that a done deploy still holds (SUB-DOC-10 revision 6 §1 and §3–§5): one check-now result,
 compared with the deploy's own write scope, shows that this fleet runs the plan's pins again, for example before a
-recovery or canary resumes after drift. It is pure and unwired: nothing calls it outside tests, it writes no journal,
+recovery or canary resumes after drift. prove is pure. settle_and_prove settles a check,
 deploys nothing and defines no stored or exchanged format. It is not client compatibility after a shared phase, and
 the display snapshot (§4) is never an input.
 
@@ -73,7 +73,7 @@ Not delivered here, for wiring, each needing an agreed source before this can be
   time, and the plan it deployed), not copies from the rows read;
 - where the caller keeps the Engineer settings the deploy was admitted under (config), which nothing records today;
 - the scope of the verifier's inputs to the deploy's own configuration;
-- a trusted collector of installed deployment revisions and proof for settings (UNCOVERED).
+- a trusted collector of running revisions and proof for settings (UNCOVERED).
 """
 
 from dataclasses import dataclass
@@ -81,11 +81,12 @@ from enum import Enum
 from typing import NamedTuple
 
 from engineer_config import check_inventory
-from engineer_deploy_check import Outcome, checked, require_expected, stamp
+from engineer_deploy_check import Outcome, _settle_collected, checked, require_expected, stamp
 from engineer_deploy_executor import DIGEST, frozen, plain, write_set
 from engineer_deploy_model import DeployState
-from engineer_deploy_proof_reader import Check, Deploy, PlanRow, Refusal, Snapshot
+from engineer_deploy_proof_reader import Check, Deploy, PlanRow, Refusal, Snapshot, read
 import engineer_deploys as deploys
+import engineer_installed_pins as installed
 from engineer_plan_model import PlanState
 from engineer_plans import digest
 from git_source import remote_key
@@ -253,3 +254,45 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
     return Proof(deploy=deploy.id, key=deploy.key, plan=held.plan, digest=held.digest, check=request.check,
                  run=request.run, requested=request.requested, at=record["at"], pins=tuple(sorted(pins.items())),
                  deployment_commit=sample.commit if sample else None)
+
+
+def settle_and_prove(db, *, deploy, held, config, request, expected, collect, drift, max_age, clock):
+    """Under the installation lock, settle and re-read once. A loser or restart needs a new request.
+
+    collect must gather fresh evidence for this request. The receipt is sampled before those probes,
+    independently of the survey. Neither a matching stored result nor a remote head replaces this batch.
+    """
+    if not identity(request):
+        raise ValueError("Invalid check request")
+    receipt = None
+
+    def batch():
+        nonlocal receipt
+        if config.get("deploymentRepositoryUrl"):
+            at = int(clock())
+            receipt = (at, installed.capture())
+        return collect()
+
+    outcome, won = _settle_collected(db, request.check, batch, expected=expected, clock=clock)
+    if won is None:
+        return outcome, None
+    if Request(won.check, won.run, won.requested) != request:
+        return outcome, Reason.REQUEST
+    snapshot = read(db, deploy=deploy, plan=held.plan, check=request.check)
+    if type(snapshot) is Refusal:
+        return outcome, Reason.UNREADABLE
+    row = snapshot.check
+    if type(row) is not Check or row.verification != won.verification:
+        return outcome, Reason.INVALID
+    sample = None
+    if receipt and receipt[1] and type(snapshot.deploy) is Deploy and "deployment" in snapshot.deploy.target:
+        at, local = receipt
+        sample = InstalledDeployment(request, local.repository, local.commit, at)
+    gathered = Gathered(request, won.samples["checks"], won.samples["pins"], sample)
+    result = prove(snapshot=snapshot, held=held, config=config, request=request, expected=expected,
+                   gathered=gathered, drift=drift, max_age=max_age, now=int(clock()))
+    if type(result) is Proof and sample is not None:
+        for name, pin in snapshot.deploy.target.get("components", {}).items():
+            if local.components.get(name) != (remote_key(pin["repository"]), pin["commit"]):
+                return outcome, Reason.PIN_MISMATCH
+    return outcome, result

@@ -1,9 +1,10 @@
 """The check-now settlement (SUB-DOC-10 revision 6 §3 and §5): one check that engineer_deploy_status.check_now
-queued is verified without deploying anything, and its §3 result saved once. Nothing calls it outside tests: it is
+queued is verified without deploying anything, and its §3 result saved once. The timer is
 unwired, and the verification is injected (engineer_verify.verify with this attempt's evidence, in a later wiring).
 
     expected_checks(sites=None, active_work=False) -> frozenset   the check names a complete result holds
     settle(db, check_id, verify, *, expected, clock) -> Outcome
+    _settle_collected(db, check_id, collect, *, expected, clock) -> (Outcome, HandBack | None)   in-process handoff
 
 The rules:
 - The trusted caller says which checks a complete result holds (expected): BASELINE, the §3 checks
@@ -35,6 +36,17 @@ The rules:
   is LOCKED, to retry; any other database error propagates. The check keeps the run check_now gave it.
 - Reports: check_now queued the run's one report ("requested"). In the same transaction its message becomes the
   result while it is still queued, by Journal.write_update's rule; once sent, it stays as it went.
+- _settle_collected is the in-process handoff to the scope verifier.
+  collect() is a trusted collector's single batch, Collected(verification, samples): the §3 result and, from the
+  same collection, when each sample behind it was gathered ({"checks": {name: time}, "pins": {component: time}}).
+  The result is judged as settle judges it, and the samples with it before anything is written: every kept check
+  exactly once and pins only for components in the result's revisions, each time an exact integer strictly after
+  the request and no later than the at of the check entry that used it (the revisions check for pins); anything
+  else is INVALID and the check stays pending. The compare-and-set is settle's own. Only when this call's own write
+  commits (SETTLED) does it hand back HandBack(check, run, requested, verification, samples): the request's exact
+  identity as it was read and settled, the record saved and a copy of this batch's samples. Every other outcome,
+  ALREADY included (another caller settled first, even with equal values), hands back nothing. The samples are never
+  stored: the journal, its schema and the public settle, check_now and check_result are unchanged.
 - Not delivered here, prerequisites for wiring: evidence collected for this attempt and checked for age (verify()
   stamps the time it ran, not when the evidence was collected); a single settling worker or repeat-safe probes (the
   compare-and-set means one result and report write, not one verification); a report sender that claims and reads
@@ -47,6 +59,7 @@ import json
 import re
 import sqlite3
 import time
+from typing import NamedTuple
 
 from engineer_config import COMPONENT_NAME
 from engineer_journal import contention
@@ -70,6 +83,21 @@ class Outcome(str, Enum):
     UNAVAILABLE = "unavailable"  # verify() raised: nothing saved
     STALE = "stale"  # the result is not of this request's time, or the request changed under it: nothing saved
     INVALID = "invalid"  # the result is malformed: nothing saved
+
+
+class Collected(NamedTuple):
+    """One trusted collection: its §3 result and when each sample behind it was gathered (the module docstring)."""
+    verification: object
+    samples: object
+
+
+class HandBack(NamedTuple):
+    """What a settlement this call committed hands back: the request it settled and only this batch's evidence."""
+    check: int
+    run: int
+    requested: int
+    verification: dict  # the record saved
+    samples: dict  # a copy of this batch's samples, {"checks": {...}, "pins": {...}}
 
 
 def stamp(value):
@@ -173,30 +201,70 @@ def require_expected(expected):
 def settle(db, check_id, verify, *, expected, clock=time.time):
     """Verify check_id and save its §3 result once (the module docstring): where it stopped. expected is the trusted
     caller's set of check names (expected_checks)."""
+    return settled(db, check_id, verify, expected, clock)[0]
+
+
+def _settle_collected(db, check_id, collect, *, expected, clock=time.time):
+    """(Outcome, HandBack or None) for one trusted collection (the module docstring); a private, in-process handoff."""
+    batch = []
+
+    def verify():
+        found = collect()
+        if type(found) is not Collected:
+            raise TypeError("collect() gives one Collected batch")
+        batch.append(found)
+        return found.verification
+    outcome, settlement = settled(db, check_id, verify, expected, clock,
+                                  accept=lambda record, requested: sampled(batch[0].samples, record, requested))
+    return outcome, settlement and HandBack(check_id, *settlement)
+
+
+def sampled(samples, record, requested):
+    """A copy of samples if they are this record's (the module docstring), else None."""
+    if not keys(samples, {"checks", "pins"}):
+        return None
+    used = {entry["name"]: entry["at"] for entry in record["checks"]}
+    checks, pins = samples["checks"], samples["pins"]
+    if not keys(checks, set(used)) or not keys(pins, tuple(record["revisions"])):
+        return None  # Every kept check exactly once; pins only for the result's revisions.
+    times = [(time, used[name]) for name, time in checks.items()]
+    times += [(time, used.get("revisions")) for time in pins.values()]
+    if not all(stamp(time) is not None and limit is not None and requested < time <= limit for time, limit in times):
+        return None  # Gathered after the request, and before the check entry that used it.
+    return {"checks": dict(checks), "pins": dict(pins)}
+
+
+def settled(db, check_id, verify, expected, clock, accept=None):
+    """(Outcome, (run, requested, record, accepted) or None): settle's steps, and what it saved when it committed.
+    accept(record, requested), when given, must take the judged record before anything is written (else INVALID)."""
     require_expected(expected)
     if db.in_transaction:
-        return Outcome.BUSY  # The caller's own transaction: never probed under it, written into or rolled back.
+        return Outcome.BUSY, None  # The caller's own transaction: never probed under it, written into or rolled back.
     try:
         found = pending(db, check_id)
     except sqlite3.OperationalError as error:
         if contention(error):
-            return Outcome.LOCKED
+            return Outcome.LOCKED, None
         raise
     if found is None:
-        return Outcome.MISSING
+        return Outcome.MISSING, None
     run, requested, saved = found
     if saved is not None:
-        return Outcome.ALREADY
+        return Outcome.ALREADY, None
     try:
         result = verify()
     except Exception:  # noqa: BLE001 - an injected verification: one that raised has no result
-        return Outcome.UNAVAILABLE
+        return Outcome.UNAVAILABLE, None
     record = checked(result, requested, int(clock()), expected)
     if isinstance(record, Outcome):
-        return record
+        return record, None
+    accepted = None if accept is None else accept(record, requested)
+    if accept is not None and accepted is None:
+        return Outcome.INVALID, None
     if db.in_transaction:
-        return Outcome.BUSY  # verify() left a transaction open on this connection: it stays the caller's.
-    return save(db, check_id, run, requested, record)
+        return Outcome.BUSY, None  # verify() left a transaction open on this connection: it stays the caller's.
+    outcome = save(db, check_id, run, requested, record)
+    return outcome, (run, requested, record, accepted) if outcome is Outcome.SETTLED else None
 
 
 def save(db, check_id, run, requested, record):

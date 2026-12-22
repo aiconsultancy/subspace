@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_deploy_check import Outcome, expected_checks, settle  # noqa: E402
+from engineer_deploy_check import Collected, Outcome, expected_checks, settle  # noqa: E402
 from engineer_deploy_model import DeployState  # noqa: E402
 from engineer_deploy_proof_reader import Refusal, read  # noqa: E402
 import engineer_deploy_scope_verify as scope_verify  # noqa: E402
@@ -127,6 +127,47 @@ class Prove(unittest.TestCase):
                      "gathered": self.gathered() if gathered is UNSET else gathered,
                      "drift": DRIFT, "max_age": 300, "now": NOW, **changes}
         return prove(**arguments)
+
+    def pending_batch(self):
+        target = {**selection("subspace", deployment=True), "upgrade": True}
+        self.use(target, deployment=True)
+        self.store("UPDATE deploy_checks SET verification=NULL, at=NULL")
+        repo = target["deployment"]["repository"]
+        self.config["deploymentRepositoryUrl"] = repo
+        return scope_verify.installed.LocalPins(repo, A, {"subspace": (pin("subspace")["repository"], A)})
+
+    def recheck(self, receipt, collect=None):
+        def batch():
+            return Collected(self.verification(), {"checks": dict.fromkeys(EXPECTED, AT), "pins": {"subspace": AT}})
+
+        with mock.patch.object(scope_verify.installed, "capture", return_value=receipt):
+            return scope_verify.settle_and_prove(
+                self.db, deploy=3, held=self.held, config=self.config, request=ADMITTED, expected=EXPECTED,
+                collect=collect or batch, drift=DRIFT, max_age=300, clock=lambda: AT)
+
+    def test_recheck_uses_only_the_committing_collection_and_local_receipt(self):
+        receipt = self.pending_batch()
+        outcome, result = self.recheck(receipt)
+        self.assertIs(outcome, Outcome.SETTLED)
+        self.assertIsInstance(result, Proof)
+        self.assertEqual(result.deployment_commit, A)
+        self.assertEqual(self.recheck(receipt), (Outcome.ALREADY, None))
+
+    def test_recheck_rejects_missing_or_contradictory_materialisation(self):
+        receipt = self.pending_batch()
+        for local, reason in [(None, Reason.UNCOVERED), (receipt._replace(commit=B), Reason.PIN_MISMATCH),
+                              (receipt._replace(components={}), Reason.PIN_MISMATCH)]:
+            self.pending_batch()
+            self.assertEqual(self.recheck(local), (Outcome.SETTLED, reason))
+
+    def test_identical_competitor_result_cannot_prove_the_deployment(self):
+        receipt = self.pending_batch()
+
+        def race():
+            self.assertIs(settle(self.db, 1, self.verification, expected=EXPECTED, clock=lambda: AT), Outcome.SETTLED)
+            return Collected(self.verification(), {"checks": dict.fromkeys(EXPECTED, AT), "pins": {"subspace": AT}})
+
+        self.assertEqual(self.recheck(receipt, race), (Outcome.ALREADY, None))
 
     def test_merged_deployment_requires_a_fresh_local_sample_on_this_request(self):
         target = {**selection("subspace", deployment=True), "upgrade": True}
