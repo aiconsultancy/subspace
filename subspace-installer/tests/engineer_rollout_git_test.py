@@ -15,10 +15,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploy_scope_verify_test as fixture  # noqa: E402
-from engineer_deploy_check import Outcome, settle  # noqa: E402
-from engineer_deploy_scope_verify import Gathered, Held, Proof, Request, prove  # noqa: E402
-from engineer_deploy_status import check_now  # noqa: E402
-from engineer_deploy_proof_reader import read as proof_snapshot  # noqa: E402
+from engineer_deploy_check import Outcome  # noqa: E402
+from engineer_deploy_recheck import Collected, Settled, Unsettled, settle_and_prove  # noqa: E402
+from engineer_deploy_scope_verify import Held, Proof, Reason, Request  # noqa: E402
+from engineer_deploy_status import check_now, check_result  # noqa: E402
 from engineer_git import Result, run  # noqa: E402
 from engineer_rollout_coordinator import Settings  # noqa: E402
 from engineer_rollout_coordinator_test import API, DIGEST, LEASE, Fleet, Rollout  # noqa: E402
@@ -976,6 +976,7 @@ class GitAcceptanceTest(GitRollout):
         self.run_until(lambda: self.state() == S.HALTED.value)
         failed = self.document()["failedAttempts"]["fleet-a"]
         self.assertEqual(sorted(failed), ["attempt", "driftAt", "key"])
+        before = self.rollout_identity()
         self.offline.add("fleet-a")
         self.time += LEASE
         self.run_until(lambda: self.document()["lease"]["holder"] == "fleet-b")
@@ -995,10 +996,47 @@ class GitAcceptanceTest(GitRollout):
                      (original["id"], target.deploy_key, a.plan.id, selected, fixture.encoded({"done": done}),
                       fixture.encoded(fixture.inputs(sorted(TARGET))), done, done))
         a.db.commit()
+        # The exact SQLite done row: the fake receipt's equality alone would miss an in-place change to it.
+        row = self.deploy_row(a.db, original["id"])
+        self.assertIsNotNone(row)
         self.round()
         self.assertFalse(self.submits("fleet-b"))
-        proof = self.reprove(a, original, target)
-        # Project the successful check into the fixture's outgoing copy only. The done row is immutable.
+        identity = self.rollout_identity()
+        self.assertEqual(identity, before)
+        deploys = a.db.execute("SELECT count(*) FROM deploys").fetchone()[0]
+        submissions = {name: list(self.submits(name)) for name in self.fleet}
+        recheck, collected, request = self.recheck(a, original, target, done)
+        # Losers commit nothing: the check stays pending and the halted rollout neither advances nor redeploys.
+        losers = [("missing", recheck(sampled=lambda pins, at: {})),
+                  ("stale", recheck(sampled=lambda pins, at: dict.fromkeys(pins, request.requested - 1))),
+                  ("wrong pin", recheck(running=PREVIOUS))]
+        for name, loser in losers:
+            with self.subTest(loser=name):
+                self.assertIs(type(loser), Unsettled)
+                self.assertIsNone(self.committed_proof(loser))
+        self.assertEqual([loser.outcome for _, loser in losers],
+                         [Reason.EVIDENCE_MISSING, Reason.EVIDENCE_STALE, Reason.PIN_MISMATCH])
+        self.assertIsNone(check_result(a.db, request.check)["verification"])
+        won = recheck()
+        proof = self.committed_proof(won)
+        self.assertIsInstance(proof, Proof)
+        again = recheck()
+        self.assertEqual(again, Unsettled(Outcome.ALREADY), "a repeated call is a loser")
+        self.assertIsNone(self.committed_proof(again))
+        # Three losers and the winner collected, each given the config, exactly this fleet's pins and, for this
+        # component-only target, the repositories admitted for them. The repeat was refused as ALREADY before any probe.
+        admitted = {name: a.plan.selected["components"][name]["repository"] for name in TARGET}
+        self.assertEqual(collected, [(True, TARGET, admitted)] * 4)
+        self.assertEqual((proof.deploy, proof.key, proof.plan, proof.digest, proof.check, proof.run, proof.requested),
+                         (original["id"], target.deploy_key, a.plan.id, DIGEST, *request))
+        self.assertGreater(proof.requested, max(done, target.verification["driftAt"]))
+        self.assertEqual(dict(proof.pins), TARGET, "the proof covers every fleet-local pin")
+        self.assertEqual(self.deploy_row(a.db, original["id"]), row, "settling leaves the done row as inserted")
+        for _ in range(3):  # a committed proof is not yet in the deploy record the coordinator reads
+            self.round()
+        self.assertEqual((self.state(), self.rollout_identity()), (S.HALTED.value, identity))
+        self.assertEqual({name: list(self.submits(name)) for name in self.fleet}, submissions)
+        # Project only the committing Settled(Proof) into the fixture's outgoing copy. The done row is immutable.
         get = a.deploy.get
 
         def verified(db, key=None, id=None):
@@ -1008,34 +1046,63 @@ class GitAcceptanceTest(GitRollout):
             return row
 
         a.deploy.get = verified
-        submissions = list(self.submits("fleet-a"))
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
-        self.assertEqual(self.submits("fleet-a"), submissions)
+        self.assertEqual(self.rollout_identity(), identity)
+        self.assertEqual(self.submits("fleet-a"), submissions["fleet-a"], "the canary is never deployed again")
         self.assertEqual(get(a.db, key=proof.key), original)
+        self.assertEqual(self.deploy_row(a.db, original["id"]), row, "the takeover leaves the done row as inserted")
+        self.assertEqual(a.db.execute("SELECT count(*) FROM deploys").fetchone()[0], deploys)
 
-    def reprove(self, a, original, target):
-        requested = self.time
+    @staticmethod
+    def deploy_row(db, deploy):
+        """Every column of the deploys row, as SQLite holds it."""
+        cursor = db.execute("SELECT * FROM deploys WHERE id=?", (deploy,))
+        found = cursor.fetchone()
+        return found and dict(zip((column for column, *_ in cursor.description), found))
+
+    def rollout_identity(self):
+        document = self.document()
+        return document["key"], document["targetDigest"], document["scope"]
+
+    @staticmethod
+    def committed_proof(result):
+        """The only release: a call that committed and proved. Anything else gives the fixture nothing to project."""
+        return result.verdict if type(result) is Settled and isinstance(result.verdict, Proof) else None
+
+    def recheck(self, a, original, target, done):
+        """settle_and_prove for one real request made after the done row and the drift, and the pins each
+        collection was given. The result and sample times come from the supplied pins and clock only. The scenario
+        has no shared components, so every pin is fleet-local."""
+        self.time = max(self.time, done, target.verification["driftAt"]) + 1
         run, check = check_now(a.db, clock=self.clock)
-        request = Request(check, run, requested)
+        request = Request(check, run, check_result(a.db, check)["requested"])
         self.time += 1
-        samples = Gathered(request, dict.fromkeys(fixture.EXPECTED, self.time), dict.fromkeys(TARGET, self.time))
-        result = fixture.engineer_verify.verify(
-            TARGET, scan=fixture.SCAN, inventory=fixture.inventory(a.deploy.running), clock=self.clock,
-            sites=lambda: [], migrations=lambda: (True, "applied"), signin=lambda: True, round_trip=lambda: True)
-        self.assertEqual(settle(a.db, check, lambda: result, expected=fixture.EXPECTED, clock=self.clock),
-                         Outcome.SETTLED)
-        self.assertEqual(settle(a.db, check, lambda: result, expected=fixture.EXPECTED, clock=self.clock),
-                         Outcome.ALREADY)
-        snapshot = proof_snapshot(a.db, plan=a.plan.id, deploy=original["id"], check=check)
         config = {"stateDir": "/var/lib/example/engineer", "fleetConfig": "/etc/example/fleet.json",
                   "fleet": a.name, "shared": {}, "components": {name: {} for name in TARGET}}
-        proof = prove(snapshot=snapshot, held=Held(a.plan.id, DIGEST), config=config, request=request,
-                      expected=fixture.EXPECTED, gathered=samples, drift=target.verification["driftAt"],
-                      max_age=a.rollouts.settings.stale_seconds, now=self.time)
-        self.assertIsInstance(proof, Proof)
-        self.assertEqual(proof.key, target.deploy_key)
-        return proof
+        collected = []
+
+        def refused():
+            self.fail("a component-only target never reads the installed deployment")
+
+        def recheck(running=None, sampled=None):
+            def collect(admitted, pins, clock, *, origins):
+                # Recorded, then asserted outside: settle_and_prove reports a failed callback as UNAVAILABLE.
+                collected.append((admitted is config, dict(pins), dict(origins)))
+                at = int(clock())
+                result = fixture.engineer_verify.verify(
+                    pins, scan=fixture.SCAN, inventory=fixture.inventory(running or pins), clock=clock,
+                    sites=lambda: [], migrations=lambda: (True, "applied"), signin=lambda: True,
+                    round_trip=lambda: True)
+                samples = dict.fromkeys(pins, at) if sampled is None else sampled(pins, at)
+                return Collected(result, dict.fromkeys(fixture.EXPECTED, at), samples)
+
+            return settle_and_prove(a.db, deploy=original["id"], held=Held(a.plan.id, DIGEST), config=config,
+                                    request=request, expected=fixture.EXPECTED, collect=collect, observe=refused,
+                                    drift=target.verification["driftAt"], max_age=a.rollouts.settings.stale_seconds,
+                                    clock=self.clock, capture=refused)
+
+        return recheck, collected, request
 
     def test_the_coordinator_reads_only_published_fields(self):
         fleet = self.fleets(outcomes={"fleet-a": ["restored", "done"]})
