@@ -126,7 +126,8 @@ class Handoff:
     recovery: str  # the recovery point's recovery-store ID, as the record's recovery handle
     components: tuple
     previous: Mapping  # {component: commit | Prior.ABSENT}
-    deployment: DeploymentRevision | None = None
+    deployment: DeploymentRevision | None = None  # captured baseline
+    desired_deployment: DeploymentRevision | None = None  # compatibility input for retirement
 
 
 @dataclass(frozen=True)
@@ -181,6 +182,11 @@ def deployment_revision(value):
             and revision(value.commit) is not None)
 
 
+def desired_revision(target):
+    pin = target.get("deployment")
+    return DeploymentRevision(remote_key(pin["repository"]), pin["commit"]) if pin else None
+
+
 def deployment_matches(value, target, recovery):
     if "deployment" not in target:
         return value is None and "deployment" not in recovery
@@ -214,11 +220,13 @@ def checked(handoff, deploy):
                          for name in components)
                  and plain(handoff.recovery, STORE_ID) and isinstance(deploy["recovery"], dict)
                  and deploy["recovery"].get("handle") == handoff.recovery
-                 and deployment_matches(handoff.deployment, target, deploy["recovery"]))
+                 and deployment_matches(handoff.deployment, target, deploy["recovery"])
+                 and handoff.desired_deployment == desired_revision(target))
         if not valid:
             return None
         return Handoff(str(handoff.entry), str(handoff.generation), str(handoff.scope), str(handoff.target),
-                       str(handoff.recovery), tuple(str(name) for name in components), MappingProxyType(previous), handoff.deployment)
+                       str(handoff.recovery), tuple(str(name) for name in components), MappingProxyType(previous),
+                       handoff.deployment, desired_revision(target))
     except Exception:  # noqa: BLE001 - port objects: a handoff that cannot be read is stale
         return None
 
@@ -236,7 +244,7 @@ def captured_handoff(db, deploy, ports, *, admit=True, config=None, clock=time.t
     if proof.writes.deployment:
         baseline = DeploymentRevision(remote_key(deploy["target"]["deployment"]["repository"]), proof.deployment)
     return Handoff(proof.entry, proof.generation, deploy["scope"], digest(deploy["target"]),
-                   proof.recovery, proof.writes.components, proof.previous, baseline)
+                   proof.recovery, proof.writes.components, proof.previous, baseline, desired_revision(deploy["target"]))
 
 
 def installed(seen, handoff):
@@ -349,13 +357,11 @@ class Driver:
         pins = MappingProxyType({name: target["components"][name]["commit"] for name in handoff.components})
         bound = {"scope": handoff.scope, "generation": handoff.generation, "recovery": handoff.recovery,
                  "components": list(handoff.components), "target": handoff.target}
-        deployment = None
         if handoff.deployment is not None:
-            deployment = DeploymentRevision(handoff.deployment.repository, target["deployment"]["commit"])
             bound["previousDeployment"] = recorded(handoff.deployment.commit)
         intent = Intent(digest({**bound, "key": deploy["key"], "attempt": attempts, "entry": handoff.entry,
                                 "pins": dict(pins)})[:32], lease, handoff.generation, handoff.previous, pins,
-                        handoff.deployment, deployment)
+                        handoff.deployment, handoff.desired_deployment)
         record = {"intent": intent.id, **bound}
         if kind != "none" and evidence != record:
             return self.recover(entry, attempts, Failure.APPLY)  # Recorded for another handoff.
@@ -415,6 +421,10 @@ class Driver:
         if kind == "none" and executor.ready_digest(self.db, deploys.get(self.db, id=self.id, clock=self.clock)) is None:
             failure = Failure.APPLY if retirement.began(self.db, self.id, entry) else Failure.OUTSIDE
             return self.recovering(entry, attempts, failure)
+        if kind == "none" and handoff.deployment is not None:
+            status = self.recheck(handoff)
+            if status is not retirement.Result.READY:
+                return self.refused(status, entry, attempts)
         seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff)
         if seen is None:
             return Outcome.BLOCKED

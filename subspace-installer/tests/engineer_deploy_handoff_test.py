@@ -45,6 +45,22 @@ class Handoff(DeployFixture):
         effect.revisions = self.get(deploy_id)["previous"]
         return deploy_id, apply.Ports(guard, effect, Identities(guard))
 
+    def test_component_only_preserves_the_installed_deployment(self):
+        deploy_id, ports = self.through_apply()
+        installed = apply.DeploymentRevision(CONFIG["deploymentRepositoryUrl"], "7" * 40)
+        ports.apply.deployment = installed
+        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.MIGRATING)
+        self.assertEqual(ports.apply.deployment, installed)
+
+    def test_compatibility_checks_the_selected_deployment(self):
+        deploy_id, ports = self.through_apply(deployment=True)
+        repo = CONFIG["deploymentRepositoryUrl"]
+        ports.apply.deployment = apply.DeploymentRevision(repo, "7" * 40)
+        target = apply.DeploymentRevision(repo, "f" * 40)
+        ports.identities.needed = lambda handoff, pins: handoff.desired_deployment == target
+        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.MIGRATING)
+        self.assertEqual(len(ports.identities.calls), 1)
+
     def test_private_deployment_requires_the_exact_installed_revision_and_receipt(self):
         for case in ("match", "alias", "missing", "drift", "wrong-origin", "partial", "crash", "retargeted"):
             with self.subTest(case):
@@ -67,6 +83,7 @@ class Handoff(DeployFixture):
                 elif case == "alias":
                     self.config = {**CONFIG, "deploymentRepositoryUrl": repo + ".git"}
                 elif case == "retargeted":
+                    effect.reply = None
                     self.config = {**CONFIG, "deploymentRepositoryUrl": repo + "-other"}
                     expected, count = apply.Outcome.RECOVERING, 0
                 elif case == "partial":

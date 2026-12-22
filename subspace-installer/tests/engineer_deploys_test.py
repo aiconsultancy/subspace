@@ -176,8 +176,12 @@ class SubmitTest(Store):
                 deploy = self.get(id=deploy_id)
                 self.assertEqual(deploy["target"], inputs)
                 writes = deploys.WriteSet(("subspace",), private, ())
-                self.assertEqual(executor.admitted(self.db, deploy, CONFIG), writes)
-                self.assertIsNone(executor.admitted(self.db, {**deploy, "target": unmarked}, CONFIG))
+                settings = dict(CONFIG)
+                if private:
+                    self.assertIsNone(executor.admitted(self.db, deploy, CONFIG))
+                    settings["deploymentRepositoryUrl"] = inputs["deployment"]["repository"]
+                self.assertEqual(executor.admitted(self.db, deploy, settings), writes)
+                self.assertIsNone(executor.admitted(self.db, {**deploy, "target": unmarked}, settings))
                 self.assertEqual(self.submit(plan), (deploy_id, key, True))
 
     def test_only_the_literal_upgrade_marker_is_admitted(self):

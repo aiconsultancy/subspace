@@ -98,14 +98,16 @@ class FakeApply:
         if self.crash == "before":
             raise Crash
         if (self.guard.token != intent.lease or self.guard.generation != intent.generation
-                or self.revisions != dict(intent.baseline) or self.deployment != intent.previous_deployment):
+                or self.revisions != dict(intent.baseline)
+                or intent.deployment is not None and self.deployment != intent.previous_deployment):
             return  # Checked together, atomically with the first effect: something changed, so nothing is applied.
         self.applied.append(intent)
         for name in self.only or intent.pins:
             self.revisions[name] = intent.pins[name]
         if self.crash == "partial":
             raise Crash
-        self.deployment = intent.deployment
+        if intent.deployment is not None:
+            self.deployment = intent.deployment
         self.receipt = intent.id
         if self.after:
             self.after()

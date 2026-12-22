@@ -210,6 +210,9 @@ def write_set(deploy, config, target_digest):
     try:
         if scope != "fleet" or not deploys.valid_target(target):
             return None
+        if "deployment" in target and remote_key(config.get("deploymentRepositoryUrl")) != remote_key(
+                target["deployment"]["repository"]):
+            return None
         fleet, shared = deploys.settings(config)
         components = target["components"]
         if deploys.deploy_key(fleet, scope, target_digest, excluded=shared.keys() & components.keys()) != deploy["key"]:
@@ -609,13 +612,8 @@ class Driver:
             return Refusal.LOST
         if not owned(pause):
             raise Unknown("pause-unknown")
-        if admit:
-            config = self.settings()
-            if admitted(self.db, fresh, config) != writes:
-                return Refusal.REVOKED
-            if writes.deployment and remote_key(config.get("deploymentRepositoryUrl")) != remote_key(
-                    fresh["target"]["deployment"]["repository"]):
-                return Refusal.REVOKED
+        if admit and admitted(self.db, fresh, self.settings()) != writes:
+            return Refusal.REVOKED
         previous = {key: Prior.ABSENT if value is None else value for key, value in seen["revisions"].items()}
         deployment = (seen["deployment"] or Prior.ABSENT) if writes.deployment else None
         return Captured(entry, generation, writes, MappingProxyType(previous), seen["handle"], deployment)
