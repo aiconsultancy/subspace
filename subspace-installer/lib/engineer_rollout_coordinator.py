@@ -477,7 +477,12 @@ class Rollouts:
         if not self.may_hold(document):
             return
         lease = (document or {}).get("lease") or {}
-        if document and (lease.get("holder") != self.settings.fleet or lease.get("expires", 0) <= self.now()):
+        # A terminal holder cannot adopt again. Retry its result by versioned write,
+        # even after expiry, only while the exchange still names this holder.
+        holder = lease.get("holder") == self.settings.fleet
+        prior = self.store.find(document["key"]) if holder else None
+        retry_final = prior is not None and prior.state in FINAL
+        if document and (not holder or (lease.get("expires", 0) <= self.now() and not retry_final)):
             if document.get("state") in FINAL:
                 if self.settings.fleet != self.settings.coordinator:
                     return
@@ -855,6 +860,8 @@ class Rollouts:
             if self.selected_commit(rollout, item["component"]) is None:
                 return Verdict.WAITING
             state = self.settle(rollout, name, item["host"])
+            if state is TargetState.SKIPPED:
+                return Verdict.FAILED
             if state is TargetState.HEALTHY:
                 status = self.fresh(item["host"], rollout)
                 entries = status.get("targets") if status else None

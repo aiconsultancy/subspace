@@ -437,6 +437,16 @@ class LeaseTest(Rollout):
         self.assertEqual(result, {})
         self.assertEqual(self.submits("fleet-a"), [])
 
+    def test_skipped_shared_vm_cannot_release_the_pipeline(self):
+        irc = {"component": "irc", "kind": "vm", "host": "fleet-b"}
+        a = self.fleets(shared=(*API, irc), owned={"fleet-b": ("irc",)}, selected=WITH_IRC)["fleet-a"]
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        self.offline.add("fleet-b")
+        self.assertTrue(a.store.set_target(a.local().id, "shared:irc", TargetState.SKIPPED, TargetState.PENDING))
+        self.assertEqual(a.rollouts.shared_verdict(a.local(), irc), Verdict.FAILED)
+        self.round()
+        self.assertEqual(self.state(), S.HALTED.value)
+
     def test_returning_holder_obtains_shared_vm_attempt_from_host(self):
         irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
         fleet = self.fleets(shared=irc, owned={"fleet-b": ("irc",)}, selected=WITH_IRC)
@@ -796,13 +806,21 @@ class FinalTest(Rollout):
         self.round()
         self.assertEqual(a.deploy.components, [None])
 
+    def test_a_lost_done_write_is_repaired_after_lease_expiry(self):
+        self.check_lost_done(expire=True)
+
     def test_a_lost_done_write_is_repaired_without_another_deploy(self):
+        self.check_lost_done(expire=False)
+
+    def check_lost_done(self, expire):
         fleet = self.fleets(shared=[], standby=None)
         write = self.exchange.write_rollout
 
         def lose_done(scope, document, version):
             if document["state"] == S.DONE.value:
                 self.exchange.write_rollout = write
+                if expire:
+                    self.time += LEASE + 1
                 return False
             return write(scope, document, version)
 
