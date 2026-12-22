@@ -418,11 +418,12 @@ operator provides independent capacity.
   never started or has stopped.
 - **Rollout.** When this guidance first takes effect, no ship submits a
   heavy job until the rear admiral's first grant. Each captain stops its
-  ship's waiting `fleet-job` jobs by sending SIGTERM to each one's
-  supervisor (the `fleet_job.py _supervise` process), which records the
-  job `left-queue` (`stopped`), accounts for its running jobs and their
-  descendants, and posts in fleet command that the ship is clear. The rear
-  admiral makes the first grant only after every ship has posted.""",
+  ship's waiting `fleet-job` jobs: SIGTERM to each one's supervisor (the
+  `fleet_job.py _supervise` process) records the job `left-queue`
+  (`stopped`). The captain then accounts for the ship's running jobs and
+  their descendants, and posts in fleet command that the ship is clear.
+  The rear admiral makes the first grant only after every ship has
+  posted.""",
     "build_admission": "The captain requests a slot in fleet command and waits for the grant,\n"
                        "   by the admission rules above. Never occupy a slot while waiting for a\n"
                        "   worker, quota, review or dependency.",
@@ -441,19 +442,20 @@ Never grant a ship waiting for a review, quota or worker. Read
 `fleet-job status`; `--json` gives the full report within the
 `--since HOURS` window. If status says the fleet lock is held by a job
 outside the ledger, ask each ship which job holds it. Release or reassign
-a slot, including after a missed check-in, only on posted clearance for
-the one gate in the grant thread, even if status shows `interrupted`.
-Arrange an approved runner for recurring pressure and report the failed
-step.""",
+a slot, including after a missed check-in, only on the named captain's or
+the operator's posted clearance for the one gate in the grant thread, even
+if status shows `interrupted`. Arrange an approved runner for recurring
+pressure and report the failed step.""",
 }
 # Until SUB-181 to-do 82dcef20 lands, a flock fleet admits heavy jobs exactly as a coordinated one: only this note,
 # rendered right before the shared block, differs.
 FLOCK_INTERIM = """**Interim rule under the flock policy.** Until SUB-181 to-do 82dcef20
 lands, heavy jobs on a flock fleet are admitted exactly as under the
 coordinated policy, by the rules below, and a slot is released or
-reassigned only on posted clearance for the one gate in the grant thread.
-When 82dcef20 lands, lock-only admission returns under flock, and so does
-automatic queueing of a holder's own jobs.
+reassigned only on the named captain's or the operator's posted clearance
+for the one gate in the grant thread. When 82dcef20 lands, lock-only
+admission returns under flock, and so does automatic queueing of a
+holder's own jobs.
 
 """
 BUILD_CAPACITY = {

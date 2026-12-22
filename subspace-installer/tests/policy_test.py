@@ -2376,15 +2376,16 @@ class CaptainPolicyTests(unittest.TestCase):
             "head. If the job has no record, say whether it never started or has stopped.",
             "**Rollout.** When this guidance first takes effect, no ship submits a heavy job until the rear "
             "admiral's first grant.",
-            "Each captain stops its ship's waiting `fleet-job` jobs by sending SIGTERM to each one's supervisor (the "
-            "`fleet_job.py _supervise` process), which records the job `left-queue` (`stopped`), accounts for its "
-            "running jobs and their descendants, and posts in fleet command that the ship is clear.",
+            "Each captain stops its ship's waiting `fleet-job` jobs: SIGTERM to each one's supervisor (the "
+            "`fleet_job.py _supervise` process) records the job `left-queue` (`stopped`).",
+            "The captain then accounts for the ship's running jobs and their descendants, and posts in fleet command "
+            "that the ship is clear.",
             "The rear admiral makes the first grant only after every ship has posted.",
         )
         interim = (
             "Until SUB-181 to-do 82dcef20 lands, heavy jobs on a flock fleet are admitted exactly as under the "
-            "coordinated policy, by the rules below, and a slot is released or reassigned only on posted clearance "
-            "for the one gate in the grant thread.",
+            "coordinated policy, by the rules below, and a slot is released or reassigned only on the named "
+            "captain's or the operator's posted clearance for the one gate in the grant thread.",
             "When 82dcef20 lands, lock-only admission returns under flock, and so does automatic queueing of a "
             "holder's own jobs.",
         )
@@ -2448,20 +2449,21 @@ class CaptainPolicyTests(unittest.TestCase):
         )
         rear_steps = (
             "Never grant a ship waiting for a review, quota or worker.",
-            "Release or reassign a slot, including after a missed check-in, only on posted clearance for the one "
-            "gate in the grant thread, even if status shows `interrupted`.",
+            "Release or reassign a slot, including after a missed check-in, only on the named captain's or the "
+            "operator's posted clearance for the one gate in the grant thread, even if status shows `interrupted`.",
         )
         rear_shared = (
             "`--json` gives the full report within the `--since HOURS` window.",
             "If status says the fleet lock is held by a job outside the ledger, ask each ship which job holds it.",
         )
         # Each rule lives in the block only: its key phrases appear in no role's own text.
-        block_only = ("**One gate.**", "never an empty Running list", "no launcher or supervisor can still start it",
-                      "descendant of the previous job survives", "uncertain ending", "**Rollout.**",
-                      "no ship submits a heavy job until", "the first grant only after every ship has posted")
+        block_only = ("**One gate.**", "never an empty Running list", "descendant of the previous job survives",
+                      "**Rollout.**", "no ship submits a heavy job until",
+                      "the first grant only after every ship has posted")
         # The gate's conditions, stated once: in a document that renders the block, exactly once; elsewhere, never.
         gate_conditions = ("uncertain ending", "detached (`setsid`) descendant",
-                           "no launcher or supervisor can still start it")
+                           "no launcher or supervisor can still start it", "confirming the workload has stopped",
+                           "the workload has stopped", "no workload is running", "even after a normal ending")
 
         def leaves(value):
             if isinstance(value, str):
@@ -2594,7 +2596,7 @@ class CaptainPolicyTests(unittest.TestCase):
         self.assertIn("`build_protocol`", body)
         self.assertIn('`"sharedBuildCapacity": "flock"`', body)
         self.assertIn("Until SUB-181 to-do 82dcef20 lands, though, a flock fleet admits heavy jobs exactly as a "
-                      "coordinated one, by the rear admiral's grant, one at a time, as the block's interim note says; "
+                      "coordinated one, as the block's interim note says; "
                       "lock-only admission and automatic queueing of a holder's own jobs return with it.", flat(body))
         self.assertNotIn("no chat grants", flat(body))
         for condition in gate_conditions:
