@@ -20,6 +20,15 @@ Scratch is the Engineer's own update scratch, engineer_model.UPDATE_SCRATCH (/va
 its dedicated tmpfs): --scratch defaults to it and any other path is refused before anything changes, because the
 Engineer shares a check export with its check group (share_check_export) only under that scratch.
 
+The planner runs as the Engineer, as the update unit runs it (User=ss-fleet-engineer, its initgroups plus
+SupplementaryGroups=ss-fleet-engineer-check, UMask=0077). Root makes the fork and the local forge in the rehearsal's
+state directory and hands that directory to the Engineer. A forked child then takes the Engineer's uid, gid and exact
+groups and runs check() through integrate, with its source cache in a temporary directory under the scratch, as
+check_installation does. Its checks and privileged commands escalate through sudo -n, as in production, so a guest
+whose Engineer has no sudo rule fails up front. The child reads the mirrors and may import from the source archive,
+so both must be readable by the Engineer; it writes only its own state and scratch, and root writes the evidence and
+handoff.json.
+
 The candidate is rarely a tagged release, so name a synthetic release tag for it (--synthetic-release-tag, matching
 the stable pattern subspace-desktop-vX.Y.Z and newer than every other such tag in the mirror). Create that tag only in
 a throwaway copy of the Subspace mirror (cp -a MIRROR COPY; git -C COPY tag -a TAG -m "rehearsal only, not a
@@ -109,8 +118,108 @@ def label(args):
     return {**LABEL, "syntheticReleaseTag": synthetic_tag(args)}
 
 
-def handoff(args, state, *, cache_for, check_runner, check_group, verify_scratch, clock):
-    """Make the fork and run the planner until integrate:subspace settles: the evidence."""
+class Engineer:
+    """The update unit's identity: the Engineer's uid, its primary gid and exactly its initgroups plus the check
+    group, nothing inherited from root."""
+
+    def __init__(self):
+        import grp
+        import pwd
+
+        from engineer_model import ENGINEER_CHECK_GROUP, ENGINEER_USER
+
+        account, check = pwd.getpwnam(ENGINEER_USER), grp.getgrnam(ENGINEER_CHECK_GROUP).gr_gid
+        self.name, self.uid, self.gid = ENGINEER_USER, account.pw_uid, account.pw_gid
+        self.groups = sorted({*os.getgrouplist(ENGINEER_USER, account.pw_gid), check})
+
+    def own(self, state):
+        """Hand the state directory to the Engineer, as its home is in production; its root-owned parent is only
+        made traversable (0711), never writable."""
+        info = os.lstat(state.parent)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != 0:
+            raise ValueError(f"{state.parent} must be a root-owned directory")
+        os.chmod(state.parent, 0o711)
+        for top, directories, files in os.walk(state):
+            for name in (top, *(os.path.join(top, entry) for entry in (*directories, *files))):
+                os.lchown(name, self.uid, self.gid)
+
+    def become(self):
+        os.setgroups(self.groups)
+        os.setgid(self.gid)
+        os.setuid(self.uid)
+        if (os.getuid(), os.geteuid(), os.getgid(), os.getegid()) != (self.uid, self.uid, self.gid, self.gid):
+            raise RuntimeError(f"could not become {self.name}")
+        require_sudo(self.name)
+
+
+def require_sudo(name, run=None):
+    """Production escalates checks and privileged commands through sudo -n: refuse a guest without that rule."""
+    import subprocess
+
+    from engineer_model import SUDO
+
+    run = run or (lambda argv: subprocess.run(argv, capture_output=True, env={"PATH": "/usr/bin:/bin"}).returncode)
+    if run([*SUDO, "-l"]) != 0:
+        raise RuntimeError(f"{name} has no usable sudo rule (sudo -n -l failed): install the Engineer's sudoers "
+                           "rule on the guest; the rehearsal keeps no root path for its checks")
+
+
+def as_engineer(engineer, state, work):
+    """work() in a forked child as the Engineer (or, with engineer None, as the caller), with UMask 0077 and the
+    unit's PATH, working in state. Its JSON result; a child that fails raises RuntimeError."""
+    import json
+    import traceback
+
+    from engineer_model import ENGINEER_PATH
+
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            os.close(read)
+            os.umask(0o077)
+            if engineer is not None:
+                engineer.become()
+            os.chdir(state)
+            os.environ.update({"PATH": ENGINEER_PATH, "HOME": str(state)})
+            data = json.dumps(work()).encode()
+            with os.fdopen(write, "wb") as out:
+                out.write(data)
+            code = 0
+        except BaseException:
+            traceback.print_exc()
+        finally:
+            os._exit(code)
+    os.close(write)
+    with os.fdopen(read, "rb") as pipe:
+        data = pipe.read()
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    if code != 0 or not data:
+        raise RuntimeError(f"the planner run as {engineer.name if engineer else 'the caller'} failed (exit {code})")
+    return json.loads(data)
+
+
+def handoff(args, state, *, cache_for, check_runner, check_group, verify_scratch, clock, engineer):
+    """Make the fork as root, then run the planner as the Engineer until integrate:subspace settles: the
+    evidence."""
+    # Everything the child runs is imported here, by root: the Engineer need not read the source archive.
+    import engineer_integrate, engineer_inventory_fixture, engineer_plans, engineer_rehearse_update  # noqa: F401
+    import engineer_update_runner, engineer_updates, git_source, sqlite3, unittest.mock  # noqa: F401
+    from engineer_update_fixture import LocalForge, LocalTransport
+
+    fork, head = make_fork(state, args.subspace_repo, args.installed[0])
+    local = LocalForge(state / "forge", {fork: state / "private-fork.git"})
+    if engineer is not None:
+        engineer.own(state)
+    return as_engineer(engineer, state, lambda: plan(args, state, fork, head, local, LocalTransport(local, fork),
+                                                     cache_for=cache_for, check_runner=check_runner,
+                                                     check_group=check_group, verify_scratch=verify_scratch,
+                                                     clock=clock))
+
+
+def plan(args, state, fork, head, local, transport, *, cache_for, check_runner, check_group, verify_scratch, clock):
+    """The Engineer's part: the planner, from release resolution through integrate, and the fork's refs."""
     from contextlib import ExitStack, closing
     from dataclasses import replace
     import sqlite3
@@ -120,14 +229,11 @@ def handoff(args, state, *, cache_for, check_runner, check_group, verify_scratch
     from engineer_inventory_fixture import GitTagCatalogue
     from engineer_plans import digest
     from engineer_rehearse_update import mirror_resolve, plan_evidence
-    from engineer_update_fixture import LocalForge, LocalTransport
     import engineer_update_runner as runner
     from engineer_updates import Baseline, Outcome, check
     from git_source import remote_key
 
-    fork, head = make_fork(state, args.subspace_repo, args.installed[0])
-    local = LocalForge(state / "forge", {fork: state / "private-fork.git"})
-    transport = LocalTransport(local, fork)  # a synthetic token; it never reaches a network
+    # transport: the real Forge client over the local forge, with a synthetic token; it never reaches a network.
     found, reviews, results, summary = [], [], [], {}
     with ExitStack() as stack, closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
         work = stack.enter_context(verify_scratch.scratch.tempdir("engineer-update-"))  # as check_installation
@@ -190,7 +296,10 @@ def rehearse(args, *, run, clock, prepare):
             args.state.mkdir(mode=0o700, parents=True, exist_ok=True)
             state = Path(tempfile.mkdtemp(prefix="handoff-", dir=args.state))
             refuse_used_state(state)
-            summary = handoff(args, state, **prepare(args, state))
+            try:
+                summary = handoff(args, state, **prepare(args, state))
+            except (LookupError, RuntimeError, ValueError) as error:
+                raise Failure(str(error)) from None
             evidence.write("handoff.json", summary)
             integrate = integrate_step(summary)
             if integrate.get("state") != "done":
@@ -207,9 +316,14 @@ def rehearse(args, *, run, clock, prepare):
 
 
 def guest(args, state):
-    """What a guest supplies: the Engineer's update scratch, the Engineer's check runner and group, and a mirror-only cache."""
+    """What a guest supplies: the Engineer (identity and update scratch), Production's own check runner, the check
+    group and a mirror-only cache."""
     import time
 
+    try:
+        engineer = Engineer()
+    except KeyError as error:
+        raise LookupError(f"the guest has no Engineer account or check group: {error}") from None
     from engineer_model import check_group_id
     from engineer_scratch import bounded_scratch
     from engineer_source_cache import SourceCache
@@ -222,7 +336,7 @@ def guest(args, state):
     verify.scratch = scratch
     return {"cache_for": lambda root, launch: SourceCache(root, launch, schemes=("file",), temporary=True),
             "check_runner": None,  # Production's own: run_check under the Engineer's supervisor
-            "check_group": check_group_id(), "verify_scratch": verify, "clock": time.time}
+            "check_group": check_group_id(), "verify_scratch": verify, "clock": time.time, "engineer": engineer}
 
 
 def main(argv=None):

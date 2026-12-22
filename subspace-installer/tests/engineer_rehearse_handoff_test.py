@@ -45,7 +45,7 @@ class HandoffTests(unittest.TestCase):
         verify.scratch = self.scratch
         return {"cache_for": lambda root, launch: SourceCache(root, launch, schemes=("file",), temporary=True),
                 "check_runner": lambda spec, worktree, *, private_copy: run_check_locally(spec, worktree),
-                "check_group": os.getgid(), "verify_scratch": verify, "clock": lambda: 1_000_000}
+                "check_group": os.getgid(), "verify_scratch": verify, "clock": lambda: 1_000_000, "engineer": None}
 
     def test_the_candidate_is_handed_to_the_private_fork_and_merged_there(self):
         state = self.root / "state"
@@ -64,6 +64,59 @@ class HandoffTests(unittest.TestCase):
             handoff.git("merge-base", "--is-ancestor", ancestor, merged, cwd=state / "private-fork.git")
         self.assertTrue(evidence["resolutions"][-1]["matches"])
         self.assertIn("forge (pull request lifecycle)", evidence["rehearsal"]["standIns"])
+
+    def test_root_hands_the_state_over_and_the_planner_runs_in_a_child_as_the_engineer(self):
+        state, became = self.root / "state", self.root / "became"
+        state.mkdir()
+
+        class Engineer:
+            name, owned = "ss-fleet-engineer", []
+
+            def own(self, path):
+                self.owned.append((path, (path / "private-fork.git").is_dir(), (path / "forge").is_dir()))
+
+            def become(self):
+                became.write_text(f"{os.getpid()} {os.umask(0o077):o}")
+
+        engineer = Engineer()
+        evidence = handoff.handoff(self.args, state, **{**self.prepare(self.args, state), "engineer": engineer})
+        self.assertEqual(handoff.integrate_step(evidence)["state"], "done")
+        self.assertEqual(engineer.owned, [(state, True, True)])  # the fork and forge exist before the hand-over
+        pid, umask = became.read_text().split()
+        self.assertNotEqual(int(pid), os.getpid())
+        self.assertEqual(umask, "77")
+        self.assertEqual((state / "engineer.sqlite3").stat().st_mode & 0o077, 0)
+        self.assertFalse(any(self.scratch.path.iterdir()))  # the cache was a temporary directory in the scratch
+
+    def test_a_failing_child_is_reported(self):
+        with self.assertRaisesRegex(RuntimeError, "failed"), redirect_stderr(StringIO()):
+            handoff.as_engineer(None, self.root, lambda: 1 / 0)
+        self.assertEqual(handoff.as_engineer(None, self.root, lambda: {"ok": os.getcwd()}), {"ok": str(self.root)})
+
+    def test_the_engineer_has_exactly_the_units_groups(self):
+        with patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=990, pw_gid=990)), \
+                patch("grp.getgrnam", return_value=SimpleNamespace(gr_gid=991)), \
+                patch("os.getgrouplist", return_value=[990, 4]) as grouplist:
+            engineer = handoff.Engineer()
+        grouplist.assert_called_once_with("ss-fleet-engineer", 990)
+        self.assertEqual((engineer.uid, engineer.gid, engineer.groups), (990, 990, [4, 990, 991]))
+
+    def test_without_a_sudo_rule_the_engineer_is_refused(self):
+        calls = []
+        with self.assertRaisesRegex(RuntimeError, "no usable sudo rule"):
+            handoff.require_sudo("ss-fleet-engineer", run=lambda argv: calls.append(argv) or 1)
+        self.assertEqual(calls, [["/usr/bin/sudo", "-n", "-l"]])
+        handoff.require_sudo("ss-fleet-engineer", run=lambda argv: 0)
+
+    def test_the_state_is_handed_over_only_below_a_root_owned_parent(self):
+        state = self.root / "state"
+        state.mkdir()
+        with patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=990, pw_gid=990)), \
+                patch("grp.getgrnam", return_value=SimpleNamespace(gr_gid=991)), \
+                patch("os.getgrouplist", return_value=[990]):
+            engineer = handoff.Engineer()
+        with self.assertRaisesRegex(ValueError, "root-owned"):
+            engineer.own(state)
 
     def test_without_the_disposable_marker_nothing_is_made(self):
         errors = StringIO()
