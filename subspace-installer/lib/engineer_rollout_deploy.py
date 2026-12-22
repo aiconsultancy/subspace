@@ -18,9 +18,10 @@ rechecks it on every use in one read of the main schema, never inside a transact
 fleet deploy row and its attempt, the READY plan, the committed healthy check showing the proof's pins, and this
 fleet's own canary target in that exact rollout (id and key, plan and digest), with that key, attempt and drift,
 failed or healed by a proof, and requested after the latest observation of other pins the target records. A proof
-lives at most max_age from its request. get() shows its time and pins on the unchanged done receipt. While no proof holds, a canary target that records a drift its receipt predates publishes no
-run: an old receipt never stands in for a recheck; receipt_identity() still lets the member see a later drift.
-Nothing is written to A's rows and nothing private is published.
+lives at most max_age from its request. get() shows its time and pins on the unchanged done receipt. While no proof
+holds, a canary target that records a drift its receipt predates publishes no run: an old receipt never stands in
+for a recheck; receipt_identity() still lets the member see a later drift. Nothing is written to A's rows and
+nothing private is published.
 """
 
 from enum import Enum
