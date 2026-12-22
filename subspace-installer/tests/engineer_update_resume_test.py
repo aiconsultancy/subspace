@@ -734,9 +734,11 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         production = self.observed_production()
         other = {**previous.base["deployment"], "repository": "https://github.com/example/other"}
         with patch.object(production, "fresh_base", return_value={**previous.base, "deployment": other}):
-            self.run_production(production)
-        self.assertIs(fixtures.PlanStore(self.db).get(previous.id).state, PlanState.SUPERSEDED)
-        self.assertTrue(any("repository changed" in message for message, in self.db.execute("SELECT message FROM reports")))
+            replacement = self.run_production(production)["plan"]
+        store = fixtures.PlanStore(self.db)
+        self.assertIs(store.get(previous.id).state, PlanState.SUPERSEDED)
+        self.assertEqual(store.get(replacement).target["subspace"]["retestOf"], previous.id)
+        self.assertEqual(store.get(replacement).base["deployment"], other)
 
     def test_receipt_identity_uses_the_canonical_repository(self):
         entry = {"repository": "git@github.com:Example/Repo.git", "commit": "a" * 40}

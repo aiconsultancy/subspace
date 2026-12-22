@@ -310,7 +310,6 @@ class Planner:
             return self.supersede(plan)
         deployment = None
         if self.steps.guarded_deployment:
-            successor = fresh and self.executable_successor(plan)
             for name in ("deploy-repo", CONFIRM_DEPLOYMENT):
                 try:
                     receipt = self.store.step(plan.id, name)
@@ -321,7 +320,8 @@ class Planner:
                 if any(value is not None and not isinstance(value, dict)
                        for value in (receipt.result, receipt.external, receipt.selected)):
                     return self.invalid_receipt(plan)
-                if successor and receipt.due == HELD and (receipt.result or {}).get("reason") == "PublicationWithdrawn":
+                if (fresh and receipt.due == HELD and (receipt.result or {}).get("reason") == "PublicationWithdrawn"
+                        and self.executable_successor(plan)):
                     return self.supersede(plan)
                 if name == "deploy-repo":
                     deployment = receipt
@@ -451,6 +451,8 @@ class Planner:
     def changed_installation(prior, base):
         if not base:
             return False
+        if base.get("deployment") and not recorded_revision(prior.base.get("deployment"), base["deployment"]["repository"]):
+            return True
         if any(prior.base.get(key) != base.get(key) for key in ("settingsDigest", "forks")):
             return True
         old = prior.base.get("components")
@@ -510,8 +512,6 @@ class Planner:
                        or not recorded_revision(components.get(name), entry.get("repository"))
                        for name, entry in prior.base["components"].items())):
             return invalid, None
-        if base and base.get("deployment") and not recorded_revision(deployment, base["deployment"]["repository"]):
-            return "the configured deployment repository changed", None
         if self.changed_installation(prior, base):
             return "the installed baseline changed", None
         step = self.deployment_receipt(prior)
