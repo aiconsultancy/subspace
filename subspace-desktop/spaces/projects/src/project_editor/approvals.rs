@@ -183,6 +183,7 @@ pub(super) struct Approvals {
     original_types: BTreeSet<String>,
     original_models: ReviewRequirements,
     original_approvers: Option<BTreeMap<String, String>>,
+    supports_all: bool,
     original_rules: Option<BTreeMap<String, HumanApprovalRule>>,
     can_manage: bool,
     nett: bool,
@@ -232,6 +233,8 @@ impl Approvals {
                 original_types: required.clone(),
                 original_models: ReviewRequirements::default(),
                 original_approvers,
+                supports_all: nett
+                    || load::supports_all(project.human_approval_rule_modes.as_deref()),
                 original_rules,
                 can_manage: !nett,
                 nett,
@@ -282,11 +285,7 @@ impl Approvals {
     }
 
     fn approval_enabled(&self, kind: &str) -> bool {
-        if kind == "design" {
-            self.design || self.required.contains(kind)
-        } else {
-            self.required.contains(kind)
-        }
+        self.required.contains(kind) || (kind == "design" && self.design)
     }
 
     pub(super) fn can_manage(&self) -> bool {

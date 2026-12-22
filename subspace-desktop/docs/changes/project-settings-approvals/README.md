@@ -14,15 +14,18 @@ Manage project details and approval policy from either Projects Settings or Edit
 
 In **Projects Settings**, choose the project and enable **Human approval**
 for the document type. Use **Who must approve** to choose **Any named reviewer**
-or **All named reviewers**. Add the people and save the project.
+or **All named reviewers**. Add the people and save the project. On Subspace,
+new rules can require everyone to approve when the API lists `all` in
+`humanApprovalRuleModes`. Existing rules keep their selection.
 The approval editor is available when connected to Subspace or NETT and the
 API grants permission to manage the project policy. For NETT, Projects Settings
 opens the approval editor. In Decisions, the progress count shows how many
 required votes the current revision has received.
 
 On Subspace, use **Frontend Design approval** for the separate frontend
-requirement. Use **Human approval** in the Design row to apply the policy to
-all Design documents.
+requirement. You can choose **Any named reviewer** for frontend work alone.
+One person from the list can approve the revision. Use **Human approval** in
+the Design row to apply the policy to all Design documents.
 
 ## Delivery and verification
 
@@ -37,6 +40,7 @@ These captures use fictional data and the Twilight Two theme.
 - [Issue awaiting approval](evidence/issue.png) and [specification approval in Decisions](evidence/decision.png)
 - [Approval settings on main](evidence/named-reviewers-before.png), [all named reviewers](evidence/named-reviewers-all.png) and [any named reviewer](evidence/named-reviewers-any.png)
 - [Decision on main](evidence/named-review-progress-before.png) and [decision with one of two required approvals](evidence/named-review-progress.png)
+- Decision properties with [either reviewer](evidence/review-any.png) or [both reviewers](evidence/review-all.png) required. Compare the full [original](evidence/reviewers-before.png), [any](evidence/reviewers-any.png) and [all](evidence/reviewers-all.png) captures.
 
 ## Board checklist
 

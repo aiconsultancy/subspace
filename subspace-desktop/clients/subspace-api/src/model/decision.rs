@@ -33,6 +33,8 @@ pub struct DecisionListItem {
     pub can_change_answer: Option<bool>,
     pub assignee_id: Option<String>,
     pub assignee: Option<DecisionMember>,
+    #[serde(default)]
+    pub required_approvers: Option<Vec<DecisionMember>>,
     pub required_approver: Option<DecisionMember>,
     pub primary_issue_id: Option<String>,
     pub decided_on: String,

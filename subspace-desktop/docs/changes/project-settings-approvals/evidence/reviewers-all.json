@@ -1,0 +1,9 @@
+{
+  "title": "Both reviewers must approve",
+  "layout": "side-by-side",
+  "crop": [1120, 40, 1440, 430],
+  "panels": [
+    { "image": "reviewers-before.png" },
+    { "image": "reviewers-all.png" }
+  ]
+}
