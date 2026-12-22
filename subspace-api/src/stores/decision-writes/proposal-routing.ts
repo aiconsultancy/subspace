@@ -59,7 +59,10 @@ export function validateAssignee(
         problem(400, "Choose an active human who can answer in this project."),
       );
     if ((yield* store.authorisation.mode(actor)) === "scoped") {
-      const candidate = person.tokenRole ? { ...person, role: person.tokenRole } : person;
+      // A token role can outlive the deployment setting that made it authoritative.
+      const tokenRoles = actor.roleSource === "token" || actor.roleSource === "lowerOfBoth";
+      const candidate =
+        tokenRoles && person.tokenRole ? { ...person, role: person.tokenRole } : person;
       const scope = yield* store.authorisation.load(candidate, undefined, "scoped");
       if (project.initiativeId || !isAdministrator(candidate)) {
         const eligible = yield* Effect.result(requireProjectContributor(scope, project));
