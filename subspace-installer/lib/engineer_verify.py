@@ -12,8 +12,10 @@ import subprocess
 import time
 
 from engineer_config import COMPONENT_NAME
-from engineer_inventory import redact
+from engineer_declare import Presence
+from engineer_inventory import InventorySnapshot, redact
 from engineer_model import API_CHECK, GATEWAY_CHECK
+from git_source import remote_key
 
 OBSERVED = 140  # bytes of a check's observed text (engineer_report)
 RESULT_LIMIT = 4096  # bytes of a stored result
@@ -41,8 +43,31 @@ def check(name, ok, text, at):
     return {"name": name, "ok": ok if isinstance(ok, bool) else None, "observed": observed(text), "at": at}
 
 
+def payload_revision(snapshot):
+    """Use only the inventory's clean installation proof for a process-free Subspace payload.
+
+    A JSON report, including deployedSource, cannot substitute for the private snapshot.
+    The live revision of the gateway still comes exclusively from process observations.
+    """
+    local = snapshot.components.get("subspace")
+    if not local or not local.installed or not local.observed_installation:
+        return None
+    pin, seen = local.installed, local.observed_installation
+    source = local.report.get("deployedSource")
+    if (local.report.get("status") != "match" or local.report.get("runningRevision") is not None
+            or not isinstance(source, dict) or source.get("state") is not Presence.READ
+            or source.get("localChanges") is not False or source.get("commit") != seen.commit
+            or not seen.repository or seen.repository != remote_key(pin.repo)
+            or seen.commit != pin.commit or not isinstance(seen.commit, str) or not COMMIT.fullmatch(seen.commit)):
+        return None
+    return seen.commit
+
+
 def revisions(inventory, target, at):
     """Compare every surveyed component and every requested commit, including absent targets."""
+    snapshot = inventory if type(inventory) is InventorySnapshot else None
+    if snapshot is not None:
+        inventory = snapshot.report
     reports = inventory.get("components") if isinstance(inventory, dict) else None
     if (not isinstance(reports, dict) or not reports or inventory.get("deploymentRepositoryFetch")
             or any(not isinstance(name, str) or not COMPONENT_NAME.fullmatch(name) or not isinstance(report, dict)
@@ -51,6 +76,9 @@ def revisions(inventory, target, at):
     running = {name: commit for name, report in reports.items()
                if isinstance(record := report.get("runningRevision"), dict)
                and isinstance(commit := record.get("commit"), str) and COMMIT.fullmatch(commit)}
+    if snapshot is not None and "subspace" in reports and reports["subspace"].get("runningRevision") is None:
+        if commit := payload_revision(snapshot):
+            running["subspace"] = commit
     if target is not None and (not isinstance(target, dict) or not target or any(
             not isinstance(name, str) or not COMPONENT_NAME.fullmatch(name)
             or not isinstance(commit, str) or not COMMIT.fullmatch(commit) for name, commit in target.items())):
