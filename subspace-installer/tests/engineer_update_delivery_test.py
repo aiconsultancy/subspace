@@ -302,11 +302,14 @@ class PendingMigrationTest(unittest.TestCase):
         wire = Checkpoint.resume(old, "digest").wire()
         self.assertEqual(wire["pending"], {"intended": "a" * 40, "delivered": True, "observations": 0,
                                            "visibility_polls": 2, "redeliveries": 0, "attempted": True,
-                                           "create_attempted": False, "create_polls": 0, "refused": None,
+                                           "create_attempted": True, "create_polls": 0, "refused": None,
                                            "reconcile_started": None, "reconcile_passes": 0})
         self.assertNotIn("create_pull", wire)
         self.assertNotIn("intended", wire)
         self.assertEqual(Checkpoint.resume(wire, "digest").wire(), wire)
+        # A flat intent did not record whether the POST was sent. Without a PR number, never send a second POST.
+        numbered = Checkpoint.resume({**old, "pull": 2}, "digest").wire()
+        self.assertFalse(numbered["pending"]["create_attempted"])
 
 
 class RepairedDeliveryTests(fixture.DeployStepTestCase):
