@@ -4552,7 +4552,11 @@ can report its current step by appending a step name to the file
 that every officer's engine, or Claude Agent SDK gateway, joins: directories
 0750, files 0640. The ledger records labels, repository keys, branches,
 heads, steps, exit statuses and times, never command lines, environment or
-output.
+output. Each record is written whole, as JSON with no trailing line feed,
+into a temporary file that is synced and renamed over the record, and then
+the directory is synced. A step is advisory: one the ledger cannot take is
+noted in the job's log and the job runs on. The first stop signal wins, and
+the supervisor exits with it however recording the ending goes.
 
 ## Verification
 
