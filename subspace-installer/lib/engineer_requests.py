@@ -253,10 +253,16 @@ REASK = Operation("reask", False, decode_reask, request_reask,
 def deploy_operations():
     import engineer_deploy_requests as controls
 
-    def operation(name, action, success, parse_body):
-        def handle_control(journal, args):
+    def operation(name, action, success, parse_body, *, admin):
+        def decode(peer, frame):
+            return peer.uid == ADMINISTRATOR or not admin, controls.decode(peer, frame)
+
+        def handle_control(journal, query):
+            allowed, args = query
+            if not allowed:
+                return Reply.NOT_AUTHORISED, {}
             try:
-                result = action(journal.db, **args)
+                return success, action(journal.db, **args)
             except controls.deploys.DeployWaiting:
                 return Reply.RETRY, {}
             except LookupError:
@@ -265,29 +271,24 @@ def deploy_operations():
                 return Reply.INVALID, {}
             except (OSError, ValueError):
                 return Reply.UNAVAILABLE, {}
-            if name == "deploy-status":
-                if not result and "rollout" not in args:
-                    return Reply.NOT_FOUND, {}
-                result = {"runs": result}
-                if len(encode_frame({"reply": success, **result})) > MAX_FRAME:
-                    return Reply.UNAVAILABLE, {}
-            if result is False:
-                return Reply.INVALID, {}
-            return success, {} if result is True else result
 
-        return Operation(name, False, controls.decode, handle_control, {success: parse_body, Reply.NOT_FOUND: bare})
+        return Operation(name, False, decode, handle_control,
+                         {success: parse_body, Reply.NOT_FOUND: bare, Reply.NOT_AUTHORISED: bare})
+
+    def read_runs(db, **args):
+        return controls.lookup(db, MAX_FRAME, **args)
 
     def repair(journal, request):
         kind, body = submit_request(journal, request)
         return (Reply.REPAIR if kind == Reply.ADMITTED else kind), body
 
     return {op.name: op for op in (
-        operation("deploy", controls.submit, Reply.DEPLOY, controls.deployed),
-        operation("deploy-status", controls.lookup, Reply.DEPLOY_STATUS, controls.records),
-        operation("check-now", controls.check, Reply.CHECK, controls.checked),
+        operation("deploy", controls.submit, Reply.DEPLOY, controls.deployed, admin=True),
+        operation("deploy-status", read_runs, Reply.DEPLOY_STATUS, controls.records, admin=False),
+        operation("check-now", controls.check, Reply.CHECK, controls.checked, admin=False),
         Operation("repair", True, controls.decode, repair, {Reply.REPAIR: admitted, Reply.REUSED: bare}),
-        operation("defer", controls.deploys.hold, Reply.DEFER, bare),
-        operation("resume", controls.deploys.release, Reply.RESUME, bare),
+        operation("defer", controls.hold, Reply.DEFER, bare, admin=True),
+        operation("resume", controls.release, Reply.RESUME, bare, admin=True),
     )}
 
 

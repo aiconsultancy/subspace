@@ -196,7 +196,7 @@ class Revoked(Exception):
     """submit's authorised hook said no: the transaction rolls back."""
 
 
-def rows(db, clause, *args):
+def rows(db, clause, *args, limit=-1):
     """The deploys matching clause; none in a journal without them, and no controls in one prepared before them."""
     present = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN "
                                             "('deploys', 'deploy_controls')")}
@@ -207,7 +207,7 @@ def rows(db, clause, *args):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
     found = []
-    for row in cursor.execute(f"SELECT d.*, {controls} WHERE " + clause + " ORDER BY d.id", args):
+    for row in cursor.execute(f"SELECT d.*, {controls} WHERE " + clause + " ORDER BY d.id LIMIT ?", (*args, limit)):
         record = dict(row)
         record.update({column: loaded(record[column]) for column in (*JSON_COLUMNS, "control")})
         record["control"] = record["control"] or {}
@@ -223,7 +223,7 @@ def active(db):
     return one(db, f"state NOT IN ({ENDING_SQL})")
 
 
-def reading(db, clock, clause, *args):
+def reading(db, clock, clause, *args, limit=-1):
     """The deploys as they stand now, at one moment: an expired hold reads as released. It never writes or takes the
     writer lock; a journal this code has not prepared reads as having no deploys, or none of their controls."""
     stamp = int(clock())
@@ -231,7 +231,7 @@ def reading(db, clock, clause, *args):
         journal = Journal(db, lambda: stamp, create=False)
     except ValueError:  # A new database, which no writer has prepared yet.
         return []
-    return [effective(journal, deploy) for deploy in rows(db, clause, *args)]
+    return [effective(journal, deploy) for deploy in rows(db, clause, *args, limit=limit)]
 
 
 def get(db, key=None, id=None, *, clock=time.time):

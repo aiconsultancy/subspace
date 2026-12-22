@@ -1,6 +1,8 @@
 """Local deployment controls. Admission uses the socket's existing grant and never runs a job inline."""
 
+import json
 import re
+import time
 import uuid
 
 import engineer_deploy_status as status
@@ -35,16 +37,20 @@ def decode(peer, frame):
             require(isinstance(names, list) and names and all(isinstance(n, str) for n in names))
         args["target_digest"] = args.pop("targetDigest")
     elif op == "deploy-status":
-        require(len(args) == 1 and args.keys() <= {"id", "rollout", "key"})
+        if "after" in args:
+            require(args.keys() == {"rollout", "after"} and valid_request_number(args["after"]))
+        else:
+            require(len(args) == 1 and args.keys() <= {"id", "rollout", "key"})
         if "id" in args:
             require(valid_request_number(args["id"]))
     elif op == "check-now":
         require(not args)
     elif op == "repair":
         require(args.keys() <= {"target", "requestID"})
-        key = args.get("requestID", str(uuid.uuid4()))
+        key = args["requestID"]
         require(isinstance(key, str))
         target = args.get("target")
+        require("target" not in args or target is not None)
         return Request(peer.channel, str(uuid.UUID(key)), "Check health and repair faults.", target)
     elif op == "defer":
         require(args.keys() <= {"key", "until", "reason"})
@@ -62,11 +68,36 @@ def record(row):
                       targetDigest=digest(row["target"]), due=row["due"], updated=row["updated"])
 
 
-def lookup(db, **args):
-    if "rollout" in args:
-        return [record(row) for row in deploys.runs_for_rollout(db, **args)]
-    row = deploys.get(db, **args)
-    return [record(row)] if row else []
+def lookup(db, limit, **args):
+    if "rollout" not in args:
+        row = deploys.get(db, **args)
+        if not row:
+            raise LookupError
+        rows = [row]
+    else:
+        rows = deploys.reading(db, time.time, "d.rollout=? AND d.id>?",
+                               args["rollout"], args.get("after", 0), limit=33)
+    runs = []
+    for row in rows:
+        item = record(row)
+        # Reserve space for the reply tag and the continuation cursor.
+        if len(json.dumps([*runs, item]).encode()) + 96 > limit or len(runs) == 32:
+            if not runs:
+                raise ValueError("Deployment record exceeds the frame limit")
+            return {"runs": runs, "after": runs[-1]["id"]}
+        runs.append(item)
+    return {"runs": runs}
+
+
+def hold(db, **args):
+    if not deploys.hold(db, **args):
+        raise deploys.DeployRefused("Too late to hold this run")
+    return {}
+
+
+def release(db, **args):
+    deploys.release(db, **args)
+    return {}
 
 
 def submit(db, **args):
@@ -91,7 +122,9 @@ def checked(body):
 
 
 def records(body):
-    require(body.keys() == {"runs"} and isinstance(body["runs"], list))
+    require(body.keys() in ({"runs"}, {"runs", "after"}) and isinstance(body["runs"], list))
+    if "after" in body:
+        require(valid_request_number(body["after"]))
     for row in body["runs"]:
         require(isinstance(row, dict) and valid_request_number(row.get("id")) and fingerprint(row.get("key"))
                 and fingerprint(row.get("targetDigest")) and isinstance(row.get("state"), str))
@@ -111,7 +144,9 @@ def verbs(parsers, handler, number, request_id):
     deploy.add_argument("--rollout")
     deploy.add_argument("--retry", action="store_true")
     deploy.add_argument("--now", action="store_true")
-    selector = verb("deploy-status").add_mutually_exclusive_group(required=True)
+    lookup_parser = verb("deploy-status")
+    lookup_parser.add_argument("--after", type=number, help="continue a rollout after this deployment ID")
+    selector = lookup_parser.add_mutually_exclusive_group(required=True)
     selector.add_argument("--id", type=number)
     selector.add_argument("--key")
     selector.add_argument("--rollout")

@@ -29,7 +29,7 @@ class Controls(socket_tests.Fixture):
 
     def send(self, op, **args):
         frame = {"op": op, **args}
-        messages = self.handle(frame)[1]
+        messages = self.handle(frame, 0)[1]
         self.assertEqual(messages[0], {"reply": "ready"})
         reply = messages[1]
         intake.parse(intake.replies(intake.OPERATIONS[op]), reply)
@@ -73,6 +73,25 @@ class Controls(socket_tests.Fixture):
         self.assertEqual(self.handle({"op": "resume"}, socket_tests.OUTSIDER)[1], [{"reply": "not-authorised"}])
         run = self.send("deploy", **self.args, now=True)
         self.assertEqual(self.send("deploy-status", id=run["id"])["runs"][0]["state"], "held")
+
+    def test_granted_requester_can_check_but_cannot_control_installation(self):
+        for frame in ({"op": "deploy", **self.args}, {"op": "resume"}, {"op": "defer", "reason": "hold"}):
+            self.assertEqual(self.handle(frame)[1][-1], {"reply": "not-authorised"})
+        self.assertEqual(self.handle({"op": "check-now"})[1][-1]["reply"], "check-admitted")
+        self.assertEqual(self.handle({"op": "repair"})[1][-1]["reply"], "invalid")
+
+    def test_rollout_continuation_returns_each_deployment_once(self):
+        self.send("deploy", **self.args)
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE deploys SET state='done'")
+            for n in range(2, 36):
+                db.execute("INSERT INTO deploys (key, trigger, scope, target, state, phase, rollout, created, updated) "
+                           "SELECT ?, trigger, scope, target, state, phase, rollout, created, updated FROM deploys "
+                           "WHERE id=1", (f"{n:064x}",))
+        page = self.send("deploy-status", rollout="wave")
+        rest = self.send("deploy-status", rollout="wave", after=page["after"])
+        self.assertNotIn("after", rest)
+        self.assertEqual([r["id"] for r in page["runs"] + rest["runs"]], list(range(1, 36)))
 
     def test_cli_and_response_bound(self):
         with patch.object(intake.updates, "UPDATE_ENABLED", True):
