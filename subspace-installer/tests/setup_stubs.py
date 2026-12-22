@@ -55,6 +55,8 @@ def staged_files(runtime, files=()):
 
 
 def installed_source(cfg, **_):
+    if runtime.APP.resolve() == Path("/opt/subspace-fleet"):
+        raise AssertionError("A staged checkout needs a fixture application directory")
     source = cfg["stargate"]
     repo, ref = source["repo"], source["ref"]
     base = checkout_path(runtime.APP, repo, ref)
@@ -159,8 +161,10 @@ def empty_host(root=None):
             (root / "etc").mkdir()
             (root / "state").mkdir()
         etc = root / "etc"
-        stack.enter_context(patch.multiple(runtime, ETC=etc, STATE=root / "state", IRC_CERTS=etc / "irc-certs",
+        stack.enter_context(patch.multiple(runtime, APP=root / "app", ETC=etc, STATE=root / "state",
+                                           IRC_CERTS=etc / "irc-certs",
                                            SESSIONS=etc / "sessions"))
+        stack.enter_context(patch.object(runtime.installer_io, "APP", root / "app"))
         stack.enter_context(engineer_grant_under(root))
         # Nothing installed: the plan never runs the host's Node to check the screenshot tools.
         stack.enter_context(patch.object(screenshots, "installed_packages", lambda names: set()))
@@ -374,6 +378,8 @@ def install(fleet_setup, *names):
                                      (fleet_setup, "SETUP_LOCK", Path(folder.name) / "setup.lock"),
                                      (fleet_setup, "INSTALLER_LOCK", Path(folder.name) / "installer.lock"),
                                      (runtime, "INSTALL_LOCK", Path(folder.name) / "installer.lock"),
+                                     (runtime, "APP", Path(folder.name) / "app"),
+                                     (runtime.installer_io, "APP", Path(folder.name) / "app"),
                                      (runtime, "ETC", Path(folder.name) / "installed"),
                                      (runtime, "STATE", Path(folder.name) / "state"),
                                      (runtime, "SESSIONS", Path(folder.name) / "installed" / "sessions"),

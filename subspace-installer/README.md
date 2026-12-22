@@ -3457,9 +3457,12 @@ entry point from it:
 ```sh
 sudo install -d -m 0700 /root/subspace-archive
 (
-  set -eo pipefail
+  set -e
   source_dir=$(sudo mktemp -d /root/subspace-archive/source.XXXXXXXX)
-  git -c tar.umask=0022 archive HEAD | sudo tar -x --no-same-permissions -C "$source_dir"
+  archive=$(mktemp)
+  trap 'rm -f "$archive"' EXIT
+  git -c tar.umask=0022 archive HEAD > "$archive"
+  sudo tar -x --no-same-permissions -C "$source_dir" < "$archive"
   sudo "$source_dir/subspace-installer/tests/engineer_prepare_update.py" --yes
 )
 ```

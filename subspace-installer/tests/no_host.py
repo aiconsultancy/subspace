@@ -44,12 +44,13 @@ def denied(path):
 def _hook(event, args):
     if event in EVENTS and args and not isinstance(args[0], int) and denied(args[0]):
         path = os.fsdecode(args[0])
-        tests = [f"{os.path.basename(frame.filename)}:{frame.lineno} {frame.name}"
-                 for frame in traceback.extract_stack()[:-1]
-                 if "/tests/" in os.path.abspath(frame.filename) and frame.name.startswith(("test", "setUp"))]
+        tests = [f"{os.path.basename(frame.f_code.co_filename)}:{line} {frame.f_code.co_name}"
+                 for frame, line in traceback.walk_stack(sys._getframe(1))
+                 if "/tests/" in os.path.abspath(frame.f_code.co_filename)
+                 and frame.f_code.co_name.startswith(("test", "setUp"))]
         destination = os.environ.get("NO_HOST_LOG", "/dev/stderr")
         with open("/dev/stderr" if denied(destination) else destination, "a") as log:
-            log.write(f"NO-HOST {event} {path} | {tests[-1] if tests else '?'} | pid {os.getpid()}\n")
+            log.write(f"NO-HOST {event} {path} | {tests[0] if tests else '?'} | pid {os.getpid()}\n")
         raise PermissionError(13, "Permission denied (no host)", path)
 
 
