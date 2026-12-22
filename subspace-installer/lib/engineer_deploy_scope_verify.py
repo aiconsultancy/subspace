@@ -30,6 +30,8 @@ nor None):
   the same samples, are the caller's to ensure. For a deployment target the collector also samples the
   installed materialisation (never the remote or survey mirror) for this same request. Its repository and
   commit must match the admitted selection, and its timestamp follows the same rules as component pins.
+  components must be the independently observed installed pair, compared with the receipt by the collector.
+  Missing evidence gives EVIDENCE_MISSING and a conflicting local origin or commit gives PIN_MISMATCH.
 
 It proves (Proof) only when all of these hold, else it names the first failure as a Reason, failing closed:
 - UNREADABLE: the reader refused the whole read (an unavailable journal, or contention).
@@ -126,7 +128,7 @@ class InstalledDeployment(NamedTuple):
     repository: str
     commit: str
     at: int
-    components: dict
+    components: dict[str, tuple[str, str]]
 
 
 class Gathered(NamedTuple):
@@ -164,7 +166,7 @@ def identity(value):
     return type(value) is Request and all(stamp(field) is not None for field in value)
 
 
-def validate(held, config, request, expected, drift, max_age, now):
+def validate(*, held, config, request, expected, drift, max_age, now):
     if stamp(max_age) is None or stamp(now) is None or drift is not None and stamp(drift) is None:
         raise ValueError("max_age, now and drift are times in epoch seconds")
     require_expected(expected)
@@ -176,15 +178,8 @@ def validate(held, config, request, expected, drift, max_age, now):
         raise ValueError("request must be a Request of the check, its run and its requested time")
 
 
-def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age, now):
-    """Proof, or the Reason it fails (the module docstring). Only the caller's own inputs raise, ValueError."""
-    validate(held, config, request, expected, drift, max_age, now)
-    if type(snapshot) is not Snapshot and type(snapshot) is not Refusal:
-        raise ValueError("snapshot must be engineer_deploy_proof_reader.read's Snapshot or Refusal")
-    if gathered is not None and type(gathered) is not Gathered:
-        raise ValueError("gathered must be a Gathered or None")
-    if type(snapshot) is Refusal:
-        return Reason.UNREADABLE
+def admission(snapshot, *, held, config, request, drift, deployment):
+    """Return local pins or the refusal that prevents collecting a fresh batch."""
     deploy, plan, check = snapshot
     if (type(deploy) is not Deploy or deploy.state is not DeployState.DONE or deploy.scope != "fleet"
             or deploy.plan != held.plan or stamp(deploy.phase.get("done")) is None):
@@ -197,11 +192,8 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
         return Reason.PLAN
     if deploy.target.get("settings", {}) != {}:
         return Reason.UNCOVERED
-    sample = None
-    if "deployment" in deploy.target:
-        if gathered is None or type(gathered.deployment) is not InstalledDeployment:
-            return Reason.UNCOVERED
-        sample = gathered.deployment
+    if "deployment" in deploy.target and not deployment:
+        return Reason.UNCOVERED
     admitted = write_set(deploy._asdict(), config, target_digest)  # The same target, matched to held and the plan.
     entry, writes = frozen(deploy.phase_inputs)
     if admitted is None or entry is None or writes != admitted:
@@ -213,6 +205,26 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
         return Reason.REQUEST
     if not request.requested > deploy.phase["done"] or drift is not None and not request.requested > drift:
         return Reason.REUSED  # Pending or not: a check coalesced onto an earlier request never answers this one.
+    return pins
+
+
+def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age, now):
+    """Proof, or the Reason it fails (the module docstring). Only the caller's own inputs raise, ValueError."""
+    validate(held=held, config=config, request=request, expected=expected, drift=drift, max_age=max_age, now=now)
+    if type(snapshot) is not Snapshot and type(snapshot) is not Refusal:
+        raise ValueError("snapshot must be engineer_deploy_proof_reader.read's Snapshot or Refusal")
+    if gathered is not None and type(gathered) is not Gathered:
+        raise ValueError("gathered must be a Gathered or None")
+    if type(snapshot) is Refusal:
+        return Reason.UNREADABLE
+    deploy, _, check = snapshot
+    sample = gathered.deployment if gathered is not None else None
+    pins = admission(snapshot, held=held, config=config, request=request, drift=drift,
+                     deployment=type(sample) is InstalledDeployment)
+    if isinstance(pins, Reason):
+        return pins
+    if "deployment" not in deploy.target:
+        sample = None
     if check.verification is None:
         return Reason.PENDING
     record = checked(check.verification, request.requested, now, expected)

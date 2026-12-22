@@ -17,7 +17,7 @@ from engineer_deploy_recheck import Collected  # noqa: E402
 from engineer_deploy_check import Outcome, expected_checks, settle  # noqa: E402
 from engineer_deploy_model import DeployState  # noqa: E402
 from engineer_deploy_proof_reader import Refusal, read  # noqa: E402
-import engineer_deploy_recheck as recheck  # noqa: E402
+import engineer_deploy_recheck as rechecks  # noqa: E402
 import engineer_deploy_scope_verify as scope_verify  # noqa: E402
 from engineer_deploy_scope_verify import Gathered, Held, Proof, Reason, Request, prove  # noqa: E402
 from engineer_deploy_status import check_now  # noqa: E402
@@ -136,26 +136,27 @@ class Prove(unittest.TestCase):
         self.store("UPDATE deploy_checks SET verification=NULL, at=NULL")
         repo = target["deployment"]["repository"]
         self.config["deploymentRepositoryUrl"] = repo
-        return recheck.installed.LocalPins(repo, A, {"subspace": (pin("subspace")["repository"], A)})
+        return rechecks.installed.LocalPins(repo, A, {name: (pin(name)["repository"], A)
+                                                     for name in ("subspace", "stargate")})
 
     def recheck(self, receipt, collect=None, now=AT, observed=None):
         def batch():
             return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
 
-        with mock.patch.object(recheck.installed, "capture", return_value=receipt) as capture:
-            if receipt is False:
-                self.addCleanup(capture.assert_not_called)
-            return recheck.settle_and_prove(
+        capture = mock.Mock(return_value=receipt)
+        if receipt is False:
+            self.addCleanup(capture.assert_not_called)
+        return rechecks.settle_and_prove(
                 self.db, deploy=3, held=self.held, config=self.config, request=ADMITTED, expected=EXPECTED,
                 collect=collect or batch, drift=DRIFT, max_age=300, clock=lambda: now,
-                observe=lambda: receipt.components if observed is None else observed)
+                capture=capture, observe=lambda: receipt.components if observed is None else observed)
 
     def test_recheck_uses_only_the_committing_collection_and_local_receipt(self):
         receipt = self.pending_batch()
         result = self.recheck(receipt)
         self.assertIsInstance(result, Proof)
         self.assertEqual(result.deployment_commit, A)
-        self.assertEqual(self.recheck(receipt), Outcome.ALREADY)
+        self.assertEqual(self.recheck(receipt), rechecks.Unsettled(Outcome.ALREADY))
 
     def test_recheck_rejects_missing_or_contradictory_materialisation(self):
         receipt = self.pending_batch()
@@ -174,6 +175,21 @@ class Prove(unittest.TestCase):
     def test_receipt_alone_cannot_cover_a_drifted_component(self):
         self.assertIs(self.recheck(self.pending_batch(), observed={}), Reason.PIN_MISMATCH)
 
+    def test_other_half_of_the_installed_pair_must_match_even_for_one_selected_component(self):
+        receipt = self.pending_batch()
+        self.assertIs(self.recheck(receipt, observed={"subspace": receipt.components["subspace"]}), Reason.PIN_MISMATCH)
+        self.assertIsNone(self.snapshot().check.verification)
+
+    def test_drift_while_probing_rolls_back_the_settlement(self):
+        receipt = self.pending_batch()
+
+        def move():
+            self.store("UPDATE deploys SET state='recovering' WHERE id=3")
+            return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
+
+        self.assertEqual(self.recheck(receipt, move), rechecks.Unsettled(Outcome.STALE))
+        self.assertIsNone(self.snapshot().check.verification)
+
     def test_bad_config_does_not_consume_a_pending_check(self):
         receipt = self.pending_batch()
         self.config.clear()
@@ -186,7 +202,7 @@ class Prove(unittest.TestCase):
             receipt = self.pending_batch()
             self.store(f"UPDATE deploy_checks SET {field}={field}-1")
             probe = mock.Mock()
-            self.assertEqual(self.recheck(receipt, probe), Reason.REQUEST)
+            self.assertEqual(self.recheck(False, probe), Reason.REQUEST)
             probe.assert_not_called()
             self.assertIsNone(self.snapshot().check.verification)
 
@@ -210,7 +226,7 @@ class Prove(unittest.TestCase):
             self.assertIs(settle(self.db, 1, self.verification, expected=EXPECTED, clock=lambda: AT), Outcome.SETTLED)
             return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
 
-        self.assertEqual(self.recheck(receipt, race), Outcome.ALREADY)
+        self.assertEqual(self.recheck(receipt, race), rechecks.Unsettled(Outcome.ALREADY))
 
     def test_merged_deployment_requires_a_fresh_local_sample_on_this_request(self):
         target = {**selection("subspace", deployment=True), "upgrade": True}

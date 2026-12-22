@@ -199,7 +199,7 @@ def settle(db, check_id, verify, *, expected, clock=time.time):
     return save(db, check_id, run, requested, record)
 
 
-def save(db, check_id, run, requested, record):
+def save(db, check_id, run, requested, record, *, confirm=None):
     """The compare-and-set in a transaction this function begins and ends itself, explicitly, so it neither relies on
     nor disturbs the connection's transaction handling (the module docstring lists the supported connections)."""
     text = json.dumps(record, sort_keys=True, separators=(",", ":"))
@@ -221,6 +221,10 @@ def save(db, check_id, run, requested, record):
         else:
             outcome = lost(db.execute("SELECT run, requested, verification FROM deploy_checks WHERE id=?",
                                       (check_id,)).fetchone(), run, requested)
+        # A scoped proof must still match the plan and deployment in this same transaction.
+        if changed == 1 and confirm is not None and not confirm():
+            db.execute("ROLLBACK")
+            return Outcome.STALE
         db.execute("COMMIT" if changed == 1 else "ROLLBACK")
     except BaseException as error:
         if db.in_transaction:
