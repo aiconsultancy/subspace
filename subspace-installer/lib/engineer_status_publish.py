@@ -52,19 +52,12 @@ The document, version 1 (every field always present; a renderer ignores fields i
 Standard library only.
 """
 
-from contextlib import closing
 from itertools import islice
-import os
-import stat
-import sys
 import json
 import re
 import sqlite3
 import time
 
-from durable_file import write_durable
-from engineer_model import STATE
-import installer_io
 from engineer_deploy_model import DeployState, Failure
 import engineer_deploy_status as deploy_status
 from engineer_plan_model import PlanState
@@ -97,8 +90,7 @@ class Projection:
     omitted field, a null in a nullable field, a whole absent input and a field it does not read are never counted.
     Entries cut later to fit DOCUMENT_LIMIT are not counted here; `truncated` reports them."""
 
-    def __init__(self, *, gateway=False):
-        self.gateway = gateway
+    def __init__(self):
         self.redacted = 0
 
     def drop(self, value, unknown=None):
@@ -131,8 +123,7 @@ class Projection:
         return result
 
     def name(self, value):
-        # The gateway schema does not accept dots, even in otherwise safe aliases.
-        return value if disclosable(value) and (not self.gateway or "." not in value) else self.drop(value)
+        return value if disclosable(value) else self.drop(value)
 
     def digest(self, value):
         return value if isinstance(value, str) and DIGEST.fullmatch(value) else self.drop(value)
@@ -295,11 +286,11 @@ def fitted(document):
     return document
 
 
-def projected(deploy, *, now, rollout=None, next_update=None, reports=None, health_max_age=HEALTH_MAX_AGE, gateway=False):
+def projected(deploy, *, now, rollout=None, next_update=None, reports=None, health_max_age=HEALTH_MAX_AGE):
     """The version-1 document (the module docstring) from a §4 snapshot, or None when it could not be read, and the
     rollout, plan and report summaries. Any JSON-shaped value is accepted: a malformed one is dropped, not raised."""
     now = int(now)
-    build = Projection(gateway=gateway)
+    build = Projection()
     if deploy is None:
         snapshot, error = {}, "snapshot-unavailable"
     elif isinstance(deploy, dict):
@@ -348,7 +339,7 @@ def report_counts(db):
     return {"queued": counts.get("queued", 0), "uncertain": counts.get("uncertain", 0)}
 
 
-def gathered(db, config=None, *, clock=time.time, rollout=None, gateway=False):
+def gathered(db, config=None, *, clock=time.time, rollout=None):
     """The document from this VM's journal: A's §4 snapshot, the plan in flight and the report counts. It only reads.
     A journal without some of those tables gives their unknown form; one A's snapshot cannot read gives `error`. The
     rollout summary comes from the caller: this module reads no rollout state."""
@@ -364,33 +355,4 @@ def gathered(db, config=None, *, clock=time.time, rollout=None, gateway=False):
         reports = report_counts(db)
     except sqlite3.Error:
         reports = None
-    return projected(deploy, now=clock(), rollout=rollout, next_update=update, reports=reports, gateway=gateway)
-
-
-def publish(database, group, *, directory=STATE / "engineer-status", config=None, clock=time.time):
-    """The installer owns the parent. Only the Engineer writes, serialised by check.lock."""
-    info = directory.lstat()
-    if (type(group) is not int or group <= 0 or info.st_uid != os.geteuid() or info.st_gid != group
-            or not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o2750
-            or installer_io.has_access_acl(directory)):
-        raise ValueError("Invalid status directory")
-    try:
-        os.getxattr(directory, "system.posix_acl_default", follow_symlinks=False)
-    except OSError as error:
-        if error.errno not in installer_io.NO_XATTRS:
-            raise
-    else:
-        raise ValueError("Unexpected inherited permissions")
-    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-        db.execute("BEGIN")
-        document = gathered(db, config, clock=clock, gateway=True)
-    write_durable(directory / "status.json", encoded(document).decode("utf-8"), 0o640)
-
-
-def after_pass(config):
-    """A missing or stale display never prevents the next repair pass."""
-    if config.status_group is not None:
-        try:
-            publish(config.database, config.status_group)
-        except Exception as error:  # noqa: BLE001 - never include journal details or paths in the diagnostic
-            print(f"Engineer status publication unavailable ({type(error).__name__})", file=sys.stderr)
+    return projected(deploy, now=clock(), rollout=rollout, next_update=update, reports=reports)

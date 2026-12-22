@@ -43,13 +43,14 @@ class EntryTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             app = Path(directory)
             for source, destination, _, optional in parse((base / "lib/payload.list").read_text()):
-                if not optional and destination.startswith("lib/") and destination.endswith(".py"):
+                if not optional and destination.startswith("lib/"):
                     target = app / destination
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes((base / source).read_bytes())
             # The installer checkout contains more modules than the service payload.
             program = ("import sys; sys.path.insert(0, sys.argv[1]); "
-                       "import engineer_installed_pins, engineer_deploy_apply, engineer_deploy_scope_verify")
+                       "import engineer, engineer_status_export, engineer_installed_pins, engineer_deploy_apply, "
+                       "engineer_deploy_scope_verify")
             subprocess.run([sys.executable, "-IB", "-c", program, str(app / "lib")], cwd=app, check=True)
             subprocess.run([sys.executable, "-EBs", planner(app), "--help"], cwd=app,
                            stdout=subprocess.DEVNULL, check=True)

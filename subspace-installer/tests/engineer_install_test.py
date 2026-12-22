@@ -629,6 +629,24 @@ class SettingsTests(unittest.TestCase):
         unit = engineer_model.ENGINEER_PAIR_MOUNT
         self.assertEqual(runtime.fleet_sections.decode_unit_list(f"{unit}\nother.mount\n"), ((unit,), 1))
 
+    def test_status_needs_an_enabled_build_and_a_capable_shared_operator_gateway(self):
+        cfg = {"engineer": {"account": "example"}, "stargate": {"api": {"port": 8000}}}
+        shared = SimpleNamespace(primary=True, user=runtime.GATEWAY)
+        native = SimpleNamespace(primary=True, user="example-officer")
+        source = SimpleNamespace(has=lambda name: name == "engineer_status")
+        with patch.object(engineer_install, "UPDATE_ENABLED", False):
+            self.assertIsNone(runtime.operator_status_group(cfg, source, [shared]))
+        with patch.object(engineer_install, "UPDATE_ENABLED", True), patch.object(runtime, "directory") as create, \
+                patch.object(runtime, "group_id", return_value=42), patch.object(runtime.pwd, "getpwnam",
+                return_value=SimpleNamespace(pw_uid=40)), patch("engineer_status_export.check_directory") as verify:
+            self.assertIsNone(runtime.operator_status_group(cfg, source, [native]))
+            self.assertIsNone(runtime.operator_status_group(cfg, SimpleNamespace(has=lambda _: False), [shared]))
+            create.assert_not_called()
+            self.assertEqual(runtime.operator_status_group(cfg, source, [shared]), 42)
+            path = runtime.STATE / "engineer-status"
+            create.assert_called_once_with(path, 0o2750, ENGINEER_USER, 42)
+            verify.assert_called_once_with(path, 40, 42)
+
     def test_settings_name_each_components_source_and_the_service_accepts_them(self):
         url = "https://git.example.com/example/deployment.git"
         cfg = enabled(LOCAL_IRC, deploymentRepository=url)
@@ -681,8 +699,9 @@ class SettingsTests(unittest.TestCase):
         own = engineer_install.unit_files(home, runtime.ETC, runtime.APP, **UNIT_FIXTURE)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "engineer.json"
-            path.write_text(json.dumps({**settings, "units": ["subspace-fleet-gateway.service", *own]}))
+            path.write_text(json.dumps({**settings, "statusGroup": 42, "units": ["subspace-fleet-gateway.service", *own]}))
             loaded = engineer.load_config(path)
+        self.assertEqual(loaded.status_group, 42)
         self.assertEqual(loaded.units, ("subspace-fleet-gateway.service", "subspace-fleet-engineer-model.service",
                                         "subspace-fleet-engineer-daily.timer"))
         self.assertIn("subspace-fleet-engineer-daily.service", own)

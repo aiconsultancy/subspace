@@ -77,8 +77,10 @@ def health(journal):
     failing = sorted(filter(None, (name(check) for check, ok in checks.items() if ok is False)))
     # The display filter excludes real probe names such as "Subspace API". Decide from the raw verdicts.
     known = bool(checks) and all(type(ok) is bool for ok in checks.values()) and not last.get("deferred")
-    return {"at": last["at"], "ok": (all(checks.values()) and not last.get("faults")) if known else None,
-            "failing": failing[:DECISIONS]}
+    ok = not last.get("faults") if known else None
+    if any(value is False for value in checks.values()):
+        ok = False  # Even a deferred pass may have observed a failure whose name cannot be displayed.
+    return {"at": last["at"], "ok": ok, "failing": failing[:DECISIONS]}
 
 
 def run(deploy, **fields):

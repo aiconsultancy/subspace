@@ -5140,6 +5140,21 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
+def operator_status_group(cfg, source, checks):
+    """Only the shared gateway account can read status. Never grant an officer account access."""
+    if not (engineer_install.UPDATE_ENABLED and cfg["engineer"] and cfg["stargate"]["api"]
+            and any(check.primary and check.user == GATEWAY for check in checks) and source.has("engineer_status")):
+        return None
+    from engineer_status_export import check_directory
+
+    user, _ = engineer_account()
+    path = STATE / "engineer-status"
+    gid = group_id(GATEWAY)
+    directory(path, 0o2750, user, gid)
+    check_directory(path, pwd.getpwnam(user).pw_uid, gid)
+    return gid
+
+
 def engineer_units(cfg, service_passwords, others, checkout=None, *, status_group=None):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay. Turned off,
     its settings stay until install.sh's start_engineer has retired the units that read them."""
@@ -5161,7 +5176,6 @@ def engineer_units(cfg, service_passwords, others, checkout=None, *, status_grou
     require(gid is not None, "The Chief Engineer's account is missing; its settings were not written.")
     uid = pwd.getpwnam(user).pw_uid
     if status_group is not None:
-        directory(STATE / "engineer-status", 0o2750, user, status_group)
         settings["statusGroup"] = status_group
     check_gid = engineer_install.provision_check_group() if engineer_install.UPDATE_ENABLED else None
     files = engineer_install.unit_files(home, ETC, APP, owner=(uid, gid), memory_mib=memory.total_memory(),
@@ -5803,7 +5817,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     if first:
         write(roster, json_text(checks))
     checkout = source.path
-    status_group = None
+    status_group = operator_status_group(cfg, source, checks)
     for (group, options), check in zip(groups.items(), checks, strict=True):
         user, home, environment = options["user"], options["home"], options["environment"]
         data = home / ("gateway" if user != GATEWAY else "data")
@@ -5848,9 +5862,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
                     "allowedNetworks": ["127.0.0.0/8", "::1/128"], "fleetName": cfg["name"],
                     "corsOrigins": cfg["stargate"]["api"]["corsOrigins"],
                 }
-                if (cfg["engineer"] and engineer_install.UPDATE_ENABLED and user == GATEWAY
-                        and source.has("engineer_status")):
-                    status_group = group_id(GATEWAY)
+                if status_group is not None:
                     settings["api"]["engineer"] = True
                 if source.has("pull_request_repositories") and (
                         repositories := pull_request_repositories(cfg, homes)):

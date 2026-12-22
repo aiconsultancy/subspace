@@ -21,7 +21,7 @@ import engineer_jobs as jobs
 from engineer_launcher import check_model_settings
 import engineer_config
 import engineer_deploy_status as deploy_status
-import engineer_status_publish as status_publish
+import engineer_status_export as status_export
 import engineer_survey as survey
 import engineer_update_entry as updates
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
@@ -727,7 +727,7 @@ class Engineer:
             result = self.observe_only(Fault(PASS_CHECK, "check failed", "unexpected error during the repair pass"),
                                        checked, uncounted(checked))
         self.record(result, previous)
-        status_publish.after_pass(self.config)
+        status_export.after_pass(self.config)
 
     @staticmethod
     def held_since(result, previous, now):
