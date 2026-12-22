@@ -443,8 +443,10 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("ExecStart=/usr/bin/python3 -B /opt/subspace-fleet/lib/engineer_survey.py "
                       "/srv/example/etc/engineer.json", survey.splitlines())
         # The optional survey is never enabled, so activation leaves it to install.sh's start after the cutover.
-        self.assertTrue({"Type=exec", "Wants=network-online.target",
+        self.assertTrue({"Type=oneshot", "Wants=network-online.target",
                          "After=network-online.target docker.service"} <= set(survey.splitlines()))
+        self.assertIn(f"TimeoutStartSec={engineer_install.SURVEY_START_TIMEOUT}", survey.splitlines())
+        self.assertGreater(engineer_install.SURVEY_START_TIMEOUT, 600)
         self.assertNotIn("[Install]", survey)
         self.assertNotIn("Restart=always", survey)
         self.assertNotRegex(survey, r"NoNewPrivileges|ProtectSystem|LoadCredential")
@@ -481,6 +483,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("Options=mode=0750,uid=990,gid=991,size=8192M,nr_inodes=2097152,nosuid,nodev,noswap\n", mount)
         self.assertIn(f"SupplementaryGroups={engineer_model.ENGINEER_CHECK_GROUP}\n", unit)
         self.assertIn(f"RequiresMountsFor={engineer_model.UPDATE_SCRATCH}\n", unit)
+        self.assertIn(f"After={engineer_model.SURVEY}\n", unit)
         self.assertIn("MemoryMax=4096M\nMemorySwapMax=0\n", unit)
         self.assertNotIn("TemporaryFileSystem", unit)
 

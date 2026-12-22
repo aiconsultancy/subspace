@@ -12,12 +12,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_forge import (CREDENTIAL, Forge, ForgeError, HTTPFailure, NoAnswer, Pull, StaleHead, Unconfirmed,  # noqa: E402
+from engineer_forge import (CREDENTIAL, CreateRejected, Forge, ForgeError, HTTPFailure, NoAnswer, Publication, Pull, RateLimited, StaleHead, Unconfirmed,  # noqa: E402
                             merge_record)
 from engineer_git import ISOLATED, ORIGINAL_OBJECTS, Result, git as hardened_git, run  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git  # noqa: E402
@@ -44,6 +45,7 @@ class FakeForge:
         self.calls = []
         self.lose_reply = False
         self.create_error = None
+        self.create_error_body = None
         self.fail_recovery_lookup = False
         self.commit_create = True
         self.replies = {}
@@ -78,7 +80,8 @@ class FakeForge:
             if self.commit_create:
                 self.row = pull()
             if self.create_error:
-                raise HTTPError(request.full_url, self.create_error, TOKEN, None, None)
+                body = BytesIO(self.create_error_body) if self.create_error_body is not None else None
+                raise HTTPError(request.full_url, self.create_error, TOKEN, None, body)
             if self.lose_reply:
                 raise URLError(TOKEN)  # diagnostics must not echo the transport's text
             value = self.row
@@ -112,6 +115,24 @@ class ForgeTests(unittest.TestCase):
         self.fake = FakeForge()
         self.forge = Forge(REPO, TOKEN, opener=self.fake.open)
 
+    def test_lazy_authenticated_requests_use_the_shared_throttle_classifier(self):
+        minted = []
+
+        def token():
+            minted.append(True)
+            return TOKEN
+
+        def opener(request, *, timeout):
+            self.assertEqual(request.get_header("Authorization"), f"Bearer {TOKEN}")
+            raise HTTPError(request.full_url, 403, "fixture", {}, BytesIO(b'{"message":"secondary rate limit"}'))
+
+        forge = Forge(REPO, token, opener=opener)
+        self.assertEqual(minted, [])
+        with self.assertRaises(RateLimited) as refused:
+            forge.default_branch()
+        self.assertEqual(refused.exception.code, 403)
+        self.assertEqual(minted, [True])
+
     def create(self):
         return self.forge.publication(BRANCH, "main").find_or_create(SHA, "Fixture update", "Engineer-Plan: 42")
 
@@ -119,7 +140,7 @@ class ForgeTests(unittest.TestCase):
         self.fake.lose_reply = True
         self.assertEqual(self.create(), Pull(17, SHA, "open", None))
         self.assertEqual(self.fake.calls, [("GET", "/pulls"), ("GET", ""),
-                                           ("GET", BRANCH_REF),
+                                           ("GET", "/pulls"), ("GET", BRANCH_REF),
                                            ("POST", "/pulls"), ("GET", "/pulls"), ("GET", "/pulls/17")])
         self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
         self.assertEqual(self.create().merged_commit, MERGED)
@@ -132,7 +153,7 @@ class ForgeTests(unittest.TestCase):
             self.create()
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertEqual([call for call in self.fake.calls if call[1] == "/pulls"],
-                         [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
+                         [("GET", "/pulls"), ("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
 
     def test_create_422_with_empty_lookup_waits_for_visibility(self):
         self.fake.commit_create = False
@@ -141,7 +162,15 @@ class ForgeTests(unittest.TestCase):
             self.create()
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertEqual([call for call in self.fake.calls if call[1] == "/pulls"],
-                         [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
+                         [("GET", "/pulls"), ("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
+
+    def test_create_422_with_empty_lookup_is_a_definite_refusal(self):
+        self.fake.commit_create = False
+        self.fake.create_error = 422
+        self.fake.create_error_body = b'{"errors":[{"message":"No commits between the refs"}]}'
+        with self.assertRaisesRegex(CreateRejected, "no commits between"):
+            self.create()
+        self.assertEqual(self.fake.calls[-1], ("POST", "/pulls"), "definite validation needs no recovery lookup")
 
     def test_create_422_with_an_existing_pr_recovers_its_identity(self):
         self.fake.create_error = 422
@@ -226,7 +255,6 @@ class ForgeTests(unittest.TestCase):
         self.assertEqual(self.forge.checks(SHA), {"commit": SHA, "runs": [
             {"name": "Project checks", "status": "completed", "conclusion": "success"}],
             "statuses": [{"context": "Legacy check", "state": "pending"}]})
-        self.assertEqual(self.forge.default_head(), MERGED)
         del self.fake.replies[checks]["check_runs"][0]["conclusion"]  # GitHub may leave it out while queued.
         self.assertIsNone(self.forge.checks(SHA)["runs"][0]["conclusion"])
         replies = copy.deepcopy(self.fake.replies)
@@ -290,6 +318,17 @@ class ForgeTests(unittest.TestCase):
     def publication(self):
         return self.forge.publication(BRANCH, "main")
 
+    def publish(self, store, runner, commit):
+        # Git transport tests below check the actual ref/lease, independently of GitHub's POST contract.
+        def transport(argv, *args, **kwargs):
+            result = runner(argv, *args, **kwargs)
+            if "push" in argv and result.ok:
+                self.fake.branch_commit = commit  # Expose the successful Git write to the fixture REST endpoint.
+            return result
+
+        with patch.object(Publication, "find_or_create", return_value=Pull(17, commit, "open", None)):
+            return self.publication().publish(store, transport, commit, "Fixture update", "Fixture body")
+
     def test_push_ref_is_pinned_and_token_is_passed_only_in_child_environment(self):
         self.fake.branch_commit = None
         with tempfile.TemporaryDirectory() as temp:
@@ -317,34 +356,35 @@ class ForgeTests(unittest.TestCase):
                 return self.answer(argv)
 
             with self.assertRaisesRegex(ForgeError, "exit 1") as caught:
-                self.publication().push(repo, runner, SHA)
+                self.publish(repo, runner, SHA)
             self.assertNotIn(TOKEN, str(caught.exception))
             self.assertEqual([next(word for word in ("init", "rev-parse", "push") if word in argv)
                               for argv in calls], ["init", "rev-parse", "rev-parse", "push"])
             self.assertIn(f"--git-dir={repo}", calls[1])  # Only the branch's ref is read in the store itself.
             with self.assertRaisesRegex(StaleHead, "local Engineer branch"):
-                self.publication().push(repo, runner, MERGED)
+                self.publish(repo, runner, MERGED)
 
     def test_push_refuses_moved_and_default_heads_and_does_not_repeat_a_write(self):
         with tempfile.TemporaryDirectory() as temp:
             repo = self.store(temp)
             self.fake.branch_commit = MERGED
             with self.assertRaisesRegex(StaleHead, "remote Engineer branch does not name the expected commit"):
-                self.publication().push(repo, self.no_push, SHA)
+                self.publish(repo, self.no_push, SHA)
             self.fake.branch_commit = SHA
-            self.publication().push(repo, self.no_push, SHA)
+            self.publish(repo, self.no_push, SHA)
             self.fake.default_branch = BRANCH
             with self.assertRaisesRegex(ForgeError, "current default branch"):
-                self.publication().push(repo, self.no_push, SHA)
+                self.publish(repo, self.no_push, SHA)
 
     def test_push_refuses_a_store_that_shares_or_borrows_objects(self):
+        self.fake.branch_commit = None
         with tempfile.TemporaryDirectory() as temp:
             repo = self.store(temp)
             for name in ("commondir", "objects/info/alternates"):
                 with self.subTest(name=name):
                     (repo / name).write_text(f"{temp}\n")
                     with self.assertRaisesRegex(ForgeError, "work store"):
-                        self.publication().push(repo, self.no_push, SHA)
+                        self.publish(repo, self.no_push, SHA)
                     (repo / name).unlink()
 
     def test_a_deleted_branch_name_bound_to_another_commit_is_not_recreated(self):
@@ -352,8 +392,50 @@ class ForgeTests(unittest.TestCase):
         self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
         self.fake.row["head"]["sha"] = MERGED
         with tempfile.TemporaryDirectory() as temp:
-            with self.assertRaisesRegex(StaleHead, "a pull request from this branch does not name"):
-                self.publication().push(self.store(temp), self.no_push, SHA)
+            with self.assertRaisesRegex(StaleHead, "the pull request does not name"):
+                self.publish(self.store(temp), self.no_push, SHA)
+
+    def test_absent_head_rechecks_for_a_pr_created_merged_and_deleted_since_find(self):
+        self.fake.branch_commit = None
+
+        def changed(method, path, **kwargs):
+            if path == "":  # The PR appeared during admission, after the absent ref observation.
+                self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
+            return request(method, path, **kwargs)
+
+        request = self.forge._request
+        with tempfile.TemporaryDirectory() as temp, patch.object(self.forge, "_request", side_effect=changed):
+            adopted = self.publication().publish(self.store(temp), self.no_push, SHA, "Fixture update", "Fixture body")
+        self.assertEqual(adopted, Pull(17, SHA, "merged", MERGED))
+        self.assertEqual(self.fake.calls[:4], [("GET", "/pulls"), ("GET", BRANCH_REF), ("GET", ""), ("GET", "/pulls")])
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
+
+    def test_closed_pr_appearing_during_admission_is_adopted_before_post(self):
+        def changed(method, path, **kwargs):
+            if path == "":
+                self.fake.row = pull(state="closed")
+            return request(method, path, **kwargs)
+
+        request = self.forge._request
+        with tempfile.TemporaryDirectory() as temp, patch.object(self.forge, "_request", side_effect=changed):
+            adopted = self.publication().publish(self.store(temp), self.no_push, SHA, "Fixture update", "Fixture body")
+        self.assertEqual(adopted, Pull(17, SHA, "closed", None))
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
+
+    def test_new_head_promoted_to_default_after_push_does_not_post(self):
+        self.fake.branch_commit = None
+
+        def transport(argv, env, **kwargs):
+            if "push" in argv:
+                self.fake.branch_commit = SHA
+                self.fake.default_branch = BRANCH
+                return Result(0, "", "")
+            return self.answer(argv)
+
+        with tempfile.TemporaryDirectory() as temp, self.assertRaisesRegex(ForgeError, "current default branch"):
+            self.publication().publish(self.store(temp), transport, SHA, "Fixture update", "Fixture body")
+        self.assertEqual(self.fake.branch_commit, SHA)
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
 
     def test_a_fast_forward_leases_the_published_tip_and_needs_a_descendant(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -443,10 +525,10 @@ class ForgeTests(unittest.TestCase):
             git("push", "--quiet", str(remote), f"{other}:{ref}", cwd=repo)
             self.fake.branch_commit = None  # The API's absent observation races with creation on the forge.
             with self.assertRaisesRegex(ForgeError, "stale info"):
-                self.publication().push(store, self.transport(remote), tested)
+                self.publish(store, self.transport(remote), tested)
             self.assertEqual(git("rev-parse", ref, cwd=remote), other)
             git("update-ref", "-d", ref, cwd=remote)
-            self.publication().push(store, self.transport(remote), tested)
+            self.publish(store, self.transport(remote), tested)
             self.assertEqual(git("rev-parse", ref, cwd=remote), tested)
 
     def test_real_git_fast_forwards_only_from_the_leased_tip(self):
@@ -543,7 +625,7 @@ class ForgeTests(unittest.TestCase):
             (store / "info").mkdir(exist_ok=True)
             (store / "info/grafts").write_text(f"{other} {tested}\n")
             self.fake.branch_commit, seen = None, []
-            self.publication().push(store, self.transport(remote, seen), tested)
+            self.publish(store, self.transport(remote, seen), tested)
             self.assertEqual(seen, [URL])
             self.assertEqual(git("rev-parse", ref, cwd=remote), tested)
             self.assertEqual(git("for-each-ref", cwd=decoy), "")
@@ -624,20 +706,20 @@ class ForgeTests(unittest.TestCase):
                 return hardened_git(run, repo / ".git", *args)
 
             row = Pull(17, tested, "merged", merged)
-            record = merge_record(row, objects, default_head=merged, tested_head=tested, plan_upstream=SHA)
+            record = merge_record(row, objects, base_head=merged, tested_head=tested, plan_upstream=SHA)
             self.assertEqual(record, {"pullRequest": 17, "testedHead": tested, "mergedCommit": merged,
                                       "intendedUpstream": SHA, "incorporatedUpstream": SHA, "upstreamEvidence": "trailer",
                                       "testedTreeMatches": True})
-            with self.assertRaisesRegex(ForgeError, "default branch"):
-                merge_record(row, objects, default_head=base, tested_head=tested, plan_upstream=SHA)
+            with self.assertRaisesRegex(ForgeError, "base branch"):
+                merge_record(row, objects, base_head=base, tested_head=tested, plan_upstream=SHA)
             with self.assertRaisesRegex(ForgeError, "trailer"):
-                merge_record(row, objects, default_head=merged, tested_head=tested, plan_upstream=MERGED)
+                merge_record(row, objects, base_head=merged, tested_head=tested, plan_upstream=MERGED)
             git("switch", "-qc", "release", base, cwd=repo)
             git("merge", "--squash", BRANCH, cwd=repo)
             git("commit", "-qm", "Squash without a trailer", cwd=repo)
             release = git("rev-parse", "HEAD", cwd=repo)
             result = merge_record(Pull(18, tested, "merged", release), objects,
-                                  default_head=release, tested_head=tested, plan_upstream=SHA)
+                                  base_head=release, tested_head=tested, plan_upstream=SHA)
             self.assertEqual(result["upstreamEvidence"], "plan")
             self.assertEqual(result["incorporatedUpstream"], SHA)
 
@@ -649,7 +731,7 @@ class ForgeTests(unittest.TestCase):
             git("commit", "-qm", "Squash dropped tested change", "-m", f"Upstream-Commit: {SHA}", cwd=repo)
             edited = git("rev-parse", "HEAD", cwd=repo)
             result = merge_record(Pull(19, tested, "merged", edited), objects,
-                                  default_head=edited, tested_head=tested, plan_upstream=SHA)
+                                  base_head=edited, tested_head=tested, plan_upstream=SHA)
             self.assertEqual(result["intendedUpstream"], SHA)
             self.assertIsNone(result["incorporatedUpstream"])
             self.assertIsNone(result["upstreamEvidence"])

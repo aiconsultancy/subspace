@@ -287,6 +287,7 @@ def probe_sudo():
 
 SUPERVISOR_MEMORY_CEILING_MIB = 4096
 UPDATE_START_TIMEOUT = 1200
+SURVEY_START_TIMEOUT = 1200  # Bound a daily update's wait for the survey, allowing multiple bounded Git fetches.
 
 
 def scratch_size_mib(memory):
@@ -416,7 +417,7 @@ def checked_cleanup_program(path):
 def update_unit(app, config, *, enabled, user, home, scratch, memory_mib, credentials, options=None):
     """The shipped update unit; the disposable fixture supplies its own paths to this same renderer."""
     # systemd starts mount dependencies before ExecCondition, so a disabled unit must not request the mount.
-    mounts = [f"RequiresMountsFor={scratch}"] if enabled else []
+    dependencies = [f"After={SURVEY}", f"RequiresMountsFor={scratch}"] if enabled else []
     gate = " --enabled" if enabled else ""
     update_environment = [f"SupplementaryGroups={ENGINEER_CHECK_GROUP}", "Environment=SUBSPACE_ENGINEER_UPDATE=1"] if enabled else []
     cleanup = []
@@ -427,7 +428,7 @@ def update_unit(app, config, *, enabled, user, home, scratch, memory_mib, creden
                    f"{UPDATE_SLICE}_${{INVOCATION_ID}}.slice",
                    f"ExecStopPost=/usr/bin/python3 -EsB {app}/lib/engineer_systemd.py verify-update-writers-stopped"]
     network = update_network((options or {}) if enabled else {})
-    return "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", *mounts, "",
+    return "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", *dependencies, "",
                       "[Service]", "Type=oneshot", f"TimeoutStartSec={UPDATE_START_TIMEOUT}",
                       "TimeoutStopSec=45s", "KillMode=control-group",
                       f"MemoryMax={supervisor_memory_mib(memory_mib)}M",
@@ -487,7 +488,7 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel, update=None, check_
         # and the daily check wants it. Retirement still lists it (UNITS).
         SURVEY: "\n".join(["[Unit]", "Description=Subspace Chief Engineer source survey",
                            "Wants=network-online.target", "After=network-online.target docker.service",
-                           "", "[Service]", "Type=exec", *common, *survey,
+                           "", "[Service]", "Type=oneshot", f"TimeoutStartSec={SURVEY_START_TIMEOUT}", *common, *survey,
                            f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
         UPDATE: update_unit(app, config, enabled=UPDATE_ENABLED, user=ENGINEER_USER, home=home,
                             scratch=UPDATE_SCRATCH, memory_mib=memory_mib, credentials=(*survey, *write_credentials),

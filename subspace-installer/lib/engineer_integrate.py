@@ -1,6 +1,6 @@
 """Prepare, publish and follow one pinned fork integration; no live entry point.
 
-The caller holds updates.lock and the fork's work-store lock. Checks run in
+The caller holds the persistent repository lock and uses its bound Git runner. Checks run in
 disposable sandbox projections. The trusted repair adapter exports a read-only
 view to its own sandbox and returns a patch; it never exposes Git metadata or
 allows the model to write to the supervisor's checkout.
@@ -20,14 +20,15 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import (CREATE_POLLS, CreateLag, CreateRejected, ForgeError, Pull, PushRejected, branch_ref,
+from engineer_forge import (CREATE_POLLS, BaseBranchUnavailable, CreateLag, CreateRejected, ForgeError, Pull, PushRejected, branch_ref,
                             commit_sha, merge_record)
-from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
+from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Terminated, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
 from engineer_plans import digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
+from engineer_repository_lease import RetryableStoreError, StoreNeedsReconciliation
 from engineer_updates import Outcome, StepContext, error_text, forge_outcome, fork_inputs
 from git_source import remote_key
 
@@ -47,6 +48,10 @@ class IntegrationError(RuntimeError):
     """The supervisor cannot safely advance this integration."""
 
 
+class UnrecordedForkBranch(ValueError):
+    """A changed fork has no configured base branch."""
+
+
 @dataclass(frozen=True)
 class Fork:
     component: str
@@ -59,10 +64,12 @@ class Fork:
     def __post_init__(self):
         if not COMPONENT.fullmatch(self.component):
             raise ValueError("Invalid integration component name")
-        if self.upstream != self.upstream_base:
-            branch_ref(self.branch)
         for value in (self.head, self.upstream_base, self.upstream):
             commit_sha(value)
+        if self.upstream != self.upstream_base:
+            if self.branch is None:
+                raise UnrecordedForkBranch()
+            branch_ref(self.branch)
 
     @property
     def pins(self):
@@ -78,6 +85,19 @@ class Fork:
         current = plan.base["components"][component]
         return cls(component, spec.repository, spec.branch, current["commit"], current["incorporatedUpstream"],
                    plan.target[component]["commit"])
+
+    @classmethod
+    def preflight(cls, plan, component):
+        """Resolve a changed fork, or settle an unchanged or incomplete declaration without any effects."""
+        try:
+            fork = cls.from_plan(plan, component)
+        except UnrecordedForkBranch:
+            return Outcome.blocked({"action": f"record the {component} fork base branch in forkBranches"}, operator=True)
+        except (ForgeError, ValueError) as error:
+            return failure(error)
+        if fork.upstream == fork.upstream_base:
+            return Outcome(StepState.DONE, {"unchanged": True}, selected=fork.selected(fork.head))
+        return fork
 
     def selected(self, commit):
         return {"components": {self.component: {"repository": self.repository, "commit": commit}}}
@@ -203,7 +223,13 @@ class ForgePublication:
         if remote_key(fork.repository) != remote_key(f"https://github.com/{forge.repository}.git"):
             raise IntegrationError("The forge does not belong to the recorded fork repository")
         self.forge, self.mirror, self.runner = forge, mirror, runner
-        self.pull = forge.publication(fork.integration_branch, fork.branch)
+        self.pull = forge.publication(fork.integration_branch, fork.branch, new_policy=self.require_new_base)
+
+    @staticmethod
+    def require_new_base(publication, default):
+        if publication.base != default:
+            raise BaseBranchUnavailable("Record the current default branch in forkBranches")
+        publication.base_head()
 
     def publish(self, commit, title, body, checkpoint, record):
         def remember(number):
@@ -225,8 +251,10 @@ class ForgePublication:
                     raise PushRejected("Verify the Engineer branch: Git did not confirm delivery after guarded retries")
         if not delivered:
             try:
-                self.pull.push(self.mirror.path, self.runner, commit,
-                               before_write=lambda: record(push_attempts=checkpoint.push_attempts + 1))
+                existing = self.pull.push(self.mirror.path, self.runner, commit, remember=remember,
+                                          before_write=lambda: record(push_attempts=checkpoint.push_attempts + 1))
+                if existing is not None:
+                    return existing
             except PushRejected as error:
                 record(refused=error_text(error))
                 raise
@@ -251,9 +279,6 @@ class ForgePublication:
 
     def status(self, number):
         return self.pull.status(number)
-
-    def default_head(self):
-        return self.forge.default_head()
 
     def advance(self, published: Pull, commit: str) -> Pull:
         """Advance the same open PR from its recorded tip to a separately checked commit.
@@ -342,7 +367,7 @@ class RepairNotConfirmed(IntegrationError):
 
 def failure(error):
     if isinstance(error, ForgeError):
-        return forge_outcome(error)
+        return forge_outcome(error, "fork")
     if isinstance(error, RepairNotConfirmed):
         state = error.state
     else:
@@ -370,13 +395,13 @@ def _patch_paths(raw):
 
 
 class Integrator:
-    def __init__(self, store, mirror, scratch, *, state_dir, repair, check_workspace, check_runner=run_check, runner=run,
-                 verify_scratch=bounded_scratch, publication=None):
+    def __init__(self, store, mirror, scratch, *, state_dir, forge, repair, check_workspace, check_runner=run_check,
+                 runner=run, verify_scratch=bounded_scratch):
         self.store, self.mirror = store, mirror
         self.scratch = verify_scratch(scratch, state_dir)
         self.repair, self.runner = repair, runner
         self.check_workspace, self.check_runner = check_workspace, check_runner
-        self.publication = publication
+        self.forge = forge
 
     def _required_checks(self, fork):
         defaults = installer_checks() if fork.component == "subspace" else ()
@@ -584,11 +609,16 @@ class Integrator:
         self._verify_base(fork)
         worktree = self._worktree(plan, fork, checkpoint)
         preparation = Preparation(self, plan, fork, context, required, worktree)
+        uncertain = False
         try:
             return self._prepare_checkout(preparation)
+        except (GroupUncertain, RetryableStoreError, StoreNeedsReconciliation, Terminated):
+            uncertain = True
+            raise  # Recovery will reclaim the checkout; do not launch cleanup Git during a refusal or cancellation.
         finally:
-            _checked(self.mirror.objects("worktree", "remove", "--force", "--", str(worktree)),
-                     "removal of the integration checkout")
+            if not uncertain:
+                _checked(self.mirror.objects("worktree", "remove", "--force", "--", str(worktree)),
+                         "removal of the integration checkout")
 
     def _prepare_checkout(self, preparation) -> Outcome:
         plan, fork, worktree = preparation.plan, preparation.fork, preparation.worktree
@@ -670,8 +700,8 @@ class Integrator:
         if saved.phase is not Phase.PREPARE:
             _checked(objects("update-ref", "-d", saved.owner, saved.fork_head), "retiring the old preparation owner")
 
-    def __call__(self, plan, component, context, *, forge=None) -> Outcome:
-        """Planner's integrate hook: advance one phase and let the planner settle its claim."""
+    def __call__(self, plan, fork, context) -> Outcome:
+        """Advance one phase for a changed Fork from Fork.preflight; the planner settles its claim."""
         checkpoint = None
         previous = context.previous.result or {}
         prior = context.previous.external or {}
@@ -684,10 +714,7 @@ class Integrator:
             checkpoint = changed
 
         try:
-            fork = Fork.from_plan(plan, component)
             checkpoint = self._checkpoint(plan, fork, context)
-            if fork.upstream == fork.upstream_base:
-                return Outcome(StepState.DONE, {"unchanged": True}, {}, selected=fork.selected(fork.head))
             if checkpoint.phase is Phase.PREPARE:
                 outcome = self._prepare(plan, fork, context, checkpoint)
                 if outcome.state is StepState.DONE:
@@ -697,10 +724,7 @@ class Integrator:
                                          repair_paths=tuple(prepared["repairPaths"]))
                     outcome = replace(outcome, state=StepState.WAITING)
             else:
-                if forge is None and self.publication is None:
-                    raise IntegrationError("Configure the fork's integration forge")
-                publication = (ForgePublication(forge, self.mirror, fork, runner=self.runner)
-                               if forge is not None else self.publication(fork))
+                publication = ForgePublication(self.forge, self.mirror, fork, runner=self.runner)
                 if checkpoint.phase is Phase.PUBLISH:
                     if checkpoint.refused is not None and context.previous.attempts == 0:
                         record(refused=None, push_attempts=0, create_attempted=False, create_polls=0)
@@ -773,7 +797,7 @@ class Integrator:
             return Outcome.blocked({"state": pull.state, "action": f"Reopen pull request #{pull.number} after review"},
                                    operator=True)
         objects = self.mirror.objects
-        evidence = merge_record(pull, objects, default_head=publication.default_head(),
+        evidence = merge_record(pull, objects, base_head=publication.pull.base_head(),
                                 tested_head=tested, plan_upstream=fork.upstream)
         merged = evidence["mergedCommit"]
         if not evidence["testedTreeMatches"]:

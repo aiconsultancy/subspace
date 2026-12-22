@@ -35,11 +35,12 @@ from typing import Literal
 from engineer_compare import bounded_record, compare
 from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
                                 question_record)
-from engineer_forge import (CreateRejected, CredentialUnavailable, HTTPFailure, PublicationScopeError, PushRejected,
+from engineer_forge import (CreateRejected, CredentialUnavailable, HTTPFailure, PublicationPrerequisite, PublicationScopeError, PushRejected,
                             RetryableForgeError)
 from engineer_plan_model import PLAN_FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
 from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, Stream, recommended_stargate, release_candidates
+from engineer_repository_lease import RetryableStoreError
 from engineer_update_policy import Reason, preserve_defaults
 from fleet_validate import COMMIT_SHA
 
@@ -89,11 +90,13 @@ def scope_blocked(error):
     return Outcome.blocked({"action": f"Verify the recorded publication repository scope: {error_text(error)}"}, operator=True)
 
 
-def forge_outcome(error):
+def forge_outcome(error, noun="Engineer"):
     if isinstance(error, CredentialUnavailable):
         return credential_blocked(error)
     if isinstance(error, PublicationScopeError):
         return scope_blocked(error)
+    if isinstance(error, PublicationPrerequisite):
+        return Outcome.blocked({"action": error.action(noun)}, operator=True)
     if isinstance(error, (PushRejected, CreateRejected)):
         return Outcome.blocked({"action": error_text(error)}, operator=False)
     if isinstance(error, RetryableForgeError):
@@ -110,11 +113,13 @@ def done(result=None, external=None, *, selected=None):
 @dataclass(frozen=True)
 class StepContext:
     """The running step: its name, input digest, claim token and the step as stored before this run. save(external)
-    records its external reference under the claim before it acts outside (False if the claim is lost)."""
+    records its external reference under the claim before it acts outside (False if the claim is lost). store is
+    the planner's writer, already open under updates.lock."""
     name: str
     digest: str
     token: str
     previous: Step
+    store: PlanStore
     save: Callable[[dict], bool] | None = None
 
 
@@ -384,11 +389,13 @@ class Planner:
         if claim is None:
             return None
         try:
-            context = StepContext(name, inputs, claim.token, steps[name], lambda external: self.store.checkpoint_step(
+            context = StepContext(name, inputs, claim.token, steps[name], self.store, lambda external: self.store.checkpoint_step(
                 plan.id, name, inputs, external, claim=claim.token))
             outcome = self.perform(plan, context, steps)
         except DecisionsUnavailable as error:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": error_text(error)})
+        except RetryableStoreError as error:
+            outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
         except UnprovedRevision as error:
             outcome = Outcome.blocked({"action": str(error)}, operator=False)
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
@@ -477,11 +484,14 @@ class Planner:
 
 
 def check(db, steps, *, scope, base, state_dir, decisions=None, clock=time.time):
-    """One planner run under updates.lock: {"busy": True} if another run holds it."""
+    """One planner run under updates.lock; busy if locked or initial discovery needs a retry."""
     with updates_lock(state_dir) as held:
         if not held:
             return {"busy": True}
-        return Planner(db, steps, decisions, clock).check(scope, base)
+        try:
+            return Planner(db, steps, decisions, clock).check(scope, base)
+        except RetryableStoreError:
+            return {"busy": True}
 
 
 def show(db, plan_id):

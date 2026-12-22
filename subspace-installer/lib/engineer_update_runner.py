@@ -22,6 +22,8 @@ from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
 from engineer_deploy_repo import DeploymentStore
 from engineer_forge import CredentialUnavailable, ForgeError, PublicationScopeError, branch_ref
+from engineer_git import GroupUncertain
+from engineer_integrate import Fork, Integrator, RepairNotConfirmed
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER_IDENTITY, STATE, SUDO,
                             check_group_id)
@@ -30,14 +32,15 @@ from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
 from engineer_releases import (CatalogueError, GitHubReleases, RecommendedStargate, ReleaseCatalogue, Stream,
                                release_candidates, release_stream)
-from engineer_source_cache import credential_config, source_cache
+from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation, check_stop
+from engineer_source_cache import StoreUnavailable, credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
 from engineer_update_deploy import DeployRepoStep
 from engineer_update_policy import Reason
-from engineer_updates import (Decisions, Outcome, Steps, check, compared, forge_outcome, fork_inputs, kept_defaults,
+from engineer_updates import (Decisions, Outcome, Steps, check, compared, forge_outcome, kept_defaults,
                               release_target, show)
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
@@ -141,8 +144,8 @@ def base_from_inventory(snapshot, inputs, deployment=None):
         if local.provenance.model == "private-fork":
             upstream = local.incorporated
             branch = inputs.fork_branches.get(name)
-            if not isinstance(upstream, str) or not COMMIT_SHA.fullmatch(upstream) or branch is None:
-                raise ValueError("A fork needs its private commit, publication branch and verified upstream base")
+            if not isinstance(upstream, str) or not COMMIT_SHA.fullmatch(upstream):
+                raise ValueError("A fork needs a verified upstream base")
             entry.update(incorporatedUpstream=upstream, branch=branch)
             forks[name] = pin.repo
         components[name] = entry
@@ -170,24 +173,28 @@ def check_workspace(source, scope):
     yield target
 
 
-class Production:
-    """The deploy-repo step is always deploy(): deploy_step (DeployRepoStep) built for the plan's deployment
-    repository. Its forge comes from forge_for, the scoped publication credentials, whose token is requested when the
-    step first needs it; deployment_forge(repository) resolves it instead for tests, with the same handling.
-    check_group is the check group's ID (engineer_model.check_group_id()), None when it is not installed.
-    deployment_repair is the repair seam for failed checks (the model's repair job); without one, a failed check
-    fails the step."""
+def require_fork_repair(_plan, _step, _prompt):
+    raise RepairNotConfirmed(StepState.BLOCKED, "Provide a reviewed fork repair before publishing this update")
 
-    def __init__(self, cache, snapshot, inputs, scratch, state, scope, *, catalogue: ReleaseCatalogue,
-                 integrate=None, decisions=None, publication=None, pair_runner=run_pair, effective_runner=effective_settings,
-                 deploy_step=DeployRepoStep, deployment_forge=None, check_runner=None, check_group=None,
-                 deployment_repair=None):
+
+class Production:
+    """Each publication step has one composition path, using persistent stores and a lazy scoped forge.
+
+    Optional step factories and the shared forge resolver replace those boundaries for tests. The check group
+    ID is resolved once by the installed entry point; missing inputs block the affected step.
+    """
+
+    def __init__(self, cache, snapshot, inputs, scratch, state, scope, *, catalogue: ReleaseCatalogue, decisions=None,
+                 publication=None, pair_runner=run_pair, effective_runner=effective_settings,
+                 integrate_step=Integrator, deploy_step=DeployRepoStep, forge_resolver=None,
+                 check_runner=None, check_group=None, deployment_repair=None):
         self.cache, self.snapshot, self.inputs = cache, snapshot, inputs
         self.scratch, self.state, self.scope = scratch, state, scope
-        self.integrate, self.decisions = integrate, decisions
+        self.decisions = decisions
         self.publication, self.forges = publication, {}
         self.pair_runner, self.effective_runner, self.catalogue = pair_runner, effective_runner, catalogue
-        self.deploy_step, self.resolve_forge = deploy_step, deployment_forge or self.deployment_forge
+        self.integrate_step, self.deploy_step = integrate_step, deploy_step
+        self.forge_resolver = forge_resolver
         self.check_group, self.deployment_repair = check_group, deployment_repair
         self.check_runner = check_runner or partial(run_check, spawn=supervisor, run=privileged)
 
@@ -274,17 +281,46 @@ class Production:
             self.forges[repo] = self.publication.forge(repo)
         return self.forges[repo]
 
-    def integrate_with_forge(self, plan, component, context):
-        try:
-            forge = self.forge_for(fork_inputs(plan.base)[component].repository)
-            return self.integrate(plan, component, context, forge=forge)
-        except ForgeError as error:
-            return forge_outcome(error)
-
     def deployment_forge(self, repository):
         forge = self.forge_for(repository)
         self.publication.preflight(forge.repository)
         return forge
+    def _publication_inputs(self, repository, noun):
+        if self.check_group is None:
+            return Outcome.blocked({"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"}, operator=True)
+        try:
+            resolver = self.forge_resolver or (self.deployment_forge if noun == "deployment" else self.forge_for)
+            return resolver(repository)
+        except ForgeError as error:
+            return forge_outcome(error, noun)
+
+    def fork_store(self, fork, upstream_repository):
+        """Open the update-owned store; only this store admits abandoned-lock recovery."""
+        path = self.state / f"fork-{digest(remote_key(fork.repository))}.git"
+        return self.cache.persistent_work_store(fork.repository, path, recover_locks=True,
+                                                pins=((fork.repository, fork.head), (upstream_repository, fork.upstream)))
+
+    def integrate(self, plan, component, context):
+        fork = Fork.preflight(plan, component)
+        if isinstance(fork, Outcome):
+            return fork
+        forge = self._publication_inputs(fork.repository, "fork")
+        if isinstance(forge, Outcome):
+            return forge
+        try:
+            with self.fork_store(fork, plan.target[component]["repository"]) as mirror:
+                step = self.integrate_step(context.store, mirror, self.scratch.path, state_dir=self.state, forge=forge,
+                                           repair=require_fork_repair, check_workspace=check_workspace,
+                                           check_runner=partial(self.check_runner, private_copy=True), runner=mirror.runner)
+                return step(plan, fork, context)
+        except StoreNeedsReconciliation as error:
+            return Outcome.blocked({"action": str(error)}, operator=True)
+        except FetchError:
+            return Outcome.blocked({"action": "make the recorded fork and upstream commits readable"}, operator=True)
+        except (OSError, StoreUnavailable):
+            return Outcome.blocked({"action": "provide a protected writable fork store in the Engineer's state directory"}, operator=True)
+        except ForgeError as error:
+            return forge_outcome(error, "fork")
 
     @contextmanager
     def deployment_store(self, repository, base, selected):
@@ -292,36 +328,42 @@ class Production:
         state directory, unlike the run's source cache, so the Engineer branches it holds (refs/heads/engineer/*,
         repairs included) outlive a restart: a retry continues the same branch and pull request. Each run copies in
         the repository's default branch and base as the source cache fetches them now."""
-        store = persistent(self.state, "deployment.git")
-        self.cache.copy_work_store(repository, store, pins=[(repository, base)])
-        with ExitStack() as stack:
+        path = self.state / "deployment.git"
+
+        def plain(*args, **kwargs):
+            check_stop(self.cache.signals)
+            try:
+                result = self.cache.runner(*args, **kwargs)
+            except GroupUncertain as error:
+                check_stop(self.cache.signals, error)
+                raise RetryableStoreError("A component or scratch Git group did not confirm exit; retry with fresh scratch") from error
+            check_stop(self.cache.signals)
+            return result
+
+        with self.cache.persistent_work_store(repository, path, pins=[(repository, base)]) as store, ExitStack() as stack:
             sources = {name: stack.enter_context(self.cache.work_store(
                 entry["repository"], pins=[(entry["repository"], entry["commit"])])).path
                 for name, entry in selected["components"].items()}
-            yield DeploymentStore(self.cache.runner, self.check_runner, store, sources, ENGINEER_IDENTITY,
-                                  persistent(self.state, "deployment-private"), self.check_group)
+            yield DeploymentStore(store.runner, self.check_runner, store.path, sources, ENGINEER_IDENTITY,
+                                  persistent(self.state, "deployment-private"), self.check_group, plain)
 
     def deploy(self, plan, selected, context):
         """The deploy-repo step: deploy_step for the plan's deployment repository, publishing through its forge.
         Missing publication inputs block the step and say what to provide."""
         deployment = plan.base["deployment"]
         repository, base = deployment["repository"], deployment["commit"]
-        if self.check_group is None:
-            return Outcome.blocked({"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"}, operator=True)
-        try:
-            forge = self.resolve_forge(repository)  # Validate scope and static credentials before local work.
-        except ForgeError as error:
-            return forge_outcome(error)
+        forge = self._publication_inputs(repository, "deployment")
+        if isinstance(forge, Outcome):
+            return forge
         step = self.deploy_step(forge, partial(self.deployment_store, repository, base, selected),
-                                self.scratch.path, self.cache.runner, self.deployment_repair)
+                                self.scratch.path, self.deployment_repair)
         # The step names the repository as its forge does (owner/name); the plan keeps the proved remote.
         bound = replace(plan, base={**plan.base, "deployment": {**deployment, "repository": forge.repository}})
         return remote_selection(step(bound, selected, context), forge.repository, repository)
 
     def steps(self):
         return Steps(self.resolve, compared(self.cache, partial(save_detail, self.state)), self.effective, self.pair,
-                     integrate=self.integrate_with_forge if self.publication and self.integrate else self.integrate,
-                     deploy_repo=self.deploy)
+                     integrate=self.integrate, deploy_repo=self.deploy)
 
     def run(self, db, deployment=None, *, clock=time.time):
         base = base_from_inventory(self.snapshot, self.inputs, deployment)
@@ -412,7 +454,7 @@ def installed_gate():
     return ready(APP, enabled=UPDATE_ENABLED)
 
 
-def check_installation(config_path, *, integrate=None):
+def check_installation(config_path):
     if config_path != ENGINEER_CONFIG or not installed_gate():
         raise ValueError("Update preparation is disabled for this payload")
     from engineer_model import UPDATE_SCRATCH  # Shipped only with the gate's installation support.
@@ -424,16 +466,21 @@ def check_installation(config_path, *, integrate=None):
     credentials = credential_config()
     host = host_for(config, credentials=credentials)
     with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
-        snapshot, deployment_failure = collect_snapshot(config, host, plans=PlanStore.reader(db))
+        try:
+            snapshot, deployment_failure = collect_snapshot(config, host, plans=PlanStore.reader(db))
+        except RetryableStoreError:
+            return {"busy": True}
+        except StoreNeedsReconciliation as error:
+            return {"state": "blocked", "action": str(error)}
     if deployment_failure:
         raise ValueError("No verified deployment repository inventory")
     with scratch.tempdir("engineer-update-") as work:
-        cache, _ = source_cache(work / "sources", host.runner, credentials=credentials)
+        cache, _ = source_cache(work / "sources", host.runner, credentials=credentials, temporary=True)
         if cache is None:
             raise ValueError("A verified source cache is required")
         settings = config.get("publication")
         publication = PublicationCredentials(settings["mode"], settings["repositories"]) if settings else None
-        production = Production(cache, snapshot, inputs, scratch, state, config["fleet"], catalogue=GitHubReleases(), integrate=integrate,
+        production = Production(cache, snapshot, inputs, scratch, state, config["fleet"], catalogue=GitHubReleases(),
                                 decisions=configured_decisions(config), publication=publication,
                                 check_group=check_group_id())
         with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:

@@ -3371,6 +3371,32 @@ the dormant update unit, local `update-check` request, and the redacted `update`
 object in `engineer.py status`. This build does not start or schedule the update
 unit and does not change the repair loop.
 
+**Reconciling a quarantined Git store.** A repository's `<store>.lock.intent`
+records the owner while a grouped Git command can still be writing. A different
+boot or a confirmed stopped service scope permits recovery under the repository
+lock. An unresolved intent blocks access even if the quarantine stamp is empty
+or partial. Do not remove it simply because the owner PID no longer exists:
+Git helpers can outlive that process.
+
+If the Engineer reports a store requiring reconciliation, stop the relevant
+survey, update or rollout writers and confirm that their Git process groups
+are gone, or reboot the VM. Use the intent's recorded boot, process and service
+identity when checking. As the store owner, acquire an exclusive flock on the
+reported `<store>.lock` and keep it through reconciliation. Verify the bare
+repository and the refs it owns before clearing anything; preserve inconsistent
+state for investigation. While still holding that lock, truncate **that same
+lock file** to zero bytes (a failed stamp can leave reserved or partial bytes),
+then remove `<store>.lock.intent`. Never unlink or replace the lock file and
+never clear another writer's individual Git lockfiles. Release the flock and
+retry the survey or update. If you cannot prove the writers stopped, leave the
+intent in place.
+
+The shared `deployment.git` also requires reconciliation if the survey cannot
+verify it as a private bare repository. The survey does not replace it:
+that store can hold unpublished Engineer refs. Keep the flock while inspecting
+and repairing it, and preserve the refs and objects before making repairs.
+A failed probe alone is not evidence that an intent or stamp can be cleared.
+
 ### Chief Engineer acceptance
 
 Prove the Engineer on a disposable fleet VM, never on one that does work.
@@ -3394,6 +3420,30 @@ exit
 | `queued-report` | After logout, blocks IRC and stops the gateway. It waits for the restored run's report to queue before unblocking, then follows that exact report and all reports in scope at unblock to their terminal states, with no new report left uncertain. |
 | `inventory` | Captures `engineer_inventory.py`'s output privately, or records `skipped` when it is not installed. It needs neither the marker nor `--yes`. |
 | `prepare-update --yes` | Run only from a trusted, root-owned clean source archive on a marked disposable VM. The acceptance harness imports Python from its source directory as root. Never run it from a tree writable by another account. The fixture reader can also read committed blobs as a checkout owner, but that does not isolate the harness itself. Checks the release gate, stale executable refusal, requester grant, shared scratch, transient writer retirement and interruption recovery for a fixture plan. Allow at least 21 minutes for the rendered startup timeout exercise. It does not prove live credentials or integrations. |
+
+For the focused check-group receipt on a **fresh disposable Debian 12 or
+Ubuntu 24.04 systemd guest**, extract a trusted, exact-head source archive
+as root into `/opt/subspace-check-group` with root-owned, non-writable-by-others,
+world-readable sources. On that guest, as root:
+
+```sh
+install -m 0644 /dev/null /etc/subspace-disposable
+/usr/bin/python3 -I -B /opt/subspace-check-group/subspace-installer/tests/engineer_check_group_guest.py --yes
+```
+
+Expect `Ran 1 test` and `OK`, not a skipped test. The scenario provisions a
+temporary user and the Engineer check group, stages the enabled-form unit with
+an inert entry point and no credentials, and starts only the bounded scratch
+mount and the test's transient units. It never enables or starts the update
+planner and tears down its fixture afterwards. A non-root supervisor exports
+the checkout; the root harness submits one fixed DynamicUser check and verifies
+it can read the group export but not the Engineer-state probe. This proves the
+export and read boundary, not the live planner transport or its entire sandbox.
+The root harness supplies the manager's mountinfo snapshot because procfs can
+deny the exporter direct access to `/proc/1/mountinfo`. Before activation,
+separately verify the installed update user's direct mountinfo read and the
+production sudo-launched `supervisor` and `privileged` check path. This receipt
+does not exercise either.
 
 Every destructive scenario refuses without both `--yes` and the marker and
 locks out other destructive acceptance runs through cleanup. Recovery

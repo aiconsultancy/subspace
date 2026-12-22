@@ -4,6 +4,7 @@ Git requests a tree filter for pin proof and a blob filter for ancestry. GitHub 
 is best effort on other HTTPS servers, where Git can fall back to an unfiltered fetch. The Git runner's 120-second
 deadline bounds each fetch, not the amount of data it may receive.
 All cache Git commands run grouped. Helpers are stopped and the whole group's exit checked before cleanup.
+The repository lock carries a durable intent until Git is quiescent or a complete quarantine stamp is durable.
 A group whose exit cannot be confirmed quarantines the cache and keeps any temporary proof repository.
 No fetch starts Git's automatic maintenance, which would detach and outlive the lock: the cache is compacted, when
 Git's thresholds call for it, in the foreground under the lock, after its fetches.
@@ -12,7 +13,7 @@ Git's thresholds call for it, in the foreground under the lock, after its fetche
 from collections.abc import Callable
 from contextlib import contextmanager
 from enum import Enum
-import fcntl
+from functools import partial
 import hashlib
 import os
 from pathlib import Path
@@ -24,7 +25,9 @@ import tempfile
 import threading
 from typing import NamedTuple
 
-from engineer_git import GIT_TIMEOUT, ORIGINAL_OBJECTS, GroupUncertain, Result, Terminated, git, group_exists, untrusted_objects
+from engineer_git import GIT_TIMEOUT, ORIGINAL_OBJECTS, Result, Terminated, git, untrusted_objects
+from engineer_repository_lease import (FetchError, RepositoryLease, RepositoryNeedsRepair, RetryableStoreError, StoreBusy,
+                                       check_stop, exclusive_repository)
 from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
 from git_source import display_url, proof_key
@@ -46,9 +49,12 @@ def deployment_source(repo):
     return hashlib.sha256(str(proof_key(repo)).encode()).hexdigest()
 
 
-class FetchError(RuntimeError):
-    """The selected source or its upstream history could not be verified."""
+class StoreUnavailable(RuntimeError):
+    """A persistent destination could not be prepared or refreshed."""
 
+
+class CacheBusy(RetryableStoreError):
+    """Another process holds the source cache lock."""
 
 class Store(Enum):
     """A remote's stores, each its own repository and lock, named by its filename prefix: blob-filtered ancestry
@@ -64,6 +70,12 @@ class Store(Enum):
 class WorkStore(NamedTuple):
     path: Path
     objects: Callable[..., Result]  # The offline reader; only valid inside work_store().
+
+
+class PersistentWorkStore(NamedTuple):
+    path: Path
+    objects: Callable[..., Result]
+    runner: Callable[..., Result]  # Every destination Git command uses this repository-bound runner.
 
 
 class FetchedHistory(NamedTuple):
@@ -87,11 +99,14 @@ def credential_config(directory=None):
 class SourceCache:
     """Bare repositories under root, one per OSS remote. Only tests allow schemes other than HTTPS."""
 
-    def __init__(self, root, runner, schemes=("https",), credentials=()):
+    def __init__(self, root, runner, schemes=("https",), credentials=(), *, temporary=False):
         self.root, self.runner = root, runner
         self.schemes = tuple(schemes)
         self.proven = set()  # (proof_key(remote), commit) pairs a fetch has proved in this run
-        self.signals = []  # The signals locked() recorded during its transaction, which stop any further Git.
+        self.signals = []
+        self._leases = {}
+        self.temporary = temporary
+        self._deferring = False
         self.config = [("protocol.allow", "never"),
                        *((f"protocol.{scheme}.allow", "always") for scheme in self.schemes), *credentials]
 
@@ -104,9 +119,27 @@ class SourceCache:
         """Git on the cache with its transport allow-list and config, the caller's extra (key, value) pairs after it.
         Set the child mask only; the Engineer's process may be serving other requests. Once the transaction has
         recorded a signal, no further command starts: Terminated goes on to the lock's release."""
-        if self.signals:
-            raise Terminated(128 + self.signals[0])
-        return git(self.runner, directory, *args, umask=0o077, grouped=True, config=(*self.config, *config), **kwargs)
+        check_stop(self.signals)
+        runner = self.runner
+        if directory in self._leases:
+            _, bound = self._leases[directory]
+            # Exact repository format probes do not write, spawn a transport or lazily fetch objects.
+            read_only = args in (("rev-parse", "--is-bare-repository"), ("rev-parse", "--is-shallow-repository"))
+            runner = partial(bound, read_only=read_only)
+        elif self._leases:
+            raise FetchError("No Git lease is registered for the requested repository")
+        return git(runner, directory, *args, umask=0o077, grouped=True, config=(*self.config, *config), **kwargs)
+
+    @contextmanager
+    def alias(self, directory, destination, *, proof=""):
+        lease, runner = self._leases[destination]
+        if directory in self._leases:
+            raise FetchError("A Git lease is already registered for that directory")
+        self._leases[directory] = (lease, partial(runner, proof=proof))
+        try:
+            yield lease
+        finally:
+            del self._leases[directory]
 
     def fetch(self, directory, *args, config=(), timeout=GIT_TIMEOUT):
         """The cache's one way to fetch: in its own process group, which a timeout or SIGTERM stops whole, with no
@@ -147,7 +180,7 @@ class SourceCache:
         self.check_remote(repo)
         self.check_remote(oss)
         with self.fetching(oss) as dest:
-            self._verify_remote_pin(repo, commit)
+            self._verify_remote_pin(dest, repo, commit)
             flags = ("--filter=blob:none", "--refmap=")
             pin = self._fetch_commit(dest, repo, commit, PIN_REF,
                                      f"history for {commit[:12]} from {display_url(repo)}", *flags, expected=commit)
@@ -262,7 +295,7 @@ class SourceCache:
             if not mirrored.ok:
                 raise FetchError(f"could not mirror {display_url(repo)}: Git exit {mirrored.returncode}")
             for remote, commit in pins:
-                self._verify_remote_pin(remote, commit)
+                self._verify_remote_pin(dest, remote, commit)
                 self._fetch_commit(dest, remote, commit, f"{INPUT_REFS}{commit}",
                                    f"work store input from {display_url(remote)}", "--refmap=", expected=commit,
                                    timeout=MIRROR_TIMEOUT)
@@ -270,26 +303,110 @@ class SourceCache:
             self.compact(dest)
             yield WorkStore(dest, self.local_objects(dest))
 
-    def copy_work_store(self, repo, into, *, pins=()):
-        """Bring work_store(repo, pins=pins)'s mirror and inputs into the bare repository into, made if it is new:
-        a store the caller keeps across runs, whose own branches stay as they are. Raises FetchError."""
-        if not (into / "HEAD").exists() and not self.init(into).ok:
-            raise FetchError(f"could not start a copy of {display_url(repo)}")
-        with self.work_store(repo, pins=pins) as fetched:
-            # A local copy between two of the Engineer's own stores, whatever transports the cache allows remotes.
-            copied = self.fetch(into, "--quiet", "--no-tags", "--refmap=", "--", str(fetched.path),
-                                f"+{MIRROR_REFS}*:{MIRROR_REFS}*", f"+{INPUT_REFS}*:{INPUT_REFS}*",
-                                config=(("protocol.file.allow", "always"),), timeout=MIRROR_TIMEOUT)
+    @contextmanager
+    def persistent_work_store(self, repo, into, *, pins=(), recover_locks=False):
+        """Refresh and lend a persistent destination under its own lock, without rebuilding an owned store.
+
+        Only an update-owned fork may request abandoned-lock cleanup. The deployment destination shares this
+        lock with the survey and rollout rather than relying on the planner's updates.lock.
+        """
+        with self.defer_stop(), exclusive_repository(into, StoreBusy("The persistent Git store is busy")) as handle:
+            lease = RepositoryLease(into, handle, self.runner, self.signals)
+            lease.admit(self.root)
+            destination = self.destination_view(lease)
+            try:
+                with self.work_store(repo, pins=pins) as fetched:
+                    try:
+                        destination.prepare_destination(into, recover_locks=recover_locks)
+                        destination.refresh_destination(into, fetched.path)
+                    except OSError as error:
+                        raise StoreUnavailable("Could not use the destination Git store") from error
+                yield PersistentWorkStore(into, destination.local_objects(into), lease.run)
+            finally:
+                lease.close()
+
+    def destination_view(self, lease):
+        """Use the same transport policy and cancellation, not the source cache's proof or lease registry."""
+        view = SourceCache(self.root, self.runner, self.schemes)
+        view.config = self.config
+        view.signals = self.signals
+        view._leases[lease.destination] = (lease, lease.run)
+        return view
+
+    @contextmanager
+    def defer_stop(self):
+        """Stop between commands without losing the repository lock before cleaning the active command."""
+        check_stop(self.signals)  # A nested lease must inherit an outer cancellation before acquiring any lock.
+        if self._deferring or threading.current_thread() is not threading.main_thread():
+            yield
+            return
+        self._deferring = True
+        previous = signal.signal(signal.SIGTERM, lambda sig, _: self.signals.append(sig))
+        try:
+            try:
+                try:
+                    yield
+                finally:
+                    signal.signal(signal.SIGTERM, previous)
+            except Terminated:
+                raise
+            except BaseException as error:
+                check_stop(self.signals, error)
+                raise
+            check_stop(self.signals)
+        finally:
+            self.signals.clear()
+            self._deferring = False
+
+    def prepare_destination(self, into, *, recover_locks=False):
+        def private_directory(path):
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                raise StoreUnavailable("The destination must be the Engineer's private directory")
+
+        if os.path.lexists(into):
+            try:
+                private_directory(into)
+                self.check_destination(into)
+                if recover_locks:
+                    clear_git_locks(into)
+            except (StoreUnavailable, OSError) as error:
+                raise RepositoryNeedsRepair(into, str(error)) from error
+            return
+        staged = into.with_name(f"{into.name}.init")
+        if os.path.lexists(staged):
+            private_directory(staged)
+            shutil.rmtree(staged)  # Only an unpublished init, under the checked destination lock.
+        staged.mkdir(mode=0o700)
+        staged.chmod(0o700)
+        with self.alias(staged, into):
+            if not self.init(staged).ok:
+                raise StoreUnavailable("Could not initialise the destination Git store")
+            self.check_destination(staged)
+        staged.rename(into)
+
+    def check_destination(self, path):
+        if private(path):
+            raise StoreUnavailable("The destination is not a trusted Git store")
+        probe = self.git(path, "rev-parse", "--is-bare-repository")
+        if not probe.ok or probe.stdout.strip() != "true":
+            raise StoreUnavailable("The destination is not a readable bare repository")
+
+    def refresh_destination(self, into, source):
+        # Prune the mirror only. Input pins, preparation owners and Engineer branches outlive source caches.
+        # Git must delete a stale parent ref before creating its replacement child; --atomic cannot do both.
+        for namespace, flag in ((MIRROR_REFS, "--prune"), (INPUT_REFS, "--atomic")):
+            copied = self.fetch(into, "--quiet", flag, "--no-tags", "--refmap=", "--", str(source),
+                                f"+{namespace}*:{namespace}*", config=(("protocol.file.allow", "always"),),
+                                timeout=MIRROR_TIMEOUT)
             if not copied.ok:
-                raise FetchError(f"could not copy {display_url(repo)}: Git exit {copied.returncode}")
+                raise StoreUnavailable(f"Could not copy into the destination Git store: Git exit {copied.returncode}")
 
     @contextmanager
     def fetching(self, repo, store=Store.ANCESTRY):
         try:
             with self.locked(repo, store) as dest:
                 yield dest
-        except GroupUncertain as error:
-            raise FetchError(str(error)) from None
         except OSError as error:
             raise FetchError(f"could not use the source cache: {error.strerror or type(error).__name__}") from error
 
@@ -316,68 +433,25 @@ class SourceCache:
 
     @contextmanager
     def locked(self, oss, store=Store.ANCESTRY):
-        """oss's store of that kind (store_path) under its exclusive lock.
-
-        Cancellation is the transaction's: SIGTERM is recorded, not acted on, until any quarantine is durable and
-        the lock released, then raised as Terminated; meanwhile no further Git command starts (git). A grouped Git
-        command still stops at once on its own. A quarantine that could not be recorded is the cache failure it is,
-        never hidden behind a pending signal."""
+        """Hold the source repository lock, with command-scoped intent and deferred cancellation."""
         dest = self.store_path(oss, store)
-        handled = threading.current_thread() is threading.main_thread()
-        outer_signals = self.signals
-        self.signals = pending = []
-        unrecorded = False
-        previous = signal.signal(signal.SIGTERM, lambda signum, _: pending.append(signum)) if handled else None
-        try:
-            if outer_signals:
-                pending.extend(outer_signals)
-                raise Terminated(128 + outer_signals[0])
-            handle = os.open(f"{dest}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        busy = CacheBusy(f"the source cache for {display_url(oss)} is busy")
+        with self.defer_stop(), exclusive_repository(dest, busy) as handle:
+            lease = RepositoryLease(dest, handle, self.runner, self.signals, disposable=self.temporary)
+            lease.admit(self.root)
+            self._leases[dest] = (lease, lease.run)
             try:
-                try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    raise FetchError(f"the source cache for {display_url(oss)} is busy") from None
-                self.check_quarantine(handle)
-                try:
+                if store is Store.DEPLOYMENT:
+                    self.prepare_destination(dest, recover_locks=True)
+                    yield dest
+                else:
                     yield self.prepare_repository(dest)
-                except GroupUncertain as error:
-                    pending += [error.pending_signal] if error.pending_signal is not None else []
-                    # The flock cannot be held indefinitely. Persist the exclusion before closing the descriptor.
-                    stamp = f"{error.pgid} {error.scratch}\n".encode("ascii")
-                    try:
-                        if os.pwrite(handle, stamp, 0) != len(stamp):
-                            raise FetchError("could not record the source cache quarantine") from None
-                        os.fsync(handle)
-                    except BaseException:
-                        unrecorded = True
-                        raise
-                    raise
             finally:
-                os.close(handle)
-        finally:
-            if handled:
-                signal.signal(signal.SIGTERM, previous)
-            self.signals = outer_signals
-            if pending and not unrecorded:
-                raise Terminated(128 + pending[0]) from None
-
-    def check_quarantine(self, handle):
-        value = os.pread(handle, 256, 0)
-        if not value:
-            return
-        record = re.fullmatch(rb"([1-9][0-9]{0,9}) ((?:pin-proof-[a-zA-Z0-9_]+)?)\n", value)
-        if not record or int(record[1]) >= 2**31 or group_exists(int(record[1])):
-            raise FetchError("the source cache is quarantined: a previous Git group's exit is unknown")
-        if record[2]:
-            try:
-                shutil.rmtree(self.root / record[2].decode("ascii"))
-            except FileNotFoundError:
-                pass
-        os.ftruncate(handle, 0)
+                del self._leases[dest]
+                lease.close()
 
     def prepare_repository(self, dest):
-        """Repair the private cache before its first Git read, then rebuild an unusable store once."""
+        """Rebuild an unusable private cache once."""
         for attempt in (1, 2):
             if not os.path.lexists(dest):
                 made = self.init(dest)
@@ -399,27 +473,21 @@ class SourceCache:
                 raise FetchError(f"refused the cache {dest}: {refused}")
             shutil.rmtree(dest)  # This account's own cache, which something could change: start again.
 
-    def _verify_remote_pin(self, repo, commit):
-        """Ask for a shallow, tree-filtered fetch in an empty repository: cached history is not proof repo serves it. A
-        commit proved at a remote once is not fetched again in this run: at the same URL, or for GitHub the same
-        repository (proof_key)."""
+    def _verify_remote_pin(self, dest, repo, commit):
+        """Prove a remote pin in an explicitly leased scratch repository, once per remote and input."""
         if (proof_key(repo), commit) in self.proven:
             return
         scratch = Path(tempfile.mkdtemp(prefix="pin-proof-", dir=self.root))
-        uncertain = False
-        try:
-            made = self.init(scratch)
-            if not made.ok:
-                raise FetchError(f"could not create a repository to check the pin: Git exit {made.returncode}")
-            self._fetch_commit(scratch, repo, commit, PIN_REF, f"{commit[:12]} from {display_url(repo)}",
-                               "--depth=1", "--filter=tree:0", expected=commit)
-        except GroupUncertain as error:
-            uncertain = True
-            error.scratch = scratch.name
-            raise
-        finally:
-            if not uncertain:
-                shutil.rmtree(scratch)
+        with self.alias(scratch, dest, proof=scratch.name) as lease:
+            try:
+                made = self.init(scratch)
+                if not made.ok:
+                    raise FetchError(f"could not create a repository to check the pin: Git exit {made.returncode}")
+                self._fetch_commit(scratch, repo, commit, PIN_REF, f"{commit[:12]} from {display_url(repo)}",
+                                   "--depth=1", "--filter=tree:0", expected=commit)
+            finally:
+                if not lease.quarantined:
+                    shutil.rmtree(scratch)
         self.proven.add((proof_key(repo), commit))
 
 
@@ -452,7 +520,7 @@ def private(dest):
                 if os.path.lexists(dest / "objects/info/alternates") else None))
 
 
-def source_cache(root, runner, schemes=("https",), credentials=()):
+def source_cache(root, runner, schemes=("https",), credentials=(), *, temporary=False):
     """(The SourceCache at root, or None; why it is refused, or None). root's parent, the state directory, is
     checked before root is made in it."""
     refused = untrusted_path(root.parent, trusted_uids())
@@ -465,4 +533,4 @@ def source_cache(root, runner, schemes=("https",), credentials=()):
     refused = untrusted_path(root, trusted_uids())
     if refused:
         return None, f"fetch cache refused: {refused}; incorporated upstream unknown"
-    return SourceCache(root, runner, schemes, credentials), None
+    return SourceCache(root, runner, schemes, credentials, temporary=temporary), None

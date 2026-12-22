@@ -50,7 +50,8 @@ from engineer_rollout_exchange import ABSENT, INVALID, Read, Unavailable
 from engineer_rollout_publish import (FIELDS, ITEMS, Refused, published_controls, published_rollout,
                                       published_status)
 from engineer_rollouts import checked_shared, checked_waves
-from engineer_source_cache import DEPLOYMENT_SOURCE, FetchError, Store, deployment_source
+from engineer_repository_lease import SourceError
+from engineer_source_cache import DEPLOYMENT_SOURCE, Store, deployment_source
 from fleet_validate import COMMIT_SHA
 
 BRANCH = "refs/heads/engineer/rollouts"
@@ -157,7 +158,7 @@ class GitExchange:
     def __init__(self, cache, url, fleet, clock=time.monotonic, wall=time.time):
         try:
             cache.check_remote(url)
-        except FetchError:
+        except SourceError:
             raise ValueError("The exchange needs an allowed deployment repository URL") from None
         self.cache, self.url, self.fleet, self.clock, self.wall = cache, url, plain_name(fleet), clock, wall
         self.listed = None  # (when, tip): the remote's branch as last listed
@@ -169,7 +170,7 @@ class GitExchange:
             with self.cache.fetching(self.url, Store.EXCHANGE) as dest:
                 clear_scratch(dest)  # left by an interrupted write: no Git runs in the store but under this lock
                 yield dest
-        except FetchError as error:
+        except SourceError as error:
             raise Unavailable(f"rollout exchange: {error}") from None
 
     def run(self, dest, *args, **kwargs):
@@ -203,7 +204,7 @@ class GitExchange:
         try:
             return self.cache.fetch_commit(dest, self.url, BRANCH, TRACKING, "the rollout exchange", "--refmap=",
                                            f"--depth={depth}")
-        except FetchError as error:
+        except SourceError as error:
             raise Unavailable(f"rollout exchange: {error}") from None
 
     def read(self, path, strict):
@@ -411,7 +412,7 @@ def designation(cache, url, fleet, scope, **options):
             if not head.ok or not source.ok or source.stdout.strip() != deployment_source(url):
                 raise Unavailable("rollout designation: the deployment store is not proven to hold that repository")
             text, why = commit_file(objects, head.stdout.strip(), DESIGNATION, max_bytes=VALUE_LIMIT)
-    except FetchError as error:
+    except SourceError as error:
         raise Unavailable(f"rollout designation: {error}") from None
     if text is None:
         if why is not None:

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,7 +23,7 @@ from engineer_deploy_repo import (Absent, Blocked, Delete, DeploymentStore, Depl
 from engineer_deploy_repo import GIVE_BACK, IGNORED  # noqa: E402
 from engineer_git import object_id, run  # noqa: E402
 from engineer_update_fixture import (CHECKS, KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
-                                     git, load_runtime, tag)
+                                     git, load_runtime, run_check_locally, tag)
 from engineer_update_policy import preserve_defaults  # noqa: E402
 
 IDENTITY = ("Example Engineer", "engineer@example.com")
@@ -42,15 +43,11 @@ class HandoffTests(unittest.TestCase):
 
 
 def run_locally(check, worktree, *, private_copy=False, writable=None):
-    """The check runner's receipt for check, run directly in worktree, or, with private_copy, in a private copy of it
-    as engineer_checks' unit makes one: the sandbox is engineer_checks' to test."""
+    """Supply the unit's private-copy mode; the shared fixture owns execution and receipts."""
+    if not private_copy:
+        return run_check_locally(check, worktree)
     with tempfile.TemporaryDirectory() as private:
-        if private_copy:
-            shutil.copytree(worktree, Path(private) / "copy")
-        done = subprocess.run(check.run, cwd=Path(private) / "copy" if private_copy else worktree, capture_output=True,
-                              text=True, timeout=check.timeout_seconds,
-                              env={"PATH": os.environ["PATH"], "HOME": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
-    return CheckReceipt(check.name, "exited", done.returncode, 0.0, tail=done.stdout + done.stderr)
+        return run_check_locally(check, shutil.copytree(worktree, Path(private) / "copy"))
 
 
 def move(subspace, stargate, subspace_release="", stargate_release=""):
@@ -82,7 +79,7 @@ class Fixture(unittest.TestCase):
         git("clone", "--quiet", "--bare", str(remote), str(store))
         store.chmod(0o700)
         (scratch / "private").mkdir(mode=0o700)
-        return (DeploymentStore(run, run_locally, store, self.sources, identity, scratch / "private", os.getgid()),
+        return (DeploymentStore(run, run_locally, store, self.sources, identity, scratch / "private", os.getgid(), run),
                 git("rev-parse", "main", cwd=store))
 
     def workdir(self):
@@ -98,6 +95,23 @@ class DeploymentUpdateTest(Fixture):
         self.candidate = self.fx.clean_release()
         self.remote = self.fx.fleet_deployment()
         self.move = move(self.candidate, self.fx.st2, tag("1.1.0"), "v0.2.0")
+
+    def test_deployment_script_timeout_reports_the_receipt_without_importing(self):
+        deployment, base = self.store(self.remote)
+        work = self.workdir()
+        copy = deployment.export(base, work, "timeout-fixture")
+        script = work / "slow.py"
+        script.write_text('from pathlib import Path\nimport time\nPath("deployment/not-imported").touch()\n'
+                          'print("fixture partial write complete", flush=True)\ntime.sleep(10)\n')
+        deadline = 1
+        with patch("engineer_deploy_repo.SCRIPT_SECONDS", deadline), self.assertRaisesRegex(DeployRepoError, "exit 1") as error:
+            deployment.script(copy, "fixture-timeout", str(script))
+        receipt = error.exception.receipt
+        self.assertEqual((receipt.outcome, receipt.exit_code), ("exited", 1))
+        self.assertIn("fixture partial write complete", receipt.tail)
+        self.assertGreaterEqual(receipt.duration, deadline)
+        self.assertFalse((copy.tree / "not-imported").exists())
+        self.assertFalse((work / "deployment").exists())
 
     def test_deployment_check_export_has_group_read_only_access(self):
         deployment, base = self.store(self.remote)

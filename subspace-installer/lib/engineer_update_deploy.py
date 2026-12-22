@@ -2,7 +2,7 @@
 components and settings, publish it as one Engineer pull request, follow that pull request to its merge and select
 the merged commit. engineer_update_runner.Production composes it from the installation's services.
 
-    DeployRepoStep(forge, deployment, scratch, runner, repair=None)(plan, selected, context) -> Outcome
+    DeployRepoStep(forge, deployment, scratch, repair=None)(plan, selected, context) -> Outcome
 
 One run of the step does what is due and settles:
 1. Prepare (engineer_deploy_repo.DeploymentStore.prepare): pins, templates, the agent kit and the explicit settings
@@ -34,7 +34,7 @@ from engineer_forge import (CREATE_POLLS, BranchMissing, CreateLag, CreateReject
                             RetryableForgeError, Unconfirmed, VisibilityLag, require_commit)
 from engineer_plan_model import StepState
 from engineer_plans import digest
-from engineer_source_cache import FetchError
+from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation
 from engineer_updates import Outcome, done, error_text, forge_outcome
 from fleet_validate import COMMIT_SHA
 
@@ -178,17 +178,16 @@ class DeployRepoStep:
     """The deploy-repo seam (engineer_updates.Steps.deploy_repo), over injected services:
     - forge: the deployment repository's Forge;
     - deployment(): the locked DeploymentStore, its store holding the deployment repository's default branch as
-      fetched for this run and its sources the commits to pin;
+      fetched for this run and its sources the commits to pin. Use its repository-bound runner for the push;
+      retryable store errors preserve the checkpoint and wait in the planner;
     - scratch: the directory each run's scratch areas are made in (DeploymentStore.scratch: Engineer-owned, mode
       0750, in the check group);
-    - runner: the Engineer's Git runner, for Publication.push;
     - repair(prepared, failures): (change(tree), commit summary) to add after failed checks, or None to give up.
     The planner's StepContext gives the stored checkpoint (previous.external) and saves it before a push (save).
     """
     forge: Forge
     deployment: Callable[[], AbstractContextManager[DeploymentStore]]
     scratch: Path
-    runner: Callable
     repair: Callable[[Prepared, tuple], tuple[Callable[[Path], None], str] | None] | None = None
 
     def __call__(self, plan, selected, context):
@@ -211,8 +210,14 @@ class DeployRepoStep:
             outcome = run.advance()
         except DeploymentUnavailable as error:
             outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
+        except RetryableStoreError:
+            if run.checkpoint.wire() != stored:
+                run.record(run.checkpoint)
+            raise
+        except StoreNeedsReconciliation as error:
+            outcome = Outcome.blocked({"action": error_text(error)}, operator=True)
         except ForgeError as error:
-            outcome = forge_outcome(error)
+            outcome = forge_outcome(error, "deployment")
         except DeployRepoError as error:
             receipt = getattr(error, "receipt", None)
             outcome = Outcome(StepState.FAILED, {"error": error_text(error),
@@ -256,6 +261,8 @@ class Run:
         with ExitStack() as stack:
             try:
                 store = stack.enter_context(self.step.deployment())
+            except StoreNeedsReconciliation:
+                raise
             except FetchError as error:
                 raise DeploymentUnavailable(error_text(error)) from error
             yield store
@@ -297,7 +304,7 @@ class Run:
     def repair_forward(self, store, prepared, remote):
         try:
             outcome = self._repair_forward(store, prepared, remote)
-        except RetryableForgeError:
+        except (RetryableForgeError, RetryableStoreError, StoreNeedsReconciliation):
             raise
         except Exception:
             self.clear_repair()  # A normal failure is settled; only a crashed worker needs reconciliation.
@@ -332,7 +339,7 @@ class Run:
     def publish(self, failures=()):
         try:
             return self.prepare_and_publish(failures)
-        except (RetryableForgeError, DeploymentUnavailable):
+        except (RetryableForgeError, DeploymentUnavailable, RetryableStoreError, StoreNeedsReconciliation):
             raise  # An unreadable transient reply does not settle a possibly completed repair.
         except Exception:
             self.clear_repair()  # Includes failures entering the store or preparing the recovered local tip.
@@ -359,8 +366,8 @@ class Run:
             self.record(replace(checkpoint, branch=prepared.branch, base=base, repairing=None,
                                 pending=Pending(prepared.commit)))
             publication = self.publication()
-            self.push_pending(store, publication)
-        return self.bind_pending(publication)
+            existing = self.push_pending(store, publication)
+            return existing if existing is not None else self.bind_pending(publication, store)
 
     def confirm(self, pull):
         self.record(replace(self.checkpoint, head=pull.commit, pending=None, pull=pull.number))
@@ -373,11 +380,14 @@ class Run:
             self.update_pending(attempted=True, redeliveries=pending.redeliveries + int(pending.attempted), observations=0)
 
         try:
-            publication.push(store.store, self.step.runner, pending.intended, previous=previous,
-                             before_write=reserve_write)
+            existing = publication.push(store.store, store.runner, pending.intended, previous=previous,
+                                        before_write=reserve_write, remember=self.remember_pull)
         except PushRejected as error:
             self.update_pending(refused=error_text(error))
             raise
+        if existing is not None:
+            self.confirm(existing)
+            return existing
         self.mark_delivered()
 
     def mark_delivered(self):
@@ -397,29 +407,32 @@ class Run:
             return Outcome.blocked({"action": f"Verify {name} on GitHub: {error_text(error)}"}, operator=True)
         return forge_outcome(error)
 
-    def create_message(self, intended):
+    def create_message(self, intended, store):
         """Recover the untruncated message from the tested branch, not from checkpoint text."""
-        with self.deployment() as store:
-            objects = store.objects()
-            # The first deployment commit owns the review text regardless of a repair commit's format.
-            chain = objects("rev-list", "--first-parent", "--reverse", f"{self.base}..{intended}")
-            if not chain.ok or not chain.stdout.splitlines():
-                raise DeployRepoError("Could not recover the original deployment commit's message")
-            message = objects("show", "-s", "--format=%s%x00%b", chain.stdout.splitlines()[0])
-            if not message.ok:
-                raise DeployRepoError("Could not read the original deployment commit's message")
-            title, _, body = message.stdout.partition("\0")
+        objects = store.objects()
+        # The first deployment commit owns the review text regardless of a repair commit's format.
+        chain = objects("rev-list", "--first-parent", "--reverse", f"{self.base}..{intended}")
+        if not chain.ok or not chain.stdout.splitlines():
+            raise DeployRepoError("Could not recover the original deployment commit's message")
+        message = objects("show", "-s", "--format=%s%x00%b", chain.stdout.splitlines()[0])
+        if not message.ok:
+            raise DeployRepoError("Could not read the original deployment commit's message")
+        title, _, body = message.stdout.partition("\0")
         return title, body.rstrip("\n") + "\n"
 
     def remember_pull(self, number):
         self.record(replace(self.checkpoint, pull=number))
 
-    def bind_pending(self, publication):
+    def bind_pending(self, publication, store=None):
         checkpoint = self.checkpoint
         pending = checkpoint.pending
+        if checkpoint.pull is None and not pending.create_attempted and store is None:
+            # A POST shares the repository lease. Pure reconciliation needs no work-store access.
+            with self.deployment() as store:
+                return self.bind_pending(publication, store)
         try:
             if checkpoint.pull is None:
-                pull = publication.bind(pending.intended, lambda: self.create_message(pending.intended),
+                pull = publication.bind(pending.intended, lambda: self.create_message(pending.intended, store),
                                         delivered=pending.delivered, remember=self.remember_pull,
                                         observing_create=pending.create_attempted,
                                         before_create=lambda: self.update_pending(create_attempted=True),
@@ -487,8 +500,8 @@ class Run:
             return forge_outcome(PushRejected("Git did not confirm delivery after guarded retries; verify the Engineer branch"))
         # Two read-only polls did not confirm delivery. Try the recorded commit under the original lease, no checks.
         with self.deployment() as store:
-            self.push_pending(store, publication)
-        return self.bind_pending(publication)
+            existing = self.push_pending(store, publication)
+            return existing if existing is not None else self.bind_pending(publication, store)
 
     def follow(self, pull):
         """(outcome, failed checks to repair) for the published pull request: selected once merged as tested,

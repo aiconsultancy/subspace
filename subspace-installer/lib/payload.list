@@ -44,6 +44,9 @@ lib/engineer_update_entry.py lib/engineer_update_entry.py 0644
 lib/engineer_update_credentials.py lib/engineer_update_credentials.py 0644
 lib/engineer_forge.py lib/engineer_forge.py 0644
 lib/engineer_update_runner.py lib/engineer_update_runner.py 0644
+lib/engineer_integrate.py lib/engineer_integrate.py 0644
+lib/engineer_integration.py lib/engineer_integration.py 0644
+lib/engineer_repair_paths.py lib/engineer_repair_paths.py 0644
 lib/engineer_update_deploy.py lib/engineer_update_deploy.py 0644
 lib/engineer_deploy_repo.py lib/engineer_deploy_repo.py 0644
 lib/engineer_updates.py lib/engineer_updates.py 0755
@@ -68,6 +71,7 @@ lib/engineer_paths.py lib/engineer_paths.py 0644
 lib/engineer_declare.py lib/engineer_declare.py 0644
 lib/engineer_inventory.py lib/engineer_inventory.py 0755
 lib/engineer_observe.py lib/engineer_observe.py 0644
+lib/engineer_repository_lease.py lib/engineer_repository_lease.py 0644
 lib/engineer_source_cache.py lib/engineer_source_cache.py 0644
 lib/engineer_survey.py lib/engineer_survey.py 0644
 lib/git_source.py lib/git_source.py 0644
