@@ -208,7 +208,8 @@ def write_set(deploy, config, target_digest):
                 or not all(plain(name, SETTING) and name.split(".")[0] not in GENERATED_ROOTS and not redacted(value)
                            for name, value in settings.items())
                 or not all(pinned(pin) for pin in components.values())
-                or deploys.deploy_key(fleet, scope, target_digest) != deploy["key"]):
+                or deploys.deploy_key(fleet, scope, target_digest, excluded=shared.keys() & components.keys())
+                != deploy["key"]):
             return None
     except (deploys.DeployRefused, ValueError, TypeError):
         return None

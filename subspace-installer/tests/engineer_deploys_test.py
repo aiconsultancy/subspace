@@ -153,8 +153,9 @@ class SubmitTest(Store):
     def test_the_key_and_scope_come_from_the_fleet_the_components_and_the_target(self):
         target = digest(self.plan.selected)
         deploy_id, key, reused = self.submit()
-        self.assertEqual((key, reused), (deploy_key("fleet-a", "fleet", target), False))
-        self.assertEqual(key, digest({"fleet": "fleet-a", "scope": "fleet", "target": target}))
+        self.assertEqual((key, reused), (deploy_key("fleet-a", "fleet", target, excluded=CONFIG["shared"]), False))
+        self.assertEqual(key, digest({"fleet": "fleet-a", "scope": {
+            "name": "fleet", "excluded": ["api", "hub", "irc"]}, "target": target}))
         record = self.get(key=key)
         self.assertEqual((record["id"], record["scope"], record["state"], record["attempts"], record["trigger"]),
                          (deploy_id, "fleet", "queued", 1, "plan"))

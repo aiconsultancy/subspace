@@ -4,6 +4,7 @@ its own journal holding the plan store, deploy and rollout tables, sharing one i
 simulated by engineer_deploys.transition."""
 
 import copy
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -164,18 +165,34 @@ class Harness(unittest.TestCase):
 
 
 class KeyTest(Harness):
+    def test_a_shared_component_becoming_local_needs_a_new_fleet_deploy(self):
+        irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=irc)
+        self.run_until(lambda: self.state() == S.DONE.value)
+        a = fleet["fleet-a"]
+        first = a.target("fleet-a").deploy_key
+        self.assertEqual(a.running["irc"], PREVIOUS["irc"])
+        for member in fleet.values():
+            member.config["shared"] = {}
+            member.shared.clear()
+            member.rollouts.settings = replace(member.rollouts.settings, shared=())
+        a.rollouts.coordinate()
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertNotEqual(a.target("fleet-a").deploy_key, first)
+        self.assertEqual(a.running["irc"], SELECTED["components"]["irc"]["commit"])
+
     def test_the_stored_key_is_the_deploy_records_and_a_hosted_component_has_its_own(self):
         irc = ({"component": "irc", "kind": "vm", "host": "fleet-a"},)
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=irc)
         self.run_until(lambda: self.state() == S.DONE.value)
         a = fleet["fleet-a"]
-        own, hosted = deploys.deploy_key("fleet-a", "fleet", DIGEST), deploys.deploy_key("fleet-a", "shared:irc",
-                                                                                          DIGEST)
+        own = deploys.deploy_key("fleet-a", "fleet", DIGEST, excluded={"irc"})
+        hosted = deploys.deploy_key("fleet-a", "shared:irc", DIGEST)
         self.assertNotEqual(own, hosted)
         self.assertEqual((a.target("fleet-a").deploy_key, a.target("shared:irc").deploy_key), (own, hosted))
         self.assertEqual(self.all_rows("fleet-a"), [(own, "fleet", 1, "done"), (hosted, "shared:irc", 1, "done")])
         self.assertEqual(self.all_rows("fleet-b"),
-                         [(deploys.deploy_key("fleet-b", "fleet", DIGEST), "fleet", 1, "done")])
+                         [(deploys.deploy_key("fleet-b", "fleet", DIGEST, excluded={"irc"}), "fleet", 1, "done")])
         self.quiet()
 
 

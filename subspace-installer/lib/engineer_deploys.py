@@ -119,7 +119,11 @@ def derive_scope(components, fleet, shared, selected):
     return "shared:" + ",".join(names)
 
 
-def deploy_key(fleet, scope, target_digest):
+def deploy_key(fleet, scope, target_digest, *, excluded=()):
+    """Bind the effective fleet scope to the key. A change of shared ownership can
+    change what this fleet installs even when the selected commits are identical."""
+    if scope == "fleet" and excluded:
+        scope = {"name": scope, "excluded": sorted(excluded)}
     return digest({"fleet": fleet, "scope": scope, "target": target_digest})
 
 
@@ -402,7 +406,9 @@ def admitted(db, plan, target_digest, components, rollout, retry, now, authorise
         if digest(selected) != target_digest:
             raise DeployRefused("The target digest does not match the plan's selected inputs")
         scope = derive_scope(components, fleet, shared, selected)
-        key = deploy_key(fleet, scope, target_digest)
+        if not isinstance(selected, dict) or not isinstance(selected.get("components"), dict):
+            raise DeployRefused("A deploy requires selected components")
+        key = deploy_key(fleet, scope, target_digest, excluded=shared.keys() & selected["components"].keys())
         if authorised is not None and not authorised():  # Once, before any write; an exception rolls back too.
             raise Revoked
         expire(journal)
