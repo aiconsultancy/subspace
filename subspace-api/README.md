@@ -260,7 +260,8 @@ the rules. To disable a type with a group, remove its rule in the same edit.
 Send an empty map to clear all groups. The `design` type in
 `requiredHumanApprovalTypes` applies to all Design documents, including on
 trackers. The existing frontend Design switch still controls the legacy
-frontend gate.
+frontend gate. When that switch is on, a design group can review frontend designs
+without requiring Design documents on every issue.
 
 Decision details expose `approvalProgress` with `mode`, `approvers`,
 `approvedBy` and `ruleVersion`. Send the current decision version and
@@ -284,9 +285,11 @@ to approving and requesting changes in Decisions. A named design approver answer
 all typed design approvals in the project. Previously recorded decisions
 retain their outcomes.
 
-Pending document approvals expose `requiredApprover` when the current rule
-names a reviewer and the caller can read the approval's source. Route the
-exact revision to the returned person's Subspace user ID. Read the
+Pending document approvals expose `requiredApprovers` to callers who can read
+the approval's source. A single named reviewer also appears in `requiredApprover`.
+For a group, read `approvalProgress` on the decision list or detail to identify
+the mode and previous votes. Route the exact revision to the people still
+eligible to vote. Read the
 initiative's members and stakeholders to identify eligible reviewers.
 
 An agent publishing an in-scope document revision automatically opens a

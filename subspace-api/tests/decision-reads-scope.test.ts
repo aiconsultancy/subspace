@@ -308,6 +308,7 @@ const supersedingSnapshot = {
   supersededBy: null,
   choices: hiddenApproval,
   requiredApprover: adminRecord,
+  requiredApprovers: [adminRecord],
   selectedOptionId: null,
   answerNotes: null,
   recordedBy: adminRecord,
@@ -652,6 +653,7 @@ function contract(harness: Harness) {
           supersedes: null,
           choices: null,
           requiredApprover: null,
+          requiredApprovers: [],
         });
       }),
     ));

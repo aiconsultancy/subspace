@@ -142,6 +142,8 @@ describe("a decision", () => {
     it("names the approval's document revision as one reference", async () => {
       await opened("/decisions/D-00041-PLAT");
 
+      expect(screen.getByText("Any can approve")).toBeVisible();
+      expect(screen.getByText("Rui Barros")).toBeVisible();
       const line = within(answerSection()).getByText(/^Design approval for/u);
 
       expect(line).toHaveTextContent(

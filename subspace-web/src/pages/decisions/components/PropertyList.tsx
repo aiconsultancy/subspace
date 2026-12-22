@@ -83,7 +83,22 @@ export function PropertyList({
       <PropertyRow term="Recorded by">
         <PersonChip person={chip(decision.recordedBy)} emptyLabel="Unknown" />
       </PropertyRow>
-      {showsAssignee ? (
+      {decision.requiredApprovers?.length ? (
+        <PropertyRow
+          term={
+            decision.approvalProgress?.mode === "all"
+              ? "All must approve"
+              : "Any can approve"
+          }
+        >
+          <div className="flex flex-wrap gap-2">
+            {decision.requiredApprovers.map((person) => (
+              <PersonChip key={person.userId} person={chip(person)} />
+            ))}
+          </div>
+        </PropertyRow>
+      ) : null}
+      {!decision.requiredApprovers?.length && showsAssignee ? (
         <PropertyRow term="Assigned to">
           <PersonChip
             person={chip(assigned)}

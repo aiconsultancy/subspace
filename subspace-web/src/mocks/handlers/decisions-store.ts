@@ -201,6 +201,10 @@ export function toItem(record: FixtureDecision): Decision {
     identifier: record.identifier,
     title: record.title,
     status: record.status,
+    requiredApprovers: proposed
+      ? (record.approvalProgress?.approvers.flatMap((id) => member(id) ?? []) ??
+        [])
+      : [],
     requiredApprover:
       proposed && approvalOf(record) !== null
         ? member(record.requiredApproverId)

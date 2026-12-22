@@ -319,7 +319,7 @@ export function editProjectWith(
         return yield* Effect.fail(problem(400, "Choose at most 200 human approval rules."));
       for (const [key, rule] of Object.entries(rawRules)) {
         const type = key.toLowerCase();
-        if (!types.includes(type) || Object.hasOwn(rules, type) || Object.hasOwn(approvers, type))
+        if (!enabled.has(type) || Object.hasOwn(rules, type) || Object.hasOwn(approvers, type))
           return yield* Effect.fail(
             problem(400, "Choose one rule for an enabled type and clear its single reviewer."),
           );
