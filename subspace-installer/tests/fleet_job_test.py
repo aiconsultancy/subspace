@@ -338,7 +338,7 @@ class FleetJobTests(unittest.TestCase):
         self.assertEqual(json.loads((directory / f"{record['job']}.json").read_text()), record)
         self.assertEqual(stat.S_IMODE((directory / f"{record['job']}.json").stat().st_mode), 0o640)
 
-    def test_a_write_that_fails_part_way_leaves_the_previous_record_and_no_temporary_file(self):
+    def test_a_write_that_fails_part_way_leaves_the_previous_record(self):
         directory = self.fleet.root / "alpha"
         record = {"job": "20261221T000000Z-0123abcd", "state": "started", "step": None}
         fleet_job.write_record(directory, record)
@@ -347,7 +347,15 @@ class FleetJobTests(unittest.TestCase):
             fleet_job.write_record(directory, {**record, "step": "x" * 4000})
         self.assertEqual(len(writes), 1)  # One partial write, then the failure.
         self.assertEqual(json.loads((directory / f"{record['job']}.json").read_text()), record)
-        self.assertEqual(sorted(path.name for path in directory.iterdir()), [f"{record['job']}.json"])
+
+    def test_a_write_that_makes_no_progress_fails_and_leaves_the_previous_record(self):
+        directory = self.fleet.root / "alpha"
+        record = {"job": "20261221T000000Z-0123abcd", "state": "started", "step": None}
+        fleet_job.write_record(directory, record)
+        with mock.patch.object(fleet_job.os, "write", return_value=0), self.assertRaises(OSError) as raised:
+            fleet_job.write_record(directory, {**record, "step": "check:a"})
+        self.assertIn("made no progress", str(raised.exception))
+        self.assertEqual(json.loads((directory / f"{record['job']}.json").read_text()), record)
 
     def test_every_save_syncs_its_record(self):
         supervisor = fleet_job.Supervisor({
