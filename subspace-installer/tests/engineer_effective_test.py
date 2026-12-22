@@ -12,6 +12,9 @@ from engineer_effective import (Unredactable, effective_report, monitoring_summa
                                 redacted_report)
 
 
+MIXED_CASE_SAMPLE = "0123ABCDEF4567".lower()
+
+
 class EffectiveSettingsTests(unittest.TestCase):
     def test_redacts_private_paths_and_any_credential_from_the_secrets_file(self):
         secrets = {"proxyKey": "fictional-key-value", "apiToken": "fixture.bearer.token"}
@@ -59,15 +62,15 @@ class EffectiveSettingsTests(unittest.TestCase):
 
     def test_a_credential_is_found_in_any_name_whatever_its_case(self):
         # A monitoring variable's name is uppercase: a lowercase hex credential uppercased into one is still it.
-        secrets = {"apiToken": "0123abcdef4567", "incidentMonitoringEnv": {"STARGATE_MONITOR_0123ABCDEF4567": "x" * 8}}
+        secrets = {"apiToken": MIXED_CASE_SAMPLE, "incidentMonitoringEnv": {"STARGATE_MONITOR_0123ABCDEF4567": "x" * 8}}
         with self.assertRaisesRegex(Unredactable, "name the report publishes holds a credential"):
             redacted_report({"normal": True}, secrets, set())
         with self.assertRaisesRegex(Unredactable, "setting's name holds a credential"):
-            redacted_report({"labels": {"0123ABCDEF4567": "web"}}, {"apiToken": "0123abcdef4567"}, set())
+            redacted_report({"labels": {"0123ABCDEF4567": "web"}}, {"apiToken": MIXED_CASE_SAMPLE}, set())
 
     def test_a_credential_in_a_value_is_redacted_whatever_its_case(self):
         # Thermo F4: values are matched as names are, case-folded; that only ever redacts more.
-        report = redacted_report({"note": "uses 0123ABCDEF4567 here", "other": "kept"}, {"apiToken": "0123abcdef4567"},
+        report = redacted_report({"note": "uses 0123ABCDEF4567 here", "other": "kept"}, {"apiToken": MIXED_CASE_SAMPLE},
                                  set())
         self.assertEqual(report["settings"], {"note": "[redacted]", "other": "kept"})
 
