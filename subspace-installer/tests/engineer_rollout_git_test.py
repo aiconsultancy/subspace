@@ -1023,9 +1023,10 @@ class GitAcceptanceTest(GitRollout):
         again = recheck()
         self.assertEqual(again, Unsettled(Outcome.ALREADY), "a repeated call is a loser")
         self.assertIsNone(self.committed_proof(again))
-        # Three losers and the winner collected, each given the config and exactly this fleet's pins, with no
-        # deployment receipt for this component-only target. The repeat was refused as ALREADY before any probe.
-        self.assertEqual(collected, [(True, TARGET, None)] * 4)
+        # Three losers and the winner collected, each given the config, exactly this fleet's pins and, for this
+        # component-only target, the repositories admitted for them. The repeat was refused as ALREADY before any probe.
+        admitted = {name: a.plan.selected["components"][name]["repository"] for name in TARGET}
+        self.assertEqual(collected, [(True, TARGET, admitted)] * 4)
         self.assertEqual((proof.deploy, proof.key, proof.plan, proof.digest, proof.check, proof.run, proof.requested),
                          (original["id"], target.deploy_key, a.plan.id, DIGEST, *request))
         self.assertGreater(proof.requested, max(done, target.verification["driftAt"]))
@@ -1085,9 +1086,9 @@ class GitAcceptanceTest(GitRollout):
             self.fail("a component-only target never reads the installed deployment")
 
         def recheck(running=None, sampled=None):
-            def collect(admitted, pins, clock, *, deployment):
+            def collect(admitted, pins, clock, *, origins):
                 # Recorded, then asserted outside: settle_and_prove reports a failed callback as UNAVAILABLE.
-                collected.append((admitted is config, dict(pins), deployment))
+                collected.append((admitted is config, dict(pins), dict(origins)))
                 at = int(clock())
                 result = fixture.engineer_verify.verify(
                     pins, scan=fixture.SCAN, inventory=fixture.inventory(running or pins), clock=clock,
