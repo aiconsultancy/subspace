@@ -771,6 +771,33 @@ class DecisionTests(PlannerTestCase):
         self.assertNotIn("reask", self.step(plan, step).result)
         self.assertEqual(sum(r["method"] == "POST" for r in second.requests), 1)
 
+    def test_retry_candidate_survives_restart_before_its_first_read(self):
+        from engineer_decisions import DecisionsUnavailable
+
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        step = "decide:" + QUESTION.key
+        route = api.route
+
+        def uncertain(method, path, query, sent):
+            return (500, {}) if method == "POST" else route(method, path, query, sent)
+
+        with patch.object(api, "route", uncertain):
+            plan = self.check(decisions=decisions)["plan"]
+        self.clock.now += 86400
+        self.check(decisions=decisions)
+        attempt = self.step(plan, step).result["reask"]
+        self.assertTrue(PlanStore(self.db, self.clock).request_reask(plan, QUESTION.key, attempt, "local:0:root"))
+        with patch.object(decisions.client, "get", side_effect=DecisionsUnavailable("offline")):
+            self.check(decisions=decisions)
+        self.assertEqual(self.step(plan, step).external["version"], 1)
+        api.answer("D-1", "certificate")
+        self.clock.now += 86400
+        with closing(sqlite3.connect(self.state / "engineer.sqlite3")) as restarted, \
+                patch.object(decisions.client, "find", side_effect=AssertionError("expected direct poll")):
+            self.assertEqual(self.check(decisions=decisions, db=restarted)["state"], "ready")
+        self.assertEqual(sum(r["method"] == "POST" for r in api.requests), 2)
+
     def test_scoped_reask_yields_to_a_local_answer(self):
         first = self.enterContext(FakeDecisionsAPI())
         second = self.enterContext(FakeDecisionsAPI())

@@ -682,18 +682,6 @@ class PlanStore:
         row = self._pending_attempt(plan_id, context.name, scope)
         return row.id if row and row.state == "requested" else None
 
-    def observe_proposal(self, plan_id, context, scope):
-        """Even a malformed match rules out another send. Record it before interpreting the row."""
-        with self.write() as db:
-            if not self.owns_step_claim(plan_id, context.name, context.digest, context.token):
-                return False
-            db.execute("UPDATE decision_attempts SET state='observed' WHERE question=? AND scope=? "
-                       "AND state IN ('sent','offered','requested')", (context.name, scope))
-            # Also retain a match discovered without a prior local send.
-            if self.may_send_first(context.name, scope):
-                db.execute("INSERT INTO decision_proposals VALUES (?, ?, '', 0, 0)", (scope, context.name))
-            return True
-
     def reserve_proposal(self, plan_id, context, scope, reask):
         """Consume permission and checkpoint one new intent before the HTTP request."""
         with self.write() as db:
@@ -725,13 +713,19 @@ class PlanStore:
                        (status, plan_id, context.name, scope))
 
     def save_proposal(self, plan_id, context, scope, external, *, verified=None):
-        """Record an observed identity and version under the current claim."""
-        identity = external.get("decision")
-        if not identity:
-            return False
+        """Settle an attempt together with its candidate. None records a malformed match, never a new send."""
         with self.write() as db:
-            if not self.checkpoint_step(plan_id, context.name, context.digest, external, claim=context.token):
+            if not self.owns_step_claim(plan_id, context.name, context.digest, context.token):
                 return False
+            if external is not None:
+                identity = external["decision"]
+                if not identity or not self.checkpoint_step(plan_id, context.name, context.digest, external,
+                                                            claim=context.token):
+                    raise ValueError("Invalid proposal checkpoint")
+            else:
+                identity, external = "", {"version": 0}
+            db.execute("UPDATE decision_attempts SET state='observed' WHERE question=? AND scope=? "
+                       "AND state IN ('sent','offered','requested')", (context.name, scope))
             db.execute("INSERT INTO decision_proposals VALUES (?, ?, ?, ?, ?) "
                        "ON CONFLICT(scope, question, decision) DO UPDATE SET "
                        "version=max(version, excluded.version), verified=max(verified, excluded.verified)",

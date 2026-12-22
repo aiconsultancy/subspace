@@ -816,6 +816,9 @@ class Planner:
             scope = digest([client.base, body["projectId"]])
             history = self.store.proposal_history(context.name, scope)
             identity = next((old["decision"] for old in history if old.get("verified")), None)
+            # After a crash, poll the saved candidate by ID. The read still has to verify the full proposal.
+            if identity is None:
+                identity = next((old["decision"] for old in history if old["decision"]), None)
             identifier = decision.identifier if identity == decision.decision_id else None
             floor = 1
             if identity is None:
@@ -882,9 +885,12 @@ class Planner:
 
         may_create = reask is not None or self.store.may_send_first(context.name, scope)
         row = ensure(self.decisions.client, question, body, before_send=reserve, may_create=may_create)
-        if not self.store.observe_proposal(plan.id, context, scope):
-            raise DecisionsUnavailable("Lost claim before recording a match")
-        return attached(row)
+        try:
+            return attached(row)
+        except InvalidDecision:
+            if not self.store.save_proposal(plan.id, context, scope, None):
+                raise DecisionsUnavailable("Lost claim before recording a malformed match")
+            raise
 
 
 def check(db, steps, *, scope, baseline: Baseline, state_dir, decisions=None, clock=time.time):

@@ -392,6 +392,9 @@ before sending and consumes permission when it saves the next intent.
 Repeating the command with the same ID cannot authorise another send.
 When the sending plan has ended, or a legacy proposal has no attempt ID,
 the current plan can still accept a local answer but cannot retry that send.
+A refused retry also spends the authorisation. Use a local answer if the
+original never appears. Keep preparation disabled on downgrade to a planner
+that cannot read the attempt journal.
 
 It takes an answer only from the decision it asked, at a version no older
 than the last one it read (the search's included), with a known status and
