@@ -87,7 +87,8 @@ class Prove(unittest.TestCase):
         self.plan(7, selected)
         self.db.execute("INSERT INTO deploys (id, key, plan, trigger, scope, target, state, phase, phase_inputs, "
                         "created, updated) VALUES (3, ?, 7, 'plan', 'fleet', ?, 'done', ?, ?, 900, 1000)",
-                        (deploy_key("fleet-a", "fleet", digest(selected)), encoded(selected), encoded(PHASE),
+                        (deploy_key("fleet-a", "fleet", digest(selected),
+                                    excluded=shared.keys() & selected["components"].keys()), encoded(selected), encoded(PHASE),
                          encoded(inputs(self.local, **frozen))))
         self.db.execute("INSERT INTO deploy_checks (id, requested, run, at, verification) VALUES (1, ?, 9, ?, ?)",
                         (REQUESTED, AT, stored(self.verification())))

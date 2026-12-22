@@ -27,7 +27,7 @@ LEAKS = ("https://", "git.internal.example.com", "fixture-secret")
 
 
 def selected(commit):
-    return {"components": {name: {"repository": f"example-oss/{name}", "commit": commit} for name in ("subspace", "irc")}}
+    return {"components": {name: {"repository": f"https://github.com/example-oss/{name}", "commit": commit} for name in ("subspace", "irc")}}
 
 
 class Snapshot(unittest.TestCase):
@@ -40,7 +40,7 @@ class Snapshot(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.time = 1000
         Journal(self.db, self.clock)
-        self.config = {"fleet": "fleet-a", "shared": SHARED, "stateDir": str(self.root)}
+        self.config = {"fleet": "fleet-a", "components": {"subspace": {}}, "shared": SHARED, "stateDir": str(self.root)}
 
     def clock(self):
         return self.time

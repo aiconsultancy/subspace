@@ -26,12 +26,12 @@ from engineer_rollout_model import ROLLOUT_SCHEMA  # noqa: E402
 S = DeployState
 # The last main journal before the deploy group: pin the source, not a moving branch.
 PRE_DEPLOY_MAIN = "83b7e867fa028834940056ff2c314166be8a7d0f"
-CONFIG = {"fleet": "fleet-a", "shared": {"irc": "fleet-a", "hub": "fleet-a", "api": "fleet-b"}}
+CONFIG = {"fleet": "fleet-a", "components": {"subspace": {}}, "shared": {"irc": "fleet-a", "hub": "fleet-a", "api": "fleet-b"}}
 TO_APPLYING = (S.QUIESCING, S.CAPTURING, S.APPLYING)
 
 
 def selected(commit="a" * 40):
-    return {"components": {name: {"repository": f"example-oss/{name}", "commit": commit}
+    return {"components": {name: {"repository": f"https://github.com/example-oss/{name}", "commit": commit}
                            for name in ("subspace", "irc", "hub", "api")}}
 
 
@@ -150,11 +150,23 @@ class MigrationTest(unittest.TestCase):
 
 
 class SubmitTest(Store):
+    def test_missing_inventory_cannot_displace_work_but_allows_idempotent_lookup(self):
+        first = self.submit()
+        config = {name: value for name, value in CONFIG.items() if name != "components"}
+        other = self.ready(selected("b" * 40))
+        with self.assertRaises(deploys.DeployRefused):
+            deploys.submit(self.db, other.id, digest(other.selected), config=config, clock=self.clock)
+        reused = deploys.submit(self.db, self.plan.id, digest(self.plan.selected), config=config, clock=self.clock)
+        self.assertEqual(reused, (*first[:2], True))
+        self.assertEqual(deploys.active(self.db)["id"], first[0])
+
+
     def test_the_key_and_scope_come_from_the_fleet_the_components_and_the_target(self):
         target = digest(self.plan.selected)
         deploy_id, key, reused = self.submit()
-        self.assertEqual((key, reused), (deploy_key("fleet-a", "fleet", target), False))
-        self.assertEqual(key, digest({"fleet": "fleet-a", "scope": "fleet", "target": target}))
+        self.assertEqual((key, reused), (deploy_key("fleet-a", "fleet", target, excluded=CONFIG["shared"]), False))
+        self.assertEqual(key, digest({"fleet": "fleet-a", "scope": {
+            "name": "fleet", "excluded": ["api", "hub", "irc"]}, "target": target}))
         record = self.get(key=key)
         self.assertEqual((record["id"], record["scope"], record["state"], record["attempts"], record["trigger"]),
                          (deploy_id, "fleet", "queued", 1, "plan"))
@@ -180,7 +192,7 @@ class SubmitTest(Store):
                  (lambda: self.submit(components="irc"), "list of component names"),
                  (lambda: self.submit(components=["irc,hub"]), "not valid"),
                  (lambda: deploys.submit(self.db, self.plan.id, digest(self.plan.selected),
-                                         config={"fleet": "fleet-a", "shared": {"a,b": "fleet-a"}}), "shared map"),
+                                         config={"fleet": "fleet-a", "components": {"subspace": {}}, "shared": {"a,b": "fleet-a"}}), "shared map"),
                  (lambda: deploys.submit(self.db, self.plan.id, digest(self.plan.selected), config={}), "no fleet")]
         for attempt, why in cases:
             with self.subTest(why), self.assertRaisesRegex(DeployRefused, why):
