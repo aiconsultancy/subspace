@@ -102,7 +102,7 @@ class FakeDeploy:
             if row["state"] in ("deferred", "running"):
                 self.settled(row)
 
-    def get(self, db, key=None, id=None):
+    def get(self, db, key=None, id=None, consumer=None):
         row = next((row for row in self.rows.values() if (row["id"] == id if id is not None else row["key"] == key)),
                    None)
         if row is not None and row["kind"] == "check" and row["state"] == "queued":

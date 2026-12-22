@@ -169,7 +169,7 @@ def holds(context, proof, fleet, seen, now, max_age):
 
 
 class WinningProofs:
-    """The proofs accept_proof took, by deploy key. In memory only."""
+    """The proofs accept_proof took, by consuming rollout (id, key) and deploy key. In memory only."""
 
     def __init__(self, fleet, clock=time.time, max_age=15 * 60):
         self.fleet, self.clock, self.max_age = fleet, clock, max_age
@@ -194,15 +194,17 @@ class WinningProofs:
             return seen
         if not holds(context, proof, self.fleet, seen, int(self.clock()), self.max_age):
             return Handoff.REFUSED
-        self._proofs[context.key] = (context, proof)
+        self._proofs[(context.rollout, context.rollout_key, context.key)] = (context, proof)
         return Handoff.TAKEN
 
-    def project(self, db, run):
-        """run with its held proof's time and pins while it holds; else run, or None for a drift-marked canary
-        target whose receipt predates its drift or its last proof."""
+    def project(self, db, run, consumer=None):
+        """run with its held proof's time and pins while it holds, only for the rollout (id, key) the proof was taken
+        for; else run, or None while that consumer's drift-marked canary target has a receipt predating its drift
+        or its last proof. Without a consumer no proof is shown."""
         if not isinstance(run, dict):
             return run
-        held = self._proofs.get(run.get("key"))
+        slot = (*consumer, run.get("key")) if type(consumer) is tuple and len(consumer) == 2 else None
+        held = self._proofs.get(slot) if slot is not None else None
         if held is not None:
             context, proof = held
             seen = view(db, context, self.fleet) if run.get("attempts") == context.attempt else None
@@ -212,16 +214,21 @@ class WinningProofs:
                     context, proof, self.fleet, seen, int(self.clock()), self.max_age):
                 verification = run.get("verification") if isinstance(run.get("verification"), dict) else {}
                 return {**run, "verification": {**verification, "at": proof.at, "revisions": dict(proof.pins)}}
-            del self._proofs[context.key]
-        return None if self.needs_recheck(db, run) else run
+            del self._proofs[slot]
+        return None if self.needs_recheck(db, run, consumer) else run
 
-    def needs_recheck(self, db, run):
-        """Whether this fleet's canary target for run's key and attempt, in an active rollout, records a drift (or a
-        proof time) that run's verification does not postdate. Unreadable reads as needing one."""
+    def needs_recheck(self, db, run, consumer=None):
+        """Whether this fleet's canary target for run's key and attempt, in the consumer's active rollout (any, with
+        no consumer), records a drift (or a proof time) that run's verification does not postdate. Unreadable reads
+        as needing one."""
         if self.fleet is None or db.in_transaction:
             return self.fleet is not None
         try:
-            rows = db.execute(DRIFTED, (self.fleet, run.get("key"))).fetchall()
+            if consumer is None:
+                rows = db.execute(DRIFTED, (self.fleet, run.get("key"))).fetchall()
+            else:
+                rows = db.execute(DRIFTED + " AND r.id = ? AND r.key = ?", (self.fleet, run.get("key"), *consumer))
+                rows = rows.fetchall()
         except sqlite3.OperationalError as error:
             return contention(error) or not str(error).startswith("no such table")
         verified = (run.get("verification") or {}).get("at") if isinstance(run.get("verification"), dict) else None
@@ -291,11 +298,13 @@ class DeployRecord:
         except engineer_deploys.DeployRefused:
             return None
 
-    def get(self, db, key=None, id=None):
+    def get(self, db, key=None, id=None, consumer=None):
+        """A check run by id, or the deploy for key as the rollout consumer (its local id and key) may see it."""
         if key is None:
             return None if id is None else self._check_result(db, id)
         record = engineer_deploys.get(db, key=key, clock=self.clock)
-        return None if record is None else self.proofs.project(db, {field: record.get(field) for field in RUN_FIELDS})
+        return None if record is None else self.proofs.project(
+            db, {field: record.get(field) for field in RUN_FIELDS}, consumer)
 
     def receipt_identity(self, db, key):
         """Only who the done receipt for key is (key, state, attempts, plan, scope and its verification time), for

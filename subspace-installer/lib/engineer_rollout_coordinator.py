@@ -382,9 +382,12 @@ class Rollouts:
                 _, key, _ = admission
                 self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
             target = self.store.target(rollout.id, name)
-            run = self.deploy.get(self.db, key=target.deploy_key) if target.deploy_key else None
+            run = (self.deploy.get(self.db, key=target.deploy_key, consumer=(rollout.id, rollout.key))
+                   if target.deploy_key else None)
+            if name == self.settings.fleet and name in canary:
+                target = self.recovered(rollout, target, local, snapshot)
             if run is None and name == self.settings.fleet and target.deploy_key:
-                run = self.withheld_drift(target, plan, local, snapshot)
+                run = self.withheld_drift(target, plan, local, snapshot, name in canary)
             if name == self.settings.fleet and gate(run) is TargetState.HEALTHY and not running_target(
                     local, snapshot):
                 # The snapshot can predate a synchronous submit. A later fresh observation of drift is
@@ -392,7 +395,8 @@ class Rollouts:
                 observed = (snapshot.get("health") or {}).get("at")
                 verified = run["verification"].get("at")
                 if self.recent(observed) and isinstance(verified, int) and observed > verified:
-                    run = {**run, "verification": {"at": observed, "healthy": False, "driftAt": observed}}
+                    drift = self.drift_at(target, name in canary, observed, verified)
+                    run = {**run, "verification": {"at": observed, "healthy": False, "driftAt": drift}}
                 elif name not in canary:
                     run = None
                 # Keep the canary receipt even without a current observation. Its gate
@@ -434,7 +438,30 @@ class Rollouts:
                 check = {"healthy": False, "at": self.now()}
         return {"checkRun": run_id, "checkNow": check if names is None else relayed(check, names)}
 
-    def withheld_drift(self, target, plan, local, snapshot):
+    def recovered(self, rollout, target, local, snapshot):
+        """target, noting locally (once per drift) a fresh observation of its plan's pins after a canary's drift: the
+        evidence that a later drift is a new one. Never relayed."""
+        seen = target.verification or {}
+        drift, observed, since = seen.get("driftAt"), (snapshot.get("health") or {}).get("at"), seen.get("recovered")
+        if (target.state is not TargetState.FAILED or type(drift) is not int or not self.recent(observed)
+                or observed <= drift or type(since) is int and since > drift or not running_target(local, snapshot)
+                or not self.store.record_failure_retry(target, rollout.id, {**seen, "recovered": observed})):
+            return target
+        return self.store.target(rollout.id, target.name)
+
+    @staticmethod
+    def drift_at(target, canary, observed, verified=None):
+        """The drift time to report for a fresh observation of other pins: observed, except for a canary already
+        failed on a drift with no healthy evidence since (a recovery noted or a proof), which keeps that drift's
+        time so that a persistent drift changes nothing."""
+        seen = target.verification or {}
+        drift = seen.get("driftAt")
+        if not canary or target.state is not TargetState.FAILED or type(drift) is not int:
+            return observed
+        evidence = [at for at in (seen.get("recovered"), verified) if type(at) is int]
+        return observed if any(at > drift for at in evidence) else drift
+
+    def withheld_drift(self, target, plan, local, snapshot, canary):
         """For a drift-marked target whose done receipt the port withholds: a newer fresh observation of other pins
         as a failed run on that receipt's identity (this plan's fleet deploy, key and attempt), with the drift's time
         only, never the receipt's success; else None."""
@@ -445,8 +472,9 @@ class Rollouts:
                     receipt.get("key"), receipt.get("state"), receipt.get("plan"), receipt.get("scope"),
                     receipt.get("attempts")) != (target.deploy_key, "done", plan.id, "fleet", seen.get("attempt"))):
             return None
+        drift = self.drift_at(target, canary, observed)
         return {"key": target.deploy_key, "state": "done", "attempts": seen["attempt"], "decision": None,
-                "verification": {"at": observed, "healthy": False, "driftAt": observed}}
+                "verification": {"at": observed, "healthy": False, "driftAt": drift}}
 
     # Coordinator.
 
@@ -897,9 +925,11 @@ class Rollouts:
             seen, previous = (target.verification or {}).get("attempt"), (target.verification or {}).get("driftAt")
             drift = (run["verification"] or {}).get("driftAt") if gate(run) is TargetState.FAILED else None
             if (target.state is TargetState.FAILED and type(drift) is int and target.deploy_key
+                    and target.name in rollout.waves[0]
                     and run.get("key") == target.deploy_key and run.get("attempts") == seen
                     and (type(previous) is not int or drift > previous)):
-                # A later drift on the same attempt: keep its time, so any proof of the earlier one lapses.
+                # A canary's later drift on the same attempt: keep its time, so any proof of the earlier one lapses.
+                # Its member reports a new time only after healthy evidence, so a persistent drift records nothing.
                 return self.store.record_failure_retry(target, rollout.id, {**run["verification"], "attempt": seen})
             # Observing attempt N in progress proves all prior attempts have ended.
             if (target.state is TargetState.FAILED and isinstance(run, dict) and target.deploy_key

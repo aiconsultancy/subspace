@@ -1039,7 +1039,8 @@ class GitAcceptanceTest(GitRollout):
         self.assertFalse(proofs.accept(a.db, won, context._replace(attempt=context.attempt + 1)))
         self.assertTrue(proofs.accept(a.db, won, context))
         get = a.deploy.get
-        a.deploy.get = lambda db, key=None, id=None: proofs.project(db, get(db, key=key, id=id))
+        a.deploy.get = lambda db, key=None, id=None, consumer=None: proofs.project(
+            db, get(db, key=key, id=id), consumer)
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
         self.assertEqual(self.rollout_identity(), identity)
@@ -1078,7 +1079,8 @@ class GitAcceptanceTest(GitRollout):
         deploys = a.db.execute("SELECT count(*) FROM deploys").fetchone()[0]
         proofs = WinningProofs(a.name, self.clock, a.rollouts.settings.stale_seconds)
         get = a.deploy.get
-        a.deploy.get = lambda db, key=None, id=None: proofs.project(db, get(db, key=key, id=id))
+        a.deploy.get = lambda db, key=None, id=None, consumer=None: proofs.project(
+            db, get(db, key=key, id=id), consumer)
 
         def winning():
             """A real winning recheck for the canary's current drift, and the context it was made for."""
@@ -1142,7 +1144,8 @@ class GitAcceptanceTest(GitRollout):
         deploys = a.db.execute("SELECT count(*) FROM deploys").fetchone()[0]
         proofs = WinningProofs(a.name, self.clock, a.rollouts.settings.stale_seconds)  # it holds no proof
         get = a.deploy.get
-        a.deploy.get = lambda db, key=None, id=None: proofs.project(db, get(db, key=key, id=id))
+        a.deploy.get = lambda db, key=None, id=None, consumer=None: proofs.project(
+            db, get(db, key=key, id=id), consumer)
         self.round()
         self.assertIsNone(self.exchange.read_status("fleet-a").document["targets"]["fleet-a"]["run"],
                           "the old done receipt is withheld")

@@ -616,6 +616,35 @@ class LeaseTest(Rollout):
         fleet["fleet-b"].deploy.running = dict(TARGET)
         self.run_until(lambda: self.state() == S.DONE.value)
 
+    def assert_a_persistent_drift_changes_nothing(self, drifted):
+        """drifted's done deploy runs other pins before its turn: its target fails on that drift, and every later
+        fresh survey of the same drift leaves the rollout and each fleet's record of it as they were."""
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
+        self.offline.add("fleet-c")
+        own = fleet[drifted]
+        own.deploy.submit(own.db, own.plan.id, DIGEST)
+        own.deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+
+        def recorded():
+            """The rollout document without its lease, and each fleet's own record of the drifted target."""
+            document = {key: value for key, value in self.document().items() if key != "lease"}
+            return document, [f.store.target(f.local().id, drifted).verification for name, f in fleet.items()
+                              if name != "fleet-c"]
+
+        self.round()
+        before = recorded()
+        self.assertIn("driftAt", before[0]["failedAttempts"][drifted])
+        for _ in range(5):  # a fresh survey of the same drift each tick
+            self.round()
+            self.assertEqual(recorded(), before)
+
+    def test_a_persistent_drift_of_a_later_wave_keeps_the_rollout_unchanged(self):
+        self.assert_a_persistent_drift_changes_nothing("fleet-b")
+
+    def test_a_persistent_drift_of_the_canary_keeps_the_rollout_unchanged(self):
+        self.assert_a_persistent_drift_changes_nothing("fleet-a")
+
     def test_local_repair_releases_a_pending_peer_in_the_same_wave(self):
         fleet = self.fleets(waves=(("fleet-b",), ("fleet-a", "fleet-c")), shared=(),
                             outcomes={"fleet-a": ["failed", "done"]})

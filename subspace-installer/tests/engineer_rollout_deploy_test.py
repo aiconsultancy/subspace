@@ -390,9 +390,13 @@ class ProofTest(Harness):
         self.assertFalse(DeployRecord(a.config, clock=self.clock).accept_proof(a.db, settled, context),
                          "a target healed without a drift takes no proof")
 
-    def shown(self, a, key, record=None):
-        """The verification time the port publishes for key, or None when it publishes no run."""
-        run = (record or a.record).get(a.db, key=key)
+    def shown(self, a, key, record=None, consumer=True):
+        """The verification time the port publishes for key to the consumer (by default the latest rollout), or None
+        when it publishes no run."""
+        if consumer is True:
+            rollout = a.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+            consumer = (rollout.id, rollout.key)
+        run = (record or a.record).get(a.db, key=key, consumer=consumer)
         return None if run is None else run["verification"]["at"]
 
     def test_a_proof_lapses_on_expiry_or_restart_and_a_new_check_is_needed(self):
@@ -443,6 +447,35 @@ class ProofTest(Harness):
             "key": record["key"], "state": "done", "attempts": record["attempts"], "plan": a.plan.id,
             "scope": "fleet", "at": record["verification"]["at"]})
         self.assertIsNone(a.record.receipt_identity(a.db, "0" * 64))
+
+    def test_another_active_rollout_sharing_the_deploy_key_never_sees_the_proof(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        old = deploys.get(a.db, key=target.deploy_key)["verification"]["at"]
+        # A second scope's active rollout of the same plan reuses this fleet's done deploy (the same key).
+        other = a.store.create(a.plan.id, "fleet-other", DIGEST, (("fleet-a",), ("fleet-b",)))
+        self.assertTrue(a.store.set_target(other.id, "fleet-a", TargetState.STARTED, TargetState.PENDING,
+                                           deploy_key=target.deploy_key))
+        own = (context.rollout, context.rollout_key)
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=own), settled.verdict.at,
+                         "its own consumer sees the proof")
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=(other.id, other.key)), old,
+                         "the other consumer sees only the done receipt")
+        self.assertIsNone(self.shown(a, target.deploy_key, consumer=None), "no consumer: no proof, no old receipt")
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=(other.id, context.rollout_key)), old)
+        drift = {**target.verification}
+        self.assertTrue(a.store.set_target(other.id, "fleet-a", TargetState.FAILED, TargetState.STARTED,
+                                           verification=drift))
+        self.assertIsNone(self.shown(a, target.deploy_key, consumer=(other.id, other.key)),
+                          "its own drift withholds the receipt from it")
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=own), settled.verdict.at,
+                         "the proof stays with its consumer")
+        self.assertFalse(a.record.accept_proof(a.db, settled, context._replace(rollout=other.id)))
+        # Handed over for the other rollout itself, it is that rollout's own, and the first keeps its own.
+        self.assertTrue(a.record.accept_proof(a.db, settled, context._replace(rollout=other.id, rollout_key=other.key)))
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=(other.id, other.key)), settled.verdict.at)
+        self.assertEqual(self.shown(a, target.deploy_key, consumer=own), settled.verdict.at)
 
     def test_an_open_caller_transaction_is_never_read_and_never_ended(self):
         a, target = self.drifted()
