@@ -105,6 +105,26 @@ class Recovery(Store):
         self.assertIsInstance(self.reconcile(), api.Closed)
         self.assertEqual(self.client.sends, 1)
 
+    def test_standing_answer_survives_remote_outage(self):
+        self.reconcile()
+        choices.answer_local(self.db, self.choice, "keep-release", "root")
+        self.service = None
+        self.assertEqual(self.reconcile(), "keep-release")
+
+    def test_missing_search_hit_after_detail_outage_and_reordered_options(self):
+        def outage(_identity):
+            raise api.DecisionsUnavailable()
+
+        self.client.get = outage
+        with self.assertRaises(api.DecisionsUnavailable):
+            self.reconcile()
+        del self.client.get
+        self.client.lost = True
+        self.question = replace(self.question, options=tuple(reversed(self.question.options)))
+        self.client.accept()
+        self.assertEqual(self.reconcile(), "certificate")
+        self.assertEqual(self.client.sends, 1)
+
     def test_local_before_first_pass_needs_no_post(self):
         choices.answer_local(self.db, self.choice, "keep-release", "root")
         self.assertEqual(self.reconcile(), "keep-release")
@@ -129,7 +149,8 @@ class Recovery(Store):
         choices.answer_local(self.db, self.choice, "keep-release", "root")
         self.client.accept()
         for _ in range(2):
-            self.assertEqual(self.reconcile(), "keep-release")
+            self.assertEqual(remote.sync(self.db, self.service, self.choice, self.question,
+                                         administrator=lambda who: who == ADMIN), "keep-release")
         self.assertEqual(self.db.execute("SELECT count(*) FROM deploy_answers WHERE disposition='conflict'").fetchone(),
                          (1,))
 

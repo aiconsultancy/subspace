@@ -126,4 +126,4 @@ DEPLOY_SCHEMA = ("""CREATE TABLE IF NOT EXISTS deploys (
 EXPECTED_OBJECTS = (("table", "deploys"), ("index", "deploys_rollout"), ("index", "active_deploy"),
                     ("table", "deploy_submissions"), ("table", "deploy_steps"), ("table", "release_failures"), ("table", "deploy_controls"),
                     ("table", "deploy_checks"), ("table", "deploy_decisions"), ("table", "deploy_answers"),
-                    ("table", "deploy_proposals"))
+                    ("table", "deploy_proposals"), ("table", "deploy_candidates"))

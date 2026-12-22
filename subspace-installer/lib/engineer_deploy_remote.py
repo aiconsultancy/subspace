@@ -6,11 +6,11 @@ The supervisor supplies its existing service client and trusted administrator
 check. Nothing here enables the service or performs the recovery.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import time
 
 import engineer_decisions as api
-from engineer_deploy_choices import Choice, answer_locked
+from engineer_deploy_choices import Choice, answer_locked, current_answer
 import engineer_deploys as deploys
 from engineer_plans import checked_name, digest, loaded
 
@@ -33,6 +33,7 @@ def proposal(service, choice, question):
         raise api.DecisionsUnavailable("No enrolled recorder")
     checked_name(question.installation)
     require(choice.key == question.key)
+    question = replace(question, options=tuple(sorted(question.options, key=lambda option: option.id)))
     body = api.decision_body(question, project_id=service.project_id.lower(), decided_on=service.today(),
                              agent=service.agent, assignee_id=service.assignee_id)
     identity = digest(["deploy-choice", question.installation, *choice.identity()])
@@ -93,6 +94,14 @@ def discover(db, service, item, state, clock):
     try:
         found = api.ensure_tag(service.client, item.tag, item.body, may_create=not state.scope,
                                before_send=before_send)
+    except api.CreateUncertain:
+        if state.scope:
+            saved = db.execute("SELECT candidate FROM deploy_candidates WHERE deploy=? AND attempt=? "
+                               "AND target_digest=? AND scope=? ORDER BY rowid DESC LIMIT 1",
+                               (*item.choice.identity()[:3], item.scope)).fetchone()
+            if saved:
+                return saved[0]
+        raise
     except api.ProposalRefused:
         if reserved:
             with deploys.writing(db, clock, housekeeping=False):
@@ -122,7 +131,21 @@ def observe(db, item, candidate, clock):
 
 
 def reconcile(db, service, choice, question, *, administrator, clock=time.time):
-    """Return a standing option, a Pending or Closed result. Stale ends reconciliation for this attempt."""
+    """Recovery never waits for a remote response if a local answer stands."""
+    answer = current_answer(db, choice)
+    if answer is not None:
+        return answer
+    try:
+        return sync(db, service, choice, question, administrator=administrator, clock=clock)
+    except (api.DecisionsUnavailable, api.InvalidDecision):
+        answer = current_answer(db, choice)
+        if answer is not None:
+            return answer
+        raise
+
+
+def sync(db, service, choice, question, *, administrator, clock=time.time):
+    """Independent conflict reconciliation. Stale ends polling for this attempt."""
     item = proposal(service, choice, question)
     state = binding(db, item)
     if state.answer and not state.scope and not state.attached:
