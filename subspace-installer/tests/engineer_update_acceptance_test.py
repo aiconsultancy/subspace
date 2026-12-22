@@ -11,13 +11,14 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from engineer_decisions import DecisionsClient, Option, Question  # noqa: E402
+from engineer_decisions import DecisionsClient, Option, Question, recorded_options  # noqa: E402
 from engineer_git import run as git_run  # noqa: E402
 from engineer_plan_model import PlanState, StepState  # noqa: E402
 from engineer_plans import PlanStore, digest  # noqa: E402
@@ -408,20 +409,306 @@ class DecisionTests(PlannerTestCase):
         self.assertEqual(shown["selected"]["settings"],
                          {"irc.auth": "certificate", "irc.certificateBundle": "/etc/example/irc.pem"})
         self.assertEqual(shown["decisions"][0]["answer"], "certificate")
+        self.assertEqual(PlanStore(self.db).decision(first["plan"], QUESTION.key).answered_by, "decisions:D-1")
         # Only the steps after the answer run again; the comparison is not repeated.
         self.assertEqual([call[0] for call in self.calls[called:]], ["effective", "pair-test"])
         self.assertEqual(self.step(first["plan"], "compare"), compared)
         self.assertEqual(len(api.created()), 1)
 
-    def test_without_a_decisions_identity_the_plan_is_blocked_with_its_action(self):
-        result = self.check()
+    def decisions_for(self, api, timeout=10):
+        return Decisions(DecisionsClient(api.base_url, lambda: FakeDecisionsAPI.TOKEN, timeout=timeout), PROJECT,
+                         ADMIN, ("Chief Engineer", "example-model"), lambda: "2026-12-21")
+
+    def test_enrolled_recorder_is_required_even_when_the_server_normalises_the_agent_name(self):
+        recorder = "00000000-0000-4000-8000-0000000000cc"
+        for actor in (ADMIN, None, recorder):
+            with self.subTest(actor=actor), FakeDecisionsAPI() as api:
+                decisions = replace(self.decisions_for(api), recorder=recorder)
+                route = api.route
+
+                def enrolled(method, path, query, body):
+                    code, row = route(method, path, query, body)
+                    if method == "POST" and code == 201:
+                        row.update(madeByAgentName="CHIEF ENGINEER", recordedByUserId=actor)
+                    return code, row
+
+                self.clock.now += 3600
+                with patch.object(api, "route", enrolled):
+                    plan = self.check(decisions=decisions)["plan"]
+                    api.answer("D-1", "certificate")
+                    self.clock.now += 3600
+                    self.check(decisions=decisions)
+                    answer = PlanStore(self.db).decision(plan, QUESTION.key).answer
+                    self.assertEqual(answer, "certificate" if actor == recorder else None)
+
+    def test_a_decision_read_at_an_older_version_is_never_taken_as_an_answer(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        first = self.check(decisions=decisions)
+        decide = f"decide:{QUESTION.key}"
+        self.assertEqual(self.step(first["plan"], decide).external["version"], 1)
+        stored = next(iter(api.decisions.values()))
+        stored.update(version=3)  # edited while still open
+        self.assertEqual(self.check(decisions=decisions)["state"], "deciding")
+        self.assertEqual(self.step(first["plan"], decide).external["version"], 3)
+        stored.update(status="accepted", selectedOptionId="certificate", version=2)  # a stale read
+        # Never an answer, and never parked: it waits on a slower schedule, however often it repeats.
+        for _ in range(4):
+            self.check(decisions=decisions)
+            step = self.step(first["plan"], decide)
+            self.assertEqual((step.state, step.failures), (StepState.WAITING, 0))
+            self.assertIn("verify the decision", step.result["action"])
+            self.assertEqual(step.due, self.clock.now + updates.INVALID_DECISION_RETRY)
+            self.assertEqual(step.external["version"], 3)
+            self.assertIsNone(PlanStore(self.db).decision(first["plan"], QUESTION.key).answer)
+            self.clock.now += updates.INVALID_DECISION_RETRY
+        # Once it reads as the Engineer's again, the answer is taken.
+        stored.update(version=4)
+        self.assertEqual(self.check(decisions=decisions)["state"], "ready")
+        self.assertEqual(PlanStore(self.db).decision(first["plan"], QUESTION.key).answer, "certificate")
+
+    def test_a_refused_sign_in_proposes_nothing_and_a_local_answer_still_decides(self):
+        # #571: while the service identity switch is off, the API refuses service-key sign-in with 401. The decide
+        # step waits without proposing, failing or parking, and an administrator's local answer still decides.
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = Decisions(DecisionsClient(api.base_url, lambda: "example-refused-service-token"), PROJECT, ADMIN,
+                              ("Chief Engineer", "example-model"), lambda: "2026-12-21")
+        first = self.check(decisions=decisions)
+        decide = f"decide:{QUESTION.key}"
+        for _ in range(2):
+            step = self.step(first["plan"], decide)
+            self.assertEqual((step.state, step.failures), (StepState.WAITING, 0))
+            self.assertIn("401", step.result["error"])
+            self.check(decisions=decisions)
+        self.assertEqual(api.created(), [])
+        self.assertTrue(api.requests)
+        self.assertEqual({request["status"] for request in api.requests}, {401})
+        self.assertTrue(PlanStore(self.db).answer(first["plan"], QUESTION.key, "certificate", by="local:0:root",
+                                                  wake=decide))
+        self.assertEqual(self.check(decisions=decisions)["state"], "ready")
+        self.assertEqual(api.created(), [])
+
+    def test_a_local_answer_wakes_a_step_waiting_on_an_unreadable_decision(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        first = self.check(decisions=decisions)
+        decide = f"decide:{QUESTION.key}"
+        next(iter(api.decisions.values())).update(status="accepted", selectedOptionId="unoffered", version=2)
+        self.check(decisions=decisions)
+        self.assertGreater(self.step(first["plan"], decide).due, self.clock.now)
+        self.assertTrue(PlanStore(self.db).answer(first["plan"], QUESTION.key, "certificate", by="local:0:root",
+                                                  wake=decide))
+        self.assertEqual(self.step(first["plan"], decide).due, 0)
+        self.assertEqual(self.check(decisions=decisions)["state"], "ready")
+
+    def test_the_plan_acts_on_the_answer_its_journal_records(self):
+        # The production prepare/keep choice: its answer doesn't re-run the effective step, so the plan follows
+        # exactly what decide settles.
+        choice = Question(Reason.BEHAVIOUR_CHOICE, "Example Fleet", "Keep the current tested pair",
+                          "Prepare the candidate (tested choices 0)",
+                          (Option("prepare", "Prepare candidate", "Candidate pair checks passed."),
+                           Option("keep", "Keep current", "Current pair checks passed.")),
+                          "keep", "The current installation continues unchanged.", (("irc", "auth"),), tested_pair=True)
+
+        def effective(base, target, answers):
+            return done({"remaining": ["irc.auth"], "question": choice})
+
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        steps = self.steps(effective=effective)
+        first = self.check(steps=steps, decisions=decisions)
+        self.assertEqual(first["state"], "deciding")
+        api.answer("D-1", "prepare")
+        real_poll = updates.poll
+
+        def raced(*args, **kwargs):
+            # Root answers keep locally while the API's prepare is in flight.
+            PlanStore(self.db).answer(first["plan"], choice.key, "keep", by="local:0:root:sudo=example-admin")
+            return real_poll(*args, **kwargs)
+
+        with patch.object(updates, "poll", raced):
+            result = self.check(steps=steps, decisions=decisions)
+        decision = PlanStore(self.db).decision(first["plan"], choice.key)
+        self.assertEqual((decision.answer, decision.answered_by), ("keep", "local:0:root:sudo=example-admin"))
+        decide = self.step(first["plan"], f"decide:{choice.key}")
+        self.assertEqual((decide.state, decide.result["answer"]), (StepState.BLOCKED, "keep"))
         self.assertEqual(result["state"], "blocked")
+        self.assertNotIn("pair-test", [call[0] for call in self.calls])
+
+    def test_the_first_poll_never_goes_back_from_the_version_the_lookup_found(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        body = updates.decision_body(QUESTION, project_id=PROJECT, assignee_id=ADMIN,
+                                     agent=("Chief Engineer", "example-model"), decided_on="2026-12-21")
+        status, found = api.route("POST", "/api/v1/decisions", {}, body)
+        self.assertEqual(status, 201)
+        found.update(version=3)  # what the tag search returns
+        route = api.route
+
+        def stale_detail(method, path, query, sent):
+            if method == "GET" and path == f"/api/v1/decisions/{found['id']}":
+                return 200, {**found, "status": "accepted", "selectedOptionId": "certificate", "version": 2}
+            return route(method, path, query, sent)
+
+        with patch.object(updates, "poll", side_effect=SystemExit("interrupted")), self.assertRaises(SystemExit):
+            self.check(decisions=decisions)
+        self.db.close()
+        self.db = self.enterContext(closing(sqlite3.connect(self.state / "engineer.sqlite3")))
+        self.clock.now += 60
+        with patch.object(api, "route", stale_detail):
+            first = self.check(decisions=decisions)
+        decide = self.step(first["plan"], f"decide:{QUESTION.key}")
+        self.assertEqual(decide.state, StepState.WAITING)
+        self.assertIn("verify the decision", decide.result["action"])
+        self.assertEqual(decide.external["version"], 3)
+        self.assertIsNone(PlanStore(self.db).decision(first["plan"], QUESTION.key).answer)
+
+    def test_a_failed_first_read_still_records_the_options_a_local_answer_needs(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        with patch.object(api, "route", lambda *_: (503, "unavailable")):
+            first = self.check(decisions=decisions)
+        decide = self.step(first["plan"], f"decide:{QUESTION.key}")
+        self.assertEqual(decide.state, StepState.WAITING)
+        self.assertEqual(recorded_options(decide), ("certificate", "keep-release"))
+
+    def test_a_timed_out_create_is_only_looked_up_until_it_settles(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        gate = threading.Event()
+        api.create_gate = gate
+        decisions = self.decisions_for(api, timeout=0.3)
+        first = self.check(decisions=decisions)
+        decide = f"decide:{QUESTION.key}"
+        self.assertEqual(self.step(first["plan"], decide).external["creating"], self.clock.now)
+        self.clock.now += 86400
+        self.check(decisions=decisions)  # still committing: looked up, never sent again
+        self.assertEqual(api.creates_arrived, 1)
+        gate.set()
+        for _ in range(250):
+            if api.decisions:
+                break
+            threading.Event().wait(0.02)
+        self.clock.now += 60
+        self.assertEqual(self.check(decisions=decisions)["state"], "deciding")
+        self.assertEqual(self.step(first["plan"], decide).external["decision"], next(iter(api.decisions)))
+        self.assertEqual((api.creates_arrived, len(api.created())), (1, 1))
+
+    def test_unscoped_legacy_attachment_is_rediscovered_only_at_the_configured_endpoint(self):
+        first = self.enterContext(FakeDecisionsAPI())
+        second = self.enterContext(FakeDecisionsAPI())
+        self.check(decisions=self.decisions_for(first))
+        with self.db:
+            self.db.execute("DROP TABLE decision_proposals")
+            self.db.execute("UPDATE plan_steps SET external=json_remove(external, '$.scope', '$.version') "
+                            "WHERE step LIKE 'decide:%'")
+        self.check(decisions=self.decisions_for(second))
+        self.assertEqual(len(second.decisions), 1)
+        first.answer("D-1", "certificate")
+        self.assertEqual(self.check(decisions=self.decisions_for(first))["state"], "ready")
+        self.assertEqual(sum(r["method"] == "POST" for r in first.requests), 1)
+
+    def test_an_abandoned_retagged_plan_cannot_hide_the_current_legacy_answer(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        plan = self.check(decisions=decisions)["plan"]
+        old = next(iter(api.decisions.values()))
+        _, current = api.route("POST", "/api/v1/decisions", {}, api.created()[0]["body"])
+        old["tags"] = []
+        api.answer("D-2", "certificate")
+        with self.db:
+            self.db.execute("DROP TABLE decision_proposals")
+            self.db.execute("INSERT INTO update_plans SELECT -1,scope,'{}',base,'abandoned',NULL,created,updated,0 "
+                            "FROM update_plans WHERE id=?", (plan,))
+            self.db.execute("INSERT INTO plan_decisions SELECT -1,key,standing,decision_id,identifier,NULL,NULL "
+                            "FROM plan_decisions WHERE plan=?", (plan,))
+            self.db.execute("UPDATE plan_decisions SET decision_id=?, identifier='D-2' WHERE plan=?",
+                            (current["id"], plan))
+        self.assertEqual(self.check(decisions=decisions)["state"], "ready")
+        self.assertEqual(PlanStore(self.db).decision(plan, QUESTION.key).answered_by, "decisions:D-2")
+
+    def test_a_retagged_legacy_proposal_still_prevents_a_second_send(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        self.check(decisions=self.decisions_for(api))
+        with self.db:
+            self.db.execute("DROP TABLE decision_proposals")
+        next(iter(api.decisions.values()))["tags"] = []
+        self.check(decisions=self.decisions_for(api))
+        self.assertEqual(len(api.decisions), 1)
+
+    def test_switching_endpoints_cannot_erase_an_ambiguous_proposal(self):
+        first = self.enterContext(FakeDecisionsAPI())
+        second = self.enterContext(FakeDecisionsAPI())
+        route = first.route
+
+        def uncertain(method, path, query, sent):
+            return (500, {}) if method == "POST" else route(method, path, query, sent)
+
+        with patch.object(first, "route", uncertain):
+            plan = self.check(decisions=self.decisions_for(first))["plan"]
+        self.check(decisions=self.decisions_for(second))
+        self.assertEqual(len(second.decisions), 1)
+        self.check(decisions=replace(self.decisions_for(first), project_id=PROJECT.upper()))
+        self.assertEqual(sum(r["method"] == "POST" for r in first.requests), 1)
+        self.assertIsNone(PlanStore(self.db).decision(plan, QUESTION.key).answer)
+
+    def test_a_definite_refusal_retries_without_losing_the_offer(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        route = api.route
+
+        def refused(method, path, query, sent):
+            return (409, {}) if method == "POST" else route(method, path, query, sent)
+
+        with patch.object(api, "route", refused):
+            first = self.check(decisions=decisions)
+        self.assertEqual(self.step(first["plan"], f"decide:{QUESTION.key}").external, {})
+        self.clock.now += 60
+        self.check(decisions=decisions)
+        self.assertEqual(len(api.decisions), 1)
+
+    def test_a_closed_poll_cannot_park_a_concurrent_local_answer(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        first = self.check(decisions=decisions)
+        step = f"decide:{QUESTION.key}"
+
+        def closed(*args, **kwargs):
+            PlanStore(self.db).answer(first["plan"], QUESTION.key, "certificate", by="local:0:root", wake=step)
+            return updates.Closed("withdrawn", 2)
+
+        with patch.object(updates, "poll", closed):
+            self.check(decisions=decisions)
+        row = self.step(first["plan"], step)
+        self.assertEqual((row.due, row.failures), (0, 0))
+        self.assertEqual(self.check(decisions=decisions)["state"], "ready")
+
+    def test_same_id_cannot_approve_an_edited_option(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        first = self.check(decisions=decisions)
+        item = next(iter(api.decisions.values()))
+        option = item["choices"]["options"][0]
+        original = option["label"]
+        option["label"] = "Changed meaning"
+        item.update(status="accepted", selectedOptionId="certificate", version=3)
+        self.clock.now += 1000
+        self.assertEqual(self.check(decisions=decisions)["state"], "deciding")
+        option["label"] = original
+        item["version"] = 2
+        self.clock.now += 1000
+        self.assertEqual(self.check(decisions=decisions)["state"], "deciding")
+        self.assertIsNone(PlanStore(self.db).decision(first["plan"], QUESTION.key).answer)
+
+    def test_without_a_decisions_identity_the_plan_waits_for_a_local_answer(self):
+        result = self.check()
+        self.assertEqual(result["state"], "deciding")
         decide = next(step for step in updates.show(self.db, result["plan"])["steps"]
                       if step["name"].startswith("decide:"))
         self.assertIn("Decisions identity", decide["result"]["action"])
-        PlanStore(self.db).answer(result["plan"], QUESTION.key, "keep-release")  # a local answer
-        self.assertEqual(self.check()["state"], "blocked")
-        self.assertIsNone(updates.show(self.db, result["plan"])["selected"])
+        self.assertEqual(self.step(result["plan"], f"decide:{QUESTION.key}").failures, 0)
+        PlanStore(self.db).answer(result["plan"], QUESTION.key, "certificate", by="local:0:root",
+                                  wake=f"decide:{QUESTION.key}")
+        self.assertEqual(self.check()["state"], "ready")
 
     def test_created_decision_without_display_identifier_is_attached_and_answered(self):
         with FakeDecisionsAPI() as api:
@@ -429,8 +716,9 @@ class DecisionTests(PlannerTestCase):
             decisions = Decisions(client, PROJECT, ADMIN, ("Chief Engineer", "example-model"), lambda: "2026-12-21")
             create = client.create
 
-            def without_identifier(body):
-                result = create(body)
+            def without_identifier(body, **kwargs):
+                result = create(body, **kwargs)
+                next(iter(api.decisions.values())).pop("identifier", None)
                 return {key: value for key, value in result.items() if key != "identifier"}
 
             with patch.object(client, "create", side_effect=without_identifier):
@@ -438,7 +726,7 @@ class DecisionTests(PlannerTestCase):
             saved = PlanStore(self.db).decision(first["plan"], QUESTION.key)
             self.assertIsInstance(saved.decision_id, str)
             self.assertIsNone(saved.identifier)
-            api.answer("D-1", "certificate")
+            api.answer(saved.decision_id, "certificate")
             self.assertEqual(self.check(decisions=decisions)["state"], "ready")
             self.assertEqual(len(api.created()), 1)
 
@@ -456,8 +744,9 @@ class DecisionTests(PlannerTestCase):
 
         steps = self.steps(effective=custom)
         first = self.check(steps=steps)
-        self.assertEqual(first["state"], "blocked")
-        PlanStore(self.db).answer(first["plan"], question.key, "prepare")
+        self.assertEqual(first["state"], "deciding")
+        PlanStore(self.db).answer(first["plan"], question.key, "prepare", by="local:0:root",
+                                  wake=f"decide:{question.key}")
         self.assertEqual(self.check(steps=steps)["state"], "blocked")
         self.assertEqual(answers_seen, [{}, {question.key: "prepare"}])
         self.assertIsNone(updates.show(self.db, first["plan"])["selected"])

@@ -115,7 +115,7 @@ class MigrationTest(unittest.TestCase):
             store = PlanStore(db)
             plan = store.create(SCOPE, target("a" * 40), BASE)
             store.ask(plan.id, "choice", standing=True)
-            store.answer(plan.id, "choice", "keep")
+            store.answer(plan.id, "choice", "keep", by="local:0:root")
             # The merge base has the same plan schema minus this additive table.
             db.execute("DROP TABLE plan_answer_order")
         before = self.path.read_bytes()
@@ -128,7 +128,7 @@ class MigrationTest(unittest.TestCase):
             store = PlanStore(db, clock=lambda: 1)  # Deliberately older wall clock than the historical answer.
             other = store.create("other-scope", target("b" * 40), BASE)
             store.ask(other.id, "choice", standing=True)
-            store.answer(other.id, "choice", "prepare")
+            store.answer(other.id, "choice", "prepare", by="local:0:root")
             self.assertEqual(store.standing_answer("choice").answer, "prepare")
 
     def test_a_new_journal_is_version_2_and_preparing_again_is_a_no_op(self):
@@ -636,7 +636,7 @@ class DecisionTest(Store):
                 self.plans.evaluate(plan_id, {"compare": key})
             with self.assertRaisesRegex(ValueError, "Unknown or final"):
                 self.plans.ask(plan_id, "another")
-            self.assertFalse(self.plans.answer(plan_id, "choice", "keep"))
+            self.assertFalse(self.plans.answer(plan_id, "choice", "keep", by="local:0:root"))
         self.assertFalse(self.plans.checkpoint_step(plan.id, "resolve", key, {}, claim=claim.token))
         self.assertFalse(self.plans.finish_step(plan.id, "resolve", key, StepState.DONE, claim=claim.token, charged=False))
         with self.assertRaises(sqlite3.IntegrityError), self.db:
@@ -650,7 +650,7 @@ class DecisionTest(Store):
             with self.assertRaisesRegex(ValueError, "Invalid decision field"):
                 self.plans.attach(plan, "choice", identifier, label)
         with self.assertRaisesRegex(ValueError, "Invalid decision field"):
-            self.plans.answer(plan, "choice", oversized)
+            self.plans.answer(plan, "choice", oversized, by="local:0:root")
         decision = self.plans.decision(plan, "choice")
         self.assertEqual((decision.decision_id, decision.identifier, decision.answer), (None, None, None))
 
@@ -659,8 +659,8 @@ class DecisionTest(Store):
         newer = self.plans.create(SCOPE, target("b" * 40), BASE).id
         for plan in (older, newer):
             self.plans.ask(plan, "choice", standing=True)
-        self.plans.answer(newer, "choice", "first")
-        self.plans.answer(older, "choice", "second")
+        self.plans.answer(newer, "choice", "first", by="local:0:root")
+        self.plans.answer(older, "choice", "second", by="local:0:root")
         self.assertEqual(self.plans.standing_answer("choice").answer, "second")
 
     def test_a_question_is_asked_attached_and_answered_once(self):
@@ -670,8 +670,8 @@ class DecisionTest(Store):
         self.assertEqual((first.answered, first.standing), (None, False))
         self.assertTrue(self.plans.attach(plan, "irc-auth", "uuid-1", "D-00001-EXAMPLE"))
         self.assertFalse(self.plans.attach(plan, "irc-auth", "uuid-2", "D-00002-EXAMPLE"))
-        self.assertTrue(self.plans.answer(plan, "irc-auth", "certificate"))
-        self.assertFalse(self.plans.answer(plan, "irc-auth", "keep"))
+        self.assertTrue(self.plans.answer(plan, "irc-auth", "certificate", by="local:0:root"))
+        self.assertFalse(self.plans.answer(plan, "irc-auth", "keep", by="local:0:root"))
         answered = self.plans.decision(plan, "irc-auth")
         self.assertEqual((answered.identifier, answered.answered, answered.answer),
                          ("D-00001-EXAMPLE", self.time, "certificate"))
@@ -681,14 +681,14 @@ class DecisionTest(Store):
     def test_only_a_standing_answer_reaches_a_later_plan(self):
         first = self.plans.create(SCOPE, target("a" * 40), BASE).id
         self.plans.ask(first, "irc-auth")
-        self.plans.answer(first, "irc-auth", "keep")
+        self.plans.answer(first, "irc-auth", "keep", by="local:0:root")
         self.assertIsNone(self.plans.standing_answer("irc-auth"))
         later = self.plans.create(SCOPE, target("b" * 40), BASE).id
         self.assertIsNone(self.plans.ask(later, "irc-auth").answered, "the later plan asks for itself")
         self.plans.ask(first, "retention", standing=True)
         self.assertIsNone(self.plans.standing_answer("retention"), "not answered yet")
         self.time = 0
-        self.plans.answer(first, "retention", "ninety days")
+        self.plans.answer(first, "retention", "ninety days", by="local:0:root")
         answer = self.plans.standing_answer("retention")
         self.assertEqual((answer.answer, answer.answered), ("ninety days", 0))
 

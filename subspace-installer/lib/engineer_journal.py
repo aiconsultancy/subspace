@@ -179,8 +179,13 @@ def prepare(db, *, create=True):
         if not supported(version, create):
             raise ValueError("Unsupported Engineer journal schema")
         legacy = not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_creates'").fetchone()
+        import_ids = not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decision_proposals'").fetchone()
         for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA, *DEPLOY_SCHEMA, *ROLLOUT_SCHEMA):
             db.execute(statement)
+        if import_ids:
+            # Empty scope means an old attachment with no recorded endpoint. Never accept it on ID alone.
+            db.execute("INSERT OR IGNORE INTO decision_proposals SELECT '', 'decide:' || key, decision_id, 1, 0 "
+                       "FROM plan_decisions WHERE decision_id IS NOT NULL")
         if legacy:
             import_publications(db)
         if version == 0:

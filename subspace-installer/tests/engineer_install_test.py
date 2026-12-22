@@ -493,6 +493,11 @@ class SettingsTests(unittest.TestCase):
             (etc / "engineer").mkdir(mode=0o700)
             decisions = {"baseUrl": "https://example.test/", "projectId": "00000000-0000-4000-8000-000000000001",
                          "assigneeId": "00000000-0000-4000-8000-000000000002", "agentName": "Fixture", "agentModel": "Fixture"}
+            local = {**decisions, "baseUrl": "http://127.0.0.1:3100"}
+            self.assertEqual(engineer_install.decisions_options(local), local)
+            for host in ("localhost", "example.test"):
+                with self.assertRaises(Invalid):
+                    engineer_install.decisions_options({**local, "baseUrl": f"http://{host}:3100"})
             cfg = enabled(LOCAL_IRC, decisions=decisions, update={"networkNamespace": "fixture",
                           "dnsResolvers": ["192.0.2.53", "2001:db8::53"], "loadForgeToken": True,
                           "forgeRepositories": ["example-org/fork"], "loadDecisionsKey": True})
