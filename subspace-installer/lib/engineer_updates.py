@@ -417,8 +417,11 @@ class Planner:
                 selected["components"][component] = integrated_revision(part, component, forks[component].repository)
             elif stage == "deploy-repo" and plan.base.get("deployment"):
                 selected["deployment"] = part["deployment"]
-            elif stage == "effective" and part.get("settings"):
-                selected["settings"] = part["settings"]
+            elif stage == "effective":
+                if part.get("settings"):
+                    selected["settings"] = part["settings"]
+                if "upgrade" in part:
+                    selected["upgrade"] = part["upgrade"]
         return selected
 
     def run(self, plan, name, inputs, steps):
@@ -458,8 +461,9 @@ class Planner:
             question = (outcome.result or {}).get("question")
             if isinstance(question, Question):
                 outcome = replace(outcome, result={**outcome.result, "question": question_json(question)})
-            settings = (outcome.selected or {}).get("settings")
-            return replace(outcome, selected={"settings": settings} if settings else None)
+            selected = {key: value for key, value in (outcome.selected or {}).items()
+                        if key == "upgrade" or (key == "settings" and value)}
+            return replace(outcome, selected=selected or None)
         if stage == "integrate":
             if self.steps.integrate is None:
                 return Outcome.blocked({"action": "configure fork integration"}, operator=True)
@@ -657,10 +661,11 @@ def compared(cache, save_detail):
     return run
 
 
-def kept_defaults(before, candidate, inputs, validate_candidate):
+def kept_defaults(before, candidate, inputs, validate_candidate, input_paths):
     """The effective outcome when no option needs a person: each changed default kept by setting its old value
-    explicitly (preserve_defaults), and what still differs."""
-    preserved, remaining = preserve_defaults(before, candidate, inputs, validate_candidate)
+    explicitly at its raw input path (preserve_defaults, with the candidate runtime's input_paths), and what still
+    differs."""
+    preserved, remaining = preserve_defaults(before, candidate, inputs, validate_candidate, input_paths)
     settings = {".".join(path): value for path, value in preserved.items()}
     return done({"remaining": sorted(".".join(path) for path in remaining)},
                 selected={"settings": settings} if settings else None)

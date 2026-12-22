@@ -1684,9 +1684,17 @@ EFFECTIVE_PRIVATE_PATHS = frozenset({
     # File names in the secrets directory, but a pasted token would otherwise print.
     ("sites", "readGateway", "credential"), ("sites", "fleetRead", "credential"),
 })
+# The settings validate() reports at a root other than where fleet.json sets them: the raw input path, and whether
+# the effective value is that input's own value (so it can be written back there) or one validate() reshapes.
+# effective-config publishes this with the settings, so a reader of a report knows where each one is set.
+EFFECTIVE_INPUT_PATHS = {
+    "protectedBranches": {"input": ("githubPolicy", "protectedBranches"), "sameShape": True},
+    **{root: {"input": ("githubPolicy", root), "sameShape": False}
+       for root in ("captainMergeRepositories", "captainMergeTargets", "peerMergeAuthors", "workflowRepositories")},
+}
 
 
-def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
+def validate(config, credentials, check_files=True, installed=None, checkout_rows=None, engine_rows=None):
     cfg = config
     context = fleet_context(cfg)
     slug, plain, naming = context.slug, context.plain, context.naming
@@ -1856,7 +1864,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     # Each port's owner, as a refused site names it.
     owners = {number: f"the {key} service's" for key, number in reversed(ports.items())}
     owners.update((number, "the api block's Subspace API") for number in loopback_api_ports(api))
-    engines = {number: engine_owner(officer) for officer, number in engine_ports().items()}
+    allocated = engine_ports() if engine_rows is None else engine_rows
+    engines = {number: engine_owner(officer) for officer, number in allocated.items()}
     reserved = {**{number: owners.get(number, "a fleet listener's") for number in {*listeners, *occupied}}, **engines}
     sites = web.config(cfg.get("sites"), services, reserved, officer_hosts, owners)
     local_gateway = web.loopback_gateway(cfg.get("loopbackGateway"), sites, services, agents,
@@ -4479,10 +4488,15 @@ def readable_without_credentials(url):
 def unreadable_repositories(cfg):
     """Repositories the installer would clone as public that Git cannot read without credentials, such as
     private ones that fleet.json does not mark private. Those already installed are not checked again."""
+    return [name for name in unverified_repositories(cfg)
+            if not readable_without_credentials(cfg["repositories"][name]["url"])]
+
+
+def unverified_repositories(cfg):
+    """The repositories unreadable_repositories would probe, which an offline plan leaves to the real run."""
     path = ETC / "repository-sources.json"
     installed = read_json(path, private=True) if os.access(path, os.R_OK) else {}
-    return [name for name, repo in cfg["repositories"].items()
-            if not repo["private"] and installed.get(name) != repo and not readable_without_credentials(repo["url"])]
+    return [name for name, repo in cfg["repositories"].items() if not repo["private"] and installed.get(name) != repo]
 
 
 def unreadable_message(names):
@@ -6149,7 +6163,8 @@ class InstallInputs:
     site_files: dict
 
 
-def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, preparing=False, defer_demo_overlay_user=False):
+def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, preparing, defer_demo_overlay_user,
+                           offline):
     cache = ETC / "extra-secrets.json"
     previous = read_or_defer("prepare" if preparing else "plan", read_protected_cache, cache)
     deferred = previous is DEFERRED
@@ -6171,13 +6186,24 @@ def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, prepar
     # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
     site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
     web.check_files(cfg["sites"], site_files)
+    # An offline plan reaches nothing: what needs the network is named as left to the real run.
+    unverified = []
     if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
-        check_remote_audit(cfg, audit_signer(cfg, bundles, installed=audit == "installed"))
+        if offline:
+            unverified.append(f"Fleet Audit's channel modes on {cfg['irc']['host']}")
+        else:
+            check_remote_audit(cfg, audit_signer(cfg, bundles, installed=audit == "installed"))
     for person in cfg["members"]:
         check_sign_in(irc_agent(cfg, person, {})[0], cfg["irc"])
-    # The real run would stop before it clones anything, so the dry run stops too, saying how to go on.
-    unreadable = unreadable_repositories(cfg)
-    require(not unreadable, unreadable_message(unreadable))
+    # The real run would stop before it clones anything, so the dry run stops too, saying how to go on. An offline
+    # plan cannot reach them: it says which it left unverified, which is not the same as unreadable.
+    if not offline:
+        unreadable = unreadable_repositories(cfg)
+        require(not unreadable, unreadable_message(unreadable))
+    elif repositories := unverified_repositories(cfg):
+        unverified.append(f"whether Git can read {', '.join(repositories)} without credentials")
+    for item in unverified:
+        print(f"Not verified offline: {item}. The real run checks before it changes anything.")
     # Officers whose model no signed-in account serves would stay silent, so both runs stop.
     accounts = proxy_accounts()
     unserved = unserved_models(cfg, accounts)
@@ -6888,7 +6914,8 @@ def prune_prepared(directory):
     stargate_source_tools.prune(APP, handoff.source.repo, handoff.source.ref)
 
 
-def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit, preparing, defer_demo_overlay_user):
+def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit, preparing, defer_demo_overlay_user,
+                    offline):
     repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
     target = stage / "stargate"
     stargate_source_tools.require_git()
@@ -6900,7 +6927,8 @@ def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit, pre
     features = stargate_features(source.path)
     require_stargate_capabilities(cfg, features)
     inputs = collect_install_inputs(cfg, directory, saved, prune, audit, preparing=preparing,
-                                    defer_demo_overlay_user=defer_demo_overlay_user)
+                                    defer_demo_overlay_user=defer_demo_overlay_user,
+                                    offline=offline)
     return source, features, inputs
 
 
@@ -6957,13 +6985,21 @@ def prepare_baseline(recorded=None):
 
 
 def checked_install(options, *, preparing=False):
+    require(not options.offline or options.stargate_checkout,
+            "An offline plan needs --stargate-checkout: it cannot fetch Stargate.")
     baseline = prepare_baseline(options.installed_baseline) if preparing else None
     config = read_json(options.config)
     staged_json_text("fleet.json", config)
     private = read_json(options.secrets, private=True)
-    installed = ETC / "fleet.json"
     verb = "prepare" if preparing else "plan"
-    prior = read_or_defer(verb, installed_fleet_config, installed)
+    if options.installed is not None:
+        # The Engineer's pair plan: the upgrade from the synthetic installed fleet it supplies, as its comparison is.
+        installed = options.installed
+        prior = installed_fleet_config(installed)
+        require(prior is not None, "The installed fleet.json given with --installed does not exist.")
+    else:
+        installed = ETC / "fleet.json"
+        prior = read_or_defer(verb, installed_fleet_config, installed)
     saved = None if prior is DEFERRED else prior
     checkout_rows = checkout_registry(allow_unreadable=not preparing)
     snapshot_file_inputs(options.stage, config)
@@ -6991,7 +7027,8 @@ def checked_install(options, *, preparing=False):
                                                directory=options.secrets_dir, saved=saved,
                                                prune=options.prune == "true", audit=options.audit_identity,
                                                preparing=preparing,
-                                               defer_demo_overlay_user=options.defer_demo_overlay_user)
+                                               defer_demo_overlay_user=options.defer_demo_overlay_user,
+                                               offline=options.offline)
     engineer_notes(cfg, verb, policy)
     return CheckedInstall(config, private, cfg, saved, source, features, inputs, checkout_rows, baseline)
 
@@ -7068,14 +7105,25 @@ def print_effective_config(options):
         with (open(os.devnull, "w", encoding="utf-8") as devnull, contextlib.redirect_stdout(devnull),
               contextlib.redirect_stderr(devnull)):
             credentials = read_json(options.secrets, private=True)
-            # Only the supplied files: not the host's checkout registry.
-            cfg = validate(read_json(options.config, private=True), credentials, check_files=False, checkout_rows=[])
-            cfg = {**cfg, "incidentMonitoring": engineer_effective.monitoring_summary(cfg["incidentMonitoring"])}
-            result = engineer_effective.redacted_report(cfg, credentials, EFFECTIVE_PRIVATE_PATHS)
+            # An upgrade's settings follow the installed snapshot it is given, as the upgrade itself would.
+            installed = (mapping(read_json(options.installed, private=True), "installed fleet.json")
+                         if options.installed else None)
+            # Only the supplied files: not the host's checkout registry or its engines' allocated ports.
+            cfg = validate(read_json(options.config, private=True), credentials, check_files=False,
+                           installed=installed, checkout_rows=[], engine_rows={})
+            # The helper's one entry point: a helper older than it has none, and the verb refuses below.
+            result = engineer_effective.effective_report(cfg, credentials, EFFECTIVE_PRIVATE_PATHS,
+                                                         EFFECTIVE_INPUT_PATHS)
     except Exception:
         # An error from a validator may quote a rejected input. Never publish it.
         raise Invalid("Could not validate effective configuration.") from None
     print(result)
+
+
+# What the Engineer may pass this runtime beyond what every pinned runtime takes, as "verb --option". A pinned
+# runtime is read, never run, to see this (engineer_pair.interface): one literal, kept to what installer_actions
+# registers.
+ENGINEER_INTERFACE = ("effective-config --installed", "plan --offline", "plan --installed")
 
 
 def installer_actions():
@@ -7091,6 +7139,7 @@ def installer_actions():
     effective = action("effective-config", print_effective_config)
     effective.add_argument("--config", type=Path, required=True)
     effective.add_argument("--secrets", type=Path, required=True)
+    effective.add_argument("--installed", type=Path, help="the installed configuration an upgrade starts from")
     render = action("render", render_install)
     render.add_argument("--prepared-stage", type=Path, required=True)
     render.add_argument("prune", choices=("true", "false"))
@@ -7114,7 +7163,13 @@ def installer_actions():
     plan.add_argument("--bootstrap-preview", type=Path)
     plan.add_argument("--plan-result", type=Path)
     plan.add_argument("--no-systemd", action="store_true")
+    # The Engineer's pair plan has no network: it reaches nothing, names what it leaves to the real run, and so
+    # needs its Stargate source supplied (--stargate-checkout).
+    plan.add_argument("--offline", action="store_true")
+    # It plans the upgrade from the installed fleet.json it is given, never the host's.
+    plan.add_argument("--installed", type=Path)
     prepare = action("prepare", install_prepare)
+    prepare.set_defaults(offline=False, installed=None)  # a real run is never offline, and reads the host's own fleet
     add_input_arguments(prepare)
     # Guided setup's local IRC checkout of its payload (irc_source), kept in the stage until apply publishes it.
     prepare.add_argument("--reapply", action="store_true")

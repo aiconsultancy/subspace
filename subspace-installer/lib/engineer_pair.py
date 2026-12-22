@@ -1,5 +1,6 @@
 """Offline pair preparation; no scheduler or live-install entry point."""
 
+import ast
 from dataclasses import dataclass, replace
 from functools import partial
 import json
@@ -9,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+from typing import NamedTuple
 
 from engineer_checks import CheckReceipt, read_checks, run_check, tool_binding
 from engineer_model import ENGINEER_PATH
@@ -17,7 +19,9 @@ from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LI
                                  SUBSPACE_MIRROR, SUBSPACE_TREE)
 from engineer_scratch import Probe, bounded_scratch, installer_checks, named_checks, offline_path, run_check_group
 from engineer_systemd import command as systemd_command, pair_lifetime, run_transient
+from engineer_update_policy import InputPath, input_paths_from
 from fleet_validate import HTTPS_GIT_URL, linux_users
+from engineer_paths import UnsafePath, open_existing
 import stargate_source
 
 
@@ -26,6 +30,15 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 STAGING_TIMEOUT = 300
 PLAN_TIMEOUT = 180
 EFFECTIVE_SETTINGS_BYTES = 128 * 1024
+RUNTIME_BYTES = 4 * 1024 * 1024  # the staged runtime.py, read only to see what it accepts (interface)
+RUNTIME = "subspace-installer/lib/runtime.py"
+INSTALLED = "effective-config --installed"
+OFFLINE = "plan --offline"
+PLAN_INSTALLED = "plan --installed"
+PLAN_NOT_OFFLINE = ("The pinned installer predates plan --offline: its plan ran without the network, and fails here "
+                    "wherever it needs it, such as to check a public repository.")
+PLAN_NOT_UPGRADE = ("The pinned installer cannot plan the upgrade from the installed fleet (it predates plan "
+                    "--installed), as the comparison of the two revisions did.")
 
 
 @dataclass(frozen=True)
@@ -49,6 +62,27 @@ class PlanInputs:
 
     config: dict
     fixture_secrets: dict
+    # The installed fleet.json an upgrade starts from, credential-free like config, or None for a fresh install.
+    installed: dict | None = None
+
+
+class Effective(NamedTuple):
+    """An evaluated runtime's effective-config report: its settings; where it reads the settings it reports somewhere
+    else ({root: InputPath}, {} from a runtime that does not say); and whether it was evaluated as the upgrade from
+    an installed fleet (--installed), or as a fresh install."""
+    settings: dict
+    input_paths: dict[str, InputPath]
+    upgrade: bool
+
+    @classmethod
+    def from_report(cls, report, upgrade):
+        """The Effective of an effective-config report, or None for any other shape."""
+        if not isinstance(report, dict) or not isinstance(report.get("settings"), dict):
+            return None
+        try:
+            return cls(report["settings"], input_paths_from(report.get("inputPaths", {})), upgrade)
+        except ValueError:
+            return None
 
 
 def pair_inputs(inputs, selection):
@@ -59,7 +93,9 @@ def pair_inputs(inputs, selection):
 def _write_inputs(app, inputs):
     directory = app / "inputs"
     directory.mkdir(mode=0o700)
-    for name, value in (("fleet.json", inputs.config), ("secrets.json", inputs.fixture_secrets)):
+    files = (("fleet.json", inputs.config), ("secrets.json", inputs.fixture_secrets),
+             ("installed.json", inputs.installed))
+    for name, value in ((name, value) for name, value in files if value is not None):
         fd = os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(value, stream, allow_nan=False)
@@ -80,6 +116,39 @@ def _plan_etc(directory, config):
     (directory / "sudoers.d").mkdir(mode=0o755)
     (directory / "sudoers").write_text("# Synthetic policy; no grants.\n@includedir /etc/sudoers.d\n")
     (directory / "sudoers").chmod(0o440)
+
+
+def interface(tree):
+    """What the staged runtime in tree declares the Engineer may pass it (runtime.ENGINEER_INTERFACE: a tuple of
+    strings such as INSTALLED and OFFLINE), so a pinned installer from before an option is still run as it can be,
+    never with one it would refuse. Parsed, never run, from the file the sandbox runs: no link on its path is
+    followed. As Python reads it, the last assignment, annotated or not, is the one. A runtime that declares
+    nothing else, or cannot be read, takes nothing more."""
+    try:
+        found = open_existing(tree, RUNTIME, os.O_RDONLY)
+        if not isinstance(found, int):
+            return frozenset()
+        with os.fdopen(found, "rb") as stream:
+            source = stream.read(RUNTIME_BYTES + 1)
+        if len(source) > RUNTIME_BYTES:
+            return frozenset()
+        declared = ()
+        for node in ast.parse(source).body:
+            target, value = ((node.targets[0], node.value) if isinstance(node, ast.Assign) and len(node.targets) == 1
+                             else (node.target, node.value) if isinstance(node, ast.AnnAssign) else (None, None))
+            if isinstance(target, ast.Name) and target.id == "ENGINEER_INTERFACE" and value is not None:
+                declared = ast.literal_eval(value)
+    except (OSError, UnsafePath, ValueError, TypeError, SyntaxError, RecursionError):
+        return frozenset()
+    if isinstance(declared, tuple) and all(isinstance(entry, str) for entry in declared):
+        return frozenset(declared)
+    return frozenset()
+
+
+def upgrade_mode(installed, declared):
+    """Whether a runtime that declares declared (interface) is evaluated as the upgrade from installed, the installed
+    fleet.json (None for a fresh install): only when there is one and it takes it."""
+    return installed is not None and INSTALLED in declared
 
 
 def _sandbox(app, mounts, command, *, search_path=ENGINEER_PATH):
@@ -123,7 +192,9 @@ def _isolated_helper(function, *args):
 
 
 def effective_settings(mirror, commit, inputs, scratch, *, spawn=subprocess.Popen, run=systemd_command):
-    """Evaluate one pinned runtime on fixture inputs, with the pair runner's offline isolation."""
+    """Evaluate one pinned runtime on fixture inputs, with the pair runner's offline isolation: its Effective report,
+    or None. An upgrade's inputs.installed reaches the runtime as --installed when that runtime declares it
+    (interface); Effective.upgrade says whether it did, so a comparison can evaluate every revision one way."""
     if (mirror.resolve(strict=True) != mirror or not mirror.is_relative_to(scratch.path)
             or not stargate_source.COMMIT_SHA.fullmatch(commit)):
         raise ValueError("Effective settings need a canonical mirror and exact commit")
@@ -139,8 +210,10 @@ def effective_settings(mirror, commit, inputs, scratch, *, spawn=subprocess.Pope
         def capture(chunk):
             output.extend(chunk[:max(0, EFFECTIVE_SETTINGS_BYTES + 1 - len(output))])
 
+        upgrade = upgrade_mode(inputs.installed, interface(app / SUBSPACE_TREE))
+        installed = ("--installed", APP / "inputs/installed.json") if upgrade else ()
         argv = ("/usr/bin/python3", "-B", APP / SUBSPACE_TREE / "subspace-installer/lib/runtime.py", "effective-config",
-                "--config", APP / "inputs/fleet.json", "--secrets", APP / "inputs/secrets.json")
+                "--config", APP / "inputs/fleet.json", "--secrets", APP / "inputs/secrets.json", *installed)
         receipt = _phase("effective-config", app, (), argv, PLAN_TIMEOUT, spawn, run, capture=capture)
         if receipt.exit_code != 0 or len(output) > EFFECTIVE_SETTINGS_BYTES:
             return None
@@ -148,7 +221,7 @@ def effective_settings(mirror, commit, inputs, scratch, *, spawn=subprocess.Pope
             report = json.loads(output)
         except ValueError:
             return None
-        return report["settings"] if isinstance(report, dict) and isinstance(report.get("settings"), dict) else None
+        return Effective.from_report(report, upgrade)
 
 
 def projection_check(check, worktree, *, tools=None, spawn=subprocess.Popen, run=systemd_command):
@@ -160,9 +233,14 @@ def projection_check(check, worktree, *, tools=None, spawn=subprocess.Popen, run
                   memory=f"{check.memory_mib}M", search_path=search_path)
 
 
-def _plan_command():
+def _plan_command(offline=True, installed=False):
+    """The staged installer's dry plan. offline, when that installer declares it (interface), makes it leave what
+    needs the network to the real run; an older one is run without it, still with no network. installed: the plan
+    is the upgrade from the synthetic installed fleet.json (inputs/installed.json)."""
     return ("/usr/bin/python3", "-B", BOOTSTRAP / "subspace-installer/lib/runtime.py", "plan",
-            "--no-systemd", "--stage", APP / "plan", "--stargate-checkout", STARGATE_INPUT,
+            "--no-systemd", *(("--offline",) if offline else ()),
+            *(("--installed", APP / "inputs/installed.json") if installed else ()), "--stage", APP / "plan",
+            "--stargate-checkout", STARGATE_INPUT,
             "--bootstrap-preview", BOOTSTRAP, "--payload-manifest", APP / PAYLOAD_MANIFEST,
             APP / "inputs/fleet.json", APP / "inputs/secrets.json", "false")
 
@@ -253,7 +331,16 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         accounts = root / "plan-etc"
         _plan_etc(accounts, inputs.config)
         plan_mounts = ((subspace, BOOTSTRAP), (stargate, STARGATE_INPUT), (accounts, "/etc"))
-        plan = _phase("installer-plan", plan_app, plan_mounts, _plan_command(), PLAN_TIMEOUT, spawn, run)
+        declared = interface(subspace)
+        offline, upgrade = OFFLINE in declared, inputs.installed is not None
+        if upgrade and PLAN_INSTALLED not in declared:
+            plan = CheckReceipt.not_run("installer-plan", PLAN_NOT_UPGRADE)
+        else:
+            plan = _phase("installer-plan", plan_app, plan_mounts, _plan_command(offline, upgrade), PLAN_TIMEOUT,
+                          spawn, run)
+        if not offline and plan.outcome == "exited" and plan.exit_code != 0:
+            # Never retried with network: the receipt says why a plan that needed it could not pass here.
+            plan = replace(plan, reason=PLAN_NOT_OFFLINE)
         # The dry plan imports the clean staged checkout and therefore runs
         # before dependencies make it dirty. A failed plan does not hide test results.
         copy_writable_cache(sources.bun_cache, app / BUN_CACHE)

@@ -22,7 +22,7 @@ import engineer_scratch as scratch_module  # noqa: E402
 from engineer_checks import TOOLS, Check, CheckReceipt  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 import engineer_update_runner as runner  # noqa: E402
-from systemd_fake import Units, unit_command  # noqa: E402
+from systemd_fake import Units, client, unit_command  # noqa: E402
 from engineer_source_test import copy_payload  # noqa: E402
 from fixture import example_config, officer_secrets  # noqa: E402
 from payload import manifest_text, read_payload  # noqa: E402
@@ -58,6 +58,8 @@ class FleetVM:
         self.units = Units(active="active", result="success")  # a unit not recorded below is still running
         self.children = []
         self.check_launches = []
+        self.runtime_text = None  # the staged runtime.py, which says what the installer accepts
+        self.plan_refuses = None  # the installer's own refusal, from the installed fleet the plan is given
 
     def stop(self, *argv, timeout=8, capture=False):
         """systemctl (systemd_fake.Units): each launched unit's verdict, and the stops and resets."""
@@ -82,8 +84,18 @@ class FleetVM:
                     (config / "engineer-checks.json").write_text(json.dumps({"checks": [
                         {"name": "fixture", "run": ["test", "-f", "fixture"], "timeoutSeconds": 12}]}))
                 (app / stage.PAYLOAD_MANIFEST).write_text("Fixture manifest")
+                if self.runtime_text is not None:
+                    runtime = app / "subspace/subspace-installer/lib/runtime.py"
+                    runtime.parent.mkdir(parents=True)
+                    runtime.write_text(self.runtime_text)
         elif exec_argv[3:4] == ("plan",):
             phase = "installer-plan"
+            self.plan_argv = exec_argv
+            installed = app / "inputs/installed.json"
+            self.plan_installed = (json.loads(installed.read_text())
+                                   if "--installed" in exec_argv and installed.exists() else None)
+            if self.plan_refuses is not None and self.plan_refuses(self.plan_installed):
+                self.results[phase] = 1
             self.config = json.loads((app / "inputs/fleet.json").read_text())
             self.secrets_mode = (app / "inputs/secrets.json").stat().st_mode & 0o777
             etc = next(Path(inner[i + 1]) for i, flag in enumerate(inner)
@@ -372,6 +384,169 @@ class PairTests(unittest.TestCase):
                             if digest is None), "only Stargate's checks get the tools")
         self.assertEqual(len([launch for launch in self.vm.check_launches if launch[1] == ("test", "-f", "fixture")]),
                          2, "the repository's check and Stargate's")
+
+    def effective(self, runtime_text, installed):
+        """effective_settings with a fake system manager: the staged runtime.py holds runtime_text, and the verb
+        prints a report after the unit's start line. The verb's command line and its report."""
+        commands, units = [], Units()
+
+        def spawn(argv, **options):
+            unit = next(arg.removeprefix("--unit=") for arg in argv if arg.startswith("--unit="))
+            units.ended(unit, 0)
+            command = argv[argv.index("--") + 1:]
+            app = Path(argv[argv.index("--bind") + 1])
+            if "stage-subspace" in command:
+                runtime = app / pair.SUBSPACE_TREE / "subspace-installer/lib/runtime.py"
+                runtime.parent.mkdir(parents=True)
+                runtime.write_text(runtime_text)
+                return client(argv, **options)
+            commands.append(command[command.index("--", command.index("/usr/bin/bwrap")) + 1:])
+            marker = command[command.index("-c") + 2]
+            report = json.dumps({"settings": {"irc": {}}, "secretLengths": [],
+                                 "inputPaths": {"protectedBranches": {"input": ["githubPolicy", "protectedBranches"],
+                                                                      "sameShape": True}}})
+            return subprocess.Popen((sys.executable, "-c", f"print({marker!r}); print({report!r})"), **options)
+
+        scratch = scratch_module.bounded_scratch(self.root, self.state_dir, self.probe)
+        mirror = self.root / "subspace.git"
+        inputs = pair.PlanInputs({"irc": {}}, {"proxyKey": "fixture-plan-only"}, installed=installed)
+        effective = pair.effective_settings(mirror, SUBSPACE, inputs, scratch, spawn=spawn, run=units)
+        return commands, effective
+
+    def test_effective_settings_pass_the_installed_fleet_only_to_a_runtime_that_declares_it(self):
+        # Position 20 through the production adapter: the upgrade's installed fleet.json reaches --installed, and
+        # the report says it was evaluated as an upgrade.
+        installed = {"irc": {"mode": "local", "fleetAudit": False}}
+        declared = 'ENGINEER_INTERFACE = ("effective-config --installed", "plan --offline")\n'
+        [argv], effective = self.effective(declared, installed)
+        self.assertEqual(argv[argv.index("--installed") + 1], str(pair.APP / "inputs/installed.json"))
+        self.assertEqual(effective, pair.Effective({"irc": {}}, {"protectedBranches": pair.InputPath(
+            ("githubPolicy", "protectedBranches"), True)}, upgrade=True))
+        [argv], effective = self.effective(declared, None)
+        self.assertNotIn("--installed", argv, "a fresh install has no installed fleet")
+        self.assertFalse(effective.upgrade)
+        # A pinned runtime that does not declare it is run as it can be, never given an option it would refuse,
+        # whatever text it holds: the option in a message, the attribute set some other way, or no valid Python.
+        for older in ("# an older runtime\n", 'print("--installed")\neffective.add_argument("--installed")\n',
+                      'ENGINEER_INTERFACE = tuple(["effective-config --installed"])\n',
+                      'ENGINEER_INTERFACE = ("effective-config --installed",\n'):
+            with self.subTest(older=older):
+                [argv], effective = self.effective(older, installed)
+                self.assertNotIn("--installed", argv)
+                self.assertFalse(effective.upgrade)
+
+    def test_a_report_with_input_paths_it_cannot_have_is_no_report(self):
+        for paths in ([], {"protectedBranches": {"input": [], "sameShape": True}},
+                      {"protectedBranches": {"input": ["githubPolicy"], "sameShape": 1}},
+                      {"protectedBranches": {"input": ["githubPolicy"]}}):
+            with self.subTest(paths=paths):
+                self.assertIsNone(pair.Effective.from_report({"settings": {}, "inputPaths": paths}, False))
+        self.assertEqual(pair.Effective.from_report({"settings": {}}, False), pair.Effective({}, {}, False))
+
+    def test_the_plan_is_offline_only_when_the_staged_installer_declares_it(self):
+        for text, offline in (('ENGINEER_INTERFACE = ("plan --offline",)\n', True),
+                              ('plan.add_argument("--offline", action="store_true")\n', False), ("# older\n", False)):
+            with self.subTest(offline=offline):
+                self.vm = FleetVM(self.root)
+                self.vm.runtime_text = text
+                self.run_pair()
+                plan = next(argv for argv, _ in self.vm.launches if "plan" in argv)
+                self.assertEqual("--offline" in plan, offline)
+        # A plan that exited non-zero from a pin that cannot plan offline says so; nothing else is blamed on it.
+        for text, value, reason in (('ENGINEER_INTERFACE = ("plan --offline",)\n', 1, None),
+                                    ("# older\n", 1, pair.PLAN_NOT_OFFLINE),
+                                    ("# older\n", subprocess.TimeoutExpired([], 1), None)):
+            with self.subTest(failed=reason is not None, value=type(value).__name__):
+                self.vm = FleetVM(self.root)
+                self.vm.runtime_text = text
+                self.vm.results["installer-plan"] = value
+                plan = next(r for r in self.run_pair() if r.name == "installer-plan")
+                self.assertEqual(plan.reason, reason)
+
+    def test_the_plan_is_the_upgrade_from_the_installed_fleet_only_when_asked_and_declared(self):
+        # Sol P1: in upgrade mode the plan validates from the synthetic installed fleet (--installed), as the
+        # comparison did; a pin that cannot is refused with a reason, never run as a fresh install.
+        installed = {"irc": {"mode": "local", "fleetAudit": False}}
+        declared = 'ENGINEER_INTERFACE = ("plan --offline", "plan --installed")\n'
+        for text, snapshot, expected in ((declared, installed, installed), (declared, None, None),
+                                         ('ENGINEER_INTERFACE = ("plan --offline",)\n', installed, "refused")):
+            with self.subTest(declared=text == declared, upgrade=snapshot is not None):
+                self.vm = FleetVM(self.root)
+                self.vm.runtime_text = text
+                self.vm.plan_installed = None
+                self.inputs = replace(self.inputs, installed=snapshot)
+                plan = next(r for r in self.run_pair() if r.name == "installer-plan")
+                if expected == "refused":
+                    self.assertEqual((plan.outcome, plan.reason), ("notRun", pair.PLAN_NOT_UPGRADE))
+                else:
+                    self.assertEqual(self.vm.plan_installed, expected)
+                    self.assertEqual("--installed" in self.vm.plan_argv, expected is not None)
+
+    def test_production_pair_refuses_a_candidate_the_upgrade_would_refuse(self):
+        # Sol P1 through Production.pair: the plan sees the upgrade's installed fleet, Fleet Audit off, and the
+        # installer refuses the candidate there (as a Stargate pin without optional-audit replies is), where the
+        # same pair as a fresh install passes. The reasons reach the saved receipts.
+        self.vm.runtime_text = 'ENGINEER_INTERFACE = ("plan --offline", "plan --installed")\n'
+        self.vm.plan_refuses = lambda installed: installed is not None and installed["irc"]["fleetAudit"] is False
+        installed = {"irc": {"mode": "local", "fleetAudit": False}}
+        outcomes = {upgrade: self.production_pair({**self.selected(), "upgrade": upgrade}, installed)
+                    for upgrade in (False, True)}
+        self.assertIs(outcomes[False].state, runner.StepState.DONE, outcomes[False])
+        self.assertIs(outcomes[True].state, runner.StepState.FAILED)
+        plan = next(item for item in outcomes[True].result["receipts"] if item["name"] == "installer-plan")
+        self.assertEqual((plan["status"], plan["exitCode"]), ("exited", 1))
+
+    def test_a_reason_reaches_the_saved_receipts(self):
+        self.vm.runtime_text = "# older\n"
+        self.vm.results["installer-plan"] = 1
+        outcome = self.production_pair(self.selected(), None)
+        plan = next(item for item in outcome.result["receipts"] if item["name"] == "installer-plan")
+        self.assertEqual(plan["reason"], pair.PLAN_NOT_OFFLINE)
+
+    def selected(self):
+        return {"components": {
+            "subspace": {"repository": "https://example.test/fixture/subspace.git", "commit": SUBSPACE},
+            "stargate": {"repository": REPO, "commit": STARGATE, "release": "v1.2.3"}}}
+
+    def production_pair(self, selected, installed):
+        """Production.pair as the update service runs it, on the fixture mirrors, with installed as the installed
+        fleet an upgrade starts from."""
+        stores = {"https://example.test/fixture/subspace.git": self.sources.subspace_mirror,
+                  REPO: self.sources.stargate_mirror}
+
+        @contextmanager
+        def work_store(repo, pins):
+            yield SimpleNamespace(path=stores[repo])
+
+        production = SimpleNamespace(
+            cache=SimpleNamespace(work_store=work_store), scratch=SimpleNamespace(path=self.root), state=self.state_dir,
+            inputs=SimpleNamespace(bun=self.sources.bun, bun_digest=self.sources.bun_digest,
+                                   bun_cache=self.sources.bun_cache, fleet=self.inputs.config,
+                                   fixture_secrets=self.inputs.fixture_secrets, installed_fleet=installed),
+            pair_runner=partial(pair.run_pair, probe=self.probe))
+        with patch.object(runner, "supervisor", self.vm.launch), patch.object(runner, "privileged", self.vm.stop), \
+                patch.object(pair.shutil, "which", return_value=None):
+            return runner.Production.pair(production, selected)
+
+    def test_interface_reads_the_last_assignment_annotated_or_not_and_only_a_tuple_of_strings(self):
+        for text, expected in (('ENGINEER_INTERFACE: tuple = ("plan --offline",)\n', {"plan --offline"}),
+                               ('ENGINEER_INTERFACE = ("a",)\nENGINEER_INTERFACE = ("plan --offline",)\n',
+                                {"plan --offline"}),
+                               ('ENGINEER_INTERFACE = ["plan --offline"]\n', set()),
+                               ('ENGINEER_INTERFACE = ("plan --offline", 1)\n', set()),
+                               ('ENGINEER_INTERFACE: tuple\n', set())):
+            with self.subTest(text=text):
+                tree = Path(tempfile.mkdtemp(dir=self.root))
+                (tree / pair.RUNTIME).parent.mkdir(parents=True)
+                (tree / pair.RUNTIME).write_text(text)
+                self.assertEqual(pair.interface(tree), expected)
+        # Never through a link anywhere on the path: the sandbox would run another file.
+        tree = Path(tempfile.mkdtemp(dir=self.root))
+        (tree / "elsewhere/lib").mkdir(parents=True)
+        (tree / "elsewhere/lib/runtime.py").write_text('ENGINEER_INTERFACE = ("plan --offline",)\n')
+        (tree / "subspace-installer").mkdir()
+        (tree / "subspace-installer/lib").symlink_to(tree / "elsewhere/lib")
+        self.assertEqual(pair.interface(tree), frozenset())
 
     def test_engineer_enabled_plan_receives_only_synthetic_system_files(self):
         self.inputs = engineer_fixture()

@@ -428,6 +428,14 @@ Before enabling an update runner, the installer operator stages a separate,
 trusted fixture directory containing `fleet.json` and `fixture-secrets.json`
 with synthetic values only. It can contain `options.json` with `tagPatterns`
 for independent releases and `forkBranches` for fork publication targets.
+
+The Engineer compares and pair-tests each update as the upgrade from the
+installed fleet, whose `fleet.json` sets defaults such as Fleet Audit's. Stage
+a credential-free `installed.json` beside `fleet.json` as that installed
+fleet. If `fleet.json` already stands for the fleet as installed, set
+`"installedIsFixture": true` in `options.json` instead. The runner refuses a
+fixture directory with neither, or both. Refresh `installed.json` whenever the
+installed fleet's settings change, such as after an upgrade.
 Never copy the live fleet's secrets or token files into this directory. With
 an approved Bun binary and frozen cache staged outside the live installation,
 root can publish the compatibility inputs without starting an update:
