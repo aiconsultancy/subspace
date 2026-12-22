@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import engineer_deploy_apply as apply  # noqa: E402
 import engineer_deploys as deploys  # noqa: E402
 import engineer_deploy_executor as executor  # noqa: E402
 from engineer_deploy_executor import Absent, Outcome, Owned, Pause, Ports, Prior, Recovery, WriteSet  # noqa: E402
@@ -214,6 +215,43 @@ class Driver(unittest.TestCase):
         self.assertIs(self.advance(backing_off), Outcome.WAITING)
         self.assertEqual(self.snapshot(), before)
         self.untouched()
+
+    def test_apply_handoff_uses_the_captured_local_revisions_and_live_pause(self):
+        self.capture.shape = {"revisions": {**dict.fromkeys(WRITTEN, "b" * 40), "subspace": Prior.ABSENT}}
+        deploy_id, _ = self.submit()
+        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        deploy, entry = self.get(deploy_id), self.entry(deploy_id)
+        before = self.snapshot()
+        handoff = apply.captured_handoff(self.db, deploy, self.ports, config=self.config, clock=self.clock)
+        self.assertEqual(handoff.components, WRITTEN)
+        self.assertNotIn("irc", handoff.previous)
+        self.assertIs(handoff.previous["subspace"], apply.Prior.ABSENT)
+        self.assertEqual(handoff.target, digest(deploy["target"]))
+        self.assertEqual((handoff.entry, handoff.generation, handoff.recovery), (entry, "gen-0001", f"rp-{entry}"))
+        with self.assertRaises(TypeError):
+            handoff.previous["subspace"] = "c" * 40
+        self.assertEqual(self.snapshot(), before)
+        self.quiesce.interrupt(entry)
+        with self.assertRaises(executor.Unknown):
+            apply.captured_handoff(self.db, deploy, self.ports, config=self.config, clock=self.clock)
+
+    def test_revalidate_rechecks_both_steps_and_the_capture_receipt_after_observation(self):
+        for step, column, value in (("capture", "receipt", "rp-elsewhere-0001"),
+                                    ("capture", "evidence", "{}"), ("quiesce", "evidence", "{}")):
+            with self.subTest(step=step, column=column):
+                self.setUp()
+                deploy_id, _ = self.submit()
+                self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+                original = self.quiesce.observe
+
+                def changing(entry):
+                    self.db.execute(f"UPDATE deploy_steps SET {column}=? WHERE deploy=? AND step=?",
+                                    (value, deploy_id, f"{step}:{entry}"))
+                    self.db.commit()
+                    return original(entry)
+
+                self.quiesce.observe = changing
+                self.assertFalse(self.revalidate(deploy_id))
 
     def test_an_accepted_run_freezes_its_write_set_and_hands_over_fenced(self):
         deploy_id, _ = self.submit()

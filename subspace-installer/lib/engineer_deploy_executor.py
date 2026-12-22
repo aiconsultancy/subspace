@@ -543,27 +543,38 @@ class Driver:
             self.unwind(entry, str(error), FAILED)
         return None
 
-    def revalidate(self):
-        """True only for a deploy at applying, still admitted with its frozen write set, whose recovery point is
-        observed as its capture step and its applying transition journalled it, and whose entry's pause is then
-        still the same uninterrupted generation: what the apply consumer checks before its first effect. It only
-        reads the journal."""
-        deploy = self.read()
+    def verified_capture(self, deploy):
+        """Reconcile the caller's applying snapshot against live ports and the journal, under its driver lease.
+
+        Return the uninterrupted pause generation and frozen write set. Never infer either from target pins.
+        Raise Unknown or Unreadable on an inconclusive observation so an apply guard can defer recovery.
+        """
         entry, writes = frozen(deploy["phase_inputs"])
+        if (deploy["state"] != S.APPLYING.value or entry is None or writes is None
+                or admitted(self.db, deploy, self.settings()) != writes):
+            raise Unknown("admission")
+        generation = self.generation(entry)
+        seen = proof(observe(self.ports.capture, entry), entry, generation, writes)
+        self.fenced(entry, generation)
+        # Re-read both step records after the last port call. A matching recovery handle alone
+        # cannot establish the previous revisions, configuration or data recovery point.
+        fresh = self.readmitted(deploy, entry, writes, S.APPLYING)
+        if (any(fresh[key] != deploy[key] for key in ("plan", "key", "scope", "target", "previous", "recovery"))
+                or handover(seen) != (fresh["previous"], fresh["recovery"])
+                or self.generation(entry) != generation
+                or self.row("capture", entry) != (StepState.DONE, seen)):
+            raise Unknown("capture-changed")
+        receipt = self.db.execute("SELECT receipt FROM deploy_steps WHERE deploy=? AND step=?",
+                                  (self.id, f"capture:{entry}")).fetchone()
+        if receipt is None or receipt[0] != seen["handle"]:
+            raise Unknown("capture-changed")
+        return generation, writes
+
+    def revalidate(self):
+        """Boolean check for callers that do not need the captured write set."""
         try:
-            if (deploy["state"] != S.APPLYING.value or entry is None or writes is None
-                    or admitted(self.db, deploy, self.settings()) != writes):
-                return False
-            state, record = self.row("capture", entry)
-            generation = self.generation(entry)
-            seen = proof(observe(self.ports.capture, entry), entry, generation, writes)
-            committed = handover(seen) == (deploy["previous"], deploy["recovery"])
-            self.fenced(entry, generation)  # After the recovery point is observed, as at the handover.
-            # After both observations, the journal read afresh: still at applying with the same entry, attempt and
-            # write set, the same committed previous and recovery, and the same plan still ready.
-            fresh = self.readmitted(deploy, entry, writes, S.APPLYING)
-            still = handover(seen) == (fresh["previous"], fresh["recovery"])
-            return state is StepState.DONE and seen == record and committed and still
+            self.verified_capture(self.read())
+            return True
         except (Unknown, Unreadable):
             return False
 

@@ -52,8 +52,7 @@ The rules:
 - This step never fails a deploy terminally and never releases the pause: that is recovery's.
 - A target that selects the deployment repository or settings is not applied here (UNSUPPORTED).
 - Records hold component names, commits, digests and IDs only: never paths, commands, port text or secrets.
-- Integration dependencies, not settled here: the authoritative footprint and the durable capture generation must
-  come from the pre-apply step (held PR 562); until then the handoff is the guard's claim, checked against the record.
+- captured_handoff supplies the guard's pre-apply proof from the executor's live ports and durable journal.
   Runtime gates: a real lease and guarded journal transaction, a pause generation the adapter checks atomically, and
   the adapter itself.
 """
@@ -68,6 +67,7 @@ from types import MappingProxyType
 from typing import Protocol
 
 import engineer_deploys as deploys
+import engineer_deploy_executor as executor
 import engineer_retirement as retirement
 from engineer_deploy_model import DeployState, Failure, StepState
 from engineer_plans import digest
@@ -181,6 +181,19 @@ def checked(handoff, deploy):
                        str(handoff.recovery), tuple(str(name) for name in components), MappingProxyType(previous))
     except Exception:  # noqa: BLE001 - port objects: a handoff that cannot be read is stale
         return None
+
+
+def captured_handoff(db, deploy, ports, *, config=None, clock=time.time):
+    """Implement Guard.handoff under the caller's lease with the executor's quiesce and capture ports.
+
+    An observation failure propagates to the driver's unknown path. Rechecking the live pause and
+    holding it across effects remain the guard's responsibility.
+    """
+    driver = executor.Driver(db, deploy["id"], ports, config, clock)
+    generation, writes = driver.verified_capture(deploy)
+    previous = {name: Prior.ABSENT if value is None else value for name, value in deploy["previous"].items()}
+    return checked(Handoff(entry_of(deploy), generation, deploy["scope"], digest(deploy["target"]),
+                           deploy["recovery"]["handle"], writes.components, previous), deploy)
 
 
 def installed(seen, components):
