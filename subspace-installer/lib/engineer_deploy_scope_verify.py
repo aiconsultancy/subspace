@@ -42,7 +42,7 @@ It proves (Proof) only when all of these hold, else it names the first failure a
 - SCOPE: the admission rules give the deploy a write set under config (an unclassified component gives none), and
   the one frozen in its phase_inputs, with its entry, is exactly that. Shared classification is the admission's own
   (engineer_deploys.settings, write_set): a shared component is never in the fleet scope, even on the fleet that
-  hosts it, so it needs no pin here. The pins are the target's commits of the write set's components.
+  hosts it. A deployment write additionally requires both local revisions from its materialised receipt.
 - REQUEST: the check row was read (none: REQUEST) and its id, run and requested time are exactly request.
 - REUSED: requested is not strictly after the deploy's done time and after drift: a check asked before the deploy
   completed, or before the drift, cannot answer it, settled or still pending (check_now coalesces onto a pending
@@ -68,10 +68,13 @@ scope, and engineer_deploy_check.checked for the result.
 A Proof holds only at now, the moment it was evaluated; nothing here keeps or renews it. A Reason only says the
 deploy is not proved now. It is no evidence of a fault and no authority for a recovery, restore or retry.
 
-Not delivered here, for wiring, each needing an agreed source before this can be used live:
-- a trusted producer of gather times. engineer_verify.verify stamps every check with the time it ran, so today a gather
-  time exists only for samples collected first and handed to it; honest per-probe completion stamps would be a
-  producer change;
+For a deployment write, gathered.pins and Proof.pins cover the entire installed pair, even
+when only one or neither component is in the local write set. Both revisions are installed
+locally. Checking them does not grant authority to update a shared service. Component-only
+checks use the local write set. The collector ages all samples from the start of the batch.
+The result is stamped after collection. A clock reversal can invalidate a batch.
+
+Still needed for live operation:
 - an admission that supplies request and held independently (check_now's pair and its own record of the requested
   time, and the plan it deployed), not copies from the rows read;
 - where the caller keeps the Engineer settings the deploy was admitted under (config), which nothing records today;
@@ -92,6 +95,7 @@ import engineer_deploys as deploys
 from engineer_installed_pins import COMPONENTS
 from engineer_plan_model import PlanState
 from engineer_plans import digest
+from fleet_validate import COMMIT_SHA
 from git_source import remote_key
 
 
@@ -150,7 +154,7 @@ class Proof:
     run: int
     requested: int
     at: int
-    pins: tuple  # ((component, commit), ...), sorted
+    pins: tuple  # sorted (component, commit) pairs, both installed components for deployment writes
     deployment_commit: str | None = None
 
 
@@ -252,16 +256,37 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
                     max_age=max_age, now=now)
 
 
+def running_pins(scope, sample, target):
+    """The same running set for collection and judgement. A deployment always installs the pair."""
+    if not scope.deployment:
+        return dict(scope.pins)
+    if type(sample) is not InstalledDeployment:
+        return Reason.UNCOVERED
+    if type(sample.components) is not dict or set(sample.components) != set(COMPONENTS):
+        return Reason.EVIDENCE_MISSING
+    pins = {}
+    for name, pair in sample.components.items():
+        if (type(pair) is not tuple or len(pair) != 2 or type(pair[0]) is not str or not remote_key(pair[0])
+                or type(pair[1]) is not str or not COMMIT_SHA.fullmatch(pair[1])):
+            return Reason.EVIDENCE_MISSING
+        pins[name] = pair[1]
+    for name, commit in scope.pins.items():
+        repo = target["components"][name]["repository"]
+        if sample.components.get(name) != (remote_key(repo), commit):
+            return Reason.PIN_MISMATCH
+    return pins
+
+
 def evaluate(*, deploy, held, scope, request, record, gathered, max_age, now):
     """Judge one checked record against its admitted local scope, including evidence behind negative results."""
     if gathered is None or not identity(gathered.request) or gathered.request != request:
         return Reason.EVIDENCE_MISSING
     used = {entry["name"]: entry["at"] for entry in record["checks"]}
     revision_at = used.get("revisions", record["at"])
-    pins = scope.pins
     sample = gathered.deployment if scope.deployment else None
-    if scope.deployment and type(sample) is not InstalledDeployment:
-        return Reason.UNCOVERED
+    pins = running_pins(scope, sample, deploy.target)
+    if isinstance(pins, Reason):
+        return pins
 
     def fresh(value, limit):
         return stamp(value) is not None and request.requested < value <= limit and 0 <= now - value <= max_age
@@ -283,14 +308,6 @@ def evaluate(*, deploy, held, scope, request, record, gathered, max_age, now):
         if (type(sample.repository) is not str or type(sample.commit) is not str
                 or remote_key(sample.repository) != remote_key(pin["repository"]) or sample.commit != pin["commit"]):
             return Reason.PIN_MISMATCH
-        if type(sample.components) is not dict or not set(COMPONENTS) <= sample.components.keys():
-            return Reason.EVIDENCE_MISSING
-        for name, commit in pins.items():
-            repo = deploy.target["components"][name]["repository"]
-            if name not in sample.components:
-                return Reason.EVIDENCE_MISSING
-            if sample.components.get(name) != (remote_key(repo), commit):
-                return Reason.PIN_MISMATCH
     if any(name in record["revisions"] and record["revisions"][name] != commit for name, commit in pins.items()):
         return Reason.PIN_MISMATCH
     if record["healthy"] is False:

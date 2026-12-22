@@ -50,7 +50,7 @@ from engineer_config import (COMPONENT_NAME, CONFIG_PATH, InventoryEntry, invent
                              read_inventory_config)
 import fleet_sections
 from fleet_sections import GATEWAY_UNIT, RETIRED_UNITS, UNITS, decode_unit_list
-from engineer_declare import (IRC_ANSWER, NOTHING, PINS_SOURCE, STARGATE_ANSWER, Input, Presence, State, engineer,
+from engineer_declare import (IRC_ANSWER, NOTHING, PINS_SOURCE, STARGATE_ANSWER, Declaration, Input, Presence, State, engineer,
                               decode_fleet, from_file, irc_fleet, pins, stargate_fleet)
 from engineer_git import Head, read_repository, read_subtree, run, subtree_id, unknown_snapshot
 from engineer_model import BOOTSTRAP_CHECKOUT
@@ -572,6 +572,26 @@ def component_names(specs, pin_names, evidence):
 def inventory(config, host, *, deployment_failure=None, plans=None):
     """Public, redacted inventory report; production adapters use inventory_snapshot instead."""
     return inventory_snapshot(config, host, deployment_failure=deployment_failure, plans=plans).report
+
+
+def installed_snapshot(config, host, admitted):
+    """Observe exactly the admitted origins and commits under the installation lock.
+
+    No survey mirror, upstream history or desired refs from setup or fleet settings. The
+    deployment collector separately checks installed origins against the local receipt.
+    """
+    entries = inventory_components(config["components"])
+    repositories = Repositories(host)
+    gateways = gateway_roster(host, [])
+    observed = {}
+    for name, (repo, commit) in admitted.items():
+        spec = entries.get(name, InventoryEntry({})).spec
+        component = COMPONENTS.get(name, CUSTOM)
+        oss = spec.get("oss") if spec.get("oss") is not None else component.remote()
+        pin = Declaration(source="admitted deployment", kind="deployment", state=State.PIN, repo=repo, commit=commit)
+        decision = decide(name, (pin,), required=True)
+        observed[name] = component_report(name, component, spec, oss, (pin,), decision, gateways, host, repositories)
+    return InventorySnapshot({"components": {name: local.report for name, local in observed.items()}}, observed)
 
 
 def inventory_snapshot(config, host, *, deployment_failure=None, plans=None):

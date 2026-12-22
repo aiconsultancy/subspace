@@ -71,6 +71,11 @@ class InventoryTests(InventoryTestCase):
         self.assertEqual(observed, target)
         self.assertIsNone(engineer_verify.revisions(snapshot.report, target, 1000)[0]["ok"])
         self.assertFalse(engineer_verify.revisions(snapshot, {**target, "subspace": fx.u1}, 1000)[0]["ok"])
+        # A local component-only admission can differ from a stale survey declaration.
+        stale = fx.config({"subspace": {"repo": url(fx.subspace_oss), "ref": fx.u1}})
+        local = inv.installed_snapshot(stale, host, {"subspace": (url(fx.subspace_oss), fx.u2)})
+        self.assertEqual(set(local.components), {"subspace"})
+        self.assertTrue(engineer_verify.revisions(local, {"subspace": fx.u2}, 1000)[0]["ok"])
         self.assertIsNone(snapshot.components["stargate"].payload_commit)
         for name, commit in (("subspace", fx.u2), ("stargate", fx.st2)):
             with self.subTest(name):
@@ -114,6 +119,13 @@ class InventoryTests(InventoryTestCase):
         runner = Runner(self.fx.started({"subspace-fleet-gateway.service": fx.gateway(fx.st1)}))
         config = fx.config(units=["subspace-fleet-gateway.service"], deployment=repo,
                            fleet=fx.fleet({"stargate": {"ref": fx.st1}}))
+        # The mirror wants st1. A recheck of another admission uses the installed selection instead.
+        host = inv.host_for(config, runner, fetch=False, process=runner.process)
+        entries = {"stargate": (url(fx.stargate_oss), fx.st2)}
+        scoped = inv.installed_snapshot(config, host, entries)
+        self.assertEqual(scoped.report["components"]["stargate"]["desiredPin"]["commit"], fx.st2)
+        self.assertIsNone(scoped.deployment_head)
+        self.assertEqual(scoped.report["components"]["stargate"]["status"], "drift")
         result = inventory(config, runner)
         stargate, subspace = result["components"]["stargate"], result["components"]["subspace"]
         self.assertEqual(result["deploymentRepository"]["head"], git("rev-parse", "HEAD", cwd=repo))
@@ -136,6 +148,8 @@ class InventoryTests(InventoryTestCase):
             file.write("\n")
         fx.checkout("stargate", fx.stargate_oss, fx.st2)
         drifted = Runner(self.fx.started({"subspace-fleet-gateway.service": fx.gateway(fx.st2)}))
+        live = inv.host_for(config, drifted, fetch=False, process=drifted.process)
+        self.assertEqual(inv.installed_snapshot(config, live, entries).report["components"]["stargate"]["status"], "match")
         dirty = inventory(config, drifted, fetch_upstream=False)
         self.assertIs(dirty["deploymentRepository"]["localChanges"], True)
         self.assertEqual(dirty["components"]["stargate"]["runningRevision"]["commit"], fx.st2)

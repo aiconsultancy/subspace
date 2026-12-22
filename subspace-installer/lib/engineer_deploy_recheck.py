@@ -1,11 +1,17 @@
 """One scoped recheck under the supervisor's installation lock. No timer calls this directly."""
 
-from typing import NamedTuple
+from dataclasses import dataclass
+from typing import Callable, Iterable, NamedTuple
+
+from engineer_checks import CheckReceipt
+from engineer_inventory import Host, installed_snapshot
+from engineer_model import ScanResult
 
 from engineer_deploy_check import Outcome, Settlement, checked, transact
 from engineer_deploy_proof_reader import Refusal, read
-from engineer_deploy_scope_verify import Gathered, InstalledDeployment, Proof, Reason, admission, evaluate, validate
+from engineer_deploy_scope_verify import Gathered, InstalledDeployment, Proof, Reason, admission, evaluate, running_pins, validate
 import engineer_installed_pins as installed
+from engineer_verify import run_probe, verify
 from git_source import remote_key
 
 
@@ -21,6 +27,31 @@ class Collected(NamedTuple):
     verification: dict
     checks: dict[str, int]  # sample times
     pins: dict[str, int]  # running revision sample times
+
+
+@dataclass(frozen=True, kw_only=True)
+class FreshChecks:
+    """Probe on demand under the installation lock. Never read the periodic report."""
+
+    host: Host
+    scan: Callable[[], ScanResult | None]
+    migrations: Callable[[], tuple[bool | None, str]]
+    sites: Callable[[], Iterable[CheckReceipt]]
+    signin: Callable[[], bool | None]
+    round_trip: Callable[[], bool | None]
+
+    def __call__(self, config, pins, clock, *, origins):
+        # Conservatively age the entire batch from before the first read, even on a slow fetch.
+        started = int(clock())
+        entries = {name: (origins[name], commit) for name, commit in pins.items()}
+        scoped = installed_snapshot(config, self.host, entries)
+        result = verify(pins, inventory=scoped, scan=run_probe(self.scan), migrations=self.migrations,
+                        sites=self.sites, signin=self.signin, round_trip=self.round_trip, clock=clock)
+        # The check stamps mark batch admission to verify. The result dates completion.
+        result["at"] = int(clock())
+        # A sampled component with an unknown revision is still evidence, even if the result was clipped.
+        return Collected(result, {entry["name"]: started for entry in result["checks"]},
+                         dict.fromkeys(scoped.report["components"], started))
 
 
 def settle_and_prove(db, *, deploy, held, config, request, expected, collect, observe, drift, max_age, clock,
@@ -77,8 +108,13 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
             return Unsettled(Reason.PIN_MISMATCH)
         sample = InstalledDeployment(request=request, repository=local.repository, commit=local.commit,
                                      at=sampled_at, components=dict(local.components))
+    pins = running_pins(initial, sample, before.deploy.target)
+    if isinstance(pins, Reason):
+        return Unsettled(pins)
     try:
-        batch = collect()
+        origins = ({name: pair[0] for name, pair in sample.components.items()} if sample is not None else
+                   {name: before.deploy.target["components"][name]["repository"] for name in pins})
+        batch = collect(config, pins, clock, origins=origins)
     except Exception:  # noqa: BLE001 - no result from the injected collector
         return Unsettled(Outcome.UNAVAILABLE)
     if type(batch) is not Collected:
