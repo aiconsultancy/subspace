@@ -94,6 +94,10 @@ choose **Archived projects**, then select its name. See
 [project settings](docs/changes/project-settings/README.md) for permissions
 and how to handle concurrent edits.
 
+Choose **Document types** in **Projects** to see the organisation catalogue.
+Use **Document approvals** in the project settings to manage human approval
+and model review requirements. See [Document types and approvals](docs/changes/document-policy/README.md).
+
 ## Project evidence
 
 In the main menu, **Work** lists **My issues**, **Issues**, **Decisions**,

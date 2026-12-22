@@ -5,6 +5,7 @@ import { everyone } from "@/mocks/fixtures/people.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
+import { policyChanges } from "./approval-policy.ts";
 import { writable } from "./project-guard.ts";
 import { saveProject } from "./project-store.ts";
 
@@ -119,7 +120,11 @@ function update(project: Project, body: Record<string, unknown>) {
       "The project target date must be on or after its start date.",
     );
 
-  return HttpResponse.json(saveProject(project, patch));
+  const policy = policyChanges(project, body);
+
+  if (policy instanceof Response) return policy;
+
+  return HttpResponse.json(saveProject(project, { ...patch, ...policy }));
 }
 
 export const handlers = [

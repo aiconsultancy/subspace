@@ -1,4 +1,5 @@
 import { useServices } from "@/app/services-context.ts";
+import { documentReads } from "@/integrations/documents/read-keys.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
 import { isApiError } from "@/lib/api/errors.ts";
@@ -15,7 +16,7 @@ import type {
 } from "./types.ts";
 
 type Change =
-  | { kind: "details"; body: ProjectUpdate & { version: number } }
+  | { kind: "details" | "approvals"; body: ProjectUpdate & { version: number } }
   | { kind: "archive" | "unarchive"; version: number }
   | { kind: "workflow"; body: WorkflowUpdate }
   | { kind: "remove"; stateId: string; query: DeleteState };
@@ -28,6 +29,7 @@ async function writeSettings(
   const params = { path: { reference } };
 
   switch (change.kind) {
+    case "approvals":
     case "details": {
       return api.unwrap(
         api.client.PUT("/api/v1/projects/{reference}", {
@@ -116,9 +118,17 @@ export function settingsCallbacks(
 export function useSettingsChange(projectKey: string) {
   const { api, sessionResets, queryClient } = useServices();
 
+  const callbacks = settingsCallbacks(queryClient, projectKey);
+
   return useSessionMutation(sessionResets, {
     mutationFn: async (change: Change) =>
       writeSettings(api, projectKey, change),
-    ...settingsCallbacks(queryClient, projectKey),
+    onError: callbacks.onError,
+    onSuccess: async (saved, change) => {
+      await callbacks.onSuccess(saved);
+
+      if (change.kind === "approvals")
+        await queryClient.invalidateQueries({ queryKey: documentReads });
+    },
   });
 }

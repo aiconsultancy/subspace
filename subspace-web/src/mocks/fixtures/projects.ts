@@ -40,6 +40,7 @@ function project(
     requiredHumanApprovalTypes: [],
     humanApprovalApprovers: {},
     humanApprovalRules: {},
+    humanApprovalRuleModes: ["any", "all"],
     ...fields,
   };
 }
@@ -50,6 +51,19 @@ export const projects: readonly Project[] = [
     name: "Platform API",
     initiativeId: initiativeIds.platform,
     status: "started",
+    requireFrontendDesignApproval: true,
+    requiredHumanApprovalTypes: [
+      "spec",
+      "00000000-0000-4000-8000-000000000953",
+    ],
+    humanApprovalApprovers: { spec: people.rui.id },
+    humanApprovalRules: {
+      design: {
+        mode: "any",
+        approvers: [people.ada.id, people.rui.id],
+        ruleVersion: "00000000-0000-4000-8000-000000000981",
+      },
+    },
     description:
       "The public API for issues, decisions and documents: sessions, live updates and billing exports. Token rotation is on PLAT-12.",
   }),
