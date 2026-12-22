@@ -34,7 +34,9 @@ export interface ServiceSwitchStore {
    * `repairRow`; absence after repair is an error.
    */
   readonly lockSwitch: () => Query<boolean | undefined>;
+  /** Last committed retirement intent under the switch lock. */
   readonly receipt: () => Query<string | null | undefined>;
+  /** Replace the receipt in the same transaction as revocation. */
   readonly recordRetirement: (id: string) => Query<void>;
   readonly turnOff: (at: Date) => Query<void>;
   /**
@@ -139,6 +141,11 @@ export const disableServiceIdentities = (store: ServiceSwitchStore, at: Date) =>
     const on = yield* store.lockSwitch();
     if (on === undefined)
       return yield* Effect.die(new Error("Service switch missing after repair"));
+    return yield* disableLocked(store, at, on, repaired);
+  });
+
+const disableLocked = (store: ServiceSwitchStore, at: Date, on: boolean, repaired: boolean) =>
+  Effect.gen(function* () {
     if (!on && !repaired) {
       const live = (yield* store.identities()).some(({ active }) => active);
       if (!live && (yield* store.activeKeys()) === 0)
@@ -189,21 +196,27 @@ export const serviceSwitchFailure = (result: ServiceSwitchStatus | ServiceSwitch
 /** Called only under the deployment controller's lease, binding and optional pause fence.
  * The database serialises switch changes and records the exact intent with the revocations.
  * This receipt alone never proves that an old listener can start. */
-export const retirementStatus = (store: ServiceSwitchStore) =>
+const lockRetirement = (store: ServiceSwitchStore) =>
   Effect.gen(function* () {
-    if (!(yield* store.available()) || (yield* store.lockSwitch()) === undefined)
-      return yield* Effect.die(new Error("Missing identity switch"));
+    const on = (yield* store.available()) ? yield* store.lockSwitch() : undefined;
+    if (on === undefined) return yield* Effect.fail("Missing identity switch");
+    const receipt = yield* store.receipt();
+    if (receipt === undefined || (receipt !== null && !/^[0-9a-f]{32}$/u.test(receipt)))
+      return yield* Effect.fail("Invalid retirement state");
+    return { on, receipt };
+  });
+
+const readLocked = (store: ServiceSwitchStore) =>
+  Effect.gen(function* () {
     const status = yield* serviceSwitchStatus(store);
     const receipt = yield* store.receipt();
-    if (
-      !status.available ||
-      status.enabled === null ||
-      receipt === undefined ||
-      (receipt !== null && !/^[0-9a-f]{32}$/u.test(receipt))
-    )
-      return yield* Effect.die(new Error("Invalid retirement state"));
+    if (!status.available || status.enabled === null || receipt === undefined)
+      return yield* Effect.fail("Missing retirement state");
     return { ...status, receipt };
   });
+
+export const retirementStatus = (store: ServiceSwitchStore) =>
+  Effect.andThen(lockRetirement(store), () => readLocked(store));
 
 export const retireServiceIdentities = (
   store: ServiceSwitchStore,
@@ -217,21 +230,20 @@ export const retireServiceIdentities = (
       id === previous ||
       (previous !== null && !/^[0-9a-f]{32}$/u.test(previous))
     )
-      return yield* Effect.die(new Error("Invalid retirement intent"));
-    const start = yield* retirementStatus(store);
+      return yield* Effect.fail("Invalid retirement intent");
+    const start = yield* lockRetirement(store);
     if (start.receipt !== id) {
-      if (start.receipt !== previous)
-        return yield* Effect.die(new Error("Retirement receipt changed"));
-      yield* disableServiceIdentities(store, at);
+      if (start.receipt !== previous) return yield* Effect.fail("Retirement receipt changed");
+      yield* disableLocked(store, at, start.on, false);
       yield* store.recordRetirement(id);
     }
-    const result = yield* retirementStatus(store);
+    const result = yield* readLocked(store);
     if (
       result.receipt !== id ||
       result.enabled !== false ||
       result.active !== 0 ||
       result.activeKeys !== 0
     )
-      return yield* Effect.die(new Error("Retirement not confirmed"));
+      return yield* Effect.fail("Retirement not confirmed");
     return result;
   });

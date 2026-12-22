@@ -190,6 +190,20 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     expect(command("status").output).toMatchObject({ enabled: true, active: 0, activeKeys: 0 });
   });
 
+  test("disable still revokes before the receipt migration", async () => {
+    await enableServiceIdentitiesForTest(env());
+    const key = agentKey();
+    await seed("Engineer-old", key);
+    await sql("ALTER TABLE service_identity_switch DROP COLUMN retirement_receipt");
+    try {
+      expect(serviceIdentitiesCommand("retirement-status", env()).exit).toBe(1);
+      expect(command("disable")).toMatchObject({ exit: 0, output: { deactivated: 1, revoked: 1 } });
+      expect(await decisions(key)).toBe(401);
+    } finally {
+      await sql("ALTER TABLE service_identity_switch ADD COLUMN retirement_receipt text");
+    }
+  }, 30000);
+
   test("retirement serialises the previous receipt and revokes before acknowledging", async () => {
     await enableServiceIdentitiesForTest(env());
     const key = agentKey();
@@ -441,6 +455,24 @@ describe("service identity rollout on SQLite", () => {
       projectId: stack.own,
       createdById: stack.owner.id,
     });
+
+  test("SQLite disable still revokes before the receipt migration", async () => {
+    const stack = await sqliteServiceStack();
+    try {
+      await seed(stack);
+      await enableServiceIdentitiesForTest(stack.env);
+      const file = new SqliteFile(stack.fixture.path);
+      file.query("ALTER TABLE service_identity_switch DROP COLUMN retirement_receipt").run();
+      file.close();
+      expect(serviceIdentitiesCommand("retirement-status", stack.env).exit).toBe(1);
+      expect(serviceIdentitiesCommand("disable", stack.env)).toMatchObject({
+        exit: 0,
+        output: { deactivated: 1, revoked: 1 },
+      });
+    } finally {
+      await stack.close();
+    }
+  }, 30000);
 
   test("retirement checks prior receipt and revokes a live service key in SQLite", async () => {
     const stack = await sqliteServiceStack();

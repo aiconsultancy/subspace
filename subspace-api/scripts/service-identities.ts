@@ -76,7 +76,9 @@ const advice = {
 try {
   if (name === "retire" || name === "retirement-status") {
     const [, , , id, prior] = process.argv;
-    if (name === "retire" && (process.argv.length !== 5 || !id || !prior)) {
+    if (
+      name === "retire" ? process.argv.length !== 5 || !id || !prior : process.argv.length !== 3
+    ) {
       console.error(usage);
       process.exit(2);
     }
@@ -87,17 +89,17 @@ try {
           )
         : await run(retirementStatus);
     console.log(JSON.stringify(result));
-    process.exit(0);
-  }
-  const result =
-    name === "status"
-      ? await run(serviceSwitchStatus)
-      : await run((store) => disableServiceIdentities(store, new Date()));
-  console.log(JSON.stringify(result));
-  const failure = serviceSwitchFailure(result);
-  if (failure) {
-    console.error(`service-identities ${name}: ${failure}. ${advice[name]}`);
-    process.exitCode = 1;
+  } else {
+    const result =
+      name === "status"
+        ? await run(serviceSwitchStatus)
+        : await run((store) => disableServiceIdentities(store, new Date()));
+    console.log(JSON.stringify(result));
+    const failure = serviceSwitchFailure(result);
+    if (failure) {
+      console.error(`service-identities ${name}: ${failure}. ${advice[name]}`);
+      process.exitCode = 1;
+    }
   }
 } catch (error) {
   if (name === "retire" || name === "retirement-status") {

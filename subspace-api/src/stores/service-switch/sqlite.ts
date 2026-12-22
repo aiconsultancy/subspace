@@ -32,12 +32,11 @@ export function serviceSwitchStoreSqlite(tx: SqliteTransaction): ServiceSwitchSt
     enabled,
     // BEGIN IMMEDIATE already holds the database's one write lock.
     lockSwitch: enabled,
+    // Keep disable usable before the receipt migration. A schema-derived insert names every column.
     repairRow: (at) =>
       tx
-        .insert(serviceIdentitySwitch)
-        .values({ id: 1, enabled: false, changedAt: at })
-        .onConflictDoNothing()
-        .returning({ id: serviceIdentitySwitch.id })
+        .all(sql`insert into service_identity_switch (id, enabled, changed_at)
+        values (1, false, ${at.getTime()}) on conflict do nothing returning id;`)
         .pipe(Effect.map((rows) => rows.length > 0)),
     receipt: () =>
       tx

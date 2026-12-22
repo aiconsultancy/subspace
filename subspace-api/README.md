@@ -1905,8 +1905,9 @@ refuses incompatible writes from an older API.
     without the switch. When the switch's row is missing, `enabled` is
     `null` and it exits 1: such a database is neither on nor retired.
   - The deployment controller uses `retirement-status` for a locked
-    observation including the last receipt. Under the deployment lease,
-    database binding and any required pause it can run `retire ID PRIOR`.
+    observation including the last receipt. Hold the deployment lease, verify the
+    database binding and maintain any required pause throughout `retire ID PRIOR`.
+    Generate a fresh random ID for each intent and persist it before calling.
     Both IDs are 32 lowercase hexadecimal characters. Use `-` for no prior
     receipt. The command checks the previous receipt and records the new
     one in the same transaction as revocation. A retry of the same ID
