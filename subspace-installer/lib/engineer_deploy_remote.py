@@ -73,17 +73,28 @@ def binding(db, item):
     return Binding(*row[1:])
 
 
+def history(db, item):
+    rows = db.execute("SELECT candidate,version FROM deploy_candidates WHERE deploy=? AND attempt=? "
+                      "AND target_digest=? AND scope=? ORDER BY rowid DESC LIMIT 1",
+                      (*item.choice.identity()[:3], item.scope))
+    return [{"decision": identity, "version": version, "verified": False} for identity, version in rows]
+
+
 def reserve(db, item, clock):
     """The last check before the client sends. An earlier sender may still commit."""
     with deploys.writing(db, clock, housekeeping=False):
         state = binding(db, item)
-        if state.scope or state.attached or state.disposition != "open":
+        if state.scope or state.attached or state.disposition != "open" or history(db, item):
             raise api.CreateUncertain("The proposal cannot be sent again")
         db.execute("INSERT INTO deploy_proposals (deploy,attempt,target_digest,scope) VALUES (?,?,?,?)",
                    (*item.choice.identity()[:3], item.scope))
 
 
 def discover(db, service, item, state, clock):
+    saved = api.recover_candidate(service.client, item.body["projectId"], item, history(db, item))
+    if saved:
+        observe(db, item, saved, clock)
+        return saved.id
     reserved = False
 
     def before_send():
@@ -94,14 +105,6 @@ def discover(db, service, item, state, clock):
     try:
         found = api.ensure_tag(service.client, item.tag, item.body, may_create=not state.scope,
                                before_send=before_send)
-    except api.CreateUncertain:
-        if state.scope:
-            saved = db.execute("SELECT candidate FROM deploy_candidates WHERE deploy=? AND attempt=? "
-                               "AND target_digest=? AND scope=? ORDER BY rowid DESC LIMIT 1",
-                               (*item.choice.identity()[:3], item.scope)).fetchone()
-            if saved:
-                return saved[0]
-        raise
     except api.ProposalRefused:
         if reserved:
             with deploys.writing(db, clock, housekeeping=False):
@@ -123,10 +126,12 @@ def floor(db, item, identity):
 
 def observe(db, item, candidate, clock):
     """Retain a floor per candidate. An unverified record cannot claim the attachment."""
+    require(candidate.version < 2**63)
     with deploys.writing(db, clock, housekeeping=False):
         require(binding(db, item).attached in (None, candidate.id))
         db.execute("INSERT INTO deploy_candidates (deploy,attempt,target_digest,scope,candidate,version) "
-                   "VALUES (?,?,?,?,?,?) ON CONFLICT DO UPDATE SET version=max(version,excluded.version)",
+                   "VALUES (?,?,?,?,?,?) ON CONFLICT (deploy,attempt,target_digest,scope,candidate) "
+                   "DO UPDATE SET version=max(version,excluded.version)",
                    (*item.choice.identity()[:3], item.scope, candidate.id, candidate.version))
 
 
@@ -148,7 +153,7 @@ def sync(db, service, choice, question, *, administrator, clock=time.time):
     """Independent conflict reconciliation. Stale ends polling for this attempt."""
     item = proposal(service, choice, question)
     state = binding(db, item)
-    if state.answer and not state.scope and not state.attached:
+    if state.answer and not state.scope and not state.attached and not history(db, item):
         return state.answer
     identity = state.attached or discover(db, service, item, state, clock)
     detail = service.client.get(identity)
@@ -159,7 +164,10 @@ def sync(db, service, choice, question, *, administrator, clock=time.time):
     by = None
     if isinstance(result, api.Answer):
         require(detail.get("madeByType") == "human")
-        by = checked_name(detail.get("acceptedByUserId"))
+        try:
+            by = checked_name(detail.get("acceptedByUserId"))
+        except ValueError as error:
+            raise api.InvalidDecision("Invalid recovery answer maker") from error
         require(administrator(by) is True)
     with deploys.writing(db, clock, housekeeping=False) as journal:
         state = binding(db, item)
@@ -167,7 +175,12 @@ def sync(db, service, choice, question, *, administrator, clock=time.time):
         if not state.scope:
             db.execute("INSERT INTO deploy_proposals (deploy,attempt,target_digest,scope) VALUES (?,?,?,?)",
                        (*choice.identity()[:3], item.scope))
-        if not state.attached or (not state.identifier and candidate.identifier):
+        if isinstance(result, api.Closed):
+            db.execute("UPDATE deploy_decisions SET decision_id=?, identifier=NULL WHERE deploy=? AND attempt=? "
+                       "AND target_digest=? AND key=?", (identity, *choice.identity()))
+            if state.disposition == "open" and state.identifier:
+                deploys.decision_pointer(journal, choice.deploy, None)
+        elif not state.attached or (not state.identifier and candidate.identifier):
             db.execute("UPDATE deploy_decisions SET decision_id=?, identifier=? WHERE deploy=? AND attempt=? "
                        "AND target_digest=? AND key=?", (identity, candidate.identifier, *choice.identity()))
             if state.disposition == "open" and candidate.identifier:

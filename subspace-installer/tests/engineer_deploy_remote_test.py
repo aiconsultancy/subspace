@@ -103,6 +103,7 @@ class Recovery(Store):
         self.assertEqual(status.snapshot(self.db, {})["pendingDecisions"], ["D-00002-TEST"])
         self.client.row.update(status="withdrawn", version=2)
         self.assertIsInstance(self.reconcile(), api.Closed)
+        self.assertEqual(status.snapshot(self.db, {})["pendingDecisions"], [])
         self.assertEqual(self.client.sends, 1)
 
     def test_standing_answer_survives_remote_outage(self):
@@ -124,6 +125,22 @@ class Recovery(Store):
         self.client.accept()
         self.assertEqual(self.reconcile(), "certificate")
         self.assertEqual(self.client.sends, 1)
+
+    def test_search_only_discovery_prevents_duplicate_post(self):
+        item = remote.proposal(self.service, self.choice, self.question)
+        self.client.create(item.body, before_send=lambda: None)
+        self.client.row.update(recordedByUserId="other")
+        with self.assertRaises(api.InvalidDecision):
+            self.reconcile()
+        with self.assertRaises(api.CreateUncertain):
+            remote.reserve(self.db, item, remote.time.time)
+        self.client.lost = True
+        self.client.row.update(recordedByUserId=RECORDER)
+        self.assertIsInstance(self.reconcile(), api.Pending)
+        self.assertEqual(self.client.sends, 1)
+        self.client.row.update(version=2**63)
+        with self.assertRaises(api.InvalidDecision):
+            self.reconcile()
 
     def test_local_before_first_pass_needs_no_post(self):
         choices.answer_local(self.db, self.choice, "keep-release", "root")
