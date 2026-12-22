@@ -484,6 +484,9 @@ class Rollouts:
             if rollout.state is RolloutState.DONE:
                 # A standby may have found drift after our final write lost the lease.
                 # Never replace its halt with an old success. The terminal local row is immutable.
+                if document["state"] == RolloutState.CANARY_VERIFY.value and (
+                        self.verdict(rollout, RolloutState.CANARY_VERIFY) is not Verdict.PASSED):
+                    return
                 if self.deferred() or any(self.fleet_verdict(rollout, fleet) is not Verdict.PASSED
                                           for wave in rollout.waves for fleet in wave):
                     return
@@ -651,7 +654,9 @@ class Rollouts:
         if state is TargetState.HEALTHY:
             target = self.store.target(rollout.id, fleet)
             recorded = (target.verification or {}).get("at")
-            expired = receipt and type(recorded) is int and recorded < self.now() - self.settings.stale_seconds
+            # A takeover can import HEALTHY without the receipt. The peer must then supply
+            # fresh proof before the holder can accept that result.
+            expired = receipt and (type(recorded) is not int or recorded < self.now() - self.settings.stale_seconds)
             pending = Verdict.FAILED if expired else Verdict.WAITING
             status = self.fresh(fleet, rollout)
             if not status:

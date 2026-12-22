@@ -145,7 +145,7 @@ class PhaseGateTest(Rollout):
                     a.deploy.get = changed
                 for _ in range(15):
                     self.round()
-                expected = S.HALTED if case.startswith("verified too long") else S.CANARY_VERIFY
+                expected = S.HALTED if case.startswith("verified too long") or case == "no verification time" else S.CANARY_VERIFY
                 self.assertEqual(self.state(), expected.value)
                 self.assertEqual(self.submits("fleet-b"), [])
                 self.assertEqual(a.deploy.running, TARGET, "the snapshot is fresh and correct throughout")
@@ -221,6 +221,31 @@ class PhaseGateTest(Rollout):
 
 
 class PublicationTest(Rollout):
+    def test_terminal_retry_needs_canary_proof_again(self):
+        a = self.fleets(waves=(("fleet-a",),), shared=(), standby=None)["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        write = self.exchange.write_rollout
+        self.exchange.write_rollout = lambda *args: False
+        self.round()
+        self.assertEqual(a.local().state, S.DONE)
+        self.exchange.write_rollout = write
+        self.time += STALE + 1
+        self.round()
+        self.assertEqual(self.state(), S.CANARY_VERIFY.value)
+
+    def test_standby_halts_on_imported_canary_health_without_fresh_proof(self):
+        fleet = self.fleets()
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        a = fleet["fleet-a"]
+        a.rollouts.take_part()
+        read = self.exchange.read_rollout(SCOPE)
+        doc = {**read.document, "targets": {**read.document["targets"], "fleet-a": "healthy"}}
+        self.exchange.write_rollout(SCOPE, doc, read.version)
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        self.run_until(lambda: self.state() == S.HALTED.value, limit=5)
+        self.assertEqual(self.pins.opened, 0)
+
     def test_retired_replacement_key_does_not_starve_the_current_rollout(self):
         a = self.fleets(standby=None)["fleet-a"]
         self.round()
