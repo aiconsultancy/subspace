@@ -72,7 +72,10 @@ def setgid_directories():
             probe.chmod(0o2750)
         except PermissionError as error:
             return _granted(error.errno != errno.EPERM, "setgid directories")
-        return _granted(bool(probe.stat().st_mode & stat.S_ISGID), "setgid directories")
+        # A host can also accept the chmod and clear the bit (a filesystem mounted nosuid, or one that ignores it):
+        # the directory is no setgid directory either way, so this is the same refusal.
+        return _granted(bool(probe.stat().st_mode & stat.S_ISGID),
+                        "setgid directories (the chmod succeeded but the setgid bit was cleared)")
 
 
 def namespace_loopback():

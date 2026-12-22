@@ -4,6 +4,7 @@ is simulated."""
 import errno
 import os
 from pathlib import Path
+import stat
 import subprocess
 from types import SimpleNamespace
 import unittest
@@ -69,6 +70,19 @@ class Probes(unittest.TestCase):
             self.assertTrue(h.setgid_directories(), "the test runs and shows the failure")
             self.required("1")
             with self.assertRaisesRegex(h.HostCapabilityRefused, "could not take this account's group: EPERM"):
+                h.setgid_directories()
+
+    def test_a_setgid_bit_cleared_after_a_successful_chmod_is_a_refusal(self):
+        real = Path.chmod
+
+        def clearing(path, mode):
+            real(path, mode & ~stat.S_ISGID)
+
+        with patch.object(Path, "chmod", clearing):
+            self.required(None)
+            self.assertFalse(h.setgid_directories())
+            self.required("1")
+            with self.assertRaisesRegex(h.HostCapabilityRefused, "the setgid bit was cleared"):
                 h.setgid_directories()
 
     def test_only_the_value_1_requires(self):
