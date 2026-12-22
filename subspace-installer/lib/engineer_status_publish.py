@@ -61,10 +61,10 @@ import time
 
 from engineer_deploy_model import DeployState, Failure
 import engineer_deploy_status as deploy_status
-from engineer_model import disclosable
 from engineer_plan_model import PlanState
 from engineer_plans import PlanStore
 from engineer_rollout_model import Role, RolloutState, TargetState
+from engineer_status_names import disclosable
 
 VERSION = 1
 DOCUMENT_LIMIT = 16 * 1024  # bytes of the document's JSON
@@ -124,7 +124,7 @@ class Projection:
         return result
 
     def name(self, value):
-        return value if disclosable(value) else self.drop(value)  # engineer_model's shared rule
+        return value if disclosable(value) else self.drop(value)
 
     def digest(self, value):
         return value if isinstance(value, str) and DIGEST.fullmatch(value) else self.drop(value)
