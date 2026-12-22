@@ -311,6 +311,8 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         candidate = self.fx.newer_release()
         self.assertEqual(self.run_production()["plan"], plan)
         self.assert_queued(candidate)
+        self.assertIs(store.get(plan).state, PlanState.SUPERSEDED)
+        self.assertEqual(store.get(self.run_production()["plan"]).target["subspace"]["commit"], candidate)
 
     def test_removing_the_tested_helper_cannot_select_the_merge_even_with_its_pins(self):
         plan, old = self.published()
@@ -668,6 +670,25 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertEqual(self.run_production()["state"], "superseded")
         next_plan = self.run_production()["plan"]
         self.assertEqual(fixtures.PlanStore(self.db).get(next_plan).target["subspace"]["commit"], newer)
+
+    def test_unidentified_publication_is_not_eligible_for_rollout(self):
+        previous, _ = self.ready_then_reset_default()
+        with self.db:
+            self.db.execute("UPDATE plan_steps SET external=? WHERE plan=? AND step='deploy-repo'",
+                            (json.dumps({"inputs": "f" * 64}), previous.id))
+        held = self.run_production()["plan"]
+        self.assertIs(fixtures.PlanStore(self.db).get(previous.id).state, PlanState.SUPERSEDED)
+        self.assert_held(held, "PublicationIdentityUnproved", "Unreadable", CONFIRM_DEPLOYMENT)
+
+    def test_missing_historical_commit_cannot_stop_discovery(self):
+        previous, _ = self.ready_then_reset_default()
+        del previous.base["components"]["subspace"]["commit"]
+        with self.db:
+            self.db.execute("UPDATE update_plans SET base=? WHERE id=?", (json.dumps(previous.base), previous.id))
+        newer = self.fx.newer_release()
+        store = fixtures.PlanStore(self.db)
+        self.assertEqual(store.get(self.run_production()["plan"]).target["subspace"]["commit"], newer)
+        self.assertIs(store.get(previous.id).state, PlanState.SUPERSEDED)
 
     def test_receipt_identity_uses_the_canonical_repository(self):
         entry = {"repository": "git@github.com:Example/Repo.git", "commit": "a" * 40}

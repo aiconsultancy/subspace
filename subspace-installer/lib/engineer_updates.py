@@ -309,11 +309,11 @@ class Planner:
         if installed is not None and all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
             return self.supersede(plan)
         deployment = self.store.step(plan.id, "deploy-repo") if self.steps.guarded_deployment else None
-        if deployment and (deployment.result or {}).get("unchanged") and self.executable_successor(plan):
-            confirmation = self.store.step(plan.id, CONFIRM_DEPLOYMENT)
-            if (confirmation and confirmation.due == HELD
-                    and (confirmation.result or {}).get("reason") == "PublicationWithdrawn"):
-                return self.supersede(plan)
+        if deployment and fresh and self.executable_successor(plan):
+            # Only a positively withdrawn publication releases the scope. Unknown, closed and failed remain held.
+            for receipt in (deployment, self.store.step(plan.id, CONFIRM_DEPLOYMENT)):
+                if receipt and receipt.due == HELD and (receipt.result or {}).get("reason") == "PublicationWithdrawn":
+                    return self.supersede(plan)
         if deployment is not None and deployment.due == HELD:
             result = deployment.result or {}
             action = result.get("action") or "The deployment publication could not be verified; reconcile the pull request or reset the plan"
@@ -386,6 +386,23 @@ class Planner:
         prior = self.store.get(old) if type(old) is int and old < plan.id else None
         return prior if prior and prior.scope == plan.scope and (prior.selected or {}).get("deployment") else None
 
+    def deployment_receipt(self, plan):
+        """Decode one historical receipt for both the scope sweep and the claimed review."""
+        from engineer_update_deploy import Checkpoint, has_publication
+        step = self.store.step(plan.id, "deploy-repo")
+        if (not step or (step.result is not None and not isinstance(step.result, dict))
+                or (step.external is not None and not isinstance(step.external, dict))):
+            return None
+        try:
+            proof = Checkpoint.load(step.external)
+        except ValueError:
+            return None
+        if (step.result or {}).get("unchanged") is True:
+            return step if not has_publication(proof) and not proof.pending else None
+        if Checkpoint.published(step.external) and isinstance(proof.head, str) and COMMIT_SHA.fullmatch(proof.head):
+            return step
+        return None
+
     def check_ready_history(self, plan, predecessor):
         name = CONFIRM_DEPLOYMENT
         inputs = digest(["review earlier deployment selection", predecessor.id, predecessor.selected])
@@ -395,8 +412,10 @@ class Planner:
         def operation(current, context, steps):
             from engineer_update_deploy import publication_hold
             try:
-                prior = self.store.step(predecessor.id, "deploy-repo")
+                prior = self.deployment_receipt(predecessor)
             except json.JSONDecodeError:
+                prior = None
+            if prior is None:
                 return publication_hold("PublicationIdentityUnproved",
                                         "Unreadable deployment receipt; verify it or reset the plan")
             return self.perform_deployment(current, context, steps, mode="withdrawal", prior=prior,
@@ -426,7 +445,7 @@ class Planner:
             if entry == old[name]:
                 continue
             applied = (prior.selected.get("components") or {}).get(name)
-            if not isinstance(old[name], dict) or not isinstance(applied, dict):
+            if not isinstance(old[name], dict) or not old[name].get("commit") or not isinstance(applied, dict):
                 return False
             if not recorded_revision(applied, entry["repository"]):
                 return True
@@ -456,7 +475,7 @@ class Planner:
                 self.store.withdraw_ready(prior, reason)
 
     def withdrawal_inputs(self, prior, base):
-        from engineer_update_deploy import Checkpoint, DeploymentContext
+        from engineer_update_deploy import DeploymentContext
         deployment = (prior.selected or {}).get("deployment")
         if not deployment or not self.steps.deploy_repo:
             return None, None
@@ -466,19 +485,14 @@ class Planner:
                 or not recorded_revision(deployment, prior.base["deployment"].get("repository"))
                 or not isinstance(prior.base.get("components"), dict)
                 or not isinstance(components, dict)
-                or any(not isinstance(entry, dict) or not recorded_revision(components.get(name), entry.get("repository"))
+                or any(not isinstance(entry, dict) or not recorded_revision(entry, entry.get("repository"))
+                       or not recorded_revision(components.get(name), entry.get("repository"))
                        for name, entry in prior.base["components"].items())):
             return invalid, None
         if self.changed_installation(prior, base):
             return "the installed baseline changed", None
-        step = self.store.step(prior.id, "deploy-repo")
-        if (not step or (step.result is not None and not isinstance(step.result, dict))
-                or (step.external is not None and not isinstance(step.external, dict))
-                or not (step.external or (step.result or {}).get("unchanged"))):
-            return invalid, None
-        try:
-            Checkpoint.load(step.external)
-        except ValueError:
+        step = self.deployment_receipt(prior)
+        if step is None:
             return invalid, None
         context = DeploymentContext(mode="withdrawal", guarded=True, may_select=False, may_create=False,
                                     clock=self.store.now, deployment_head=self.steps.deployment_head,
