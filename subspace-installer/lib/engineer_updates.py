@@ -403,9 +403,26 @@ class Planner:
         prior = self.store.get(old) if type(old) is int and old < plan.id else None
         return prior if prior and prior.scope == plan.scope and (prior.selected or {}).get("deployment") else None
 
+    @staticmethod
+    def history_key(prior):
+        deployment = prior.selected.get("deployment")
+        components = prior.selected.get("components")
+        if (not isinstance(prior.base.get("deployment"), dict)
+                or not recorded_revision(prior.base["deployment"], prior.base["deployment"].get("repository"))
+                or not recorded_revision(deployment, prior.base["deployment"].get("repository"))
+                or not isinstance(prior.base.get("components"), dict)
+                or not isinstance(components, dict)
+                or any(not isinstance(entry, dict) or not recorded_revision(entry, entry.get("repository"))
+                       or not recorded_revision(components.get(name), entry.get("repository"))
+                       for name, entry in prior.base["components"].items())):
+            return None
+        return remote_key(prior.base["deployment"]["repository"])
+
     def deployment_receipt(self, plan):
         """Decode one historical receipt for both the scope sweep and the claimed review."""
         from engineer_update_deploy import Checkpoint, has_publication
+        if self.history_key(plan) is None:
+            return None
         step = self.store.step(plan.id, "deploy-repo")
         if (not step or (step.result is not None and not isinstance(step.result, dict))
                 or (step.external is not None and not isinstance(step.external, dict))):
@@ -449,31 +466,24 @@ class Planner:
 
     @staticmethod
     def changed_installation(prior, base):
-        if not base:
+        old_key = Planner.history_key(prior) if base else None
+        if old_key is None:
             return False
-        previous = prior.base.get("deployment")
         if base.get("deployment"):
-            if not isinstance(previous, dict) or not recorded_revision(previous, previous.get("repository")):
-                return False
-            old_key = remote_key(previous["repository"])
             new_key = remote_key(base["deployment"]["repository"])
-            if old_key is None or new_key is None:
+            if new_key is None:
                 return False
             if old_key != new_key:
                 return True
         if any(prior.base.get(key) != base.get(key) for key in ("settingsDigest", "forks")):
             return True
-        old = prior.base.get("components")
-        if not isinstance(old, dict) or not isinstance(prior.selected.get("components"), dict):
-            return False  # Incomplete historical evidence cannot authorise a fresh publication.
+        old = prior.base["components"]
         if old.keys() != base["components"].keys():
             return True
         for name, entry in base["components"].items():
             if entry == old[name]:
                 continue
-            applied = (prior.selected.get("components") or {}).get(name)
-            if not isinstance(old[name], dict) or not old[name].get("commit") or not isinstance(applied, dict):
-                return False
+            applied = prior.selected["components"][name]
             if not recorded_revision(applied, entry["repository"]):
                 return True
             if (entry["commit"] == old[name]["commit"] or entry["commit"] != applied["commit"]
@@ -510,16 +520,6 @@ class Planner:
         if not deployment or not self.steps.deploy_repo:
             return None, None
         invalid = "the recorded deployment selection is incomplete; verify the installation and reset the plan"
-        components = prior.selected.get("components")
-        if (not isinstance(prior.base.get("deployment"), dict)
-                or not recorded_revision(prior.base["deployment"], prior.base["deployment"].get("repository"))
-                or not recorded_revision(deployment, prior.base["deployment"].get("repository"))
-                or not isinstance(prior.base.get("components"), dict)
-                or not isinstance(components, dict)
-                or any(not isinstance(entry, dict) or not recorded_revision(entry, entry.get("repository"))
-                       or not recorded_revision(components.get(name), entry.get("repository"))
-                       for name, entry in prior.base["components"].items())):
-            return invalid, None
         if self.changed_installation(prior, base):
             return "the installed baseline changed", None
         step = self.deployment_receipt(prior)

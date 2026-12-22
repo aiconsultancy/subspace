@@ -716,10 +716,23 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertFalse(Planner.changed_installation(previous, current))
         with self.db:
             self.db.execute("UPDATE update_plans SET base=? WHERE id=?", (json.dumps(previous.base), previous.id))
+        held = self.run_production()["plan"]
+        self.assert_held(held, "PublicationIdentityUnproved", "Unreadable", CONFIRM_DEPLOYMENT)
         newer = self.fx.newer_release()
+        self.assertEqual(self.run_production()["state"], "superseded")
         store = fixtures.PlanStore(self.db)
         self.assertEqual(store.get(self.run_production()["plan"]).target["subspace"]["commit"], newer)
         self.assertIs(store.get(previous.id).state, PlanState.SUPERSEDED)
+
+    def test_unknown_historical_remote_is_unproved_even_if_identical(self):
+        previous, _ = self.ready_then_reset_default()
+        previous.base["deployment"]["repository"] = previous.selected["deployment"]["repository"] = "invalid"
+        with self.db:
+            self.db.execute("UPDATE update_plans SET base=?, selected=? WHERE id=?",
+                            (json.dumps(previous.base), json.dumps(previous.selected), previous.id))
+        held = self.run_production()["plan"]
+        self.assert_held(held, "PublicationIdentityUnproved", "Unreadable", CONFIRM_DEPLOYMENT)
+        self.assertIs(fixtures.PlanStore(self.db).get(previous.id).state, PlanState.SUPERSEDED)
 
     def test_wrong_publication_repository_retires_selection(self):
         previous, _ = self.ready_then_reset_default()
