@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 from engineer_deploy_check import Outcome, checked, save
 from engineer_deploy_proof_reader import Check, Refusal, read
-from engineer_deploy_scope_verify import Gathered, InstalledDeployment, Reason, admission, prove, validate
+from engineer_deploy_scope_verify import Gathered, InstalledDeployment, Reason, admission, evaluate, validate
 import engineer_installed_pins as installed
 
 
@@ -14,8 +14,8 @@ class Unsettled(NamedTuple):
 
 class Collected(NamedTuple):
     verification: dict
-    checks: dict  # sample times
-    pins: dict  # running revision sample times
+    checks: dict[str, int]  # sample times
+    pins: dict[str, int]  # running revision sample times
 
 
 def settle_and_prove(db, *, deploy, held, config, request, expected, collect, observe, drift, max_age, clock,
@@ -34,14 +34,10 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
     def snapshot():
         return read(db, deploy=deploy, plan=held.plan, check=request.check)
 
-    def judge(rows, samples):
-        return prove(snapshot=rows, held=held, config=config, request=request, expected=expected,
-                     gathered=samples, drift=drift, max_age=max_age, now=int(clock()))
-
     before = snapshot()
     if type(before) is Refusal:
         return Unsettled(Outcome.LOCKED) if before is Refusal.LOCKED else Reason.UNREADABLE
-    pins = admission(before, held=held, config=config, request=request, drift=drift, deployment=True)
+    pins = admission(before, held=held, config=config, request=request, drift=drift)
     if isinstance(pins, Reason):
         return pins
     if before.check.verification is not None:
@@ -52,12 +48,18 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
     if "deployment" in before.deploy.target:
         try:
             local = capture()
+        except ValueError:
+            return Reason.RECEIPT
+        except OSError:
+            return Unsettled(Outcome.UNAVAILABLE)
+        try:
             if local is None:
                 return Reason.UNCOVERED
             observed = observe()
+            sampled_at = int(clock())
         except Exception:  # noqa: BLE001 - unavailable observation
             return Unsettled(Outcome.UNAVAILABLE)
-        if type(observed) is not dict:
+        if type(observed) is not dict or not set(installed.COMPONENTS) <= observed.keys():
             return Reason.EVIDENCE_MISSING
         try:
             installed.verify_components(local, observed)
@@ -66,7 +68,7 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
         if not pins.keys() <= set(installed.COMPONENTS):
             return Reason.UNCOVERED
         sample = InstalledDeployment(request=request, repository=local.repository, commit=local.commit,
-                                     at=now, components=dict(local.components))
+                                     at=sampled_at, components=dict(local.components))
     try:
         batch = collect()
     except Exception:  # noqa: BLE001 - no result from the injected collector
@@ -76,18 +78,29 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
     record = checked(batch.verification, request.requested, int(clock()), expected)
     if isinstance(record, Outcome):
         return Unsettled(record)
-    gathered = Gathered(request, batch.checks, batch.pins, sample)
-    candidate = before._replace(check=Check(id=request.check, run=request.run, requested=request.requested,
-                                             at=record["at"], verification=record))
-    verdict = judge(candidate, gathered)
-    if verdict in (Reason.EVIDENCE_STALE, Reason.EVIDENCE_MISSING):
-        return verdict  # Retry incomplete evidence without spending the pending request.
+    gathered = Gathered(request=request, checks=batch.checks, pins=batch.pins, deployment=sample)
     if db.in_transaction:
         return Unsettled(Outcome.BUSY)
+    # Missing or conflicting pins need a new observation, never a healthy report for the wrong pair.
+    retry = (Reason.EVIDENCE_STALE, Reason.EVIDENCE_MISSING, Reason.PIN_MISMATCH, Reason.PIN_MISSING)
+    verdict = None
 
     def confirm():
+        nonlocal verdict
         current = snapshot()
-        return current == candidate and judge(current, gathered) == verdict
+        if type(current) is Refusal:
+            return Outcome.LOCKED if current is Refusal.LOCKED else Outcome.UNAVAILABLE
+        if current != before:
+            if type(current.check) is Check and current.check.verification is not None:
+                return Outcome.ALREADY
+            return Outcome.STALE
+        verdict = evaluate(deploy=before.deploy, held=held, pins=pins, request=request, record=record,
+                           gathered=gathered, max_age=max_age, now=int(clock()))
+        if verdict in retry:
+            return Outcome.STALE
+        return None
 
     outcome = save(db, request.check, request.run, request.requested, record, confirm=confirm)
+    if verdict in retry:
+        return verdict
     return verdict if outcome is Outcome.SETTLED else Unsettled(outcome)

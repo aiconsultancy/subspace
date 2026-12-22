@@ -160,7 +160,7 @@ def pending(db, check_id):
     """(run, requested, verification text) of the check, or None (no such check, or no deploy_checks table)."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deploy_checks'").fetchone():
         return None
-    return db.execute("SELECT run, requested, verification FROM deploy_checks WHERE id=?", (check_id,)).fetchone()
+    return db.execute("SELECT run, requested, verification FROM main.deploy_checks WHERE id=?", (check_id,)).fetchone()
 
 
 def require_expected(expected):
@@ -210,21 +210,21 @@ def save(db, check_id, run, requested, record, *, confirm=None):
             return Outcome.LOCKED
         raise
     try:
-        db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=? AND run=? AND requested=? "
+        # Scoped rechecks revalidate their pending snapshot and batch under this write lock.
+        if confirm is not None and (refusal := confirm()) is not None:
+            db.execute("ROLLBACK")
+            return refusal
+        db.execute("UPDATE main.deploy_checks SET at=?, verification=? WHERE id=? AND run=? AND requested=? "
                    "AND verification IS NULL", (record["at"], text, check_id, run, requested)).fetchall()
         changed = db.execute("SELECT changes()").fetchone()[0]  # Completed above: count_changes cannot hide it.
         if changed == 1:
             outcome = Outcome.SETTLED
             # Journal.write_update's rule for a report, without rewriting the run check_now recorded.
-            db.execute("UPDATE reports SET message=? WHERE run=? AND state='queued'",
+            db.execute("UPDATE main.reports SET message=? WHERE run=? AND state='queued'",
                        (f"Engineer #{run}: deploy check {check_id} {REPORT[record['healthy']]}", run)).fetchall()
         else:
-            outcome = lost(db.execute("SELECT run, requested, verification FROM deploy_checks WHERE id=?",
+            outcome = lost(db.execute("SELECT run, requested, verification FROM main.deploy_checks WHERE id=?",
                                       (check_id,)).fetchone(), run, requested)
-        # A scoped proof must still match the plan and deployment in this same transaction.
-        if changed == 1 and confirm is not None and not confirm():
-            db.execute("ROLLBACK")
-            return Outcome.STALE
         db.execute("COMMIT" if changed == 1 else "ROLLBACK")
     except BaseException as error:
         if db.in_transaction:

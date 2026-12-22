@@ -178,7 +178,7 @@ def validate(*, held, config, request, expected, drift, max_age, now):
         raise ValueError("request must be a Request of the check, its run and its requested time")
 
 
-def admission(snapshot, *, held, config, request, drift, deployment):
+def admission(snapshot, *, held, config, request, drift):
     """Return local pins or the refusal that prevents collecting a fresh batch."""
     deploy, plan, check = snapshot
     if (type(deploy) is not Deploy or deploy.state is not DeployState.DONE or deploy.scope != "fleet"
@@ -191,8 +191,6 @@ def admission(snapshot, *, held, config, request, drift, deployment):
             or plan.selected is None or canonical_digest(plan.selected) != held.digest):
         return Reason.PLAN
     if deploy.target.get("settings", {}) != {}:
-        return Reason.UNCOVERED
-    if "deployment" in deploy.target and not deployment:
         return Reason.UNCOVERED
     admitted = write_set(deploy._asdict(), config, target_digest)  # The same target, matched to held and the plan.
     entry, writes = frozen(deploy.phase_inputs)
@@ -219,8 +217,9 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
         return Reason.UNREADABLE
     deploy, _, check = snapshot
     sample = gathered.deployment if gathered is not None else None
-    pins = admission(snapshot, held=held, config=config, request=request, drift=drift,
-                     deployment=type(sample) is InstalledDeployment)
+    if type(deploy) is Deploy and "deployment" in deploy.target and type(sample) is not InstalledDeployment:
+        return Reason.UNCOVERED
+    pins = admission(snapshot, held=held, config=config, request=request, drift=drift)
     if isinstance(pins, Reason):
         return pins
     if "deployment" not in deploy.target:
@@ -232,6 +231,31 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
         return Reason.STALE if record is Outcome.STALE else Reason.INVALID
     if check.at != record["at"]:
         return Reason.STALE
+    return evaluate(deploy=deploy, held=held, pins=pins, request=request, record=record, gathered=gathered,
+                    max_age=max_age, now=now)
+
+
+def evaluate(*, deploy, held, pins, request, record, gathered, max_age, now):
+    """Judge one checked record against its admitted local scope, including evidence behind negative results."""
+    if gathered is None or not identity(gathered.request) or gathered.request != request:
+        return Reason.EVIDENCE_MISSING
+    used = {entry["name"]: entry["at"] for entry in record["checks"]}
+    revision_at = used.get("revisions", record["at"])
+    sample = gathered.deployment if "deployment" in deploy.target else None
+
+    def fresh(value, limit):
+        return stamp(value) is not None and request.requested < value <= limit and now - value <= max_age
+
+    evidence = [(gathered.checks, used), (gathered.pins, dict.fromkeys(pins, revision_at))]
+    for times, limits in evidence:
+        if type(times) is not dict or any(name not in times for name in limits):
+            return Reason.EVIDENCE_MISSING
+        for name, limit in limits.items():
+            if not fresh(times[name], limit):
+                # After requested is after done and drift too: REUSED refused a request not after both.
+                return Reason.EVIDENCE_STALE
+    if sample is not None and not fresh(sample.at, revision_at):
+        return Reason.EVIDENCE_STALE
     if record["healthy"] is False:
         return Reason.UNHEALTHY
     if record["healthy"] is not True:
@@ -241,13 +265,6 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
             return Reason.PIN_MISSING
         if record["revisions"][name] != commit:
             return Reason.PIN_MISMATCH
-    if gathered is None or not identity(gathered.request) or gathered.request != request:
-        return Reason.EVIDENCE_MISSING
-    used = {entry["name"]: entry["at"] for entry in record["checks"]}  # Complete: every expected check is there.
-
-    def fresh(value, limit):
-        return stamp(value) is not None and request.requested < value <= limit and now - value <= max_age
-
     if sample is not None:
         pin = deploy.target["deployment"]
         if not identity(sample.request) or sample.request != request:
@@ -259,19 +276,10 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
             return Reason.EVIDENCE_MISSING
         for name, commit in pins.items():
             repo = deploy.target["components"][name]["repository"]
+            if name not in sample.components:
+                return Reason.EVIDENCE_MISSING
             if sample.components.get(name) != (remote_key(repo), commit):
                 return Reason.PIN_MISMATCH
-        if not fresh(sample.at, used["revisions"]):
-            return Reason.EVIDENCE_STALE
-    evidence = [(gathered.checks, {name: used[name] for name in expected}),
-                (gathered.pins, dict.fromkeys(pins, used["revisions"]))]
-    for times, limits in evidence:
-        if type(times) is not dict or any(name not in times for name in limits):
-            return Reason.EVIDENCE_MISSING
-        for name, limit in limits.items():
-            if not fresh(times[name], limit):
-                # After requested is after done and drift too: REUSED refused a request not after both.
-                return Reason.EVIDENCE_STALE
     return Proof(deploy=deploy.id, key=deploy.key, plan=held.plan, digest=held.digest, check=request.check,
                  run=request.run, requested=request.requested, at=record["at"], pins=tuple(sorted(pins.items())),
                  deployment_commit=sample.commit if sample else None)
