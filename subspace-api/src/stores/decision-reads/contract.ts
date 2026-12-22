@@ -173,15 +173,7 @@ export function decisionAccessWith<R extends ApprovalReads>(
   return Effect.gen(function* () {
     const policy = yield* authorisation.scoped(member);
     const actionPolicy = yield* decisionActionPolicyWith(authorisation, member, policy);
-    // A service identity reads no approval target: it names issues and documents (`service-identity.ts`).
-    const scopedReads: R = member.service ? { ...reads, hidesApprovals: true } : reads;
-    return {
-      member,
-      authorisation,
-      reads: scopedReads,
-      policy,
-      actionPolicy,
-    } satisfies DecisionAccess;
+    return { member, authorisation, reads, policy, actionPolicy } satisfies DecisionAccess;
   });
 }
 

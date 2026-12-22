@@ -15,7 +15,7 @@ import {
   validateAssignee,
 } from "./proposal-routing";
 import { predecessor, supersede, supersedePendingApprovalsWith } from "./supersession";
-import { type CreationRules, serviceProposalRules, type WantedAssignee } from "./creation-rules";
+import { type CreationRules, serviceRulesUnderLock, type WantedAssignee } from "./creation-rules";
 
 export type { NewDecisionInput } from "./contract";
 
@@ -98,15 +98,18 @@ function resolveMaker(store: DecisionWriteStore, member: Member, input: NewDecis
   });
 }
 
-/** The rules of `creation-rules.ts`: a service identity's, or everyone else's. */
-function creationRules(store: DecisionWriteStore, member: Member): CreationRules {
+/**
+ * The rules of `creation-rules.ts`, under the write lock: a service identity's, as it stands there
+ * (`serviceRulesUnderLock`), or everyone else's.
+ */
+function creationRules(store: DecisionWriteStore, member: Member) {
   return member.service
-    ? serviceProposalRules(store, member, member.service)
-    : {
+    ? serviceRulesUnderLock(store, member)
+    : Effect.succeed<CreationRules>({
         admit: () => Effect.void,
         maker: (input) => resolveMaker(store, member, input),
         assignee: (requested) => Effect.succeed({ requested }),
-      };
+      });
 }
 
 function initialAssignment(
@@ -149,7 +152,7 @@ export function createDecisionWith(
 ) {
   return Effect.gen(function* () {
     yield* store.lockIssues();
-    const rules = creationRules(store, member);
+    const rules = yield* creationRules(store, member);
     yield* rules.admit(input);
     const { issueIds, chatAnswerWindowMinutes, primaryIssueId, assigneeId, ...fields } = input;
     const provenance = yield* rules.maker(input);

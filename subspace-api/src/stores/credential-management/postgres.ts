@@ -2,7 +2,7 @@ import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { hasConstraint } from "../../fleets";
-import { lockOrganisation } from "../../organisation-lock";
+import { organisationTransaction } from "../../organisation-lock";
 import { agentCredentials, serviceAgents, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { activeCredentialFingerprint } from "../sign-in-queries";
@@ -122,8 +122,6 @@ export function credentialStorePostgres(db: EffectPgDatabase): CredentialStore {
   return {
     reads: credentialReadsPostgres(db),
     transaction: (work, organisationId) =>
-      db.transaction((tx) =>
-        Effect.andThen(lockOrganisation(tx, organisationId), work(credentialEditsPostgres(tx))),
-      ),
+      organisationTransaction(db, organisationId, (tx) => work(credentialEditsPostgres(tx))),
   };
 }

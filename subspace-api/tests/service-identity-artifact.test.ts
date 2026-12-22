@@ -173,12 +173,27 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
     expect(Object.fromEntries(writes)).toEqual(reviewed);
   });
 
-  test("shipped code has no service identity writes or reactivation marks", () => {
+  test("shipped code only changes the assignee on existing service rows and writes no reactivation marks", () => {
     expect(
       shipped()
-        .filter(({ text }) => serviceWrites(text).length || reactivationMark.test(text))
+        .filter(({ text }) => reactivationMark.test(text))
         .map(({ path }) => path),
     ).toEqual([]);
+    expect(
+      Object.fromEntries(
+        shipped().flatMap(({ path, text }) => {
+          const writes = serviceWrites(text);
+          return writes.length ? [[path, writes]] : [];
+        }),
+      ),
+    ).toEqual({
+      "src/stores/service-agents/postgres.ts": [
+        ".update(serviceAgents) .set({ assigneeId }) .where( and(eq(serviceAgents.organisationId, organisationId), eq(serviceAgents.userId, userId)), ), ),",
+      ],
+      "src/stores/service-agents/sqlite.ts": [
+        ".update(sqlite.serviceAgents) .set({ assigneeId: canonical(assigneeId) }) .where( and( eq(sqlite.serviceAgents.organisationId, canonical(organisationId)), eq(sqlite.serviceAgents.userId, canonical(userId)), ), ), ),",
+      ],
+    });
   });
 
   test("only the two credential stores insert into agent_credentials", () => {

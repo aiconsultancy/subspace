@@ -75,15 +75,32 @@ const refusedFields = (Object.keys(serviceFields) as (keyof NewDecisionInput)[])
 const given = (value: unknown) =>
   value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0);
 
+type RulesStore = Pick<DecisionWriteStore, "recheck" | "approvals" | "authorisation">;
+
 /**
- * A service identity's rules (`service-identity.ts`): it proposes decisions of its own in its own
- * project, assigned to its configured assignee, and nothing else. It cannot accept or reject a
- * decision, supersede one, request a document or design approval, link issues, open a chat answer
- * window or name anyone else as the maker. Its standing is read again under the write lock, so a
- * revocation or deactivation that committed first refuses the write.
+ * A service identity's rules as it stands under the write lock: run after the lock is taken, it
+ * reads the caller's standing and its confinement again, so a revocation or deactivation that
+ * committed first refuses the write (403), and an assignee an administrator replaced since sign-in
+ * is the one the proposal routes to. The grant read at sign-in is never used by a write.
+ */
+export const serviceRulesUnderLock = (store: RulesStore, member: Member) =>
+  Effect.gen(function* () {
+    yield* confirmStanding(store.recheck, member);
+    const grant = yield* store.recheck.serviceGrant(member.organisationId, member.id);
+    if (!grant)
+      return yield* Effect.fail(problem(403, "This service identity is no longer enrolled."));
+    return serviceProposalRules(store, member, grant);
+  });
+
+/**
+ * A service identity's rules (`service-identity.ts`), for its grant as read under the write lock
+ * (`serviceRulesUnderLock`): it proposes decisions of its own in its own project, assigned to its
+ * configured assignee, and nothing else. It cannot accept or reject a decision, supersede one,
+ * request a document or design approval, link issues, open a chat answer window or name anyone else
+ * as the maker.
  */
 export function serviceProposalRules(
-  store: Pick<DecisionWriteStore, "recheck" | "approvals" | "authorisation">,
+  store: RulesStore,
   member: Member,
   service: ServiceGrant,
 ): CreationRules {
@@ -96,7 +113,6 @@ export function serviceProposalRules(
   return {
     admit: (input) =>
       Effect.gen(function* () {
-        yield* confirmStanding(store.recheck, member);
         if (input.projectId.toLowerCase() !== service.projectId.toLowerCase())
           return yield* Effect.fail(problem(404, "Project not found."));
         if ((input.status ?? "proposed") !== "proposed")
@@ -143,7 +159,7 @@ export function serviceProposalRules(
         return yield* Effect.fail(
           problem(
             409,
-            "Neither this service identity's assignee nor the administrator who enrolled it can answer in this project.",
+            "Neither this service identity's assignee nor the administrator who enrolled it can answer in this project. Ask an administrator to replace its assignee.",
           ),
         );
       }),

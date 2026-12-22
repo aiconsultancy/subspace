@@ -9,7 +9,13 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import pg from "pg";
 import { agentKey, agentToken, type AgentKey } from "./certificates";
-import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
+import {
+  entraTenant,
+  isolatedDatabase,
+  signedInPerson,
+  startApi,
+  testDatabase,
+} from "./entra-stack";
 import {
   enableServiceIdentitiesForTest,
   seedServiceIdentityForTest,
@@ -22,6 +28,7 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
   let database: Awaited<ReturnType<typeof isolatedDatabase>>;
   let api: Awaited<ReturnType<typeof startApi>>;
   let holder: pg.Client;
+  let tenant: Awaited<ReturnType<typeof entraTenant>>;
   let holderPid: number;
   let admin: string;
   let adminId: string;
@@ -33,7 +40,7 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
 
   beforeAll(async () => {
     database = await isolatedDatabase("service_races");
-    const tenant = await entraTenant();
+    tenant = await entraTenant();
     api = await startApi(
       database.url,
       {
@@ -373,5 +380,93 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     await waitingOnLocks(1, 1);
     await release();
     expect(await finished(disabling)).toEqual({ available: true, deactivated: 0, revoked: 1 });
+  });
+
+  /** Another active member of the organisation, who can answer in its projects; their ID. */
+  const person = async (given_name: string) => (await signedInPerson(tenant, api, given_name)).id;
+
+  test("an assignee change in flight commits, and disable then retires the identity", async () => {
+    const { agentId } = await enrolled("Engineer-reassigning");
+    const next = await person("Demelza");
+    const [{ version }] = (await sql("SELECT version FROM users WHERE id = $1", [agentId])).rows;
+    // The route takes the organisation alone, as any agent change does; it never reads the switch.
+    await hold("update");
+    const reassigning = api.call(`/api/v1/service-identities/${agentId}/assignee`, admin, "PUT", {
+      assigneeId: next,
+    });
+    await waitingOnLocks(1, 0);
+    const disabling = spawnDisable();
+    await waitingOnLocks(2, 1);
+    // disable waits at the organisations, behind the held lock and the queued route, not at a
+    // switch the route would hold.
+    const [{ query }] = (
+      await sql("SELECT query FROM pg_stat_activity WHERE application_name = $1", [
+        disableApplication,
+      ])
+    ).rows;
+    expect(query).toContain('"organisations"');
+    await release();
+    const response = await reassigning;
+    expect([response.status, response.status === 200 ? "" : await response.text()]).toEqual([
+      200,
+      "",
+    ]);
+    expect(await finished(disabling)).toMatchObject({ deactivated: 1 });
+    const [row] = (
+      await sql(
+        `SELECT u.version, u.active, s.assignee_id FROM users u
+         JOIN service_agents s ON s.user_id = u.id WHERE u.id = $1`,
+        [agentId],
+      )
+    ).rows;
+    expect(row).toEqual({ version: version + 2, active: false, assignee_id: next });
+  });
+
+  test("an assignee change never reads the switch", async () => {
+    const { agentId } = await enrolled("Engineer-switchless");
+    const next = await person("Lowena");
+    // The switch table held in EXCLUSIVE mode, which refuses any locking read of it (FOR SHARE or
+    // FOR UPDATE) but not the plain reads sign-in makes; the organisation free. The route completes.
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE service_identity_switch IN EXCLUSIVE MODE");
+    try {
+      const timeout = AbortSignal.timeout(5000);
+      const response = await api.call(
+        `/api/v1/service-identities/${agentId}/assignee`,
+        admin,
+        "PUT",
+        { assigneeId: next },
+      );
+      expect(timeout.aborted).toBe(false);
+      expect(response.status).toBe(200);
+    } finally {
+      await release();
+    }
+  });
+
+  test("a proposal in flight goes to the assignee that stands when it is written", async () => {
+    const { key, agentId } = await enrolled("Engineer-rerouted");
+    const next = await person("Morwenna");
+    // The proposal signs in while the administrator is the assignee, then waits for the lock; the
+    // replacement commits before it gets it.
+    await hold("update");
+    const proposing = api.call("/api/v1/decisions", await agentToken(key, audience), "POST", {
+      projectId: own,
+      title: "Rerouted question",
+      decidedOn: "2026-12-21",
+      decision: "Choose how to update.",
+    });
+    await waitingOnLocks(1, 0);
+    await holder.query("UPDATE service_agents SET assignee_id = $2 WHERE user_id = $1", [
+      agentId,
+      next,
+    ]);
+    await release();
+    const response = await proposing;
+    expect([response.status, response.status === 201 ? "" : await response.text()]).toEqual([
+      201,
+      "",
+    ]);
+    expect(await response.json()).toMatchObject({ assigneeId: next });
   });
 });
