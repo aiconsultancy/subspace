@@ -3684,6 +3684,7 @@ export interface components {
                     ruleVersion?: string | null;
                 };
             };
+            humanApprovalRuleModes?: ("any" | "all")[] | null;
         };
         FleetRepository: {
             repository: string;

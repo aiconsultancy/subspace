@@ -96,6 +96,7 @@ type Backend = {
     frontendOnly?: boolean,
   ) => Effect.Effect<
     {
+      readonly humanApprovalRuleModes: readonly string[];
       readonly humanApprovalRules: import("../src/human-approval-rules").HumanApprovalRules;
     },
     unknown
@@ -753,6 +754,7 @@ function cases(run: Harness) {
         yield* b.changeRule("any", 1, "design", [ids.owner, ids.editor], true);
         const disabled = yield* b.changeRule("disable", 2);
         expect(disabled.humanApprovalRules).toEqual({});
+        expect(disabled.humanApprovalRuleModes).toEqual(["any", "all"]);
       }),
     ));
 

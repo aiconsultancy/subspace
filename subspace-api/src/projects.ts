@@ -1,4 +1,8 @@
-import { HumanApprovalRules } from "./human-approval-rules";
+import {
+  ApprovalRuleMode,
+  HumanApprovalRules,
+  humanApprovalRuleModes,
+} from "./human-approval-rules";
 import { inArray } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import type { Database } from "./db";
@@ -171,6 +175,7 @@ export const Project = Schema.Struct({
   requiredHumanApprovalTypes: RequiredHumanApprovalTypes,
   humanApprovalApprovers: HumanApprovalApprovers,
   humanApprovalRules: HumanApprovalRules,
+  humanApprovalRuleModes: Schema.optional(Schema.Array(ApprovalRuleMode)),
 }).annotate({ identifier: "Project" });
 export const ProjectState = Schema.Struct({
   id: Uuid,
@@ -328,6 +333,7 @@ export function projectDto(
     initiativeId,
     leadName: lead.displayName,
     leadAvailable: lead.active,
+    humanApprovalRuleModes,
     archived: project.archivedAt !== null,
     archivedAt: dateTimeOrNull(project.archivedAt),
     createdAt: dateTime(project.createdAt),

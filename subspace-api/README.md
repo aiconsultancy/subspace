@@ -237,7 +237,9 @@ enabled. Disabling a rule clears its selection. The project needs its current
 version, and moving it to another initiative requires clearing or replacing
 its named selections.
 
-Use `humanApprovalRules` for several named people.
+Use `humanApprovalRules` for several named people. Project responses list the
+supported modes in `humanApprovalRuleModes`. A client can check this list
+before it offers a new rule that requires everyone to approve.
 
 ```json
 {

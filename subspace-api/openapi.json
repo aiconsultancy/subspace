@@ -59536,6 +59536,23 @@
               ],
               "additionalProperties": false
             }
+          },
+          "humanApprovalRuleModes": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "any",
+                    "all"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
