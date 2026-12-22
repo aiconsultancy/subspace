@@ -9,12 +9,13 @@ needs fresh component observations on the same request.
 """
 
 import json
+import os
 from typing import NamedTuple
 
-from durable_file import write_durable
+from durable_file import sync_directory, write_durable
 from engineer_declare import State, pins
 from engineer_model import ETC
-from engineer_trust import INSTALLER_OWNERS, read_trusted
+from engineer_trust import DIRECTORY, INSTALLER_OWNERS, read_trusted, walk
 from fleet_validate import COMMIT_SHA
 from git_source import remote_key
 from github_policy import github_repository_key
@@ -73,14 +74,58 @@ def install(repository, commit, pins_text, observed, *, path=INSTALLED):
     write_durable(path, json.dumps(record(local), sort_keys=True) + "\n", 0o644)
 
 
-def read(*, path=INSTALLED, owners=INSTALLER_OWNERS):
-    """Read installed pins without claiming that the fleet currently runs them."""
+def decode(row):
+    local = selection(row["repository"], row["commit"], row["pins"])
+    if record(local) != row:
+        raise ValueError("Non-canonical deployment receipt")
+    return local
+
+
+def capture(*, path=INSTALLED, owners=INSTALLER_OWNERS):
+    """Only a missing leaf in an existing trusted installation means absent."""
+    parent, why = walk(path.parent, owners, DIRECTORY)
+    if parent is None:
+        raise ValueError("Cannot establish deployment directory")
+    os.close(parent)
     text, why = read_trusted(path, owners)
-    if why or text is None:
+    if why:
+        raise ValueError("Cannot establish deployment receipt")
+    if text is None:
         return None
     try:
-        row = parse(text)
-        local = selection(row["repository"], row["commit"], row["pins"])
-        return local if record(local) == row else None
+        return decode(parse(text))
     except (ValueError, KeyError, TypeError):
+        raise ValueError("Invalid deployment receipt") from None
+
+
+def read(*, path=INSTALLED, owners=INSTALLER_OWNERS):
+    try:
+        return capture(path=path, owners=owners)
+    except ValueError:
         return None
+
+
+def restore(repository, before, applied, observed, *, path=INSTALLED, owners=INSTALLER_OWNERS):
+    """Under exclusive installation locks, after restoring and probing both components.
+
+    before and applied are from the bound recovery point and write intent respectively.
+    Only the installer's pins receipt is materialised here. Never touch a Git checkout.
+    Retrying a lost reply must also flush the directory before reporting success.
+    """
+    for local in (applied,) if before is None else (before, applied):
+        if (type(local) is not LocalPins or local.repository != remote_key(repository)
+                or decode(record(local)) != local):
+            raise ValueError("Unrecognised deployment origin or pins")
+    if before is not None and any(observed.get(name) != pair for name, pair in before.components.items()):
+        raise ValueError("Restored components do not match previous deployment")
+    current = capture(path=path, owners=owners)
+    if current != before:
+        if current != applied:
+            raise ValueError("Unexpected deployment during recovery")
+        if before is None:
+            path.unlink()
+        else:
+            install(repository, before.commit, json.dumps(record(before)["pins"]), observed, path=path)
+    sync_directory(path.parent)
+    if capture(path=path, owners=owners) != before:
+        raise ValueError("Cannot confirm restored deployment")
