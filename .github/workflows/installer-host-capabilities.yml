@@ -1,0 +1,66 @@
+name: Installer host capabilities
+
+# The installer tests that the fleet VM skips because it refuses the test
+# account a permission (their skip reasons start "host capability: "): setgid
+# directories and loopback in a new network namespace. This runner must grant
+# both. SUBSPACE_HOST_CAPABILITIES_REQUIRED=1 turns a refusal into an error, so
+# the job fails instead of skipping them. See tests/host_capabilities.py.
+on:
+  pull_request:
+    paths:
+      - "subspace-installer/**"
+      - ".github/workflows/installer-host-capabilities.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-host-capabilities-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Installer host capability tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SUBSPACE_HOST_CAPABILITIES_REQUIRED: "1"
+    defaults:
+      run:
+        working-directory: subspace-installer
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+      - name: Allow unprivileged user namespaces on this runner
+        # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor
+        # by default (actions/runner-images#10443), so bubblewrap cannot bring
+        # up loopback in a new network namespace. This changes only this
+        # disposable runner's kernel setting, for this job.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Probe the host capabilities
+        run: >-
+          /usr/bin/python3 -B -c "import sys; sys.path.insert(0, 'tests');
+          import host_capabilities as h; h.setgid_directories(); h.namespace_loopback();
+          print('setgid directories and namespace loopback granted')"
+      - name: Stage the pinned Bun
+        # The installer's own pin (lib/releases.tsv) and checksum-verified download.
+        run: |
+          stage="$RUNNER_TEMP/bun"
+          mkdir -p "$stage"
+          /usr/bin/python3 -B -c "import sys; sys.path.insert(0, 'lib'); from pathlib import Path
+          import stargate_source as s
+          s.acquire_bun(s.release_row('bun'), Path(sys.argv[1]) / 'cache', Path(sys.argv[1]))" "$stage"
+          echo "ENGINEER_PAIR_TEST_BUN=$stage/bun" >> "$GITHUB_ENV"
+          echo "ENGINEER_PAIR_TEST_BUN_SHA256=$(sha256sum "$stage/bun" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
+      - name: Run the tests
+        run: |
+          for suite in engineer_install_test engineer_status_publish_test engineer_pair_runner_test; do
+            /usr/bin/python3 -B "tests/$suite.py"
+          done
+          /usr/bin/python3 -B tests/web_test.py MigrationTests.test_activation_shares_earlier_previews_once

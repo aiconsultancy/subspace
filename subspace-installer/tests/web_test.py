@@ -31,6 +31,7 @@ import network  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 import people  # noqa: E402
 import web  # noqa: E402
+import host_capabilities  # noqa: E402
 
 
 CADDY = os.environ.get("CADDY") or shutil.which("caddy")
@@ -437,19 +438,6 @@ class RenderTests(unittest.TestCase):
                 web.adapt(CADDY, text + "\nbroken {\n")
 
 
-def supports_setgid_directories():
-    # RestrictSUIDSGID denies the directory mode this migration must set.
-    with tempfile.TemporaryDirectory() as work:
-        probe = Path(work)
-        try:
-            if probe.stat().st_gid != os.getgid():
-                os.chown(probe, -1, os.getgid())
-            probe.chmod(0o2750)
-        except PermissionError:
-            return False
-        return bool(probe.stat().st_mode & stat.S_ISGID)
-
-
 class MigrationTests(unittest.TestCase):
     def start(self, patcher):
         patcher.start()
@@ -483,7 +471,8 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(web.migrate(etc, systemd), [])
         self.assertEqual(sorted(path.name for path in demo.iterdir()), ["headscale.yaml"])
 
-    @unittest.skipUnless(supports_setgid_directories(), "preview migration needs setgid directories")
+    # RestrictSUIDSGID denies the directory mode this migration must set.
+    @unittest.skipUnless(host_capabilities.setgid_directories(), host_capabilities.refused("setgid directories"))
     def test_activation_shares_earlier_previews_once(self):
         etc, previews, systemd, _, published = self.migration_files()
         group = SimpleNamespace(gr_gid=os.getgid())
