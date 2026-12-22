@@ -21,7 +21,7 @@ class FleetDrainTests(unittest.TestCase):
         self.markers = {}
         self.fail_after_claim = None
         self.idle = self.enterContext(patch.object(drain.fleet_checkout, "local_work_idle", return_value=True))
-        self.enterContext(patch.object(drain.fleet_checkout, "drain_source", return_value="drain.ts"))
+        self.enterContext(patch.object(drain.fleet_drain, "drain_source", return_value="drain.ts"))
         self.port = drain.FleetDrain("bun", "source", "gateway", "database", {"officer": {}}, {"irc"})
         self.enterContext(patch.object(self.port.pause, "request", side_effect=self.request))
 
@@ -58,7 +58,7 @@ class FleetDrainTests(unittest.TestCase):
 
     def test_missing_officer_does_not_strand_gateway(self):
         self.port.apply(ENTRY)
-        fc = drain.fleet_checkout
+        fc = drain.fleet_drain
 
         def missing(user, action, phase="draining"):
             if user == "officer":
@@ -78,8 +78,13 @@ class FleetDrainTests(unittest.TestCase):
         self.assertIs(self.port.observe(ENTRY), Pause.NONE)
 
     def test_another_owner_is_never_released_on_a_partial_claim(self):
-        self.markers["officer"] = ["foreign", 1, 2]
-        with self.assertRaises(drain.fleet_checkout.Invalid):
+        def race(user, action, phase="draining"):
+            if action == "claim" and user == "officer":
+                self.assertIn("gateway", self.markers)
+                self.markers[user] = ["foreign", 1, 2]
+            return self.request(user, action, phase)
+        self.port.pause.request.side_effect = race
+        with self.assertRaises(OSError):
             self.port.apply(ENTRY)
         self.assertEqual(self.markers, {"officer": ["foreign", 1, 2]})
 
@@ -107,7 +112,7 @@ class FleetDrainTests(unittest.TestCase):
 
     def test_bun_is_the_direct_unprivileged_child_with_the_participants_home(self):
         account = SimpleNamespace(pw_uid=42, pw_gid=43, pw_dir="/example")
-        fc = drain.fleet_checkout
+        fc = drain.fleet_drain
         with patch.object(fc.pwd, "getpwnam", return_value=account), patch.object(fc.os, "getgrouplist", return_value=[43]), \
                 patch.object(fc.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="null")) as run:
             self.assertIsNone(fc.drain_request("/bin/bun", "source", "officer", "read", None))
@@ -118,11 +123,11 @@ class FleetDrainTests(unittest.TestCase):
     def test_timeout_and_process_loss_do_not_prove_a_pause(self):
         self.port.apply(ENTRY)
         self.idle.return_value = False
-        with patch.object(drain.time, "monotonic", return_value=self.port.deadline):
+        with patch.object(drain.fleet_drain.time, "monotonic", return_value=self.port.pause.deadline):
             self.assertIsNone(observe(self.port, ENTRY))
             self.idle.return_value = True
             self.assertIsNone(observe(self.port, ENTRY))
-        with patch.object(drain.os, "getpid", return_value=-1):
+        with patch.object(drain.fleet_drain.os, "getpid", return_value=-1):
             self.assertIsNone(observe(self.port, ENTRY))
             self.port.undo(ENTRY)
         self.assertEqual(len(self.markers), 2)

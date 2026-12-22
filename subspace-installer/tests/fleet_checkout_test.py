@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import fleet_checkout
+import fleet_drain
 import crew_mapping
 import runtime
 from fleet_validate import Invalid
@@ -139,7 +140,7 @@ class FleetCheckoutTests(unittest.TestCase):
             source = root / "src/maintenance/maintenance-drain.ts"
             source.parent.mkdir(parents=True)
             source.touch()
-            with patch.object(fleet_checkout, "drain_request", run):
+            with patch.object(fleet_drain, "drain_request", run):
                 with self.assertRaises(subprocess.CalledProcessError):
                     with fleet_checkout.hold_admission("bun", fleet_checkout.drain_source(root),
                                                        ["ss-first", "ss-second"]):
