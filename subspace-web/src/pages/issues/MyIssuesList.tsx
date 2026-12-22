@@ -73,7 +73,7 @@ export function MyIssuesList({
       filters={page.applied}
       onChange={page.handleFiltersChange}
       filtered={isFiltered(page.applied)}
-      ownerProjects={page.ownerProjects}
+      peopleProjects={page.peopleProjects}
       instead={problem}
       what="list"
       loadingLabel="Loading your issues"

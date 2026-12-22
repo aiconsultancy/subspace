@@ -6,7 +6,7 @@ import { activeFilterCount, noFilters } from "@/pages/issues/query.ts";
 import { FiltersPanel } from "./FiltersPanel.tsx";
 import { IssueList } from "./IssueList.tsx";
 import { IssueToolbar } from "./IssueToolbar.tsx";
-import { useOwnerFilterOptions } from "./use-owner-filter-options.ts";
+import { usePeopleFilterOptions } from "./use-people-filter-options.ts";
 
 import type { ReactNode } from "react";
 import type { SearchDraft } from "@/components/patterns/use-search-draft.ts";
@@ -27,8 +27,8 @@ export interface IssueListSectionProps extends Pick<
   readonly search: SearchDraft;
   readonly searchPlaceholder: string;
   readonly filtered: boolean;
-  /** The projects whose people the Owner filter offers. */
-  readonly ownerProjects: readonly string[];
+  /** The projects whose people the filters offer. */
+  readonly peopleProjects: readonly string[];
   /** Replaces the list (no projects, project not found). */
   readonly instead?: ReactNode;
   /** What failed, for the problem state. */
@@ -53,7 +53,7 @@ export function IssueListSection({
   filters,
   onChange,
   filtered,
-  ownerProjects,
+  peopleProjects,
   instead,
   what,
   loadingLabel,
@@ -63,10 +63,11 @@ export function IssueListSection({
 }: IssueListSectionProps) {
   const labels = useLabels(controls.filtersOpen);
 
-  const owners = useOwnerFilterOptions(
-    ownerProjects,
-    controls.filtersOpen && fields.owner,
-    filters.owner ?? "",
+  const people = usePeopleFilterOptions(
+    peopleProjects,
+    controls.filtersOpen && (fields.owner || fields.assignee),
+    filters.assignee,
+    filters.owner,
   );
 
   const activeCount = activeFilterCount(filters);
@@ -105,7 +106,8 @@ export function IssueListSection({
             onChange(noFilters);
           }}
           labels={labels.data ?? []}
-          owners={owners}
+          assignees={people.assignees}
+          owners={people.owners}
           fields={fields}
           trackersOnly={trackersOnly}
           activeCount={activeCount}

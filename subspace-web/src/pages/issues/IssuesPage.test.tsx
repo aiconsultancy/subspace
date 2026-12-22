@@ -108,62 +108,93 @@ describe("project issues", () => {
     await expect(loaded("Offline mode")).resolves.toBeInTheDocument();
   });
 
-  it("filters by assignee", async () => {
+  it("matches any selected assignee and names the parent of a matching child", async () => {
     const user = userEvent.setup();
 
     await projectIssues("/issues?project=PLAT");
     await loaded("Live updates for the web app");
     await user.click(screen.getByRole("button", { name: /^Filters/u }));
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "Assignee" }),
-      "Unassigned",
+    await user.click(screen.getByRole("button", { name: /^Assignee/u }));
+    await user.click(
+      await screen.findByRole("menuitemcheckbox", { name: "Rui Barros" }),
     );
+    await user.click(
+      await screen.findByRole("menuitemcheckbox", { name: "Perseus (agent)" }),
+    );
+    await user.keyboard("{Escape}");
 
-    await waitFor(() => {
-      expect(rowKeys()).not.toContain("PLAT-4");
-    });
-    expect(rowKeys()).toContain("PLAT-14");
+    expect(
+      (
+        await screen.findAllByTitle(
+          "Sub-issue of PLAT-7: Issue tracker API, version 1",
+        )
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(rowKeys()).toStrictEqual(
+      expect.arrayContaining(["PLAT-9", "PLAT-10"]),
+    );
+    expect(rowKeys()).not.toContain("PLAT-8");
+    expect(
+      screen.getByRole("button", { name: "Assignee 2 selected" }),
+    ).toBeVisible();
   });
 
-  it("filters by owner: me, nobody or a person", async () => {
+  it("filters by multiple owners and clears each selection", async () => {
     const user = userEvent.setup();
 
     await projectIssues("/issues?project=PLAT");
     await loaded("Live updates for the web app");
     await user.click(screen.getByRole("button", { name: /^Filters/u }));
 
-    const owner = screen.getByRole("combobox", { name: "Owner" });
+    const owner = screen.getByRole("button", { name: /^Owner/u });
+    await user.click(owner);
 
-    await user.selectOptions(owner, "Owned by me");
+    const menu = screen.getByRole("menu");
+
+    const mine = within(menu).getByRole("menuitemcheckbox", {
+      name: "Owned by me",
+    });
+
+    await user.click(mine);
     await waitFor(() => {
       expect(rowKeys()).not.toContain("PLAT-4");
     });
     expect(rowKeys()).toContain("PLAT-1");
+
+    const rui = await within(menu).findByRole("menuitemcheckbox", {
+      name: "Rui Barros",
+    });
+
+    expect(
+      within(menu).queryByRole("menuitemcheckbox", { name: /agent/u }),
+    ).not.toBeInTheDocument();
+
+    await user.click(rui);
+    await waitFor(() => {
+      expect(rowKeys()).toStrictEqual(
+        expect.arrayContaining(["PLAT-4", "PLAT-1"]),
+      );
+    });
     expect(screen.getByRole("button", { name: /^Filters/u })).toHaveTextContent(
       "1",
     );
 
-    const people = within(owner).getByRole("group", { name: "People" });
-
-    expect(
-      within(people).queryByRole("option", { name: "Ada Kim" }),
-    ).not.toBeInTheDocument();
-    await user.selectOptions(owner, "Rui Barros");
-    await waitFor(() => {
-      expect(rowKeys()).not.toContain("PLAT-1");
-    });
-    expect(rowKeys()).toContain("PLAT-4");
-
-    await user.selectOptions(owner, "No owner");
+    await user.click(mine);
+    await user.click(rui);
+    await user.click(
+      within(menu).getByRole("menuitemcheckbox", { name: "No owner" }),
+    );
     await waitFor(() => {
       expect(rowKeys()).toStrictEqual(["PLAT-14"]);
     });
 
-    await user.click(screen.getByRole("button", { name: "Clear filters" }));
-    expect(owner).toHaveValue("");
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Clear selection" }),
+    );
+    expect(owner).toHaveAccessibleName("Owner Anyone");
   });
 
-  it("keeps showing an owner who is not in the next project chosen", async () => {
+  it("keeps all selected owners when switching project", async () => {
     const user = userEvent.setup();
     const listReads: { project: string | null; owner: string[] }[] = [];
 
@@ -182,53 +213,66 @@ describe("project issues", () => {
     await loaded("Live updates for the web app");
     await user.click(screen.getByRole("button", { name: /^Filters/u }));
 
-    const owner = screen.getByRole("combobox", { name: "Owner" });
+    const owner = screen.getByRole("button", { name: /^Owner/u });
+    await user.click(owner);
+    await user.click(
+      await screen.findByRole("menuitemcheckbox", { name: "Noor Haddad" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitemcheckbox", { name: "Rui Barros" }),
+    );
+    await user.keyboard("{Escape}");
 
-    await within(owner).findByRole("option", { name: "Noor Haddad" });
-    await user.selectOptions(owner, "Noor Haddad");
     await user.selectOptions(
       screen.getByRole("combobox", { name: "Project" }),
       "MOB · Mobile app",
     );
-
-    // Noor reaches Platform API alone, yet the filter still applies.
+    await user.click(owner);
     await expect(
-      within(screen.getByRole("combobox", { name: "Owner" })).findByRole(
-        "option",
-        { name: "Rui Barros" },
-      ),
-    ).resolves.toBeInTheDocument();
-    expect(
-      within(screen.getByRole("combobox", { name: "Owner" })).getByRole(
-        "option",
-        { name: "Noor Haddad", selected: true },
-      ),
-    ).toBeInTheDocument();
+      screen.findByRole("menuitemcheckbox", {
+        name: "Noor Haddad",
+        checked: true,
+      }),
+    ).resolves.toBeVisible();
+    await expect(
+      screen.findByRole("menuitemcheckbox", {
+        name: "Rui Barros",
+        checked: true,
+      }),
+    ).resolves.toBeVisible();
     expect(screen.getByRole("button", { name: /^Filters/u })).toHaveTextContent(
       "1",
     );
-    // The select, the badge and the request agree.
+
     await waitFor(() => {
       expect(listReads).toContainEqual({
         project: "MOB",
-        owner: ["00000000-0000-4000-8000-000000000003"],
+        owner: [
+          "00000000-0000-4000-8000-000000000002",
+          "00000000-0000-4000-8000-000000000003",
+        ],
       });
     });
   });
 
-  it("offers the project's people as owners to a member of the project alone", async () => {
+  it("offers the project's people and agents to a member of the project alone", async () => {
     const user = userEvent.setup();
 
     directoryOfProjectOnlyMember();
     await projectIssues("/issues?project=PLAT");
     await loaded("Live updates for the web app");
     await user.click(screen.getByRole("button", { name: /^Filters/u }));
-
-    const owner = screen.getByRole("combobox", { name: "Owner" });
+    await user.click(screen.getByRole("button", { name: /^Assignee/u }));
 
     await expect(
-      within(owner).findByRole("option", { name: "Rui Barros" }),
-    ).resolves.toBeInTheDocument();
+      screen.findByRole("menuitemcheckbox", { name: "Rui Barros" }),
+    ).resolves.toBeVisible();
+    await expect(
+      screen.findByRole("menuitemcheckbox", { name: "Perseus (agent)" }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.queryByRole("menuitemcheckbox", { name: "Ines Duarte" }),
+    ).not.toBeInTheDocument();
   });
 
   it("says when a project isn't available, archived ones included", async () => {

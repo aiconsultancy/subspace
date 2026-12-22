@@ -90,7 +90,7 @@ export function ProjectIssuesSection({
       filters={page.applied}
       onChange={onChange}
       filtered={page.filtered}
-      ownerProjects={page.ownerProjects}
+      peopleProjects={page.peopleProjects}
       instead={project || page.all ? board : problem}
       what="project"
       loadingLabel="Loading issues"

@@ -74,15 +74,16 @@ export function useDecisionMakers(enabled: boolean) {
 }
 
 /**
- * The people, agents left out, who reach any of `projectKeys`, each once,
+ * The people and agents who reach any of `projectKeys`, each once,
  * while `enabled`. With scoped access the organisation-wide list leaves
  * out people whose only access is to a project, so it asks project by
  * project; with organisation-wide access the API lists everyone whatever
  * the project, so it asks once.
  */
-export function useProjectPeople(
+export function useProjectUsers(
   projectKeys: readonly string[],
   enabled: boolean,
+  kind?: UserChoice["kind"],
 ) {
   const { api } = useServices();
   const { me } = useIdentity();
@@ -101,14 +102,21 @@ export function useProjectPeople(
     combine: (results) => {
       const people = new Map<string, UserChoice>();
 
-      for (const person of humans(
-        results.flatMap((result) => result.data ?? []),
-      ))
-        people.set(person.id, person);
+      for (const person of results.flatMap((result) => result.data ?? []))
+        if (kind === undefined || person.kind === kind)
+          people.set(person.id, person);
 
       return [...people.values()];
     },
   });
+}
+
+/** People who reach the projects, for workflows assigned only to humans. */
+export function useProjectPeople(
+  projectKeys: readonly string[],
+  enabled: boolean,
+) {
+  return useProjectUsers(projectKeys, enabled, "human");
 }
 
 /**

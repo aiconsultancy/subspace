@@ -85,9 +85,9 @@ describe("Issues address filters", () => {
     expect(
       screen.getByRole("combobox", { name: "Priority" }),
     ).toHaveDisplayValue("High");
-    expect(screen.getByRole("combobox", { name: "Owner" })).toHaveValue(
-      filters.owner,
-    );
+    await expect(
+      screen.findByRole("button", { name: "Owner Rui Barros" }),
+    ).resolves.toBeVisible();
     await within(screen.getByRole("combobox", { name: "Label" })).findByRole(
       "option",
       { name: "bug", selected: true },
@@ -98,6 +98,107 @@ describe("Issues address filters", () => {
       order: "priority",
       limit: "200",
     });
+  });
+
+  it("canonicalises named people, sentinels and duplicate values in a shared link", async () => {
+    const assignee = [people.rui.id, people.perseus.id];
+    const owner = [people.ada.id, "none"];
+
+    const address = new URLSearchParams({
+      project: "PLAT",
+      assignee: JSON.stringify([...assignee, "invalid", people.rui.id]),
+    });
+
+    for (const value of [...owner, people.ada.id])
+      address.append("owner", value);
+
+    const { router } = await renderApp(`/issues?${address}`);
+
+    await loaded("Write the rate-limit guide");
+    expect(router.state.matches.at(-1)?.search).toMatchObject({
+      assignee,
+      owner,
+    });
+  });
+
+  it("keeps unavailable selections removable without displaying their IDs", async () => {
+    const user = userEvent.setup();
+    const unknown = "00000000-0000-4000-8000-000000000099";
+
+    const { router } = await renderApp(
+      `/issues?project=PLAT&assignee=${unknown}`,
+    );
+
+    await user.click(await screen.findByRole("button", { name: /^Filters/u }));
+
+    const assignee = screen.getByRole("button", {
+      name: "Assignee Selected person",
+    });
+
+    await user.click(assignee);
+    await user.click(
+      screen.getByRole("menuitemcheckbox", {
+        name: "Selected person",
+        checked: true,
+      }),
+    );
+    await waitFor(() => {
+      expect(router.state.location.search).not.toHaveProperty("assignee");
+    });
+    expect(assignee).toHaveAccessibleName("Assignee Anyone");
+  });
+
+  it("names a known agent from a bookmarked owner filter without offering other agents", async () => {
+    const user = userEvent.setup();
+
+    await renderApp(`/issues?project=PLAT&owner=${people.perseus.id}`);
+    await user.click(await screen.findByRole("button", { name: /^Filters/u }));
+
+    const owner = await screen.findByRole("button", {
+      name: "Owner Perseus (agent)",
+    });
+
+    await user.click(owner);
+    expect(
+      screen.getByRole("menuitemcheckbox", {
+        name: "Perseus (agent)",
+        checked: true,
+      }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("menuitemcheckbox", { name: "Lynx (agent)" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("forgets a retained name when access is reset", async () => {
+    const user = userEvent.setup();
+
+    const { services, router } = await renderApp(
+      `/issues?project=PLAT&owner=${people.noor.id}`,
+    );
+
+    await user.click(await screen.findByRole("button", { name: /^Filters/u }));
+
+    const owner = await screen.findByRole("button", {
+      name: "Owner Noor Haddad",
+    });
+
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Project" }),
+      "MOB",
+    );
+    await waitFor(() => {
+      expect(router.state.location.search).toHaveProperty("project", "MOB");
+    });
+    expect(owner).toHaveAccessibleName("Owner Noor Haddad");
+
+    await act(() => {
+      services.accessResets.run();
+    });
+
+    await expect(
+      screen.findByRole("button", { name: "Owner Selected person" }),
+    ).resolves.toBeVisible();
   });
 
   it("shows a bookmarked label during catalogue loading and after deletion", async () => {

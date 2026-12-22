@@ -254,6 +254,14 @@ this browser. A project in the address takes precedence. Choose **All projects**
 to group the list by state type across workflows. The board and manually
 ordered backlog are available for one project at a time.
 
+Open **Filters** to select several assignees or owners. Assignee includes
+people, agents, **Assigned to me** and **Unassigned**. Owner offers people,
+**Owned by me** and **No owner**. Issues match any selection in each
+filter and must match both filters when both are set. Share the Issues
+address to open the same filters. Older links with one assignee or owner
+still work. The **Owner** filter in My issues also accepts several
+selections on **Assigned to me** and **Following**.
+
 ## Trackers
 
 Choose **Trackers** to see tracker issues in the selected project or across

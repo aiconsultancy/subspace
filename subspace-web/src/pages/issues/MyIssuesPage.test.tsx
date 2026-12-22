@@ -161,10 +161,14 @@ describe("my issues", () => {
     const toggle = screen.getByRole("button", { name: /^Filters/u });
 
     await user.click(toggle);
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: "Owner" }),
-      "Owned by me",
+    await user.click(screen.getByRole("button", { name: /^Owner/u }));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "Owned by me" }),
     );
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "No owner" }),
+    );
+    await user.keyboard("{Escape}");
     await waitFor(() => {
       expect(rowKeys()).not.toContain("PLAT-4");
     });
@@ -174,10 +178,19 @@ describe("my issues", () => {
 
     await waitFor(() => {
       expect(
-        screen.queryByRole("combobox", { name: "Owner" }),
+        screen.queryByRole("button", { name: /^Owner/u }),
       ).not.toBeInTheDocument();
     });
     expect(toggle).toHaveTextContent(/^Filters$/u);
+    expect(
+      screen.queryByRole("button", { name: /^Assignee/u }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^Following/u }));
+    expect(
+      screen.getByRole("button", { name: "Owner 2 selected" }),
+    ).toBeVisible();
+    expect(toggle).toHaveTextContent("Filters1");
   });
 
   it("asks for the owners of current projects alone with scoped access", async () => {
@@ -187,10 +200,8 @@ describe("my issues", () => {
     await myIssues("/issues/mine?tab=assigned");
     await rowsShown();
     await user.click(screen.getByRole("button", { name: /^Filters/u }));
-    await within(screen.getByRole("combobox", { name: "Owner" })).findByRole(
-      "option",
-      { name: "Rui Barros" },
-    );
+    await user.click(screen.getByRole("button", { name: /^Owner/u }));
+    await screen.findByRole("menuitemcheckbox", { name: "Rui Barros" });
 
     expect(reads).toContain("PLAT");
     expect(reads).not.toContain("LEG");
@@ -203,10 +214,8 @@ describe("my issues", () => {
     await myIssues("/issues/mine?tab=assigned", "admin", "organisation");
     await rowsShown();
     await user.click(screen.getByRole("button", { name: /^Filters/u }));
-    await within(screen.getByRole("combobox", { name: "Owner" })).findByRole(
-      "option",
-      { name: "Rui Barros" },
-    );
+    await user.click(screen.getByRole("button", { name: /^Owner/u }));
+    await screen.findByRole("menuitemcheckbox", { name: "Rui Barros" });
 
     // Other parts of the page read the organisation's list too.
     expect(reads.filter((project) => project !== "")).toStrictEqual([]);
@@ -220,13 +229,13 @@ describe("my issues", () => {
     await rowsShown();
     await user.click(screen.getByRole("button", { name: /^Filters/u }));
 
-    const owner = screen.getByRole("combobox", { name: "Owner" });
+    await user.click(screen.getByRole("button", { name: /^Owner/u }));
 
     await expect(
-      within(owner).findByRole("option", { name: "Rui Barros" }),
+      screen.findByRole("menuitemcheckbox", { name: "Rui Barros" }),
     ).resolves.toBeInTheDocument();
     expect(
-      within(owner).queryByRole("option", { name: "Ada Kim" }),
+      screen.queryByRole("menuitemcheckbox", { name: "Ada Kim" }),
     ).not.toBeInTheDocument();
   });
 

@@ -89,7 +89,7 @@ export function useProjectIssues(
     applied,
     filtered,
     trackersOnly,
-    ownerProjects: keys,
+    peopleProjects: keys,
     emptyText: trackersOnly ? "No trackers in this view." : issueEmptyText,
     all,
     project,

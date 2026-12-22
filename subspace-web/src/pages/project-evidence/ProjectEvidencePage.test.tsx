@@ -465,8 +465,8 @@ describe("Project evidence", () => {
         search: (previous) => ({
           ...previous,
           priority: 2,
-          assignee: "me",
-          owner: "none",
+          assignee: ["me"],
+          owner: ["none"],
           label: labels.bug.id,
           q: "cache",
         }),

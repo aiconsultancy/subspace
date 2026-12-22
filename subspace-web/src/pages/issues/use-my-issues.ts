@@ -111,7 +111,7 @@ export function useMyIssues(
     handleFiltersChange: (patch: typeof noFilters) => {
       setFilters((previous) => ({ ...previous, ...patch }));
     },
-    ownerProjects: current,
+    peopleProjects: current,
     counts: counts.map((count) =>
       count.isError ? null : (count.data ?? null),
     ),
