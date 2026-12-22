@@ -174,7 +174,15 @@ def decode_decision(peer, frame):
 def decode_answer(peer, frame):
     import engineer_decisions
 
-    decision = decode_decision(peer, frame)
+    if {"deploy", "attempt", "targetDigest"} & frame.keys():
+        from engineer_deploy_choices import Choice
+        if not frame.keys() <= {"op", "deploy", "attempt", "targetDigest", "key", "option", "sudoUser"}:
+            raise ValueError("Mixed decision selectors")
+        choice = Choice(frame["deploy"], frame["attempt"], frame["targetDigest"], frame["key"])
+        channel, admin, _, key = decode_decision(peer, {**frame, "plan": choice.deploy})
+        decision = channel, admin, choice, key
+    else:
+        decision = decode_decision(peer, frame)
     option = frame.get("option")
     if not isinstance(option, str) or not engineer_decisions.OPTION_ID.fullmatch(option):
         raise ValueError("Invalid option")
@@ -209,6 +217,13 @@ def answer_decision(journal, query):
     channel, admitted, plan, key, option = query
     if not admitted:
         return Reply.NOT_AUTHORISED, {}
+    if not isinstance(plan, int):
+        from engineer_deploy_choices import answer_local
+        try:
+            answer = answer_local(journal.db, plan, option, channel)
+        except ValueError:
+            return Reply.INVALID, {}
+        return (Reply.ANSWERED, {"answer": answer}) if answer is not None else (Reply.NOT_FOUND, {})
     plans = PlanStore(journal.db)
     step = next((step for step in plans.steps(plan) if step.name == engineer_decisions.decide_step(key)), None)
     if plans.decision(plan, key) is None or step is None:
@@ -526,7 +541,10 @@ def update_check(_args):
 def answer_verb(verbs):
     """The answer verb, for when the Decisions API cannot take the answer."""
     answer = verbs.add_parser("answer", help="answer an Engineer update decision locally")
-    answer.add_argument("plan", type=request_number)
+    answer.add_argument("plan", nargs="?", type=request_number)
+    answer.add_argument("--deploy", type=request_number)
+    answer.add_argument("--attempt", type=request_number)
+    answer.add_argument("--target-digest")
     answer.add_argument("key", help="the decision key, after engineer- in its tag")
     answer.add_argument("option", help="the option ID to choose")
     answer.set_defaults(handler=send_answer)
@@ -575,14 +593,21 @@ def send_reask(args):
 def send_answer(args):
     """Answer plan args.plan's decision args.key with args.option, and say which answer stands."""
     sudo = os.environ.get("SUDO_USER")
-    kind, answer = exchange_or_retry({"op": "answer", "plan": args.plan, "key": args.key, "option": args.option,
+    selector = {"deploy": getattr(args, "deploy", None), "attempt": getattr(args, "attempt", None),
+                "targetDigest": getattr(args, "target_digest", None)}
+    if args.plan is not None and all(v is None for v in selector.values()):
+        selector = {"plan": args.plan}
+    elif args.plan is not None or any(v is None for v in selector.values()):
+        sys.exit("Supply a plan or all of --deploy, --attempt and --target-digest.")
+    kind, answer = exchange_or_retry({"op": "answer", **selector, "key": args.key, "option": args.option,
                                       **({"sudoUser": sudo} if sudo else {})})
     if kind is Reply.ANSWERED:
         if answer != args.option:
             sys.exit(f"Already answered: {answer}")
         print(answer)
         return
-    messages = {Reply.NOT_FOUND: "That plan has no such decision.", Reply.INVALID: "That decision has no such option."}
+    messages = {Reply.NOT_FOUND: "That plan has no such decision." if args.plan else "No matching current deployment decision.",
+                Reply.INVALID: "That decision has no such option."}
     sys.exit(messages.get(kind) or REFUSALS.get(kind, "Answer not confirmed; try again."))
 
 

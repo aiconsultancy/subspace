@@ -33,6 +33,7 @@ lib/engineer_plan_history.py lib/engineer_plan_history.py 0644
 lib/engineer_plan_model.py lib/engineer_plan_model.py 0644
 lib/engineer_deploy_model.py lib/engineer_deploy_model.py 0644
 lib/engineer_plans.py lib/engineer_plans.py 0644
+lib/engineer_deploy_choices.py lib/engineer_deploy_choices.py 0644
 lib/engineer_deploys.py lib/engineer_deploys.py 0644
 lib/engineer_deploy_status.py lib/engineer_deploy_status.py 0644
 lib/engineer_installed_pins.py lib/engineer_installed_pins.py 0644
