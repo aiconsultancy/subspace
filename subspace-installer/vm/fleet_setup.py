@@ -3264,7 +3264,7 @@ def dev_sign_in(environment):
 
 def api_env_assignments(text):
     """Keep raw Compose dotenv values, including whole quoted multiline assignments."""
-    lines = iter(enumerate(text.removeprefix("\ufeff").split("\n"), 1))
+    lines = iter(enumerate(text.removeprefix("\ufeff").replace("\r\n", "\n").split("\n"), 1))
     for number, line in lines:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -3293,8 +3293,32 @@ def api_env_assignments(text):
         yield key, value
 
 
-def render_api_env(environment, *, signed=False):
-    return (SIGNED_LOCAL_API + "\n" if signed else "") + "".join(f"{key}={value}\n" for key, value in environment.items())
+def api_settings(assignments):
+    """Interpret only literal settings used in setup decisions. Leave other Compose expressions untouched."""
+    settings = dict(assignments)
+    for key in DEV_AUTH.keys() | {"AGENT_PORT", "AGENT_ORGANISATION", "AGENT_TOKEN_AUDIENCE"}:
+        if key not in settings:
+            continue
+        raw = settings[key]
+        if raw.startswith(("'", '"')):
+            value = raw[1:raw.rindex(raw[0])]
+        else:
+            value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].strip()
+        require(not any(c in value for c in ("$", "\\", "\n")),
+                f"Use a literal value for {key} in api.env so setup can check it.")
+        settings[key] = value
+    return settings
+
+
+def render_api_env(environment, *, signed, original, owned):
+    """Preserve operator assignment order, including duplicates referenced by later interpolation."""
+    previous = api_settings(original)
+    keep = {key for key, value in previous.items() if key not in owned and environment.get(key) == value}
+    pairs = [(key, str(value)) for key, value in environment.items() if key not in keep]
+    pairs.extend((key, raw) for key, raw in original if key in keep)
+    rendered = (SIGNED_LOCAL_API + "\n" if signed else "") + "".join(f"{key}={value}\n" for key, value in pairs)
+    require(list(api_env_assignments(rendered)) == pairs, "Could not render api.env as complete assignments.")
+    return rendered
 
 
 def signed_api_header(dotenv):
@@ -3302,19 +3326,20 @@ def signed_api_header(dotenv):
     return dotenv.removeprefix("\ufeff").partition("\n")[0].removesuffix("\r") == SIGNED_LOCAL_API
 
 
-def api_environment(answers, environment, external=False):
+def api_assignments():
+    previous = INPUTS / "api.env"
+    return tuple(api_env_assignments(previous.read_text())) if previous.exists() else ()
+
+
+def api_environment(answers, environment, external=False, *, original=None):
     """api.env as api_up writes it: environment (setup's own settings) over what an earlier run wrote there and
     the operator kept or changed. Returns the settings and whether the agent listener is on.
 
     external says the API uses an existing PostgreSQL, whose URL api_up passes in environment.
     """
-    previous = INPUTS / "api.env"
-    kept = {}
-    if previous.exists():
-        # Keep what the operator set, such as WorkOS or Entra and turning development sign-in off.
-        for key, value in api_env_assignments(previous.read_text()):
-            if key not in environment:
-                kept[key] = value
+    kept = api_settings(api_assignments() if original is None else original)
+    for key in environment:
+        kept.pop(key, None)
     if not external:
         # The API's own PostgreSQL: never a URL an earlier run, or anyone, left in api.env, which Compose would
         # prefer to the local database and the image would migrate on start.
@@ -3389,6 +3414,8 @@ class ApiMode(NamedTuple):
     listener: bool
     signed: bool
     environment: dict
+    original: tuple
+    retry_seconds: int
 
 
 def api_mode(answers):
@@ -3396,11 +3423,13 @@ def api_mode(answers):
     reads it. api_up writes exactly it, with only the connection values and secrets it learns then."""
     if not answers.get("api"):
         return None
-    environment, listener = api_environment(answers, {}, external=external_database(answers))
-    environment[MIGRATION_RETRY_SETTING] = str(api_migration_retry_seconds(environment))
+    original = api_assignments()
+    environment, listener = api_environment(answers, {}, external=external_database(answers), original=original)
+    retry_seconds = api_migration_retry_seconds(environment)
+    environment[MIGRATION_RETRY_SETTING] = str(retry_seconds)
     signed = signed_local_access(answers, environment, listener)
-    validate_api_env(environment, signed=signed)
-    return ApiMode(dev_sign_in(environment), listener, signed, environment)
+    render_api_env(environment, signed=signed, original=original, owned={MIGRATION_RETRY_SETTING})
+    return ApiMode(dev_sign_in(environment), listener, signed, environment, original, retry_seconds)
 
 
 def planned_api_block(answers, mode):
@@ -3452,18 +3481,10 @@ def api_migration_retry_seconds(environment):
     return int(value)
 
 
-def validate_api_env(environment, *, signed):
-    """Check the generated operator settings while ingress and the old API still run."""
-    rendered = render_api_env(environment, signed=signed)
-    require(list(api_env_assignments(rendered)) == [(key, str(value)) for key, value in environment.items()],
-            "Could not render the planned api.env as complete assignments. The API was not stopped.")
-    return rendered
-
-
 def api_up(answers, secret_store, hook, mode, migrate=False):
     """Start the API on this VM with the api.env of the run's ApiMode (mode, select's), never api.env reread now,
     overlaid with only setup's connection values and secrets, and its IRC hook."""
-    retry_seconds = int(mode.environment[MIGRATION_RETRY_SETTING])
+    retry_seconds = mode.retry_seconds
     source = PAYLOAD / "subspace-api"
     require((source / "compose.yaml").is_file(), "The payload has no subspace-api/compose.yaml.")
     web = PAYLOAD / "subspace-web"
@@ -3493,7 +3514,8 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
         merged.pop(key, None)
     merged.update(hook)
     irc_volumes = irc_hook_files(hook, secret_store)
-    write_private(INPUTS / "api.env", validate_api_env(merged, signed=mode.signed))
+    owned = set(connection) | API_IRC_HOOK_SETTINGS | {MIGRATION_RETRY_SETTING}
+    write_private(INPUTS / "api.env", render_api_env(merged, signed=mode.signed, original=mode.original, owned=owned))
     if external:
         ca = ""
         if answers.get("databaseCaFile"):
@@ -3685,13 +3707,13 @@ def api_healthy():
 
 def dev_auth_enabled():
     """Whether the API still offers development sign-in, which setup uses to act as the admin."""
-    environment = dict(api_env_assignments((INPUTS / "api.env").read_text()))
+    environment = api_settings(api_assignments())
     return dev_sign_in(environment)
 
 
 def agent_listener_enabled():
     """Whether api.env turns the API's agent listener on, on the port the fleet's agents are given."""
-    environment = dict(api_env_assignments((INPUTS / "api.env").read_text()))
+    environment = api_settings(api_assignments())
     return environment.get("AGENT_PORT") == str(AGENT_API_PORT)
 
 

@@ -3717,6 +3717,17 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         self.assertIn(kept, written)
         self.assertFalse(fleet_setup.agent_listener_enabled())
 
+    def test_operator_order_and_quoted_sign_in_survive_setup(self):
+        answers, _ = self.answers()
+        text = ('AUDIENCE=one\r\nWORKOS_AUDIENCE=${AUDIENCE}\r\nexport AUDIENCE=two\r\n'
+                'ENABLE_DEV_AUTH=false\r\nexport ENABLE_DEV_AUTH="true" # local\r\n')
+        self.private("api.env", text)
+        self.assertTrue(fleet_setup.api_mode(answers).dev_sign_in)
+        self.up(answers)
+        written = (fleet_setup.INPUTS / "api.env").read_text()
+        self.assertIn("AUDIENCE=one\nWORKOS_AUDIENCE=${AUDIENCE}\nAUDIENCE=two\n", written)
+        self.assertTrue(fleet_setup.dev_auth_enabled())
+
     def test_external_postgres_uses_short_health_grace(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
         self.up(answers)
