@@ -89,24 +89,23 @@ def resume(_peer, frame):
     return args
 
 
-def record(row):
+def record(row, pending):
     """Keep installer inputs, free text, recovery data and evidence off the socket."""
-    return status.run(row, plan=row["plan"], scope=row["scope"], attempt=row["attempts"],
-                      targetDigest=digest(row["target"]), due=row["due"], updated=row["updated"],
+    target = digest(row["target"])
+    key = pending.get((row["id"], row["attempts"], target))
+    choice = key if isinstance(key, str) and re.fullmatch("[a-f0-9]{24}", key) else None
+    return status.run(row, choice=choice, plan=row["plan"], scope=row["scope"], attempt=row["attempts"],
+                      targetDigest=target, due=row["due"], updated=status.reported_time(row),
                       pending=row["control"].get("request"))
 
 
 def lookup(db, limit, **args):
-    if "rollout" not in args:
-        row = deploys.get(db, **args)
-        if not row:
-            raise UnknownRun
-        rows = [row]
-    else:
-        rows = deploys.runs_for_rollout(db, **args, limit=33)
+    rows, pending = status.page(db, **args)
+    if not rows and "rollout" not in args:
+        raise UnknownRun
     runs = []
     for row in rows:
-        item = record(row)
+        item = record(row, pending)
         # Reserve space for the reply tag and the continuation cursor.
         if len(json.dumps([*runs, item]).encode()) + 96 > limit or len(runs) == 32:
             if not runs:
