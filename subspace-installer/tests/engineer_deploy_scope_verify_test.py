@@ -143,7 +143,7 @@ class Prove(unittest.TestCase):
         selected = installed.selection(repo + ".git", A, entries)
         return installed.decode(installed.record(selected))
 
-    def recheck(self, receipt, collect=None, now=AT, observed=None):
+    def recheck(self, receipt, collect=None, now=AT, observed=None, clock=None):
         def batch(_config, _pins, _clock):
             return Collected(self.verification(), dict.fromkeys(EXPECTED, AT), {"subspace": AT})
 
@@ -152,8 +152,35 @@ class Prove(unittest.TestCase):
             self.addCleanup(capture.assert_not_called)
         return rechecks.settle_and_prove(
                 self.db, deploy=3, held=self.held, config=self.config, request=ADMITTED, expected=EXPECTED,
-                collect=collect or batch, drift=DRIFT, max_age=300, clock=lambda: now,
+                collect=collect or batch, drift=DRIFT, max_age=300, clock=clock or (lambda: now),
                 capture=capture, observe=lambda: receipt.components if observed is None else observed)
+
+    def collector(self, scan, sites=lambda: ()):
+        return rechecks.FreshChecks(host=object(), scan=scan, migrations=lambda: (True, "applied"),
+                                    sites=sites, signin=lambda: True, round_trip=lambda: True)
+
+    def test_deployment_only_checks_the_installed_pair_and_finishes_after_probes(self):
+        receipt = self.pending_batch()
+        self.use(selection("api", deployment=True), shared={"api": "fleet-b"}, deployment=True)
+        self.store("UPDATE deploy_checks SET verification=NULL, at=NULL")
+        self.config["deploymentRepositoryUrl"] = receipt.repository
+        sample = InventorySnapshot(inventory({"subspace": A, "stargate": A}), {})
+        clock = mock.Mock(return_value=GATHERED)
+
+        def sites():
+            clock.return_value = AT
+            return ()
+
+        def collect(config, pins, _clock):
+            self.assertEqual(pins, {"subspace": A, "stargate": A})
+            batch = self.collector(lambda: SCAN, sites)(config, pins, clock)
+            self.assertEqual(batch.verification["at"], AT)
+            self.assertEqual(batch.pins, dict.fromkeys(pins, GATHERED))
+            return batch
+
+        with mock.patch.object(rechecks, "collect_snapshot", return_value=(sample, None)):
+            result = self.recheck(receipt, collect, clock=clock)
+        self.assertIsInstance(result.verdict, Proof)
 
     def test_fresh_collection_uses_only_admitted_pins_and_preserves_negative_samples(self):
         for commit, verdict in ((A, Proof), (None, Reason.UNKNOWN)):
@@ -164,8 +191,7 @@ class Prove(unittest.TestCase):
                 report["components"]["subspace"]["runningRevision"] = None
                 sample = InventorySnapshot(report, {"subspace": SimpleNamespace(payload_commit=commit)})
                 scan = mock.Mock(return_value=SCAN)
-                collect = rechecks.FreshChecks(object(), scan, lambda: (True, "applied"), lambda: (),
-                                               lambda: True, lambda: True)
+                collect = self.collector(scan)
                 with mock.patch.object(rechecks, "collect_snapshot", side_effect=[
                         (sample, "fetch failed"), (sample, None)]) as survey:
                     self.assertIs(self.recheck(receipt, collect).outcome, Outcome.UNAVAILABLE)

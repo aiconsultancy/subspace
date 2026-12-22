@@ -1,6 +1,11 @@
 """One scoped recheck under the supervisor's installation lock. No timer calls this directly."""
 
-from typing import Callable, NamedTuple
+from dataclasses import dataclass
+from typing import Callable, Iterable, NamedTuple
+
+from engineer_checks import CheckReceipt
+from engineer_inventory import Host
+from engineer_model import ScanResult
 
 from engineer_deploy_check import Outcome, Settlement, checked, transact
 from engineer_deploy_proof_reader import Refusal, read
@@ -27,15 +32,16 @@ class Collected(NamedTuple):
     pins: dict[str, int]  # running revision sample times
 
 
-class FreshChecks(NamedTuple):
+@dataclass(frozen=True, kw_only=True)
+class FreshChecks:
     """Probe on demand under the installation lock. Never read the periodic report."""
 
-    host: object
-    scan: Callable
-    migrations: Callable
-    sites: Callable
-    signin: Callable
-    round_trip: Callable
+    host: Host
+    scan: Callable[[], ScanResult | None]
+    migrations: Callable[[], tuple[bool | None, str]]
+    sites: Callable[[], Iterable[CheckReceipt]]
+    signin: Callable[[], bool | None]
+    round_trip: Callable[[], bool | None]
 
     def __call__(self, config, pins, clock):
         # Conservatively age the entire batch from before the first read, even on a slow fetch.
@@ -44,15 +50,12 @@ class FreshChecks(NamedTuple):
         if failure is not None:
             raise OSError("deployment repository unavailable")
         # A different fleet may own the shared service. Only judge this admitted write set.
-        reports = snapshot.report["components"]
-        local = {name: reports[name] for name in pins if name in reports}
-        scoped = snapshot._replace(report={**snapshot.report, "components": local},
-                                   components={name: snapshot.components[name] for name in local})
+        scoped = snapshot.restricted(pins)
         result = verify(pins, inventory=scoped, scan=run_probe(self.scan), migrations=self.migrations,
                         sites=self.sites, signin=self.signin, round_trip=self.round_trip, clock=clock)
         # A sampled component with an unknown revision is still evidence, even if the result was clipped.
         return Collected(result, {entry["name"]: started for entry in result["checks"]},
-                         dict.fromkeys(local, started))
+                         dict.fromkeys(scoped.report["components"], started))
 
 
 def settle_and_prove(db, *, deploy, held, config, request, expected, collect, observe, drift, max_age, clock,
@@ -110,7 +113,11 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
         sample = InstalledDeployment(request=request, repository=local.repository, commit=local.commit,
                                      at=sampled_at, components=dict(local.components))
     try:
-        batch = collect(config, dict(initial.pins), clock)
+        # A deployment-only local write still has a non-empty, independently verified installed pair.
+        pins = dict(initial.pins)
+        if not pins and sample is not None:
+            pins = {name: commit for name, (_, commit) in sample.components.items()}
+        batch = collect(config, pins, clock)
     except (CacheBusy, StoreBusy):
         return Unsettled(Outcome.BUSY)
     except Exception:  # noqa: BLE001 - no result from the injected collector

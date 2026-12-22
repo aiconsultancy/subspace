@@ -115,7 +115,16 @@ Provenance = namedtuple("Provenance", "organisation model why")
 LocalReport = namedtuple("LocalReport", "report upstream derived provenance installed incorporated observed_installation payload_commit",
                          defaults=(None, None, None, None))
 RunningRevision = namedtuple("RunningRevision", "commit repository")
-InventorySnapshot = namedtuple("InventorySnapshot", "report components deployment_head", defaults=(None,))
+
+
+class InventorySnapshot(namedtuple("InventorySnapshot", "report components deployment_head", defaults=(None,))):
+    __slots__ = ()
+
+    def restricted(self, names):
+        """Keep survey failures visible while judging only the admitted components."""
+        reports = self.report["components"]
+        return self._replace(report={**self.report, "components": {n: reports[n] for n in names if n in reports}},
+                             components={n: self.components[n] for n in names if n in self.components})
 
 
 def redact(value):
