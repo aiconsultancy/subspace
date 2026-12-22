@@ -297,6 +297,23 @@ class Projected(unittest.TestCase):
         self.assertEqual(document["rollout"]["key"], KEY, "only lists are cut")
         self.assertLessEqual(len(json.dumps(document).encode()), publish.DOCUMENT_LIMIT + 2048)
 
+    def test_safe_dotted_names_are_kept_and_host_like_ones_dropped_in_every_named_field(self):
+        report = SNAPSHOT["components"]["subspace"]
+        kept = ("api.v2", "shared:irc", "irc-signin", "a" * 64)
+        refused = ("db.example.com", "10.0.0.1", "2001:db8::7", "fe80::1", "localhost", "LOCALHOST:1", "api.v2:8080",
+                   "shared:203.0.113.7", "mirror.xn--bcher-kva", "XN--BCHER-KVA.XN--P1AI", "a" * 65, "é", "a..b")
+        rollout = {**ROLLOUT, "targets": [{"target": name, "state": "pending"} for name in (*kept, *refused)]}
+        document = project({**SNAPSHOT, "components": dict.fromkeys((*kept, *refused), report),
+                            "health": {**SNAPSHOT["health"], "ok": False, "failing": [*kept, *refused]},
+                            "pendingDecisions": [*kept, *refused]}, rollout=rollout)
+        self.assertEqual(sorted(document["components"]), sorted(kept))
+        self.assertEqual(document["health"]["failing"], list(kept))
+        self.assertEqual(document["pendingDecisions"], list(kept))
+        self.assertEqual([target["target"] for target in document["rollout"]["targets"]], list(kept))
+        self.assertEqual(document["redacted"], 4 * len(refused), "each refused name counted once in each field")
+        self.assertEqual(project({**SNAPSHOT, "fleet": "api.v2"})["fleet"], "api.v2")
+        self.assertIsNone(project({**SNAPSHOT, "fleet": "fleet.example.com"})["fleet"])
+
     def test_projection_is_pure(self):
         before = json.dumps(SNAPSHOT, sort_keys=True)
         self.assertEqual(project(), project())

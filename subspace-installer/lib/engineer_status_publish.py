@@ -64,6 +64,7 @@ import engineer_deploy_status as deploy_status
 from engineer_plan_model import PlanState
 from engineer_plans import PlanStore
 from engineer_rollout_model import Role, RolloutState, TargetState
+from engineer_status_names import disclosable
 
 VERSION = 1
 DOCUMENT_LIMIT = 16 * 1024  # bytes of the document's JSON
@@ -71,14 +72,6 @@ HEALTH_MAX_AGE = 30 * 60  # seconds a passing health result stays current; provi
 LARGEST = 2**63 - 1
 ITEMS = 64  # entries in any map or list
 
-# A name: a fleet, component, check, rollout target or decision. Never a URL, address or hostname.
-NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(?:[.:][A-Za-z0-9_-]+)*")
-NAME_BYTES = 64
-# A final label of letters, or an ASCII punycode one (xn--…), in any case.
-HOSTNAME = re.compile(r"(?:[A-Za-z0-9-]+\.)+(?:[A-Za-z]{2,}|[Xx][Nn]--[A-Za-z0-9-]+)")
-ADDRESS = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){2,7}")  # IPv4 or IPv6
-PORT = re.compile(r"[0-9]+")
-LOCAL_HOST = "localhost"
 DIGEST = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 DRIFT = frozenset({"none", "drift", "unknown"})
 DEPLOY_STATES = frozenset(state.value for state in DeployState)
@@ -88,13 +81,6 @@ ROLLOUT_STATES = frozenset(state.value for state in RolloutState)
 ROLES = frozenset(role.value for role in Role)
 TARGET_STATES = frozenset(state.value for state in TargetState)
 PAUSED_BY = frozenset({"control", "window"})
-
-
-def host_like(part):
-    """Whether one colon-separated part of a name is a hostname, an address or a port: so host:port and
-    address:port are refused as a whole, while names such as shared:irc are kept."""
-    return bool(HOSTNAME.fullmatch(part) or ADDRESS.fullmatch(part) or PORT.fullmatch(part)
-                or part.lower() == LOCAL_HOST)
 
 
 class Projection:
@@ -138,10 +124,7 @@ class Projection:
         return result
 
     def name(self, value):
-        # NAME is ASCII, so checking that first also refuses a string that cannot be encoded (a lone surrogate).
-        ok = (isinstance(value, str) and value.isascii() and len(value) <= NAME_BYTES and NAME.fullmatch(value)
-              and not ADDRESS.fullmatch(value) and not any(map(host_like, value.split(":"))))
-        return value if ok else self.drop(value)
+        return value if disclosable(value) else self.drop(value)
 
     def digest(self, value):
         return value if isinstance(value, str) and DIGEST.fullmatch(value) else self.drop(value)

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -83,13 +84,28 @@ def no_leftover_processes():
 
 
 class Fleet:
+    """The ledger as the installer makes it (runtime.job_ledger()), whatever the umask: jobs/ 0750 and each
+    officer's directory 02750, or 0750 where setting the setgid bit is refused (a sandbox that restricts it)."""
+
     def __init__(self, base):
         self.base = Path(base)
         self.root = self.base / "jobs"
-        self.root.mkdir(mode=0o750)
+        self.root.mkdir()
+        self.root.chmod(0o750)
         for officer in OFFICERS:
-            (self.root / officer).mkdir(mode=0o750)
+            (self.root / officer).mkdir()
             (self.base / f"home-{officer}").mkdir()
+        # The kernel may refuse the setgid bit, or drop it without a word: read back what took.
+        self.officer_mode = 0o2750
+        try:
+            (self.root / OFFICERS[0]).chmod(self.officer_mode)
+        except PermissionError:
+            pass
+        if stat.S_IMODE((self.root / OFFICERS[0]).stat().st_mode) != self.officer_mode:
+            self.officer_mode = 0o750
+        for officer in OFFICERS:
+            (self.root / officer).chmod(self.officer_mode)
+            assert stat.S_IMODE((self.root / officer).stat().st_mode) == self.officer_mode, officer
         self.fleet_lock = self.base / "fleet"
         self.fleet_lock.mkdir()
         self.held = None
