@@ -25,35 +25,35 @@ request on the next run: never repaired or counted again, and delivered again if
 from collections.abc import Callable
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
+import re
 import time
 
-from engineer_checks import CheckReceipt
+from engineer_deployment_evidence import (PublicationState, brief, compare_paths, failures_for, forge_checks,
+                                          merge_currentness, read_default)
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
 from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag, CreateRejected, Forge, ForgeError,
-                            PublicationPrerequisite, PushRejected, PushUnavailable, ReconciliationUnavailable, RetryableForgeError,
-                            Unconfirmed, VisibilityLag, require_commit)
+                            PublicationPrerequisite, Pull, PushRejected, PushUnavailable, ReconciliationUnavailable, RetryableForgeError,
+                            Unconfirmed, VisibilityLag, branch_ref, engineer_branch, require_commit)
+from engineer_git import ORIGINAL_OBJECTS
 from engineer_plan_model import StepState
 from engineer_plans import CreateReservation, PlanStore, digest, encoded
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation
+from engineer_source_cache import StoreUnavailable
 from engineer_updates import (Outcome, bound_reconciliation, done, error_text, forge_outcome, reconciliation_left, recovery_due,
                               start_reconciliation)
 from fleet_validate import COMMIT_SHA
 
 STEP = "deploy-repo"
+REFRESH_HEAD = "refresh the surveyed deployment default HEAD"
 REPAIR_ROUNDS = 2
 DELIVERY_POLLS = 5
 REDELIVERY_POLLS = 2
 MAX_REDELIVERIES = 2
-TAIL = 1000  # characters of a failed check's output kept in the step's result
 SUPERSEDED = 5  # earlier pull requests a checkpoint remembers
 CLEANUP_NOTES = 3  # clean-up failures kept beside a failed step's own error
-PASSED = {"success", "neutral", "skipped"}  # check run conclusions that pass the head
-# Check run conclusions that fail the head and call for a repair. Any other (cancelled, stale) proves nothing.
-FAILURES = {"failure", "timed_out", "action_required", "startup_failure"}
-
-
 class DeploymentUnavailable(FetchError):
     """The selected deployment work stores could not be opened for this attempt."""
 
@@ -95,6 +95,34 @@ class Checkpoint:
     def can_repair(self):
         return self.repairs < REPAIR_ROUNDS
 
+    @staticmethod
+    def published(external):
+        pull = external.get("pull") if isinstance(external, dict) else None
+        return type(pull) is int and pull > 0
+
+    @classmethod
+    def intent(cls, external):
+        """The saved first-publication intent, complete enough for a read-only lookup."""
+        if not isinstance(external, dict) or external.get("pull") is not None or external.get("head") is not None:
+            return None
+        checkpoint = cls.load(external)
+        inputs, intended = checkpoint.inputs, checkpoint.pending.intended if checkpoint.pending else None
+        if not (isinstance(inputs, str) and re.fullmatch(r"[0-9a-f]{64}", inputs)
+                and isinstance(intended, str) and COMMIT_SHA.fullmatch(intended)):
+            return None
+        try:
+            if engineer_branch(checkpoint.branch) == branch_ref(checkpoint.base):
+                return None
+        except ForgeError:
+            return None
+        return checkpoint
+
+    @property
+    def observing(self):
+        """A numbered head being checked read-only, not a reservation to push another head."""
+        return (self.pull is not None and self.pending is not None and self.head == self.pending.intended
+                and not (self.pending.attempted or self.pending.create_attempted))
+
     @classmethod
     def load(cls, external):
         stored = dict(external) if isinstance(external, dict) else {}
@@ -106,7 +134,7 @@ class Checkpoint:
                 stored["pending"] = Pending(**{"attempted": True, "create_attempted": True, **stored["pending"]})
             elif intended is not None:
                 stored["pending"] = Pending(intended, delivered, 0 if delivered else polls, polls if delivered else 0,
-                                            attempted=True, create_attempted=True)
+                                            attempted=True, create_attempted=stored.get("pull") is None)
             previous = cls(**{**stored, "superseded": tuple(stored.get("superseded") or ())})
         except TypeError:
             if stored.get("branch") is not None or stored.get("earlier") or stored.get("pending") is not None:
@@ -152,9 +180,14 @@ class Checkpoint:
         if key not in self.earlier:
             return self
         previous = self.load(self.earlier[key])
-        if previous.branch != branch or previous.inputs != self.inputs or previous.repository not in (None, self.repository):
+        # A fresh preparation can encounter an earlier create on the same branch. Retain the no-POST reservation
+        # and reconcile it read-only even if the full installation generation changed.
+        observing_create = (previous.pull is None and previous.pending is not None and previous.pending.delivered
+                            and previous.pending.create_attempted)
+        if (previous.branch != branch or previous.repository not in (None, self.repository)
+                or (previous.inputs != self.inputs and not observing_create)):
             raise StoreNeedsReconciliation("The earlier publication of this Engineer branch needs reconciliation")
-        return replace(previous, repository=self.repository,
+        return replace(previous, inputs=self.inputs, repository=self.repository,
                        earlier={key_: value for key_, value in self.earlier.items() if key_ != key},
                        superseded=tuple(row for row in self.superseded if row["branch"] != branch))
 
@@ -162,48 +195,170 @@ class Checkpoint:
         return {**asdict(self), "superseded": list(self.superseded)}
 
 
-def brief(receipt):
-    """A check receipt's bounded record for the step's result."""
-    wired = receipt.wire() if isinstance(receipt, CheckReceipt) else dict(receipt)
-    if wired.get("tail"):
-        wired["tail"] = wired["tail"][-TAIL:]
-    return wired
+def publication_generation(plan, selected):
+    """Use the original plan base (before adapting its repository name for the forge)."""
+    return digest(["deployment-publication", plan.id, plan.base, plan.target, selected])
 
 
-def failed_receipts(receipts):
-    """The receipts of checks that ran and did not pass; a check not run (offline) fails nothing."""
-    return tuple(receipt for receipt in receipts if receipt.outcome != "notRun"
-                 and (receipt.outcome != "exited" or receipt.exit_code != 0))
+def legacy_generation(plan, selected, repository):
+    """The former digest, checked only alongside independent installation and publication evidence."""
+    return digest([repository, plan.base["deployment"]["commit"], [list(pin) for pin in move_for(plan, selected)],
+                   sorted([list(path), value] for path, value in settings_for(selected).items())])
 
 
-def failures_for(checkpoint, prepared, remote=()):
-    """Remote failures belong to the published SHA; a saved push intent already passed local preparation."""
-    if checkpoint.pending is not None and checkpoint.pending.intended == prepared.commit:
-        return ()
-    if prepared.commit == checkpoint.head and remote:
-        return tuple(remote)
-    return tuple(map(brief, failed_receipts(prepared.receipts)))
+def publication_hold(reason, action, external=None, reference=None):
+    return replace(Outcome.blocked({**(reference or {}), "reason": reason, "action": action}, external,
+                                   operator=True), hold=True, withdraw=action if reason == "PublicationWithdrawn" else None)
 
 
-def forge_checks(checks):
-    """(failed, state) for a head's forge checks (Forge.checks): the checks that failed, and "pending" while any
-    runs, "cancelled" when one ended without a verdict (cancelled or stale: not a failure, so never repaired), "none"
-    when the forge reports no checks, or "passed"."""
-    failed, states = [], set()
-    for run in checks["runs"]:
-        if run["status"] != "completed":
-            states.add("pending")
-        elif run["conclusion"] in FAILURES:
-            failed.append({"name": run["name"], "conclusion": run["conclusion"]})
-        elif run["conclusion"] not in PASSED:
-            states.add("cancelled")
-    for status in checks["statuses"]:
-        if status["state"] in ("failure", "error"):
-            failed.append({"name": status["context"], "conclusion": status["state"]})
-        elif status["state"] != "success":
-            states.add("pending")
-    state = next((name for name in ("pending", "cancelled") if name in states), None)
-    return failed, state or ("passed" if checks["runs"] or checks["statuses"] else "none")
+@dataclass(frozen=True)
+class PublicationReview:
+    state: PublicationState
+    checkpoint: Checkpoint
+    pull: Pull | None = None  # A complete read can establish that a create not yet sent has no PR.
+    action: str | None = None
+    retry_after: int = 60
+
+    def outcome(self, now):
+        checkpoint = self.checkpoint
+        external = checkpoint.wire()
+        if self.state is PublicationState.WITHDRAWN:
+            return publication_hold("PublicationWithdrawn", f"{self.action}; reconcile the pull request or reset the plan",
+                                    external, {"pull": self.pull.number, "testedHead": self.pull.commit,
+                                               "mergedCommit": self.pull.merged_commit, "publicationObsolete": True})
+        if self.state is PublicationState.NEEDS_OPERATOR:
+            return publication_hold("PublicationIdentityUnproved", self.action, external)
+        if self.state in (PublicationState.NO_PRIOR_CREATE, PublicationState.RECONCILED):
+            return Outcome(StepState.WAITING, external=external)
+        action = self.action or "Verify the recorded deployment pull request on GitHub"
+        pending = checkpoint.pending
+        try:
+            start_reconciliation(pending.reconcile_started, pending.reconcile_passes, now)
+        except ReconciliationUnavailable:
+            # The next attempt would exceed Batch D's durable window or pass count.
+            return publication_hold("ReconciliationUnavailable", f"{action}; reconcile the pull request or reset the plan",
+                                    external)
+        return bound_reconciliation(Outcome(StepState.WAITING, {"action": action}, external,
+                                            retry_after=self.retry_after), pending.reconcile_started, now)
+
+
+def begin_observation(checkpoint, now):
+    # Use Batch D's existing wire fields even for a settled, numbered head. An observer never sends a push or POST.
+    pending = checkpoint.pending or Pending(checkpoint.head, delivered=True)
+    fields = start_reconciliation(pending.reconcile_started, pending.reconcile_passes, now)
+    return replace(checkpoint, pending=replace(pending, **fields))
+
+
+def has_publication(checkpoint):
+    pending = checkpoint.pending
+    return checkpoint.pull is not None or (pending is not None and pending.create_attempted)
+
+
+def observe_publication(forge, checkpoint, history, surveyed, now, save, prior_action=None, *, pull=None, selected=None):
+    """Spend one saved observation under the caller's claim, before contacting the forge."""
+    if not has_publication(checkpoint) and selected is None:
+        if checkpoint.earlier:
+            return PublicationReview(PublicationState.NEEDS_OPERATOR, checkpoint, action=
+                                     "Earlier deployment publications could not be tied to this plan; reconcile them or reset the plan")
+        return PublicationReview(PublicationState.NO_PRIOR_CREATE, checkpoint)
+    try:
+        reserved = begin_observation(checkpoint, now)
+    except ReconciliationUnavailable:
+        return PublicationReview(PublicationState.RETRY, checkpoint, action=prior_action)
+    if save is not None and not save(reserved.wire()):
+        raise DeployRepoError("the deploy-repo step no longer holds its reconciliation claim")
+    return reconcile_publication(forge, reserved, history, surveyed, pull=pull, selected=selected)
+
+
+def reconcile_publication(forge, checkpoint, history, surveyed, *, pull=None, selected=None):
+    """Read exact forge facts once, then establish currentness separately from CI and historical proof."""
+    observed = checkpoint
+
+    def unverified(action, retry_after=60):
+        return PublicationReview(PublicationState.RETRY, observed, pull, action, retry_after)
+
+    def remember(number):
+        nonlocal observed
+        observed = replace(observed, pull=number)
+
+    if checkpoint.repository not in (None, forge.repository.lower()):
+        return PublicationReview(PublicationState.NEEDS_OPERATOR, checkpoint, action=
+                                 "The recorded deployment repository does not match; verify its scope or reset the plan")
+    try:
+        pending = None if checkpoint.observing else checkpoint.pending
+        unchanged = selected is not None and not has_publication(checkpoint)
+        if pull is None and not unchanged:
+            publication = forge.publication(checkpoint.branch, checkpoint.base)
+            if checkpoint.pull is None:
+                pull = publication.find(pending.intended, delivered=pending.delivered, remember=remember)
+                if pull is None:
+                    if pending.create_attempted:
+                        return unverified("The deployment pull request is not visible after an unconfirmed create")
+                    return PublicationReview(PublicationState.NO_PRIOR_CREATE, checkpoint)
+            else:
+                pull = publication.status(checkpoint.pull)
+        if not unchanged and (pending is None or pull.commit != checkpoint.head):
+            expected = pending.intended if pending is not None else checkpoint.head
+            require_commit(pull.commit, expected, "the deployment pull request")
+            checkpoint = replace(checkpoint, pull=pull.number, head=pull.commit, pending=None,
+                                 repository=forge.repository.lower())
+        if not unchanged and (pull.state != "merged" or (selected is not None and pull.merged_commit != selected)):
+            if selected is not None:
+                return unverified("The pull request did not confirm the selected deployment merge")
+            return PublicationReview(PublicationState.RECONCILED, checkpoint, pull)
+        branch = forge.default_branch()
+        tip = forge.remote_head(branch)
+        if not tip or (surveyed is not None and surveyed != tip):
+            return unverified(REFRESH_HEAD)
+        with history(branch) as (objects, fetched):
+            if fetched != tip:
+                return unverified("The fetched deployment default ref does not match the forge-confirmed tip")
+            if unchanged:
+                if tip != selected:
+                    return unverified("The deployment default ref no longer matches the selected unchanged commit")
+                return PublicationReview(PublicationState.RECONCILED, replace(checkpoint, pending=None))
+            state, action = merge_currentness(objects, pull, tip)
+        return PublicationReview(state, observed if state is PublicationState.RETRY else checkpoint, pull, action)
+    except (ForgeError, FetchError, RetryableStoreError, StoreNeedsReconciliation, StoreUnavailable, OSError) as error:
+        return unverified(f"Verify the deployment pull request: {error_text(error)}", getattr(error, "retry_after", 60))
+
+
+@dataclass(frozen=True)
+class DeploymentContext:
+    plans: PlanStore | None = None
+    external: dict | None = None
+    save: Callable[[dict], bool] | None = None
+    deployment_head: str | None = None
+    clock: Callable[[], float] = time.time
+    attempts: int | None = None
+    history: Callable[[str], AbstractContextManager] | None = None
+    prior_action: str | None = None
+    original_base: dict | None = None
+    may_select: bool = True
+    may_create: bool = True
+    guarded: bool = False
+    mode: str = "execute"
+    evidence: dict | None = None
+    selected_commit: str | None = None
+
+
+def publication_access_failure(context: DeploymentContext, access: Outcome):
+    """Settle a failed forge setup through the same saved read budget, without dropping publication evidence."""
+    detail = (access.result or {}).get("action") or (access.result or {}).get("error") or "forge access unavailable"
+    action = f"The deployment pull request could not be verified ({detail})"
+    stored = context.external or context.evidence
+    checkpoint = Checkpoint.load(stored)
+    if access.state is not StepState.WAITING or not (checkpoint.pending or checkpoint.head or context.selected_commit):
+        return publication_hold("PublicationAccessUnproved", f"{action}; verify access or reset the plan", stored)
+    if not (checkpoint.pending or checkpoint.head):
+        checkpoint = replace(checkpoint, head=context.selected_commit)
+    now = int(context.clock())
+    try:
+        checkpoint = begin_observation(checkpoint, now)
+    except ReconciliationUnavailable:
+        pass  # The outcome uses the exhausted reservation and emits the same HELD reason as other failed reads.
+    return PublicationReview(PublicationState.RETRY, checkpoint, action=action,
+                             retry_after=access.retry_after or 60).outcome(now)
 
 
 def move_for(plan, selected):
@@ -233,39 +388,47 @@ class DeployRepoStep:
     - scratch: the directory each run's scratch areas are made in (DeploymentStore.scratch: Engineer-owned, mode
       0750, in the check group);
     - repair(prepared, failures): (change(tree), commit summary) to add after failed checks, or None to give up.
-    The planner's StepContext gives the stored checkpoint (previous.external) and saves it before a push (save).
+    The planner's deployment context supplies the checkpoint and a writer under the deploy step's claim.
     """
     forge: Forge
     deployment: Callable[[], AbstractContextManager[DeploymentStore]]
     scratch: Path
     repair: Callable[[Prepared, tuple], tuple[Callable[[Path], None], str] | None] | None = None
 
-    def __call__(self, plan, selected, context):
+    def __call__(self, plan, selected, context: DeploymentContext):
         deployment = plan.base.get("deployment") or {}
         repository, base = deployment.get("repository"), deployment.get("commit")
         if repository != self.forge.repository or not (isinstance(base, str) and COMMIT_SHA.fullmatch(base)):
             return Outcome.blocked({"action": "record the deployment repository and its commit in the installation's base"},
                                    operator=True)
+        generation = publication_generation(replace(plan, base=context.original_base) if context.original_base else plan,
+                                            selected)
+        if context.mode != "execute":
+            return self.check_selection(context, generation)
         try:
             move, settings = move_for(plan, selected), settings_for(selected)
         except DeployRepoError as error:
             return Outcome.blocked({"action": str(error)}, operator=True)
-        inputs = digest([repository, base, [list(pin) for pin in move], sorted([list(path), value]
-                                                                            for path, value in settings.items())])
-        stored = context.previous.external if context.previous is not None else None
-        plans = getattr(context, "store", None)
-        clock = plans.now if plans is not None else time.time
+        stored = context.external
         try:
-            checkpoint = Checkpoint.resume(stored, inputs, repository)
+            checkpoint = Checkpoint.load(stored)
+            observe = context.guarded
+            if not observe:
+                checkpoint = Checkpoint.resume(stored, generation, repository)
             encoded(checkpoint.wire())
         except (ValueError, TypeError):
-            return Outcome.blocked({"action": "Reconcile the deployment publication history before changing its inputs"},
-                                   stored, operator=True)
-        run = Run(self, repository, base, move, settings, checkpoint, context.save, clock, plans)
+            return publication_hold("PublicationIdentityUnproved",
+                                    "The deployment evidence could not be read; reconcile the pull request or reset the plan", stored)
+        run = Run(self, repository, base, move, settings, checkpoint, context.save, context.clock,
+                  context.deployment_head, context.history, context.prior_action, context.plans)
         try:
-            if context.previous is not None and context.previous.attempts == 0:
+            if context.attempts == 0:
                 run.reset_refusal()
-            outcome = run.advance()
+            if observe:
+                legacy = legacy_generation(plan, selected, repository)
+                outcome = run.observe(generation, legacy, context.may_select, context.may_create)
+            else:
+                outcome = run.advance()
         except DeploymentUnavailable as error:
             outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
         except RetryableStoreError:
@@ -289,10 +452,48 @@ class DeployRepoStep:
         # The checkpoint as far as this run got, even when it stopped part way: a push it recorded is reconciled.
         checkpoint = run.checkpoint
         if checkpoint.pending is not None:
-            outcome = bound_reconciliation(outcome, checkpoint.pending.reconcile_started, int(clock()))
+            outcome = bound_reconciliation(outcome, checkpoint.pending.reconcile_started, int(context.clock()))
         result = {**(outcome.result or {}), **({"superseded": list(checkpoint.superseded)}
                                                if checkpoint.superseded else {})}
         return replace(outcome, result=result, external=checkpoint.wire())
+
+    def check_selection(self, context, generation):
+        """The claimed continuation: preserve the pair receipt and never enter a write path."""
+        evidence = Checkpoint.load(context.evidence)
+        # A new receipt has its own continuation. evaluate() keeps external evidence, but resets attempts
+        # when this step's digest changes; the previous receipt's read budget must not carry over.
+        checkpoint = Checkpoint.load(context.external) if context.external and context.attempts != 0 else evidence
+        commit = context.selected_commit
+        if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
+            return publication_hold("PublicationIdentityUnproved",
+                                    "The selected deployment commit is not proved; reconcile the pull request or reset the plan")
+        if context.mode == "withdrawal" and not evidence.pull:
+            return publication_hold("PublicationIdentityUnproved",
+                                    "The earlier READY deployment has no identified pull request; reconcile the selection or reset the plan")
+        pull = (Pull(evidence.pull, evidence.head, "merged", commit)
+                if context.mode == "confirm" and evidence.pull is not None else None)
+        if context.history is None:
+            return publication_hold("PublicationIdentityUnproved", "Verify the deployment history or reset the plan")
+        if not has_publication(checkpoint):
+            checkpoint = Checkpoint(generation, head=commit)
+        now = int(context.clock())
+        review = observe_publication(self.forge, checkpoint, context.history, context.deployment_head,
+                                     now, context.save, context.prior_action, pull=pull, selected=commit)
+        if review.state is not PublicationState.RECONCILED:
+            return review.outcome(now)
+        if context.mode == "withdrawal":
+            if review.pull is None or review.pull.state != "merged" or review.pull.merged_commit != commit:
+                return publication_hold("PublicationIdentityUnproved",
+                                        "The earlier READY merge was not confirmed; reconcile the pull request or reset the plan",
+                                        review.checkpoint.wire())
+            return publication_hold("PublicationAlreadySelected",
+                                    "The same target already has a deployment; review the earlier READY plan or reset the plan",
+                                    review.checkpoint.wire())
+        if not context.may_select:
+            return publication_hold("PublicationGenerationUnproved",
+                                    "The selected deployment's installation baseline is not proved; verify it or reset the plan",
+                                    review.checkpoint.wire())
+        return done(external=review.checkpoint.wire())
 
 
 @dataclass
@@ -306,6 +507,9 @@ class Run:
     checkpoint: Checkpoint
     save: Callable[[dict], bool] | None = None
     clock: Callable[[], float] = time.time
+    deployment_head: str | None = None
+    read_history: Callable[[str], AbstractContextManager] | None = None
+    prior_action: str | None = None
     plans: PlanStore | None = None
 
     def record(self, checkpoint):
@@ -350,7 +554,55 @@ class Run:
                 raise DeploymentUnavailable(error_text(error)) from error
             yield store
 
-    def advance(self):
+    @contextmanager
+    def history(self, branch):
+        if self.read_history is not None:
+            with self.read_history(branch) as history:
+                yield history
+            return
+        with self.deployment() as store:
+            objects = partial(store.objects(), env={"GIT_NO_LAZY_FETCH": "1", **ORIGINAL_OBJECTS})
+            yield read_default(objects, f"refs/heads/{branch}")
+
+    def observe(self, generation, legacy, may_select, may_create):
+        checkpoint = self.checkpoint
+        def reserve(wire):
+            self.record(Checkpoint.load(wire))
+            return True
+
+        now = int(self.clock())
+        review = observe_publication(self.step.forge, checkpoint, self.history, self.deployment_head,
+                                     now, reserve, self.prior_action)
+        if review.state is PublicationState.NO_PRIOR_CREATE:
+            if may_create:
+                self.record(Checkpoint.resume(checkpoint.wire(), generation, self.repository))
+                return self.advance()
+            return publication_hold("DeploymentBaselineUnproved",
+                                    "A fresh deployment baseline for publication is not proved; verify it or reset the plan")
+        if review.state is not PublicationState.RECONCILED:
+            self.record(review.checkpoint)
+            return review.outcome(now)
+        pull = review.pull
+        if pull.state == "closed":
+            self.record(review.checkpoint)
+            return publication_hold("PublicationClosed", f"Pull request #{pull.number} closed without merging; reconcile it or reset the plan")
+        allowed = may_select and checkpoint.inputs in (generation, legacy)
+        if not allowed or checkpoint.inputs != generation and pull.state == "open":
+            if pull.state == "open":
+                observed = replace(review.checkpoint, pending=self.checkpoint.pending)
+                self.record(observed)
+                return PublicationReview(PublicationState.RETRY, observed, pull,
+                                         "The open deployment pull request has no proved selection authority").outcome(now)
+            self.record(review.checkpoint)
+            return publication_hold("PublicationGenerationUnproved",
+                                    "The merge does not have a proved installation generation; reconcile the pull request or reset the plan")
+        self.record(review.checkpoint)
+        outcome = self.advance(pull)
+        if outcome.state is StepState.DONE and checkpoint.inputs == legacy:
+            self.record(replace(self.checkpoint, inputs=generation))
+        return outcome
+
+    def advance(self, verified=None):
         """The Outcome after doing what is due: prepare and publish until a pull request exists, then follow it,
         repairing forward when its checks fail."""
         checkpoint = self.checkpoint
@@ -359,15 +611,38 @@ class Run:
                 restored = checkpoint.revisit(store.branch_for(self.base, self.move, self.settings))
             if restored is not checkpoint:
                 self.record(restored)
-                checkpoint = restored
-        if checkpoint.pending is not None:
-            pull = self.reconcile_delivery()
-        elif checkpoint.pull is None:
-            pull = self.publish()
+                self.reset_refusal()  # Reopen reads after an input refresh, not the original create reservation.
+                checkpoint = self.checkpoint
+        if verified is not None:
+            if checkpoint.pending is None:
+                self.confirm(verified)
+                pull = verified
+            else:
+                pull = self.reconcile_delivery(verified)
+        elif checkpoint.pull is not None and not (checkpoint.pending and checkpoint.pending.refused):
+            try:
+                self.record(begin_observation(checkpoint, int(self.clock())))
+            except ReconciliationUnavailable:
+                return PublicationReview(PublicationState.RETRY, checkpoint, action=self.prior_action).outcome(int(self.clock()))
+            review = reconcile_publication(self.step.forge, self.checkpoint, self.history, self.deployment_head)
+            self.record(review.checkpoint)
+            if review.state is not PublicationState.RECONCILED:
+                return review.outcome(int(self.clock()))
+            pull = verified = review.pull
+            if self.checkpoint.pending is not None:
+                pull = self.reconcile_delivery(verified)
+        elif checkpoint.pending is not None:
+            pull = self.reconcile_delivery(verified)
         else:
-            pull = self.publication().status(checkpoint.pull)
+            pull = self.publish()
         if isinstance(pull, Outcome):
             return pull
+        if pull.state == "merged" and pull != verified:
+            self.record(begin_observation(self.checkpoint, int(self.clock())))
+            review = reconcile_publication(self.step.forge, self.checkpoint, self.history, self.deployment_head, pull=pull)
+            self.record(review.checkpoint)
+            if review.state is not PublicationState.RECONCILED:
+                return review.outcome(int(self.clock()))
         outcome, failed = self.follow(pull)
         if outcome is not None:
             return outcome
@@ -444,6 +719,9 @@ class Run:
             with store.scratch(step.scratch) as workdir:
                 prepared = store.prepare(self.base, self.move, workdir, settings=self.settings)
             if isinstance(prepared, Unchanged):
+                if checkpoint.pull is not None:
+                    return Outcome.blocked({"action": "the prepared update no longer matches the bound publication"},
+                                           operator=False)
                 self.clear_repair()
                 return done({"unchanged": True, "kept": dict(prepared.kept)},
                             selected={"deployment": {"repository": self.repository, "commit": self.base}})
@@ -451,6 +729,8 @@ class Run:
             if isinstance(prepared, Outcome):
                 return prepared
             checkpoint = self.checkpoint
+            if checkpoint.pull is not None and prepared.branch != checkpoint.branch:
+                raise DeployRepoError("the prepared branch is not the bound deployment publication")
             base = checkpoint.base or step.forge.default_branch()
             self.record(replace(checkpoint, branch=prepared.branch, base=base, repairing=None,
                                 pending=Pending(prepared.commit)))
@@ -479,6 +759,13 @@ class Run:
             raise
         except PushRejected as error:
             self.update_pending(refused=error_text(error))
+            raise
+        except RetryableForgeError:
+            # The number belongs to an earlier head. Until reserve_write runs there is no repair write to reconcile.
+            saved = self.checkpoint.pending
+            if (checkpoint.pull is not None and saved is not None and saved.intended != checkpoint.head
+                    and not (saved.attempted or saved.delivered or saved.create_attempted)):
+                self.suspend_reconciliation()
             raise
         if existing is not None:
             self.confirm(existing)
@@ -576,24 +863,25 @@ class Run:
         self.confirm(pull)
         return pull
 
-    def reconcile_delivery(self):
+    def reconcile_delivery(self, verified=None):
         checkpoint = self.checkpoint
         pending = checkpoint.pending
         if pending.refused is not None:
             return Outcome.blocked({"action": pending.refused}, operator=False)
-        # A PR number can belong to the previous head. Only evidence
-        # recorded for this pending commit starts its recovery window.
-        if not (pending.attempted or pending.delivered or pending.create_attempted):
-            self.suspend_reconciliation()
-            pending = self.checkpoint.pending
-        if recovery_due(pending.reconcile_started, int(self.clock())):
-            pull = self.publication().recover(checkpoint.pull, pending.intended)
-            self.confirm(pull)
-            return pull
-        self.start_reconciliation()
+        if verified is None:
+            # A PR number can belong to the previous head. Only evidence
+            # recorded for this pending commit starts its recovery window.
+            if not (pending.attempted or pending.delivered or pending.create_attempted):
+                self.suspend_reconciliation()
+                pending = self.checkpoint.pending
+            if recovery_due(pending.reconcile_started, int(self.clock())):
+                pull = self.publication().recover(checkpoint.pull, pending.intended)
+                self.confirm(pull)
+                return pull
+            self.start_reconciliation()
         publication = self.publication()
         try:
-            pull = publication.pending_status(checkpoint.pull) if checkpoint.pull is not None else None
+            pull = verified or (publication.pending_status(checkpoint.pull) if checkpoint.pull is not None else None)
         except VisibilityLag as error:
             return self.wait_delivery(error)
         if pull is not None and pull.commit == pending.intended:
@@ -625,7 +913,8 @@ class Run:
         require_commit(pull.commit, checkpoint.head, "the deployment pull request")
         reference = {"pull": pull.number, "testedHead": checkpoint.head}
         if pull.state == "closed":
-            return Outcome.blocked({**reference, "action": f"pull request #{pull.number} was closed "
+            return Outcome.blocked({**reference, "closedWithoutMerge": True,
+                                    "action": f"pull request #{pull.number} was closed "
                                                            "without merging; reopen it"}, operator=True), ()
         failed, state = forge_checks(self.step.forge.checks(checkpoint.head))
         if pull.state == "merged":
@@ -663,9 +952,8 @@ class Run:
                 same_tree = expected.ok and actual.ok and expected.stdout.split("\n", 1)[0] == actual.stdout.strip()
             else:
                 same_tree = False
-            same_files = objects("diff", "--quiet", "--no-ext-diff", "--no-textconv", head, merged,
-                                 "--", PINS, FLEET_INPUTS).ok
-        if not (same_tree and same_files):
-            return Outcome.blocked({**reference, "action": "the merged deployment commit is not the tested "
-                                                           "update landed on its base; review it"}, operator=False)
+            same_files = same_tree and compare_paths(objects, head, merged, (PINS, FLEET_INPUTS)).ok
+            if not (same_tree and same_files):
+                return Outcome.blocked({**reference, "action": "the merged deployment commit is not the tested "
+                                                               "update landed on its base; review it"}, operator=False)
         return done(reference, selected={"deployment": {"repository": self.repository, "commit": merged}})

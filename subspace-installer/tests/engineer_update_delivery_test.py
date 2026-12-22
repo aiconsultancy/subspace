@@ -312,6 +312,9 @@ class PendingMigrationTest(unittest.TestCase):
         self.assertNotIn("create_pull", wire)
         self.assertNotIn("intended", wire)
         self.assertEqual(Checkpoint.resume(wire, "digest").wire(), wire)
+        # A flat intent did not record whether the POST was sent. Without a PR number, never send a second POST.
+        numbered = Checkpoint.resume({**old, "pull": 2}, "digest").wire()
+        self.assertFalse(numbered["pending"]["create_attempted"])
 
 
 class ForgeCheckTests(DeployStepTestCase):
@@ -509,7 +512,7 @@ class ForgeCheckTests(DeployStepTestCase):
             original = engineer_update_deploy.Run.record
 
             def interrupt(run, checkpoint):
-                if checkpoint.pending is not None:
+                if checkpoint.pending is not None and checkpoint.pending.intended != checkpoint.head:
                     raise SystemExit("before recording intent")
                 return original(run, checkpoint)
 

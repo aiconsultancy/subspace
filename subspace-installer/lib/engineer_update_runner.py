@@ -33,14 +33,14 @@ from engineer_plans import PlanStore, digest
 from engineer_releases import (CatalogueError, GitHubReleases, RecommendedStargate, ReleaseCatalogue, Stream,
                                release_candidates, release_stream)
 from engineer_repository_lease import FetchError, RetryableStoreError, StoreNeedsReconciliation, check_stop
-from engineer_source_cache import UPDATE_STORE, StoreUnavailable, credential_config, source_cache
+from engineer_source_cache import MIRROR_REFS, UPDATE_STORE, StoreUnavailable, credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
-from engineer_update_deploy import DeployRepoStep
+from engineer_update_deploy import DeployRepoStep, publication_access_failure, publication_hold, read_default
 from engineer_update_policy import Reason
-from engineer_updates import (Decisions, Outcome, Steps, check, compared, forge_outcome, kept_defaults,
+from engineer_updates import (Baseline, Decisions, Outcome, Steps, UnprovedBaseline, check, compared, forge_outcome, kept_defaults,
                               release_target, show)
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
@@ -164,23 +164,48 @@ def base_from_inventory(snapshot, inputs, deployment=None):
         local = snapshot.components.get(name)
         pin = local.installed if local else None
         if pin is None or local.upstream is None or not COMMIT_SHA.fullmatch(pin.commit) or remote_key(pin.repo) is None:
-            raise ValueError("An installed component revision is not proved")
+            raise UnprovedBaseline("An installed component revision is not proved")
         entry = {"repository": pin.repo, "commit": pin.commit, "release": pin.release or ""}
         if local.provenance.model == "private-fork":
             upstream = local.incorporated
             branch = inputs.fork_branches.get(name)
             if not isinstance(upstream, str) or not COMMIT_SHA.fullmatch(upstream):
-                raise ValueError("A fork needs a verified upstream base")
+                raise UnprovedBaseline("A fork needs a verified upstream base")
             entry.update(incorporatedUpstream=upstream, branch=branch)
             forks[name] = pin.repo
         components[name] = entry
     base = {"components": components, "forks": forks, "settingsDigest": digest(inputs.wire())}
     if deployment:
-        head = snapshot.deployment_head
-        if remote_key(deployment) is None or not isinstance(head, str) or not COMMIT_SHA.fullmatch(head):
-            raise ValueError("The deployment repository revision is not proved")
-        base["deployment"] = {"repository": deployment, "commit": head}
+        base["deployment"] = deployment_base(snapshot, deployment)
     return base
+
+
+def deployment_base(snapshot, deployment):
+    head = snapshot.deployment_head
+    if remote_key(deployment) is None or not isinstance(head, str) or not COMMIT_SHA.fullmatch(head):
+        raise UnprovedBaseline("The deployment repository revision is not proved")
+    return {"repository": deployment, "commit": head}
+
+
+def proves_recorded_base(snapshot, inputs, deployment, base):
+    """Whether fresh evidence independently proves the installation the publication was prepared for."""
+    try:
+        current = deployment_base(snapshot, deployment)
+    except ValueError:
+        return False
+    if remote_key(current["repository"]) != remote_key(base["deployment"].get("repository")):
+        return False
+    if base.get("settingsDigest") != digest(inputs.wire()):
+        return False
+    for name in NAMES:
+        local = snapshot.components.get(name)
+        running = local.observed_installation if local else None
+        entry = base["components"].get(name, {})
+        repo = remote_key(entry.get("repository"))
+        if (running is None or running.commit != entry.get("commit") or repo is None
+                or running.repository not in (None, repo)):
+            return False
+    return True
 
 
 def privileged(*argv, **options):
@@ -357,6 +382,7 @@ class Production:
         forge = self.forge_for(repository)
         self.publication.preflight(forge.repository)
         return forge
+
     def _publication_inputs(self, repository, noun):
         if self.check_group is None:
             return Outcome.blocked({"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"}, operator=True)
@@ -422,34 +448,63 @@ class Production:
                                   persistent(self.state, "deployment-private"), self.check_group, plain,
                                   reclaim_root=partial(reclaim_as_root, spawn=supervisor, run=privileged))
 
-    def deploy(self, plan, selected, context):
+    def deploy(self, plan, selected, context, *, configured=None):
         """The deploy-repo step: deploy_step for the plan's deployment repository, publishing through its forge.
         Missing publication inputs block the step and say what to provide."""
         deployment = plan.base["deployment"]
         repository, base = deployment["repository"], deployment["commit"]
+        if configured is not None and (remote_key(configured) != remote_key(repository)
+                                       or not self.publication_matches(configured, plan.base)):
+            return publication_hold("PublicationScopeUnproved",
+                                    "The deployment repository scope is not proved; verify the repository or reset the plan")
         forge = self._publication_inputs(repository, "deployment")
         if isinstance(forge, Outcome):
+            if context is not None and context.guarded:
+                return publication_access_failure(context, forge)
             return forge
         step = self.deploy_step(forge, partial(self.deployment_store, repository, base, selected),
                                 self.scratch.path, self.deployment_repair)
         # The step names the repository as its forge does (owner/name); the plan keeps the proved remote.
         bound = replace(plan, base={**plan.base, "deployment": {**deployment, "repository": forge.repository}})
+        if context is not None:
+            context = replace(context, original_base=plan.base, history=partial(self.deployment_history, repository))
         return remote_selection(step(bound, selected, context), forge.repository, repository)
 
     def steps(self):
         return Steps(self.resolve, compared(self.cache, partial(save_detail, self.state)), self.effective, self.pair,
-                     integrate=self.integrate, deploy_repo=self.deploy)
+                     integrate=self.integrate, deploy_repo=self.deploy,
+                     deployment_head=self.snapshot.deployment_head if self.snapshot else None)
+
+    @contextmanager
+    def deployment_history(self, repository, branch):
+        """Currentness needs the complete deployment history, not work stores for the component pair."""
+        with self.cache.persistent_work_store(repository, self.state / UPDATE_STORE, recover_legacy_shallow=True) as store:
+            yield read_default(store.objects, f"{MIRROR_REFS}heads/{branch}")
+
+    def publication_matches(self, deployment, base):
+        if self.publication is None:
+            return True
+        remotes = (*base["forks"].values(), *([deployment] if deployment else []))
+        return {remote_key(remote) for remote in remotes} == {f"https://github.com/{repo}" for repo in self.forges}
+
+    def fresh_base(self, deployment):
+        base = base_from_inventory(self.snapshot, self.inputs, deployment)
+        if not self.publication_matches(deployment, base):
+            raise ValueError("Publication scope does not match the proved fork and deployment remotes")
+        return base
+
+    def proves_base(self, deployment, recorded):
+        return (proves_recorded_base(self.snapshot, self.inputs, deployment, recorded)
+                and self.publication_matches(deployment, recorded))
 
     def run(self, db, deployment=None, *, clock=time.time):
-        base = base_from_inventory(self.snapshot, self.inputs, deployment)
-        if self.publication:
-            remotes = (*base["forks"].values(), *([deployment] if deployment else []))
-            urls = {remote_key(remote) for remote in remotes}
-            allowed = {f"https://github.com/{repo}" for repo in self.publication.repositories}
-            if urls != allowed:
-                raise ValueError("Publication scope does not match the proved fork and deployment remotes")
+        if self.publication is not None:
             self.forges = dict.fromkeys(self.publication.repositories)
-        return check(db, self.steps(), scope=self.scope, base=base, state_dir=self.state,
+        baseline = Baseline(partial(self.fresh_base, deployment), partial(self.proves_base, deployment))
+        steps = self.steps()
+        if deployment is not None:
+            steps = replace(steps, deploy_repo=partial(self.deploy, configured=deployment), guarded_deployment=True)
+        return check(db, steps, scope=self.scope, baseline=baseline, state_dir=self.state,
                      decisions=self.decisions, clock=clock)
 
 
