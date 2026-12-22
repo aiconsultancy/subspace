@@ -16,7 +16,7 @@ engineer_update_deploy.DeployRepoStep. A step is re-run only when what it reads 
 (recover_running) and never settled twice.
 
 selected, a READY plan's exact build inputs:
-    {"components": {name: {"repository", "commit"}}, "deployment"?: {"repository", "commit"}, "settings"?: {...}}
+    {"components": {name: {"repository", "commit"}}, "deployment"?: {"repository", "commit"}, "settings"?: {...}, "upgrade"?: True}
 
 The installed check entry point remains release-gated. Standard library only."""
 

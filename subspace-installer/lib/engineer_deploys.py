@@ -121,7 +121,11 @@ def redacted(value):
 
 def valid_target(target):
     """Use one selection policy before queue arbitration and again before local effects."""
-    if not isinstance(target, dict) or set(target) - {"components", "deployment", "settings"}:
+    if not isinstance(target, dict) or set(target) - {"components", "deployment", "settings", "upgrade"}:
+        return False
+    # Production.effective marks a pair tested as an upgrade. Retain the marker in the
+    # target digest. Older plans omitted it and no deploy may select fresh-install mode.
+    if "upgrade" in target and target["upgrade"] is not True:
         return False
     pins, settings = target.get("components"), target.get("settings", {})
     return (isinstance(pins, dict) and bool(pins) and isinstance(settings, dict)
