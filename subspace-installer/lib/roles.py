@@ -407,9 +407,13 @@ operator provides independent capacity.
   every descendant whatever its process group or session, has stopped. It
   is needed before the next job or a retry under a grant, before the
   release, before any reassignment and at rollout, with or without a
-  record and after any ending, normal or not. The named captain or the
-  operator posts it in the grant thread; at rollout, each ship's captain
-  or the operator posts it in fleet command.
+  record and after any ending, normal or not. If clearance cannot be
+  established from the ledger, the operator, before the release, either
+  accounts for every pending launcher and process of that ship, or
+  isolates the ship's worker capacity and verifies that no workload can
+  return. The named captain or the operator posts the clearance in the
+  grant thread; at rollout, each ship's captain or the operator posts it
+  in fleet command.
 - The release names the granted job's ID, or the grant if no ID was
   issued, never an empty Running list. Account for every job covered by
   the grant before the next waitlisted ship is promoted.

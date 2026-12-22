@@ -2367,8 +2367,11 @@ class CaptainPolicyTests(unittest.TestCase):
             "stopped.",
             "It is needed before the next job or a retry under a grant, before the release, before any reassignment "
             "and at rollout, with or without a record and after any ending, normal or not.",
-            "The named captain or the operator posts it in the grant thread; at rollout, each ship's captain or the "
-            "operator posts it in fleet command.",
+            "If clearance cannot be established from the ledger, the operator, before the release, either accounts "
+            "for every pending launcher and process of that ship, or isolates the ship's worker capacity and "
+            "verifies that no workload can return.",
+            "The named captain or the operator posts the clearance in the grant thread; at rollout, each ship's "
+            "captain or the operator posts it in fleet command.",
             "The release names the granted job's ID, or the grant if no ID was issued, never an empty Running list.",
             "Account for every job covered by the grant before the next waitlisted ship is promoted.",
             "The captain posts one result in the grant thread: the outcome, the failed step if any and the pushed "
@@ -2420,7 +2423,7 @@ class CaptainPolicyTests(unittest.TestCase):
             "checks for that exact update and no other expensive hook runs.",
             "A branch that merged `main` is heavy. If unsure, treat it as heavy and use `fleet-job`.",
             "Never wrap anything in a raw flock on `/opt/subspace-fleet`, and keep every hook and check either way.",
-            "`fleet-job run --no-wait --label check:desktop-1a2b3c4 -- env CARGO_BUILD_JOBS=2 make check`.",
+            "`fleet-job run --no-wait --label check:desktop-1a2b3c4 --head SHA -- env CARGO_BUILD_JOBS=2 make check`.",
             "Crew add `--crew ID`. `--ship-lock NAME` takes a lock local to your ship.",
             "`git remote get-url --push --all REMOTE` and require exactly one URL, which must be the approved push "
             "URL.",
@@ -2428,6 +2431,8 @@ class CaptainPolicyTests(unittest.TestCase):
             "Then, from a clean checkout of the pinned branch at that head, run "
             "`fleet-job push --no-wait --label push:project-1a2b3c4 --remote REMOTE --repo KEY --branch BRANCH "
             "--head SHA`.",
+            "From the URL and ref check until the push ends, the pusher must have exclusive control of the checkout "
+            "and of the repository's shared Git configuration, including that of linked worktrees.",
             "Leave that checkout alone until the push ends: a checkout that differs between snapshots taken before "
             "and after the push is recorded as failed, so a change undone in between is not detected.",
             "`skipped (already-landed)` proves only the remote SHA, not that the checks passed.",
@@ -2435,9 +2440,9 @@ class CaptainPolicyTests(unittest.TestCase):
             "Rerun the required checks for the pinned head in a clean checkout, using `fleet-job run` if they are "
             "heavy.",
             "Heavy publication goes only through `fleet-job push` at the pinned SHA. If it cannot be used, because "
-            "the URL or ref check fails or the repository needs another publication route, do not push: crew tell "
-            "their captain, who asks in fleet command. `--signed` is refused for now, as it publishes the checkout's "
-            "HEAD, not a checked SHA.",
+            "the URL or ref check fails, that exclusive control cannot be guaranteed or the repository needs another "
+            "publication route, do not push: crew tell their captain, who asks in fleet command. `--signed` is "
+            "refused for now, as it publishes the checkout's HEAD, not a checked SHA.",
             "Keep normal hooks and all checks, and never use `--no-verify`.",
             "`--timeout SECONDS` limits only the wait for the locks, not the run.",
             "A waiter that times out or is stopped exits 75 as `left-queue`, and a busy ship or checkout lock acts "
@@ -2470,7 +2475,8 @@ class CaptainPolicyTests(unittest.TestCase):
         # The gate's conditions, stated once: in a document that renders the block, exactly once; elsewhere, never.
         gate_conditions = ("every pending launcher and supervisor can no longer start work", "every workload process",
                            "whatever its process group or session", "with or without a record",
-                           "after any ending, normal or not")
+                           "after any ending, normal or not", "isolates the ship's worker capacity",
+                           "every pending launcher and process of that ship")
 
         def leaves(value):
             if isinstance(value, str):
@@ -2574,8 +2580,9 @@ class CaptainPolicyTests(unittest.TestCase):
                         self.assertIn("--no-wait", launch)
                         # A label naming the job and head, and for run a real command after --.
                         self.assertRegex(launch, r"--label [a-z]+:[a-z0-9._-]+-[0-9a-f]{7,} ")
+                        self.assertIn(" --head SHA", launch)
                         if launch.startswith("fleet-job run"):
-                            self.assertRegex(launch, r"--label [a-z]+:[a-z0-9._-]+-[0-9a-f]{7,} -- \w")
+                            self.assertRegex(launch, r" --head SHA -- \w")
                     guide = flat(outside)
                     for phrase in block_only:
                         self.assertNotIn(phrase, guide)
