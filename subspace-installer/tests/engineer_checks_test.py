@@ -492,7 +492,6 @@ class RunnerTests(unittest.TestCase):
 
     def test_a_network_check_reads_a_private_file_naming_only_the_addresses_it_may_reach(self):
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch("engineer_checks.UPDATE_SCRATCH", scratch))
         ip = ipaddress.ip_address
         upstream = Resolvers("/run/systemd/resolve/stub-resolv.conf", (ip("192.0.2.53"), ip("2001:db8::53")))
         for online, allowed in ((True, True), (False, False)):
@@ -511,7 +510,7 @@ class RunnerTests(unittest.TestCase):
                     return launch(argv, **options)
 
                 run_check(Check("fixture", ("true",), 10, online), Path("/srv"), allow_network=online,
-                          spawn=spawn, run=vm.run, resolvers=lambda: upstream)
+                          spawn=spawn, run=vm.run, resolvers=lambda: upstream, runtime=scratch)
                 [(argv, _)] = vm.launches
                 self.assertFalse(any(arg.startswith("--property=IPAddressAllow=") for arg in argv))
                 if allowed:

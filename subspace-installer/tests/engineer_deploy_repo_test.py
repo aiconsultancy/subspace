@@ -111,6 +111,18 @@ class DeploymentUpdateTest(Fixture):
         self.remote = self.fx.fleet_deployment()
         self.move = move(self.candidate, self.fx.st2, tag("1.1.0"), "v0.2.0")
 
+    def test_an_interrupted_launcher_leaves_both_scratch_scopes_for_unit_teardown(self):
+        deployment, base = self.store(self.remote)
+
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        deployment = replace(deployment, run_check=interrupt)
+        with self.assertRaises(KeyboardInterrupt), deployment.scratch(self.root) as work:
+            copy = deployment.export(base, work, "interrupted-fixture")
+            deployment.script(copy, "interrupted", "script.py")
+        self.assertTrue((work / "deployment").is_dir())
+
     def test_deployment_script_timeout_reports_the_receipt_without_importing(self):
         deployment, base = self.store(self.remote)
         work = self.workdir()

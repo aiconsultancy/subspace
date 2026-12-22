@@ -74,13 +74,13 @@ def network_resolvers(upstream=UPSTREAM_RESOLVERS, host=Path("/etc/resolv.conf")
 
 
 @contextmanager
-def resolver_file(resolvers):
+def resolver_file(resolvers, root):
     """A private, read-only file naming only resolvers' addresses, for the unit to bind at resolvers.target while
-    it runs, or None without any. Use the host-visible scratch mount even under PrivateTmp."""
+    it runs, or None without any. The parent must be visible to the host manager."""
     if not resolvers.addresses:
         yield None
         return
-    folder = Path(tempfile.mkdtemp(prefix="engineer-resolvers-", dir=UPDATE_SCRATCH))
+    folder = Path(tempfile.mkdtemp(prefix="engineer-resolvers-", dir=root))
     try:
         path = folder / "resolv.conf"
         path.write_text(resolvers.text())
@@ -292,9 +292,12 @@ class _Log:
 
 
 def run_check(check: Check, worktree: Path, *, allow_network=False, private_copy=False, writable=None, spawn=subprocess.Popen,
-              run=command, resolvers=network_resolvers, tools=None) -> CheckReceipt:
+              run=command, resolvers=network_resolvers, tools=None, runtime=Path("/run")) -> CheckReceipt:
     """Run from a trusted supervisor, not sudo. The caller provisions an isolated
     checkout writable by the dynamic user and includes no credentials in it.
+    Online checks require a reachable public resolver for DNS. Private addresses
+    stay blocked on every port, as for offline preparation. Outside a paired
+    run, supply a writable host-visible runtime directory for the snapshot.
     Worktree writes must be bounded by a caller-provisioned quota or dedicated
     size-limited filesystem. The unit caps its private temporary filesystems,
     not allocations on the existing filesystem backing ReadWritePaths.
@@ -342,7 +345,7 @@ def run_check(check: Check, worktree: Path, *, allow_network=False, private_copy
             *command_line)
     log = _Log()
     found = resolvers() if check.network else Resolvers()
-    with resolver_file(found) as resolver_path:
+    with resolver_file(found, UPDATE_SCRATCH if paired else runtime) as resolver_path:
         properties = _unit_properties(check, worktree, private_copy, writable, found, resolver_path, tools)
         outcome = run_transient("subspace-engineer-check", properties, argv,
                                 check.timeout_seconds, spawn=spawn, run=run, capture=log.append)

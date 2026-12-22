@@ -474,7 +474,7 @@ class DeploymentStore:
 
     @contextmanager
     def reclaiming(self, *paths):
-        """Reclaim every one of paths after the block, whatever happens in it. An error from the block, and its
+        """Reclaim paths only when no deployment writer can remain. An error from the block, and its
         receipt, is what the caller sees, with any reclaim failure in its cleanup (a note, on another exception);
         otherwise the first reclaim failure is raised, with the others in its cleanup."""
         try:
@@ -482,6 +482,8 @@ class DeploymentStore:
         except WriterUnconfirmed:
             raise
         except BaseException as error:
+            if getattr(error, "_writer_unconfirmed", False):
+                raise
             failures = [str(failure) for failure in self._reclaim_all(paths)]
             if isinstance(error, DeployRepoError):
                 error.cleanup.extend(failures)
@@ -576,6 +578,10 @@ class DeploymentStore:
                     f"the deployment's {path} ({name}) could not be run to an end: {type(error).__name__}",
                     cleanup=("cleanup deferred until the supervisor confirms all deployment writers stopped",),
                 ) from error
+            except BaseException as error:
+                # Preserve cancellation and unexpected launcher errors through both scratch scopes.
+                error._writer_unconfirmed = True
+                raise
             if receipt.outcome != "exited" or receipt.exit_code != 0:
                 result = (f"exit {receipt.exit_code}" if receipt.outcome == "exited"
                           else f"failed ({receipt.unit_result})" if receipt.outcome == "failed" else receipt.outcome)
