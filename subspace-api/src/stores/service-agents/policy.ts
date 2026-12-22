@@ -18,12 +18,24 @@ import type { ServiceAgentStore, Restoration, RestorationEdits } from "./contrac
 const adminOnly = () =>
   problem(403, "Only an organisation administrator may replace a service identity's assignee.");
 
+/** An administrator's change of a service identity's assignee. */
 export interface ServiceReassignment {
   readonly assigneeId: string;
+  /**
+   * The agent's version the change was made against, as the agent routes take it. Checked only
+   * when given; omitted, the change is unversioned.
+   */
   readonly version?: number | undefined;
 }
 
-/** Change only the assignee under the organisation's lock, never the identity's standing or keys. */
+/**
+ * Replaces a service identity's assignee under the organisation's lock, never its standing or keys:
+ * only a person who administers the organisation, as they stand under the lock, and only with an
+ * assignee who can answer in its project (`validateAssignee`). The project is fixed at enrolment;
+ * reassignment never changes it. The agent's version is advanced as any agent change's is
+ * (`agentById`, `updateRegistration`); when the caller gives a version, a change made against an
+ * older one is refused (409). The change is audited under the ID the store returns (`saved.id`).
+ */
 export function reassignServiceAgentWith(
   store: ServiceAgentStore,
   member: Caller,
@@ -33,6 +45,8 @@ export function reassignServiceAgentWith(
   return Effect.gen(function* () {
     if (!isAdministrator(member)) return yield* Effect.fail(adminOnly());
     const organisationId = member.organisationId;
+    // The path's UUID may come in either case, and IDs are stored lower-case: SQLite compares text
+    // case-sensitively, so the grant and agent lookups need the stored form to match.
     const id = agentId.toLowerCase();
     return yield* store.transaction(member, (tx) =>
       Effect.gen(function* () {
