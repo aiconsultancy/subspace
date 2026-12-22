@@ -3263,7 +3263,7 @@ def dev_sign_in(environment):
 
 
 def api_quote_end(quote):
-    return re.compile(rf"(?:[^\\{quote}]|\\.)*{quote}")
+    return re.compile(rf"(?:[^\\{quote}]|\\.)*{quote}", re.DOTALL)
 
 
 def api_env_assignments(text, *, comments=False):
@@ -3342,9 +3342,10 @@ def render_api_env(environment, *, signed, original, owned, connection=()):
     for index, (key, raw) in enumerate(original):
         if key in leading or key not in environment:
             continue
-        if key not in owned and previous[key] == environment[key]:
+        # Earlier definitions can feed expressions between two assignments.
+        if index != last[key] or (key not in owned and previous[key] == environment[key]):
             pairs.append((key, raw))
-        elif index == last[key]:
+        else:
             pairs.append((key, str(environment[key])))
     pairs.extend((key, str(value)) for key, value in environment.items() if key not in last and key not in leading)
     rendered = (SIGNED_LOCAL_API + "\n" if signed else "") + "".join(

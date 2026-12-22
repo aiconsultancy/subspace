@@ -3765,7 +3765,7 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
             self.up({**answers, "agentListener": False})
         written = (fleet_setup.INPUTS / "api.env").read_text()
         self.assertIn(fallback + f"{setting}=420\n", written)
-        self.assertEqual([line for line in written.splitlines() if line.startswith("AGENT_PORT")], ["AGENT_PORT="])
+        self.assertEqual([line for line in written.splitlines() if line.startswith("AGENT_PORT")][-1], "AGENT_PORT=")
 
     def test_signed_marker_is_only_a_top_level_comment(self):
         marker = fleet_setup.SIGNED_LOCAL_API
@@ -3779,6 +3779,17 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         self.up(answers)
         written = (fleet_setup.INPUTS / "api.env").read_text()
         self.assertLess(written.index("DEV_IRC_HOST="), written.index(expression))
+
+    def test_repeated_retry_keeps_value_used_by_intervening_expression(self):
+        answers, _ = self.answers()
+        setting = fleet_setup.MIGRATION_RETRY_SETTING
+        prefix = f"{setting}=300\nWORKOS_AUDIENCE=" + "${" + setting + ":?required}\n"
+        self.private("api.env", prefix + f"{setting}='old\nvalue'\n")
+        with patch.dict(os.environ, {setting: "420"}):
+            self.up(answers)
+        written = (fleet_setup.INPUTS / "api.env").read_text()
+        self.assertIn(prefix + f"{setting}=420\n", written)
+        self.assertNotIn("old\nvalue", written)
 
     def test_external_postgres_uses_short_health_grace(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
