@@ -445,6 +445,50 @@ class DecisionTests(PlannerTestCase):
                     answer = PlanStore(self.db).decision(plan, QUESTION.key).answer
                     self.assertEqual(answer, "certificate" if actor == recorder else None)
 
+    def test_a_second_planner_during_the_create_request_cannot_propose_twice(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        route, competing = api.route, []
+
+        def overlap(method, path, query, body):
+            # The fixture handles HTTP on a separate thread. Open its own journal connection
+            # while the original run holds the claim and is still waiting for the POST.
+            if method == "POST" and not competing:
+                with closing(sqlite3.connect(self.state / "engineer.sqlite3")) as other:
+                    competing.append(updates.check(
+                        other, self.steps(), scope=SCOPE, baseline=Baseline.fixed(self.base),
+                        state_dir=self.state, decisions=decisions, clock=self.clock))
+            return route(method, path, query, body)
+
+        with patch.object(api, "route", overlap):
+            first = self.check(decisions=decisions)
+        self.assertEqual(competing, [{"busy": True}])
+        self.assertEqual(first["state"], "deciding")
+        self.assertEqual(self.check(decisions=decisions), first)
+        self.assertEqual(len(api.created()), 1)
+        self.assertEqual(PlanStore(self.db).decision(first["plan"], QUESTION.key).identifier, "D-1")
+
+    def closed_decision(self, status):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = self.decisions_for(api)
+        plan = self.check(decisions=decisions)["plan"]
+        next(iter(api.decisions.values())).update(status=status, version=2, selectedOptionId="certificate")
+        for _ in range(2):
+            self.clock.now += 3600
+            self.assertEqual(self.check(decisions=decisions), {"plan": plan, "state": "blocked"})
+            self.assertIsNone(PlanStore(self.db).decision(plan, QUESTION.key).answer)
+            self.assertIn(f"{status}; ask again", self.step(plan, f"decide:{QUESTION.key}").result["action"])
+        self.assertEqual(len(api.created()), 1)
+
+    def test_rejected_decision_blocks_the_plan(self):
+        self.closed_decision("rejected")
+
+    def test_withdrawn_decision_blocks_the_plan(self):
+        self.closed_decision("withdrawn")
+
+    def test_superseded_decision_blocks_the_plan(self):
+        self.closed_decision("superseded")
+
     def test_a_decision_read_at_an_older_version_is_never_taken_as_an_answer(self):
         api = self.enterContext(FakeDecisionsAPI())
         decisions = self.decisions_for(api)
