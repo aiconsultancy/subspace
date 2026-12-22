@@ -29,16 +29,7 @@ const clientsPresentExitCode = 6;
 const migration = (retrySeconds: number, requireIdle: boolean) =>
   Effect.gen(function* () {
     const db = yield* Database;
-    yield* migratePostgres(db, { retrySeconds, requireIdle }).pipe(
-      Effect.tapError((error) =>
-        error instanceof MigrationClientsPresent
-          ? Effect.sync(() => {
-              for (const client of error.clients)
-                console.error(`PostgreSQL client session: ${JSON.stringify(client)}`);
-            })
-          : Effect.void,
-      ),
-    );
+    yield* migratePostgres(db, { retrySeconds, requireIdle });
     // After the schema change has committed, so no lock on the users table is held meanwhile.
     // People need the operator's reserved names, which only the runtime configuration holds, so
     // the backfill runs here rather than in a SQL migration, in short transactions of its own.
@@ -121,5 +112,16 @@ try {
         ? "Could not read the database's migration history. Check the database settings and its permissions."
         : "Database migration failed. Check the database settings, migration files and permissions.",
   );
+  if (error instanceof MigrationClientsPresent) {
+    for (const client of error.clients)
+      console.error(`PostgreSQL client session: ${JSON.stringify(client)}`);
+  } else if (error instanceof MigrationLocksBusy) {
+    if (error.holders === undefined)
+      console.error("Could not inspect current PostgreSQL relation locks.");
+    else if (!error.holders.length)
+      console.error("No possible relation-lock blockers remain visible.");
+    for (const holder of error.holders ?? [])
+      console.error(`Possible migration lock blocker: ${JSON.stringify(holder)}`);
+  }
   process.exitCode = code;
 }

@@ -616,9 +616,10 @@ The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for
 DDL. This does not limit how long an acquired statement runs, nor guarantee
 that a concurrently running writer cannot become a deadlock victim. On a
 lock timeout it rolls back the transaction and retries with capped, jittered
-backoff. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets the retry window from
-the first timeout (integer 1–1800, default 300). On exhaustion it reports
-possible relation lock holders from the same pool after rollback. Let readers,
+backoff. The migration advisory lock is also tried without waiting and retried
+within the same window. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets that window
+from the first contention (integer 1–1800, default 300). On exhaustion the CLI
+reports possible relation lock holders from the same pool after rollback. Let readers,
 backups or vacuum finish and retry; do not broaden database permissions for
 a lock timeout. If raising the window, size platform startup and rollout
 deadlines for the longer budget and the migration's execution time.

@@ -430,11 +430,12 @@ test.skipIf(!testDatabase)(
 );
 
 test.skipIf(!testDatabase)(
-  "the external migration refuses a database still served by a client",
+  "the external migration refuses a client even when it holds the migration advisory lock",
   async () => {
     await upgradedFrom({ before: serviceAgents }, async (database) => {
       const { client } = database;
       await client.query("SET application_name = 'fixture older API'");
+      await client.query("SELECT pg_advisory_lock(hashtext('subspace-api-migrations'))");
       await client.query("SELECT 'fixture client query text is private'");
       const process = Bun.spawn(["bun", "scripts/migrate.ts", "--require-idle"], {
         cwd: apiRoot,
@@ -456,16 +457,43 @@ test.skipIf(!testDatabase)(
           ?.slice(prefix.length) ?? "null",
       );
       expect(session).toMatchObject({
-        application_name: "fixture older API",
+        pid: expect.any(Number),
         client_addr: expect.any(String),
         backend_start: expect.any(String),
       });
-      expect(Object.keys(session).sort()).toEqual([
-        "application_name",
-        "backend_start",
-        "client_addr",
-      ]);
+      expect(Object.keys(session).sort()).toEqual(["backend_start", "client_addr", "pid"]);
+      expect(stderr).not.toContain("fixture older API");
       expect(stderr).not.toContain("fixture client query text is private");
+      expect(
+        (await client.query("SELECT to_regclass('service_identity_switch') AS name")).rows,
+      ).toEqual([{ name: null }]);
+    });
+  },
+  20_000,
+);
+
+test.skipIf(!testDatabase)(
+  "startup exhausts the retry budget while an advisory lock is still held",
+  async () => {
+    await upgradedFrom({ before: serviceAgents }, async (database) => {
+      const { client } = database;
+      await client.query("SELECT pg_advisory_lock(hashtext('subspace-api-migrations'))");
+      const migrate = Bun.spawn(["bun", "scripts/migrate.ts"], {
+        cwd: apiRoot,
+        env: {
+          PATH: process.env.PATH,
+          DATABASE_URL: database.url,
+          SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS: "1",
+        },
+        stderr: "pipe",
+        signal: AbortSignal.timeout(5000),
+      });
+      const [code, stderr] = await Promise.all([
+        migrate.exited,
+        new Response(migrate.stderr).text(),
+      ]);
+      expect(code).toBe(4);
+      expect(stderr).toContain("before the retry budget expired");
       expect(
         (await client.query("SELECT to_regclass('service_identity_switch') AS name")).rows,
       ).toEqual([{ name: null }]);
@@ -500,7 +528,7 @@ test.skipIf(!testDatabase).each(["another role's session", "an idle database"] a
         // when an empty view wins unqualified name resolution.
         await client.query("CREATE SCHEMA idle_fixture");
         await client.query(`CREATE VIEW idle_fixture.pg_stat_activity AS
-          SELECT pid, backend_type, client_addr, backend_start, usesysid, datname, application_name
+          SELECT pid, backend_type, client_addr, backend_start, usesysid, datname
           FROM pg_catalog.pg_stat_activity WHERE false`);
         await client.query(`GRANT USAGE ON SCHEMA idle_fixture TO "${role}"`);
         await client.query(`GRANT SELECT ON idle_fixture.pg_stat_activity TO "${role}"`);

@@ -46,8 +46,15 @@ export function migrationLockRetrySeconds(setting: string | undefined) {
 
 export class MigrationConfigurationError extends Error {}
 
+type MigrationLockHolder = {
+  backend_type: string | null;
+  pid: number;
+  state: string | null;
+  relations: string[];
+};
+
 export class MigrationLocksBusy extends Error {
-  constructor() {
+  constructor(readonly holders: readonly MigrationLockHolder[] | undefined) {
     super(
       "Could not acquire PostgreSQL migration locks before the retry budget expired. Let active writers, readers, backups or vacuum finish, then retry the upgrade.",
     );
@@ -72,41 +79,26 @@ export function isMigrationLockTimeout(error: unknown): error is EffectDrizzleQu
 }
 
 /** After rollback, sample current candidates, not an exact historical wait graph. */
-function reportLockHolders(db: Db) {
-  return db
-    .execute<{
-      backend_type: string | null;
-      pid: number;
-      state: string | null;
-      relations: string[];
-    }>(
-      sql`
+function sampleLockHolders(db: Db) {
+  return db.execute<MigrationLockHolder>(
+    sql`
     SELECT a.backend_type, l.pid, a.state, array_agg(DISTINCT c.relname::text ORDER BY c.relname::text) AS relations
-    FROM pg_locks l
+    FROM pg_catalog.pg_locks l
     JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid AND a.datname = current_database()
-    JOIN pg_class c ON c.oid = l.relation
-    JOIN pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_catalog.pg_class c ON c.oid = l.relation
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE l.granted AND l.locktype = 'relation' AND l.pid <> pg_backend_pid()
-        AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+        AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
       AND n.nspname = ANY(current_schemas(false)) AND c.relkind IN ('r', 'p', 'f', 'm')
     GROUP BY a.backend_type, l.pid, a.state
       ORDER BY l.pid
   `,
-      "objects",
-    )
-    .pipe(
-      Effect.tap((rows) =>
-        Effect.sync(() => {
-          if (!rows.length) console.error("No possible relation-lock blockers remain visible.");
-          for (const row of rows)
-            console.error(`Possible migration lock blocker: ${JSON.stringify(row)}`);
-        }),
-      ),
-    );
+    "objects",
+  );
 }
 
 type MigrationClient = {
-  readonly application_name: string | null;
+  readonly pid: number;
   readonly client_addr: string | null;
   readonly backend_start: string | null;
 };
@@ -131,7 +123,7 @@ function requireIdleDatabase(db: Db) {
   return db
     .execute<MigrationClient>(
       sql`
-    SELECT application_name, host(client_addr) AS client_addr,
+    SELECT pid, host(client_addr) AS client_addr,
            to_char(backend_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS backend_start
     FROM pg_catalog.pg_stat_activity
     WHERE datname = current_database() AND pid <> pg_backend_pid()
@@ -159,15 +151,19 @@ export function migratePostgres(
     const lineage = migrationLineage(folder);
     const migrateOnce = db.transaction((tx) =>
       Effect.gen(function* () {
+        // Check before looking for the advisory lock, on every attempt. This
+        // is not a fence against reconnects; all API instances must stay stopped.
+        if (requireIdle) yield* requireIdleDatabase(tx);
         // Serialise the legacy upgrade and its baseline receipt with API startup on any replica.
-        yield* tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('subspace-api-migrations'))`);
+        const [lock] = yield* tx.execute<{ acquired: boolean }>(
+          sql`SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('subspace-api-migrations')) AS acquired`,
+          "objects",
+        );
+        if (!lock?.acquired) return false;
         // DDL cannot generally request NOWAIT. Use PostgreSQL's minimum positive lock wait for
         // all remaining statements, independent of any writer's deadlock timer. This is not a
         // statement deadline: a migration can still run for as long as it needs once a lock is granted.
         yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
-        // The installer can prove the local service is stopped, not that remote clients have left.
-        // Sample before DDL on every attempt. This does not prevent later reconnects.
-        if (requireIdle) yield* requireIdleDatabase(tx);
         const applied = (yield* appliedNames(tx)) ?? [];
         const plan = migrationPlan(lineage, applied);
         if (lineage.baseline && plan.pending.length > 0 && plan.unknown > 0)
@@ -180,28 +176,29 @@ export function migratePostgres(
         VALUES (${name}, ${hash}, ${folderMillis})`);
         }
         yield* migrate(tx, { migrationsFolder: folder });
+        return true;
       }),
     );
     let deadline: number | undefined;
     let backoff = 100;
-    for (;;) {
+    while (deadline === undefined || performance.now() < deadline) {
       const result = yield* Effect.result(migrateOnce);
-      if (Result.isSuccess(result)) return;
       // The outer transaction has rolled back all DDL, journal writes and partial locks.
-      if (!isMigrationLockTimeout(result.failure)) return yield* Effect.fail(result.failure);
+      if (Result.isSuccess(result)) {
+        if (result.success) return;
+      } else if (!isMigrationLockTimeout(result.failure)) return yield* Effect.fail(result.failure);
       const now = performance.now();
       deadline ??= now + retrySeconds * 1000;
       const remaining = deadline - now;
-      if (remaining <= 0) return yield* Effect.fail(new MigrationLocksBusy());
-      // Sleeping up to the deadline still buys a final attempt, not an idle wait before refusal.
-      yield* Effect.sleep(Math.min(remaining, backoff * (0.5 + Math.random() * 0.5)));
+      const delay = backoff * (0.5 + Math.random() * 0.5);
+      // Do not wait out the clock when there is no time for another backoff.
+      if (delay >= remaining) break;
+      yield* Effect.sleep(delay);
       backoff = Math.min(backoff * 2, 4000);
     }
-  }).pipe(
-    Effect.tapError((error) =>
-      error instanceof MigrationLocksBusy
-        ? reportLockHolders(db).pipe(Effect.timeout("3 seconds"), Effect.ignore)
-        : Effect.void,
-    ),
-  );
+    const sampled = yield* Effect.result(sampleLockHolders(db).pipe(Effect.timeout("3 seconds")));
+    return yield* Effect.fail(
+      new MigrationLocksBusy(Result.isSuccess(sampled) ? sampled.success : undefined),
+    );
+  });
 }

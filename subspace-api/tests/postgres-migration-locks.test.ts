@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test";
 import { Database as SQLite } from "bun:sqlite";
+import type { SQL } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { Cause } from "effect";
+import { Cause, Effect } from "effect";
 import { join } from "node:path";
 import { DeadlockError, LockTimeoutError, SqlError } from "effect/sql/SqlError";
 import {
   isMigrationLockTimeout,
+  MigrationLocksBusy,
+  migratePostgres,
   migrationClientPredicate,
   migrationLockRetrySeconds,
 } from "../src/db/postgres-migrations";
@@ -37,6 +40,40 @@ test("migration retries the driver's 55P03 through Drizzle's Effect Cause wrappe
       drizzleError(Cause.combine(Cause.fail(timeout), Cause.die(new Error("fixture defect")))),
     ),
   ).toBe(false);
+});
+
+test("the migrator returns lock diagnostics as data after rollback on advisory contention", async () => {
+  const dialect = new PgDialect();
+  const holder = { backend_type: "client backend", pid: 42, state: null, relations: ["users"] };
+  let inTransaction = false;
+  const db = {
+    execute: (query: SQL) =>
+      Effect.sync(() => {
+        const { sql } = dialect.sqlToQuery(query);
+        if (inTransaction) {
+          expect(sql).toContain("pg_try_advisory_xact_lock");
+          return [{ acquired: false }];
+        }
+        expect(sql).toContain("pg_catalog.pg_stat_activity");
+        return [holder];
+      }),
+    transaction: (work: (tx: unknown) => Effect.Effect<unknown, unknown>) =>
+      Effect.suspend(() => {
+        inTransaction = true;
+        return work(db).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              inTransaction = false;
+            }),
+          ),
+        );
+      }),
+  };
+  const result = await Effect.runPromise(
+    Effect.flip(migratePostgres(db as never, { retrySeconds: 0.001 })),
+  );
+  expect(result).toBeInstanceOf(MigrationLocksBusy);
+  expect((result as MigrationLocksBusy).holders).toEqual([holder]);
 });
 
 test("the PostgreSQL lock retry override is a bounded count of seconds", () => {
