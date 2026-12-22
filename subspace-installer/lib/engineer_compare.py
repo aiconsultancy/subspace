@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import partial
 import hashlib
 import json
@@ -207,25 +207,26 @@ def local_patches(objects, base, candidate, fork):
     return patches
 
 
-@dataclass
-class InputBudget:
-    remaining: int = MAX_INPUT_TOTAL
+def blob_reader(objects, limit=MAX_INPUT_TOTAL):
+    """One allowance per comparison. Charge before cat-file, including malformed text."""
+    remaining = limit
 
-    def read(self, objects, commit, path):
-        """Charge the listed size before cat-file, including unreadable or malformed inputs."""
+    def charge(size):
+        nonlocal remaining
+        if size > remaining:
+            raise ComparisonError("the comparison exceeds the aggregate input budget")
+        remaining -= size
+
+    def read(commit, path):
         entry, why = commit_entry(objects, commit, path)
-        if entry is None:
-            return None, why
-        if entry.size is not None and entry.size <= MAX_INPUT_BLOB:
-            if entry.size > self.remaining:
-                raise ComparisonError("the comparison exceeds the aggregate input budget")
-            self.remaining -= entry.size
-        return read_entry(objects, entry, commit, MAX_INPUT_BLOB)
+        return (None, why) if entry is None else read_entry(objects, entry, commit, MAX_INPUT_BLOB, charge=charge)
+
+    return read
 
 
 def read_file(span, commit, path):
     """The text of a regular file in commit, None when absent."""
-    text, why = span.inputs.read(span.objects, commit, path)
+    text, why = span.read(commit, path)
     if why is not None:
         raise ComparisonError(why)
     return text
@@ -323,8 +324,8 @@ def dependency_rows(span, change):
     path = next(path for path in (change.after, change.before) if path and dependency_parser(path))
     old = change.before and dependency_parser(change.before)
     new = change.after and dependency_parser(change.after)
-    before = read_file(span, span.base, change.before) if change.before else None
-    after = read_file(span, span.candidate, change.after) if change.after else None
+    before = read_file(span, span.base, change.before) if old else None
+    after = read_file(span, span.candidate, change.after) if new else None
     try:
         delta = entry_delta(old(before) if old and before else {}, new(after) if new and after else {})
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
@@ -413,7 +414,7 @@ def migration_risk(span, change):
     migration edited in place, which needs review whatever it holds. Unreadable SQL needs review, never passes."""
     if change.status[:1] == "M":
         return REVIEW, ["an existing migration was edited"]
-    text, _ = span.inputs.read(span.objects, span.candidate, change.after)
+    text, _ = span.read(span.candidate, change.after)
     if text is None:
         return REVIEW, ["the SQL could not be read"]
     if (code := sql_code(text, sqlite=change.after.startswith("subspace-api/drizzle-sqlite/"))) is None:
@@ -443,10 +444,9 @@ def template_rows(deployment, span, change):
 @dataclass(frozen=True)
 class Span:
     """The commit range every analyser reads, through the work store's offline reader."""
-    objects: Callable[..., Result]
+    read: Callable[[str, str], tuple[str | None, str | None]]
     base: str
     candidate: str
-    inputs: InputBudget = field(default_factory=InputBudget)
 
 
 @dataclass(frozen=True)
@@ -520,7 +520,7 @@ def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_ca
     upstream = changes(objects, base, candidate)
     upstream_paths = {path for change in upstream for path in change.paths()}
     patches = local_patches(objects, base, candidate, fork) if fork is not None else []
-    classes, span = path_classes(contracts, deployment), Span(objects, base, candidate)
+    classes, span = path_classes(contracts, deployment), Span(blob_reader(objects), base, candidate)
     evidence = Evidence({"base": base, "candidate": candidate, "fork": fork, "commits": [], "paths": [],
                          "localPatches": [], "overlap": [], "dependencies": [], "migrations": [],
                          "templateDrift": [] if deployment is not None else None}, evidence_limit)

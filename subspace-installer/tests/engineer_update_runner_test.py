@@ -20,6 +20,7 @@ from urllib.request import HTTPSHandler
 from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import engineer_git  # noqa: E402
 import engineer_update_runner as runner  # noqa: E402
 import github_app  # noqa: E402
 from engineer_checks import CheckReceipt  # noqa: E402
@@ -556,18 +557,31 @@ def validate(config, *args, **kwargs):
 
 
 class InputTests(unittest.TestCase):
-    def test_transfers_share_one_deadline_and_preserve_shorter_timeouts(self):
-        times = iter((0, 900, 1080, 1081))
+    def test_transfers_share_one_deadline_but_local_commands_remain_available(self):
+        times = iter((0, 0, 900, 1080, 1080, 1081))
         calls = []
-        launch = runner.budgeted_runner(runner.TRANSFER_SECONDS, clock=lambda: next(times),
-                                        execute=lambda *a, **kw: calls.append((a, kw)))
-        launch(["git"], timeout=120)
-        launch(["git"], {"HOME": "/"}, timeout=600, grouped=True, binary=True)
-        self.assertEqual(launch(["git"]).returncode, 124)
-        self.assertEqual(launch(["git"]).returncode, 124)
-        self.assertEqual(calls, [((["git"], None), {"timeout": 120}),
-                                 ((["git"], {"HOME": "/"}), {"timeout": 180, "grouped": True, "binary": True})])
 
+        def execute(args, env, **options):
+            calls.append((args[-1], options["timeout"]))
+            return engineer_git.Result(124 if args[-1] == "fetch" else 0)
+
+        with runner.transfer_budget(1080, runner.RetryableStoreError, clock=lambda: next(times)):
+            engineer_git.git(execute, "/repo", "ls-remote")
+            for verb in ("fetch", "push", "clone"):
+                with self.assertRaises(runner.RetryableStoreError):
+                    engineer_git.git(execute, "/repo", verb, timeout=600)
+            engineer_git.git(execute, "/repo", "diff")
+        engineer_git.git(execute, "/repo", "push")
+        self.assertEqual(calls, [("ls-remote", 120), ("fetch", 180), ("diff", 120), ("push", 120)])
+
+    def test_installed_check_limits_transfers_even_after_inventory(self):
+        with patch.object(runner, "check_with_budget") as check:
+            def verify(path):
+                def execute(args, env, **options):
+                    return engineer_git.Result(0, options["timeout"])
+                return engineer_git.git(execute, "/repo", "fetch", timeout=2000).stdout
+            check.side_effect = verify
+            self.assertTrue(1070 < runner.check_installation(runner.ENGINEER_CONFIG) <= 1080)
 
     def test_update_entry_reports_persistent_quarantine_and_reuses_busy_shape(self):
         with TemporaryDirectory() as work:

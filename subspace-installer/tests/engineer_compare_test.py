@@ -52,15 +52,12 @@ class CompareTests(unittest.TestCase):
         candidate = self.commit(self.upstream, "New", {"package.json": "{ }",
                                                        "subspace-api/drizzle/001.sql": "SELECT 1;"})
         with self.cache.work_store(self.upstream.as_uri()) as store:
-            span = engineer_compare.Span(store.objects, base, candidate, engineer_compare.InputBudget(5))
+            span = engineer_compare.Span(engineer_compare.blob_reader(store.objects, 5), base, candidate)
             manifest = engineer_compare.Change("M", "package.json", "package.json")
             sql = engineer_compare.Change("A", None, "subspace-api/drizzle/001.sql")
             engineer_compare.dependency_rows(span, manifest)
-            self.assertEqual(span.inputs.remaining, 0)
-            with patch.object(engineer_compare, "read_entry") as read, self.assertRaisesRegex(
-                    ComparisonError, "aggregate input budget"):
+            with self.assertRaisesRegex(ComparisonError, "aggregate input budget"):
                 engineer_compare.migration_rows(span, sql)
-            read.assert_not_called()
             self.assertEqual(len(compare(store.objects, base, candidate)["migrations"]), 1)
 
     def test_full_range_includes_skipped_releases_patches_and_both_sides_of_renames(self):
