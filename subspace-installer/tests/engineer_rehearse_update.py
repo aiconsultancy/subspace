@@ -1,0 +1,324 @@
+#!/usr/bin/python3 -IS
+"""Rehearse the SUB-174 update planner end to end on a disposable VM (SUB-174 option B). Never touches a fleet.
+
+Run as root, as the script itself, from a trusted, root-owned clean source archive, on a VM marked disposable
+(/etc/subspace-disposable):
+
+  engineer_rehearse_update.py --yes --fixtures DIR --bun PATH --bun-cache DIR --scratch TMPFS \\
+      --subspace-repo URL --stargate-repo URL --installed SUBSPACE STARGATE --candidate SUBSPACE STARGATE \\
+      [--subspace-tag TAG] [--stargate-release TAG] [--deployment URL COMMIT] [--ca FILE] [--answer prepare]
+
+It drives the real planner (engineer_updates.check) with the real update steps (engineer_update_runner.Production):
+compare, effective settings, decide and the pair test in bubblewrap, as an upgrade from the installed baseline. Three
+seams are stand-ins, and the evidence says so (rehearsal.standIns): resolve returns the named candidate rather than
+discovering releases; the baseline is the named installed commits rather than a survey of an installed fleet; and,
+with --deployment, deploy-repo selects an already-merged deployment commit whose pins.json pins exactly the
+candidate, rather than opening and following a forge pull request. integrate is skipped: a fork base is refused.
+A question is answered locally (--answer). The journal is a fresh state directory of its own, never a fleet's.
+Shareable evidence goes to /root/engineer-acceptance/: the plan, its selection and digest, each step and the pair
+receipts, the inputs and the tool versions. A rehearsal READY is not a production READY.
+"""
+
+import os
+import stat
+import sys
+
+GUARD = "engineer_prepare_update.py"  # Its archive checks import only os, stat and sys.
+
+
+def guard(invoked):
+    """The archive this script was started from, once proved, using engineer_prepare_update's own checks. That
+    sibling is itself refused unless it is a root-owned regular file in a root-owned directory no one else writes."""
+    here = os.path.dirname(os.path.abspath(invoked))
+    for path in (here, os.path.join(here, GUARD)):
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            sys.exit("engineer-rehearse-update: run only from a trusted, root-owned clean source archive.")
+    sys.path.insert(0, here)
+    import engineer_prepare_update
+
+    del sys.path[0]
+    return engineer_prepare_update.guard(invoked)
+
+
+STAND_INS = ("resolve", "baseline")
+SKIPPED = ("integrate",)
+RUNS = 12  # check() runs before the rehearsal gives up on a plan that neither finishes nor waits on a person.
+SCOPE = "subspace+stargate"
+
+
+def rehearsal_label(deployment):
+    return {"standIns": [*STAND_INS, *(["deploy-repo"] if deployment else [])], "skipped": list(SKIPPED)}
+
+
+def base_for(args, inputs, digest):
+    """The installed baseline as a fixed planner base: the named commits, no forks, the fixture settings' digest."""
+    base = {"components": {
+        "subspace": {"repository": args.subspace_repo, "commit": args.installed[0], "release": ""},
+        "stargate": {"repository": args.stargate_repo, "commit": args.installed[1], "release": args.stargate_release},
+    }, "forks": {}, "settingsDigest": digest(inputs.wire())}
+    if args.deployment:
+        base["deployment"] = {"repository": args.deployment[0], "commit": args.deployment[1]}
+    return base
+
+
+def target_for(args):
+    """The named candidate, as resolve's target."""
+    return {"subspace": {"repository": args.subspace_repo, "tag": args.subspace_tag, "commit": args.candidate[0]},
+            "stargate": {"repository": args.stargate_repo, "tag": args.stargate_release, "commit": args.candidate[1]}}
+
+
+def deployment_stand_in(cache, args):
+    """deploy-repo's stand-in: select the named, already-merged deployment commit, once it is proved to exist in its
+    repository and to pin exactly the candidate's two commits (pins.json). Never opens a pull request."""
+    from engineer_deploy_repo import PINS, DeployRepoError, read_pins
+    from engineer_updates import Outcome, done
+
+    repository, commit = args.deployment
+    wanted = dict(zip(("subspace", "stargate"), args.candidate))
+
+    def step(_plan, _selected, _context):
+        with cache.work_store(repository, pins=[(repository, commit)]) as store:
+            exists = store.objects("cat-file", "-e", f"{commit}^{{commit}}")
+            shown = store.objects("show", f"{commit}:{PINS}") if exists.ok else None
+        if shown is None or not shown.ok:
+            return Outcome.blocked({"action": "name a deployment commit that exists in the deployment repository",
+                                    "standIn": "stand-in, not rehearsed"}, operator=True)
+        try:
+            pins = {name: pinned.pin.commit for name, pinned in read_pins(shown.stdout).items()}
+        except DeployRepoError:
+            pins = None
+        if pins != wanted:
+            return Outcome.blocked({"action": "the deployment commit must pin exactly the candidate", "pins": pins,
+                                    "standIn": "stand-in, not rehearsed"}, operator=True)
+        chosen = {"deployment": {"repository": repository, "commit": commit}}
+        return done({"standIn": "stand-in, not rehearsed", "pins": pins}, selected=chosen)
+
+    return step
+
+
+def read_inputs(fixtures, bun, bun_cache):
+    """The fixture inputs prepare-inputs would publish, read the same way (root-owned), but never written anywhere."""
+    from engineer_update_runner import ROOT, UpdateInputs, read_object
+    from stargate_source import file_digest
+
+    options = fixtures / "options.json"
+    data = read_object(options, ROOT) if os.path.lexists(options) else {}
+    if os.path.lexists(fixtures / "installed.json"):
+        data = {**data, "installed": read_object(fixtures / "installed.json", ROOT)}
+    return UpdateInputs.from_json({**data, "fleet": read_object(fixtures / "fleet.json", ROOT),
+                                   "fixtureSecrets": read_object(fixtures / "fixture-secrets.json", ROOT),
+                                   "bun": str(bun), "bunCache": str(bun_cache), "bunDigest": file_digest(bun)})
+
+
+def refuse_used_state(state):
+    """Refuse a state directory that already holds an update_plans journal."""
+    import sqlite3
+
+    journal = state / "engineer.sqlite3"
+    if not journal.exists():
+        return
+    with sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='update_plans'").fetchone():
+            from engineer_evidence import Failure
+
+            raise Failure("the state directory already holds an update journal; give a fresh one")
+
+
+def answer_open(db, plan_id, option):
+    """Answer each open decision locally, as root would on the VM, and wake its decide step. True if any was."""
+    from engineer_decisions import decide_step
+    from engineer_plans import PlanStore
+
+    store, answered = PlanStore(db), False
+    for decision in store.plan_decisions(plan_id):
+        if decision.answer is None:
+            answered |= store.answer(plan_id, decision.key, option, by="local:0:root:rehearsal",
+                                     wake=decide_step(decision.key))
+    return answered
+
+
+def drive(db, steps, *, base, state, option, clock, runs=RUNS):
+    """Run the planner until its plan is ready or final, or waits on something no local answer gives: the last
+    check() result and every result on the way."""
+    from engineer_updates import Baseline, check
+
+    results = []
+    for _ in range(runs):
+        result = check(db, steps, scope=SCOPE, baseline=Baseline.fixed(base), state_dir=state, clock=clock)
+        results.append(result)
+        if result.get("state") == "deciding" and option and answer_open(db, result["plan"], option):
+            continue
+        if result.get("busy") or result.get("state") in ("preparing", "queued"):
+            continue
+        break
+    return results
+
+
+def plan_evidence(db, plan_id, label):
+    """What the rehearsal shares: the plan as show() gives it, its selection's digest and the pair receipts."""
+    from engineer_plans import digest
+    from engineer_updates import show
+
+    plan = show(db, plan_id) if plan_id is not None else None
+    if plan is None:
+        return {"rehearsal": label, "plan": None}
+    pair = next((step for step in plan["steps"] if step["name"] == "pair-test"), None)
+    return {"rehearsal": label, "plan": plan["id"], "state": plan["state"], "selected": plan["selected"],
+            "selectedDigest": digest(plan["selected"]) if plan["selected"] is not None else None,
+            "base": plan["base"], "target": plan["target"],
+            "steps": [{key: step[key] for key in ("name", "state", "attempts", "result")} for step in plan["steps"]],
+            "pairReceipts": ((pair or {}).get("result") or {}).get("receipts"), "decisions": plan["decisions"]}
+
+
+def versions(run):
+    """The tool versions the rehearsal ran with: each command's first line, or its exit status."""
+    found = {"python": sys.version.split()[0]}
+    for name, argv in (("git", ("git", "--version")), ("bwrap", ("bwrap", "--version")),
+                       ("os", ("sh", "-c", '. /etc/os-release && echo "$PRETTY_NAME"'))):
+        result = run(*argv, timeout=10, capture=True)
+        found[name] = (result.stdout or "").strip().splitlines()[0] if result.returncode == 0 and result.stdout \
+            else f"exit {result.returncode}"
+    return found
+
+
+def inputs_record(args, inputs):
+    from engineer_plans import digest
+
+    return {"subspaceRepository": args.subspace_repo, "stargateRepository": args.stargate_repo,
+            "installed": dict(zip(("subspace", "stargate"), args.installed)),
+            "candidate": dict(zip(("subspace", "stargate"), args.candidate)),
+            "subspaceTag": args.subspace_tag, "stargateRelease": args.stargate_release,
+            "deployment": dict(zip(("repository", "commit"), args.deployment)) if args.deployment else None,
+            "answer": args.answer, "bunDigest": inputs.bun_digest, "settingsDigest": digest(inputs.wire()),
+            "installedIsFixture": inputs.installed is None}
+
+
+def production_steps(args, inputs, cache, scratch, state):
+    """The real update steps, with the rehearsal's stand-ins in place of resolve and, if used, deploy-repo."""
+    from dataclasses import replace
+
+    from engineer_update_runner import Production
+
+    production = Production(cache, None, inputs, scratch, state, SCOPE, catalogue=None)
+    target = target_for(args)
+    steps = replace(production.steps(), resolve=lambda _base: target)
+    return replace(steps, deploy_repo=deployment_stand_in(cache, args) if args.deployment else None)
+
+
+def rehearse(args, *, run, clock, make_steps, wall=None, mkdtemp=None):
+    """Prove the VM disposable, then rehearse under the acceptance lock, recording into an Evidence. The exit code."""
+    from contextlib import closing
+    import json
+    from pathlib import Path
+    import sqlite3
+    import tempfile
+    import time
+
+    from engineer_acceptance_update import require_disposable
+    from engineer_evidence import Evidence, Failure, interrupt_on_termination
+    from engineer_plans import digest
+
+    if not args.yes:
+        sys.exit("engineer-rehearse-update: the rehearsal changes the VM: pass --yes")
+    mkdtemp = mkdtemp or (lambda parent: Path(tempfile.mkdtemp(prefix="rehearsal-", dir=parent)))
+    label = rehearsal_label(args.deployment)
+    try:
+        require_disposable(args.marker)
+        from engineer_acceptance import acceptance_lock
+
+        with interrupt_on_termination(), acceptance_lock(args.lock), \
+                Evidence(args.out, "rehearse-update", run, clock) as evidence:
+            inputs = read_inputs(args.fixtures, args.bun, args.bun_cache)
+            evidence.write("inputs.json", {"rehearsal": label, **inputs_record(args, inputs)})
+            evidence.write("versions.json", versions(evidence.run))
+            args.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+            state = mkdtemp(args.state)
+            refuse_used_state(state)
+            steps, base = make_steps(args, inputs, state), base_for(args, inputs, digest)
+            with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
+                results = drive(db, steps, base=base, state=state, option=args.answer,
+                                clock=wall or time.time)
+                last = results[-1] if results else {}
+                summary = plan_evidence(db, last.get("plan"), label)
+            evidence.write("plan.json", {**summary, "runs": results})
+            if summary.get("state") != "ready":
+                raise Failure(f"the plan ended {summary.get('state') or 'without a plan'}, not ready")
+            line = {key: summary[key] for key in ("rehearsal", "plan", "state", "selectedDigest")}
+            print(json.dumps(line, sort_keys=True))
+        return int(bool(evidence.failures))
+    except Failure as error:
+        print(f"engineer-rehearse-update: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("engineer-rehearse-update: interrupted", file=sys.stderr)
+        return 1
+
+
+def real_steps(args, inputs, state):
+    """The source cache, scratch and runner a guest provides, around production_steps."""
+    import time
+
+    from engineer_scratch import bounded_scratch
+    from engineer_source_cache import source_cache
+    from engineer_update_runner import transfer_runner
+
+    scratch = bounded_scratch(args.scratch, state)
+    credentials = (("http.sslCAInfo", str(args.ca)),) if args.ca else ()
+    runner = transfer_runner(time.monotonic() + 6 * 3600)
+    cache, why = source_cache(state / "sources", runner, schemes=("https", "file"), credentials=credentials)
+    if cache is None:
+        raise ValueError(why)
+    return production_steps(args, inputs, cache, scratch, state)
+
+
+def parser_commit(value):
+    if len(value) != 40 or any(char not in "0123456789abcdef" for char in value):
+        sys.exit("engineer-rehearse-update: --deployment needs a full commit SHA")
+    return value
+
+
+def parser():
+    import argparse
+    from pathlib import Path
+
+    def commit(value):
+        if len(value) != 40 or any(char not in "0123456789abcdef" for char in value):
+            raise argparse.ArgumentTypeError("a full commit SHA")
+        return value
+
+    parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parse.add_argument("--yes", action="store_true")
+    for option in ("--fixtures", "--bun", "--bun-cache", "--scratch"):
+        parse.add_argument(option, required=True, type=Path)
+    parse.add_argument("--subspace-repo", required=True)
+    parse.add_argument("--stargate-repo", required=True)
+    parse.add_argument("--installed", nargs=2, required=True, type=commit, metavar=("SUBSPACE", "STARGATE"))
+    parse.add_argument("--candidate", nargs=2, required=True, type=commit, metavar=("SUBSPACE", "STARGATE"))
+    parse.add_argument("--subspace-tag", default="")
+    parse.add_argument("--stargate-release", default="")
+    parse.add_argument("--deployment", nargs=2, metavar=("URL", "COMMIT"))
+    parse.add_argument("--ca", type=Path, help="CA bundle for a private HTTPS Git host")
+    parse.add_argument("--answer", choices=("prepare", "keep"), default="prepare")
+    parse.add_argument("--state", type=Path, default=Path("/var/lib/subspace-rehearsal"))
+    parse.add_argument("--out", type=Path, default=Path("/root/engineer-acceptance"))
+    parse.add_argument("--marker", type=Path, default=Path("/etc/subspace-disposable"))
+    parse.add_argument("--lock", type=Path, default=Path("/run/subspace-engineer-acceptance.lock"))
+    return parse
+
+
+def main(argv=None):
+    repo = guard(sys.argv[0] if __name__ == "__main__" else __file__)
+    import time
+
+    sys.path[:0] = [os.path.join(repo, "subspace-installer/lib"), os.path.join(repo, "subspace-installer/tests")]
+    from engineer_acceptance import command
+
+    args = parser().parse_args(argv)
+    if args.deployment:
+        args.deployment = (args.deployment[0], parser_commit(args.deployment[1]))
+    return rehearse(args, run=command, clock=time.monotonic, make_steps=real_steps)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

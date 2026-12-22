@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""The planner rehearsal harness, with fake steps only: the real run needs a disposable guest with bubblewrap."""
+
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import engineer_rehearse_update as rehearsal  # noqa: E402
+from engineer_decisions import Option, Question  # noqa: E402
+from engineer_plans import digest  # noqa: E402
+from engineer_update_policy import Reason  # noqa: E402
+from engineer_updates import Steps, done  # noqa: E402
+
+INSTALLED = ("b2b05b8bf" + "0" * 31, "9e99375e" + "0" * 32)
+CANDIDATE = ("450bd6fc21e469eb615af2e5fa76cd54e8eaf06c", "9e99375e94ca858f136aaec3af888f2e39ede340")
+DEPLOYMENT = ("https://10.50.60.11:8443/fleet/deployment.git", "d" * 40)
+CHOICE = Question(Reason.BEHAVIOUR_CHOICE, rehearsal.SCOPE, "Keep the current tested pair",
+                  "Prepare the candidate (tested choices 0)",
+                  (Option("prepare", "Prepare candidate", "Candidate pair checks passed."),
+                   Option("keep", "Keep current", "Current pair checks passed.")),
+                  "keep", "The current installation continues unchanged.", (("irc", "auth"),), tested_pair=True)
+RECEIPTS = [{"name": "installer-plan", "status": "exited", "exitCode": 0}]
+
+
+def arguments(**overrides):
+    values = {"yes": True, "subspace_repo": "https://10.50.60.11:8443/oss/subspace.git",
+              "stargate_repo": "https://10.50.60.11:8443/oss/stargate.git", "installed": INSTALLED,
+              "candidate": CANDIDATE, "subspace_tag": "subspace-desktop-v1.1.0", "stargate_release": "v0.2.0",
+              "deployment": None, "answer": "prepare"}
+    return SimpleNamespace(**{**values, **overrides})
+
+
+class Inputs:
+    bun_digest, installed = "b" * 64, None
+
+    def wire(self):
+        return {"fleet": {"fleet": "example"}}
+
+
+class PinnedCache:
+    """A source cache whose one deployment commit has pins.json, or none at all."""
+
+    def __init__(self, pins):
+        self.pins = pins
+
+    @contextmanager
+    def work_store(self, _repository, *, pins=()):
+        def objects(*argv, binary=False):
+            if self.pins is None:
+                return SimpleNamespace(ok=False, stdout="")
+            body = {name: {"repository": "https://github.com/example/" + name, "commit": commit}
+                    for name, commit in self.pins.items()}
+            return SimpleNamespace(ok=True, stdout=json.dumps(body) if argv[0] == "show" else "")
+        yield SimpleNamespace(objects=objects)
+
+
+def fake_steps(args, cache=None):
+    calls = []
+
+    def effective(_base, _target, answers):
+        calls.append(("effective", dict(answers)))
+        return done({"remaining": ["irc.auth"], "question": CHOICE})
+
+    def pair_test(selected):
+        calls.append(("pair-test", selected))
+        return done({"receipts": RECEIPTS})
+
+    target = rehearsal.target_for(args)
+    deploy = rehearsal.deployment_stand_in(cache, args) if args.deployment else None
+    return Steps(lambda _base: target, lambda _base, _target: {}, effective, pair_test, deploy_repo=deploy), calls
+
+
+class RehearsalTests(unittest.TestCase):
+    def setUp(self):
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.db = self.enterContext(closing(sqlite3.connect(self.state / "engineer.sqlite3")))
+
+    def drive(self, args, steps):
+        base = rehearsal.base_for(args, Inputs(), digest)
+        results = rehearsal.drive(self.db, steps, base=base, state=self.state, option=args.answer, clock=lambda: 1_000_000)
+        return results, rehearsal.plan_evidence(self.db, results[-1].get("plan"), rehearsal.rehearsal_label(args.deployment))
+
+    def test_the_real_planner_reaches_ready_with_a_local_answer_and_records_the_rehearsal(self):
+        args = arguments()
+        steps, calls = fake_steps(args)
+        results, evidence = self.drive(args, steps)
+        self.assertEqual([result["state"] for result in results], ["deciding", "ready"])
+        self.assertEqual(evidence["rehearsal"], {"standIns": ["resolve", "baseline"], "skipped": ["integrate"]})
+        self.assertEqual(evidence["selected"]["components"]["subspace"]["commit"], CANDIDATE[0])
+        self.assertEqual(evidence["selectedDigest"], digest(evidence["selected"]))
+        self.assertEqual(evidence["pairReceipts"], RECEIPTS)
+        self.assertEqual(evidence["base"]["components"]["subspace"]["commit"], INSTALLED[0])
+        self.assertEqual(evidence["decisions"][0]["answer"], "prepare")
+        self.assertIn(("pair-test", evidence["selected"]), calls)
+        self.assertEqual({step["name"].partition(":")[0] for step in evidence["steps"]},
+                         {"resolve", "compare", "effective", "decide", "pair-test"})
+
+    def test_a_keep_answer_is_not_ready(self):
+        args = arguments(answer="keep")
+        results, evidence = self.drive(args, fake_steps(args)[0])
+        self.assertEqual(evidence["state"], "blocked")
+        self.assertIsNone(evidence["selected"])
+
+    def test_the_deployment_stand_in_selects_the_merged_commit_that_pins_the_candidate(self):
+        args = arguments(deployment=DEPLOYMENT)
+        steps, _ = fake_steps(args, PinnedCache(dict(zip(("subspace", "stargate"), CANDIDATE))))
+        results, evidence = self.drive(args, steps)
+        self.assertEqual(evidence["state"], "ready")
+        self.assertEqual(evidence["selected"]["deployment"], {"repository": DEPLOYMENT[0], "commit": DEPLOYMENT[1]})
+        self.assertIn("deploy-repo", evidence["rehearsal"]["standIns"])
+        deploy = next(step for step in evidence["steps"] if step["name"] == "deploy-repo")
+        self.assertEqual(deploy["result"]["standIn"], "stand-in, not rehearsed")
+
+    def test_the_deployment_stand_in_refuses_other_pins_or_a_missing_commit(self):
+        args = arguments(deployment=DEPLOYMENT)
+        for pins in ({"subspace": INSTALLED[0], "stargate": CANDIDATE[1]}, None):
+            with self.subTest(pins=pins):
+                step = rehearsal.deployment_stand_in(PinnedCache(pins), args)
+                outcome = step(None, None, None)
+                self.assertEqual(outcome.state.value, "blocked")
+                self.assertIsNone(outcome.selected)
+
+    def test_a_state_directory_with_an_update_journal_is_refused(self):
+        from engineer_evidence import Failure
+        from engineer_plans import PlanStore
+
+        rehearsal.refuse_used_state(self.state)  # an empty journal file is not one
+        PlanStore(self.db)
+        with self.assertRaises(Failure):
+            rehearsal.refuse_used_state(self.state)
+
+
+class EntryTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.args = arguments(marker=self.root / "marker", lock=self.root / "lock", out=self.root / "evidence",
+                              state=self.root / "state", fixtures=self.root, bun=self.root / "bun",
+                              bun_cache=self.root)
+
+    def rehearse(self, **patches):
+        def run(*argv, timeout, capture):
+            return SimpleNamespace(returncode=0, stdout=f"{argv[0]} 1.0\n")
+
+        output, errors = StringIO(), StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            code = rehearsal.rehearse(self.args, run=run, clock=lambda: 0,
+                                      make_steps=lambda args, _inputs, _state: fake_steps(args)[0], **patches)
+        return code, output.getvalue(), errors.getvalue()
+
+    def test_without_the_disposable_marker_nothing_is_created(self):
+        code, _, errors = self.rehearse()
+        self.assertEqual(code, 1)
+        self.assertIn("disposable VM marker", errors)
+        self.assertFalse(self.args.out.exists() or self.args.state.exists())
+
+    def test_without_yes_it_refuses(self):
+        self.args.yes = False
+        with self.assertRaises(SystemExit):
+            self.rehearse()
+
+    def test_a_rehearsal_writes_its_evidence_and_says_it_is_one(self):
+        with patch("engineer_acceptance_update.require_disposable"), \
+                patch.object(rehearsal, "read_inputs", return_value=Inputs()):
+            code, output, errors = self.rehearse()
+        self.assertEqual((code, errors), (0, ""))
+        line = json.loads(output.splitlines()[0])
+        self.assertEqual((line["state"], line["rehearsal"]["standIns"]), ("ready", ["resolve", "baseline"]))
+        [run] = [path for path in self.args.out.iterdir() if path.is_dir()]
+        plan = json.loads((run / "plan.json").read_text())
+        self.assertEqual(plan["selectedDigest"], line["selectedDigest"])
+        self.assertEqual(json.loads((run / "inputs.json").read_text())["candidate"]["subspace"], CANDIDATE[0])
+        self.assertEqual(json.loads((run / "versions.json").read_text())["git"], "git 1.0")
+        self.assertEqual((run / "outcome.txt").read_text(), "passed\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
