@@ -15,6 +15,7 @@ import {
 
 import {
   corruptDocx,
+  pngBytes,
   sampleDocx,
   sampleLog,
   sampleMarkdown,
@@ -70,7 +71,45 @@ function declared(
 export const SAMPLE_DOCX_BYTES = 1434;
 export const SAMPLE_XLSX_BYTES = 3202;
 
+/** PLAT-12 has two versions of the session list and a session detail. */
+export const designImages = [
+  "sessions-draft.png",
+  "sessions.png",
+  "session-detail.png",
+].map((fileName, index) =>
+  sample(14 + index, {
+    projectKey: "PLAT",
+    area: "media",
+    fileName,
+    contentType: "image/png",
+    bytes: () =>
+      pngBytes(320, 200, (x, y) => {
+        if (y < 25 || (x < 48 && index !== 0)) return [41, 58, 87];
+
+        if (x < 60 || x > 307 || y < 36 || y > 183) return [236, 241, 249];
+
+        if (y < 44 && x < 166) return [55, 91, 142];
+
+        if (y < 56 || (index !== 2 && y % 32 < 5)) return [236, 241, 249];
+
+        if (x > 248 && x < 297 && y % 32 > 12 && y % 32 < 24)
+          return [53, 139, 145];
+
+        if (
+          x > 73 &&
+          x < (index === 2 ? 221 : 162) &&
+          y % 32 > 16 &&
+          y % 32 < 21
+        )
+          return [139, 157, 184];
+
+        return [255, 255, 255];
+      }),
+  }),
+);
+
 export const sampleFiles: readonly SampleFile[] = [
+  ...designImages,
   sample(1, {
     projectKey: "PLAT",
     area: "attachments",
@@ -202,7 +241,9 @@ export function sampleAttachments(projectKey = "PLAT"): Attachment[] {
 /** Markdown image lines for a project's sample images, for issue and comment bodies. */
 export function sampleImages(projectKey = "PLAT"): string[] {
   return sampleFiles.flatMap((file) =>
-    file.projectKey === projectKey && file.area === "media"
+    file.projectKey === projectKey &&
+    file.area === "media" &&
+    !designImages.includes(file)
       ? [`![${file.fileName}](${sampleFileUrl(file)})`]
       : [],
   );

@@ -1,4 +1,5 @@
 import { useServices } from "@/app/services-context.ts";
+import { issueKeys } from "@/integrations/issues/keys.ts";
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
 import {
@@ -30,6 +31,13 @@ export function useDecisionRefresh(
   };
 
   useLiveRefresh(projectKey === undefined ? [] : [projectKey], (change) => {
+    const design = decision?.choices?.designApproval;
+
+    if (design && (change === null || change.issueId === design.issueId))
+      void queryClient.invalidateQueries({
+        queryKey: issueKeys.detail(design.issueId),
+      });
+
     const linked =
       change === null ||
       decision?.issues.items.some((issue) => issue.id === change.issueId);

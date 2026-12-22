@@ -1,3 +1,4 @@
+import { DesignScreenshots } from "@/components/patterns/DesignScreenshots.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { RefText } from "@/components/content";
@@ -33,6 +34,12 @@ export function DecisionTitle({ decision, logged }: DecisionTitleProps) {
         <output className="block">
           <Callout tone="info">Decision logged.</Callout>
         </output>
+      ) : null}
+      {decision.choices?.designApproval ? (
+        <DesignScreenshots
+          issueId={decision.choices.designApproval.issueId}
+          target={decision.choices.designApproval}
+        />
       ) : null}
     </>
   );

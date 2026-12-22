@@ -1,4 +1,5 @@
 import { useServices } from "@/app/services-context.ts";
+import { documentKeys } from "@/integrations/documents/keys.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
@@ -71,6 +72,12 @@ export function useIssueLive(
       return;
 
     void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
+
+    // A design may have gained revisions since its history was opened.
+    if (change === null || change.issueId === issue?.id)
+      void queryClient.invalidateQueries({
+        queryKey: documentKeys.issueDocuments,
+      });
 
     // Evidence and activity are keyed by the issue's UUID.
     if (issue && issue.id !== key)

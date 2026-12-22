@@ -23,7 +23,10 @@ import type {
 
 function readableDocument(reference: string) {
   const wanted = reference.toUpperCase();
-  const document = issueDocuments.find((item) => item.reference === wanted);
+
+  const document = issueDocuments.find(
+    (item) => item.reference === wanted || item.id.toUpperCase() === wanted,
+  );
 
   return document && findIssue(document.issueId) ? document : undefined;
 }
@@ -109,6 +112,33 @@ export const handlers = [
             right.createdAt.localeCompare(left.createdAt) ||
             left.id.localeCompare(right.id),
         );
+
+      return pageResponse(items, url);
+    }),
+  ),
+  http.get<{ reference: string }>(
+    "*/api/v1/issues/:reference/documents",
+    mockRoute(({ params, request }) => {
+      const issue = findIssue(params.reference);
+
+      if (!issue) return problem(404, "Issue not found.");
+
+      const url = new URL(request.url);
+      const type = url.searchParams.get("type");
+      const archives = url.searchParams.get("includeArchived") === "true";
+
+      const items = issueDocuments
+        .filter(
+          (item) =>
+            item.issueId === issue.id &&
+            (type === null || item.type === type) &&
+            (archives || item.archivedAt === null),
+        )
+        .map((item) => {
+          const { content: _content, ...metadata } = detail(item);
+
+          return metadata;
+        });
 
       return pageResponse(items, url);
     }),

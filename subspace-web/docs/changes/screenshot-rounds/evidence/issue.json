@@ -1,0 +1,5 @@
+{
+  "title": "Choose a design round on an issue",
+  "crop": [210, 135, 1032, 677],
+  "panels": [{ "image": "issue-before.png" }, { "image": "issue-after.png" }]
+}

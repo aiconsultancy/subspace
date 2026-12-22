@@ -60,6 +60,9 @@ export type TodoChange = Omit<
   "version"
 >;
 
+export type IssueDesign =
+  Get<"/api/v1/issues/{reference}/documents">["items"][number];
+
 export type Attachment =
   Get<"/api/v1/issues/{reference}/attachments">["items"][number];
 

@@ -11,10 +11,13 @@ import {
   attachmentType,
 } from "@/lib/files/attachment-rules.ts";
 import {
+  designImages,
   sampleAttachment,
   sampleAttachments,
+  sampleFileUrl,
   sampleFiles,
 } from "@/mocks/fixtures/files.ts";
+import { people, personOf } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { onMockReset } from "@/mocks/state.ts";
 
@@ -182,6 +185,40 @@ function attachmentFrom(file: File, bytes: Uint8Array): Attachment | Response {
 }
 
 export const handlers = [
+  http.get<{ reference: string }>(
+    "*/api/v1/issues/:reference/images",
+    mockRoute(({ params, request }) => {
+      const issue = findIssue(params.reference);
+
+      if (!issue) return problem(404, missingIssue);
+
+      const files =
+        keyOf(issue) === "PLAT-12"
+          ? designImages
+          : sampleFiles.filter(
+              (item) =>
+                item.area === "media" &&
+                carriers[keyOf(issue)] === item.projectKey &&
+                !designImages.includes(item),
+            );
+
+      return pageResponse(
+        files.map((file) => ({
+          id: file.id,
+          issueId: issue.id,
+          url: sampleFileUrl(file),
+          fileName: file.fileName,
+          contentType: file.contentType,
+          sizeBytes: file.sizeBytes,
+          sha256: sampleAttachment(file).sha256,
+          createdAt: "2026-11-28T12:00:00Z",
+          uploadedBy: personOf(people.ada),
+          relayedCrew: null,
+        })),
+        new URL(request.url),
+      );
+    }),
+  ),
   http.get(
     "*/api/v1/issues/:reference/attachments",
     mockRoute(({ params, request }) => {

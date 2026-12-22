@@ -15,8 +15,10 @@ import {
   fetchActivity,
   fetchAttachments,
   fetchChildren,
+  fetchDesigns,
   fetchIssue,
   fetchIssueEvidenceEntry,
+  fetchIssueImages,
   fetchIssuePullRequests,
   fetchIssues,
   fetchLabels,
@@ -121,6 +123,25 @@ export function useRelations(key: string, cursor: string | null) {
     queryKey: issueKeys.relationsAfter(key, cursor ?? ""),
     queryFn: async () => fetchRelations(api, key, cursor ?? ""),
     enabled: cursor !== null,
+  });
+}
+
+export function useDesigns(issueId: string) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.designs(issueId),
+    queryFn: async () => fetchDesigns(api, issueId),
+  });
+}
+
+export function useIssueImages(issueId: string, enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.images(issueId),
+    queryFn: async () => fetchIssueImages(api, issueId),
+    enabled,
   });
 }
 
