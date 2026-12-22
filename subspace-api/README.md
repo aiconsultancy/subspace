@@ -379,11 +379,52 @@ and then `cursor` to page through the same project's linked document.
 Append `/{number}` to read one published revision's title and Markdown.
 `revisionNumber` identifies that snapshot. The document type, archive state,
 `version` and `latestRevisionNumber` describe the document now. Both reads
-include the revision timestamp and `authorUserId`. Only the first publication
-has a recorded author in existing project documents. Later revisions without
-a recorded author return `null`. The original document URL still reads the
-latest content. Removing the project link also removes access through these
-URLs.
+include the revision timestamp and `authorUserId`. New revisions record the
+publishing member. The creator is known for revision one of older documents.
+Other historical revisions without a recorded author return `null`. The original
+document URL reads the latest content. Removing the project link removes access
+through these URLs.
+
+### Private document drafts
+
+Each editor has one private draft per document. Open the same draft from any
+linked project where you can edit it. Use this base path with the project key or
+UUID, the kind `issue` or `project`, and the document UUID.
+
+```text
+/api/v1/projects/{project}/document-drafts/{kind}/{documentId}
+```
+
+| Method | Path       | Action                                                                                         |
+| ------ | ---------- | ---------------------------------------------------------------------------------------------- |
+| `GET`  | Base path  | Read `latestRevision` and your `draft`, which is `null` until you save.                        |
+| `PUT`  | Base path  | Save `baseRevision`, `title` and `content`. Include the current `token` when updating a draft. |
+| `POST` | `/publish` | Send `{token}` to publish a changed title or body and clear the draft in one transaction.      |
+| `POST` | `/discard` | Send `{token}` to clear the draft.                                                             |
+
+A save returns the new draft token. The first save uses the current published
+revision as its base. Later saves keep the draft's original base. Competing
+edits with an older token and publication against an older base return 409.
+Keep any local edits and reload the current document and draft before retrying.
+To restore an older snapshot, copy its title and content into a new draft based
+on the current revision, then publish. Publishing an unchanged draft clears it
+without adding a revision.
+
+Draft content can be empty and has the same 65,536-character limit as published
+content. Saving trims the title. Edit access is required on the active host and
+all source projects. A shared document needs a current link and a known source.
+An issue document needs an active issue in the host project and follows the
+existing issue document edit permissions. Archived documents cannot be edited.
+Drafts are hidden when the author loses edit access. They have no automatic
+expiry. Issue publication uses the existing media, activity and approval rules. Earlier
+published revisions and their evidence remain available through their existing
+routes.
+
+Apply the draft migration with `bun run db:migrate` before starting the updated
+API. PostgreSQL adds the private draft table and a nullable revision author.
+SQLite also rebuilds the project revision table in its migration transaction,
+copying the existing revision rows. The migration leaves historical revision
+attribution unset where no editor was recorded.
 
 ## Issue evidence
 

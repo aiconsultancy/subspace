@@ -17,6 +17,20 @@ import type {
   ProjectRow,
 } from "./contract";
 
+export function issueDocumentEditRefusal(member: Member) {
+  if (
+    member.rearAdmiralDocumentWrites &&
+    member.agentRank &&
+    (member.agentRank !== "rearAdmiral" || !member.keyCredential)
+  ) {
+    return problem(
+      403,
+      "Ask your rear admiral to make this change through their signed Subspace connection.",
+    );
+  }
+  return undefined;
+}
+
 type Store = Pick<DocumentWriteStore, "issue" | "writableProject" | "project">;
 
 function requireIssue(store: Store, reference: string) {

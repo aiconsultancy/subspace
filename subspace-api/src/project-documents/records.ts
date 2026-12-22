@@ -13,7 +13,7 @@ import {
 import type { ProjectDocumentStore } from "../stores/project-document-references/contract";
 import { projectDocumentStorePostgres } from "../stores/project-document-references/postgres";
 import { projectDocumentStoreSqlite } from "../stores/project-document-references/sqlite";
-import { Line, PageQuery, pageOf, Paragraph, Timestamp, Uuid } from "../validation";
+import { DocumentContent, Line, PageQuery, pageOf, Timestamp, Uuid } from "../validation";
 import { TypeSummary } from "./types";
 
 const Summary = Schema.Struct({
@@ -24,7 +24,7 @@ const Summary = Schema.Struct({
   archivedAt: Schema.NullOr(Timestamp),
   documentType: Schema.NullOr(TypeSummary),
 });
-export const ProjectDocument = Schema.Struct({ ...Summary.fields, content: Paragraph(65_536) });
+export const ProjectDocument = Schema.Struct({ ...Summary.fields, content: DocumentContent });
 const revisionFields = {
   createdAt: Timestamp,
   authorUserId: Schema.NullOr(Uuid),

@@ -6,7 +6,7 @@ import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { lockInitiativeWrites } from "./organisation-lock";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { endpointErrors, problem } from "./problems";
+import { endpointErrors } from "./problems";
 import { Person } from "./projects";
 import { reviewKinds } from "./schema";
 import type { DocumentReadStore } from "./stores/document-reads/contract";
@@ -20,10 +20,15 @@ import {
 } from "./stores/document-reads/policy";
 import { documentReadStorePostgres } from "./stores/document-reads/postgres";
 import { documentReadStoreSqlite } from "./stores/document-reads/sqlite";
-import { changeDocumentWith, createDocumentWith } from "./stores/issue-document-writes/policy";
+import {
+  changeDocumentWith,
+  createDocumentWith,
+  issueDocumentEditRefusal,
+} from "./stores/issue-document-writes/policy";
 import { documentWritesPostgres } from "./stores/issue-document-writes/postgres";
 import { changeDocumentSqlite, createDocumentSqlite } from "./stores/issue-document-writes/sqlite";
 import {
+  DocumentContent,
   Line,
   NullableString,
   PageQuery,
@@ -37,7 +42,7 @@ import {
 export const ReviewKind = Schema.Literals(reviewKinds);
 const RevisionBody = {
   title: Line(200),
-  content: Paragraph(65_536),
+  content: DocumentContent,
   note: Schema.optional(Schema.NullOr(Paragraph(2000))),
 };
 export const CreateDocument = Schema.Struct({
@@ -154,18 +159,8 @@ export function changeDocument(
   reference: string,
   change: typeof EditDocument.Type | boolean,
 ) {
-  if (
-    member.rearAdmiralDocumentWrites &&
-    member.agentRank &&
-    (member.agentRank !== "rearAdmiral" || !member.keyCredential)
-  ) {
-    return Effect.fail(
-      problem(
-        403,
-        "Ask your rear admiral to make this change through their signed Subspace connection.",
-      ),
-    );
-  }
+  const refusal = issueDocumentEditRefusal(member);
+  if (refusal) return Effect.fail(refusal);
 
   return onBackend({
     postgres: (db) =>
