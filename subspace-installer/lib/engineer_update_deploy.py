@@ -71,6 +71,7 @@ class Pending:
     refused: str | None = None
     reconcile_started: int | None = None
     reconcile_passes: int = 0
+    create_recovered: bool = False
 
 
 @dataclass(frozen=True)
@@ -891,17 +892,15 @@ class Run:
                 self.suspend_reconciliation()
                 pending = self.checkpoint.pending
             if recovery_due(pending.reconcile_started, int(self.clock())):
-                # A crash can leave only the durable push intent. Prove that exact first
-                # push landed before starting a separate window for the first PR lookup.
-                if (checkpoint.pull is None and checkpoint.head is None and pending.attempted
-                        and not (pending.delivered or pending.create_attempted or pending.visibility_polls)
-                        and not self.step.forge.observing
-                        and self.step.forge.remote_head(checkpoint.branch) == pending.intended):
-                    self.mark_delivered()
-                    self.suspend_reconciliation()
-                    self.start_reconciliation()
-                    return self.bind_pending(self.publication())
-                pull = self.publication().recover(checkpoint.pull, pending.intended)
+                publication = self.publication()
+                window = publication.first_create_window(
+                    pending.intended, int(self.clock()), pushed=pending.attempted,
+                    prior=(checkpoint.pull or checkpoint.head or pending.create_attempted
+                           or pending.create_polls or pending.visibility_polls), recovered=pending.create_recovered)
+                if window:
+                    self.update_pending(**window)
+                    return self.bind_pending(publication)
+                pull = publication.recover(checkpoint.pull, pending.intended)
                 self.confirm(pull)
                 return pull
             self.start_reconciliation()

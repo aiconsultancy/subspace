@@ -721,6 +721,7 @@ class ProductionDeployTests(ProductionDeployFixture):
             with closing(sqlite3.connect(state / "engineer.sqlite3")) as db, patch.object(self, "state", state), \
                     patch.object(self, "db", db):
                 return self.plan_with(self.production(self.deployment_forge, cache="writer-cache"))
+        self.clock.now += 120
         self.die_after_push = True
         with self.assertRaises(SystemExit):
             write()

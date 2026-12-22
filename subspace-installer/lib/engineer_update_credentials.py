@@ -105,7 +105,8 @@ class PublicationCredentials:
         if owner not in self.tokens:
             names = sorted(repo.split("/")[1] for repo in self.repositories if repo.split("/")[0] == owner)
             try:
-                self.tokens[owner] = self.mint(self.credentials_path(), dict(PUBLICATION_PERMISSIONS), names,
+                scope = {name: level if self.writer is True else "read" for name, level in PUBLICATION_PERMISSIONS.items()}
+                self.tokens[owner] = self.mint(self.credentials_path(), scope, names,
                                                filenames=app_credentials(owner), repository_owner=owner)
             except GitHubAppUnavailable as error:
                 raise NoAnswer(str(error), retry_after=error.retry_after) from None

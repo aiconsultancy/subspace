@@ -336,6 +336,18 @@ class ForkPublicationTests(ProductionFixture):
                 self.assertFalse(intent_path(mirror).exists())
         self.assertEqual(fx.pushes, [])
 
+    def test_expired_fork_push_after_delivery_proves_the_ref_before_first_create(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        with patch("engineer_forge.Publication.bind", side_effect=SystemExit), self.assertRaises(SystemExit):
+            fx.run(101)
+        self.assertTrue(fx.read(plan)["external"]["integration"]["delivered"])
+        self.assertFalse(fx.local.pulls())
+        self.assertEqual(fx.run(7500)["state"], "waiting")
+        self.assertEqual(len(fx.local.pulls()), 1)
+        self.assertEqual(len(fx.pushes), 1)
+
     def test_throttled_fork_create_retries_without_pushing_again(self):
         self.fixture.clean_release()
         fx = self.fork_publication()

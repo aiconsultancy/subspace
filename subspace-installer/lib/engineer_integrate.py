@@ -135,6 +135,7 @@ class Checkpoint:
     number_polls: int = 0
     reconcile_started: int | None = None
     reconcile_passes: int = 0
+    create_recovered: bool = False
     refused: str | None = None
 
     @classmethod
@@ -793,7 +794,15 @@ class Integrator:
 
                     now = context.store.now()
                     if recovery_due(checkpoint.reconcile_started, now):
-                        pull = publication.pull.recover(checkpoint.number, checkpoint.tested_head)
+                        window = publication.pull.first_create_window(
+                            checkpoint.tested_head, now, pushed=checkpoint.push_attempts,
+                            prior=(checkpoint.number or checkpoint.create_attempted or checkpoint.create_polls
+                                   or checkpoint.ref_polls), recovered=checkpoint.create_recovered)
+                        if window:
+                            record(**window)
+                            pull = self._publish(plan, fork, publication, checkpoint, record, within_budget)
+                        else:
+                            pull = publication.pull.recover(checkpoint.number, checkpoint.tested_head)
                     else:
                         record(**start_reconciliation(checkpoint.reconcile_started, checkpoint.reconcile_passes, now))
                         pull = self._publish(plan, fork, publication, checkpoint, record, within_budget)

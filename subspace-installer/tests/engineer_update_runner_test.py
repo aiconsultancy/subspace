@@ -851,6 +851,9 @@ class InputTests(unittest.TestCase):
             forge.push_environment()
         self.assertEqual(calls, [(path, PUBLICATION_PERMISSIONS, ["fork", "gateway"], app_credentials("example-org"), "example-org"),
                                  (path, PUBLICATION_PERMISSIONS, ["deployment"], app_credentials("example-other"), "example-other")])
+        peer = PublicationCredentials("app", ["example-org/gateway"], path, mint=mint, writer=False)
+        peer.forge("example-org/gateway").push_environment()
+        self.assertEqual(calls[-1][1], dict.fromkeys(PUBLICATION_PERMISSIONS, "read"))
         with self.assertRaisesRegex(ForgeError, "outside"):
             publication.forge("example-org/other")
         with self.assertRaisesRegex(ForgeError, "only one"):

@@ -27,6 +27,17 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         self.fx.clean_release()
         self.deployment_remote()
 
+    def test_expired_push_after_delivery_gets_only_one_fresh_first_create_window(self):
+        with patch("engineer_forge.Publication.bind", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.plan()
+            self.clock.now += 7200
+            with self.assertRaises(SystemExit):
+                self.plan()
+        self.clock.now += 7200
+        self.assertEqual(self.plan()["state"], "blocked")
+        self.assertEqual((self.push_count, self.github.posts), (1, 0))
+
     def test_throttled_create_stops_requests_and_does_not_count_a_visibility_poll(self):
         headers = Message()
         headers["Retry-After"] = "900"
