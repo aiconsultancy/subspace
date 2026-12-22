@@ -69,6 +69,12 @@ On a shared VM coordinate one heavy job at a time unless the operator
 provides independent capacity. Include pushes with expensive hooks, large
 builds, full suites and database test runs. Continue light work in parallel.
 
+Light checks take no fleet lock and do not go through `fleet-job`: targeted
+tests, lint, a type check, a single test module, or a light push that the
+router gives no project checks. Only heavy jobs do: full suites, large
+builds, database runs and pushes with expensive hooks. Never wrap anything
+in a raw `flock` on `/opt/subspace-fleet`.
+
 1. Prepare the checkout and pin the head first. Crew ask their captain.
    $build_admission
 2. Before starting, check `uptime`, `nproc`, `free -h` and the ship's
@@ -79,14 +85,20 @@ builds, full suites and database test runs. Continue light work in parallel.
    The ship shares memory with its crew and reviewers. File cache counts
    too. Spare VM memory does not rule out ship throttling. Respect local
    stop limits. Defer extra reviews and cap build workers at the source.
-3. $build_lock
-   authorised Rust push from a branch with the correct upstream, use
-   `flock -n -E 75 --close /opt/subspace-fleet env CARGO_BUILD_JOBS=2 git push`.
-   Substitute the actual approved command and explicit destination when
-   needed. Keep normal hooks and all checks. This lock only coordinates
-   participants on the same filesystem. $build_busy
-   A child can also exit 75, so check whether it started. If the lock is
-   unavailable, coordinate directly through the rear admiral.
+3. Run each heavy check, build or suite through `fleet-job`, so the fleet
+   sees it in the job ledger. For example,
+   `fleet-job run --label check:desktop -- env CARGO_BUILD_JOBS=2 make check`.
+   Push a pinned head with
+   `env CARGO_BUILD_JOBS=2 fleet-job push --repo KEY --branch NAME --head SHA`.
+   A captain that delegates coding has its crew run the push. Add
+   `--ship-lock NAME` for a lock local to your ship. Substitute the actual
+   approved command when needed. Keep normal hooks and all checks, and never
+   use `--no-verify`. The fleet lock only coordinates participants on the
+   same filesystem.
+   $build_lock
+   $build_busy
+   A job can also exit 75 itself, so check its state in `fleet-job status`.
+   If `fleet-job` is unavailable, coordinate directly through the rear admiral.
 4. $build_handoff Record the head, step, exit status, peak usage
    if known and whether anything was published. Check for surviving jobs
    before handing over. A closed task can leave a build running. If you

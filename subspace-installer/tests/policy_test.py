@@ -2185,7 +2185,7 @@ class CaptainPolicyTests(unittest.TestCase):
                         self.assertIn("systemPackages", text)
                         self.assertEqual(text.count("### Shared build capacity"), 1)
                         self.assertIn("memory.events", text)
-                        self.assertIn("flock -n -E 75 --close /opt/subspace-fleet", text)
+                        self.assertIn("fleet-job run --label", text)
                         self.assertIn("CARGO_BUILD_JOBS=2", text)
                         self.assertEqual(text.count("### Fresh independent reviews"), 1)
                         self.assertIn('"--standalone"', text)
@@ -2209,15 +2209,39 @@ class CaptainPolicyTests(unittest.TestCase):
                 rear_docs = roles.role_documents(cfg, rear, None, Path("/h"))
                 for name in ("fleet-captain", "fleet-crew"):
                     guide = docs["skills"][name]
-                    self.assertIn("flock -n -E 75 --close /opt/subspace-fleet", guide)
+                    self.assertIn("`fleet-job run --label check:desktop -- env CARGO_BUILD_JOBS=2 make check`", guide)
+                    self.assertIn("`env CARGO_BUILD_JOBS=2 fleet-job push --repo KEY --branch NAME --head SHA`", guide)
+                    self.assertIn("`--ship-lock NAME`", guide)
+                    self.assertIn("check its state in `fleet-job status`", guide)
+                    self.assertIn("use `--no-verify`", guide)
+                    self.assertIn("Light checks take no fleet lock and do not go through `fleet-job`", guide)
+                    self.assertIn("Never wrap anything\nin a raw `flock` on `/opt/subspace-fleet`.", guide)
                     self.assertIn("memory.pressure", guide)
                     self.assertIn("$HOME/.local/state/subspace/handoffs", guide)
                     self.assertEqual("Wait for the rear admiral's grant" in guide, mode == "coordinated")
                     self.assertEqual("without a chat grant" in guide, mode == "flock")
                     self.assertEqual("Release the slot in the same thread" in guide, mode == "coordinated")
+                    # Exit 75: refused at once under coordinated; under flock the job waits.
+                    self.assertEqual("exits 75 at once and is recorded `refused`" in guide, mode == "coordinated")
+                    self.assertEqual("add\n   `--wait` so the job queues and takes the lock when it frees" in guide,
+                                     mode == "coordinated")
+                    self.assertEqual("the job waits for it" in guide, mode == "flock")
+                    self.assertEqual("with `--no-wait`, is refused at once" in guide, mode == "flock")
                 rear_skill = rear_docs["skills"]["fleet-rear-admiral"]
+                self.assertIn("Read\n`fleet-job status`" if mode == "coordinated" else "Read `fleet-job status`",
+                              rear_skill)
+                self.assertIn("Use `--json` for every field and `--since HOURS`", rear_skill)
+                self.assertNotIn("fleet-job push", rear_skill)  # The rear admiral may run only status.
                 self.assertEqual("Confirm release" in rear_skill, mode == "coordinated")
+                self.assertEqual("instead of asking each ship" in rear_skill, mode == "coordinated")
+                self.assertEqual("check `fleet-job status` and\nactual activity before reassigning" in rear_skill,
+                                 mode == "coordinated")
                 self.assertEqual("priority conflicts, recurring contention" in rear_skill, mode == "flock")
+                # fleet-job is always installed, so no rendered guide still runs a raw flock.
+                for person in cfg["members"]:
+                    rendered = json.dumps(roles.role_documents(cfg, person, None, Path("/h")))
+                    self.assertNotIn("flock -n", rendered, person["id"])
+                    self.assertNotRegex(rendered, r"flock[^`]*git push", person["id"])
         self.assertEqual(captain_fleet()["sharedBuildCapacity"], "coordinated")
         with self.assertRaisesRegex(Invalid, "shared build capacity policy"):
             captain_fleet(sharedBuildCapacity="automatic")

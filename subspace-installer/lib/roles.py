@@ -379,34 +379,45 @@ BUILD_CAPACITY = {
         "build_admission": "The captain requests a slot in fleet command with the ship, job, head\n"
                            "   and expected duration. Wait for the rear admiral's grant. Never occupy\n"
                            "   a slot while waiting for a worker, quota, review or dependency.",
-        "build_lock": "On Linux where permitted, guard the foreground command with a shared\n"
-                      "   advisory lock on the installed fleet directory. For example, for an",
+        "build_lock": "Start a job only with the grant. If the fleet lock is busy, the job\n"
+                      "   exits 75 at once and is recorded `refused`, with the job that held it.\n"
+                      "   If the grant is for the next slot while another job still runs, add\n"
+                      "   `--wait` so the job queues and takes the lock when it frees.",
         "build_busy": "If busy, report back and requeue.",
         "build_handoff": "Release the slot in the same thread on completion, failure, interruption\n"
                          "   or inability to start.",
         "build_rear": """For ships sharing a VM, sequence heavy builds, full suites, database runs
-and expensive hooked pushes in one fleet command thread. Ask each ship
-for active jobs first. Let them finish and keep light work moving. Grant
+and expensive hooked pushes in one fleet command thread. Read
+`fleet-job status` for the running, waiting and recently ended jobs
+instead of asking each ship. Use `--json` for every field and `--since HOURS`
+for older endings. Let running jobs finish and keep light work moving. Grant
 one ready ship at a time unless the operator provides independent capacity.
 Name the holder, job, pinned head and next check-in. Use request order
 among ready ships. Requeue a ship waiting for a worker, quota or headroom.
-Confirm release and that the job has stopped before granting the next slot.
-If a holder goes quiet, check actual activity before reassigning. Arrange
-an approved runner for recurring pressure and report the failed step.""",
+Confirm release, and that `fleet-job status` shows the job ended, before
+granting the next slot. If a holder goes quiet, check `fleet-job status` and
+actual activity before reassigning. Arrange an approved runner for recurring
+pressure and report the failed step.""",
     },
     "flock": {
-        "build_captain": "Use the shared host lock for routine heavy jobs.",
+        "build_captain": "Run routine heavy jobs through `fleet-job`, under the shared host lock.",
         "build_missing_start": "and check for a surviving job before retrying.",
         "build_admission": "For routine heavy work, acquiring the shared lock authorises the run\n"
                            "   without a chat grant. Attempt the lock only when ready to start.",
-        "build_lock": "Run each heavy foreground command under the shared Linux advisory lock. For an",
-        "build_busy": "If busy, continue light work and retry at your next check-in.",
-        "build_handoff": "Let the foreground command release the lock when it exits. Report the\n"
+        "build_lock": "If the fleet lock is busy, the job waits for it and `fleet-job status`\n"
+                      "   shows it waiting. It exits 75 only if it leaves the queue (`--timeout`)\n"
+                      "   or, with `--no-wait`, is refused at once.",
+        "build_busy": "If you cannot wait, use `--no-wait`, continue light work and retry at\n"
+                      "   your next check-in.",
+        "build_handoff": "Let the job release the lock when it ends. Report the\n"
                          "   outcome in the task hand-back or regular check-in.",
-        "build_rear": """Captains and crew use the shared host lock for routine heavy work. Handle
-priority conflicts, recurring contention and suspected abandoned jobs. Check
-actual activity before intervening. Arrange an approved runner if the host
-cannot support the required checks.""",
+        "build_rear": """Captains and crew run routine heavy work through `fleet-job`, under the
+shared host lock. Read `fleet-job status` for the running, waiting and
+recently ended jobs. Use `--json` for every field and `--since HOURS` for
+older endings. Handle priority conflicts, recurring contention and suspected
+abandoned jobs. Check `fleet-job status` and actual activity before
+intervening. Arrange an approved runner if the host cannot support the
+required checks.""",
     },
 }
 
