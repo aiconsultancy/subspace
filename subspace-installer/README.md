@@ -3564,18 +3564,25 @@ pushed ref. Rerun the required checks for the pinned head in a clean
 checkout, using `fleet-job run` if they are heavy.
 
 `sharedBuildCapacity` in `fleet.json` defaults to `"coordinated"`. The rear
-admiral grants slots for heavy work on the VM. Never submit a job without a
-grant. Exit 75 on contention is not an admission check. The rear admiral
-may name at most one standby grant. Its holder queues with
-`--wait --timeout SECONDS`. `--wait` waits for the lock, not for a grant or
-for queue order.
+admiral grants slots for heavy work on the VM. Only the active grant holder
+launches. A place on the fleet command waitlist is not a grant. Each grant
+names the holder, order and next check-in, even before launch is confirmed.
+If a grant covers several of the holder's own jobs, the holder may queue
+them behind the same ship lock with `--ship-lock NAME` and `--wait`.
+`--wait` waits for the lock, not for a grant or for queue order. Exit 75 on
+contention is not an admission check.
 
-Use `fleet-job status` to confirm the start and end. Release the slot on
-the granted job's ended record, not an empty Running list. The record may
-say `finished`, `failed`, `skipped`, `refused`, `left-queue` or `interrupted`.
-The supervisor may still be releasing the lock. If the granted job has no
-record, the captain's result post must say it never started or that it
-stopped. If status reports a fleet lock holder outside the ledger, the
+Use `fleet-job status` to confirm the start and end. Name the granted job's
+ID in the slot release. Normally release the slot on its ended record, not
+an empty Running list. If the record is missing from text status, check
+`fleet-job status --json --since HOURS` with a wider window before concluding
+there is no record. For `interrupted (supervisor-gone)`, other uncertain
+endings or a launch without a record, the named captain or operator must
+confirm the workload has stopped before release. The rear admiral cannot
+inspect processes. If no job ID was issued, identify the grant instead.
+Account for every job covered by the grant before promoting the next
+waitlisted ship. If the job has no record, say whether it never started or
+has stopped. If status reports a fleet lock holder outside the ledger, the
 rear admiral asks the ships which job holds it.
 
 Light checks take no fleet lock and do not go through `fleet-job`: work known

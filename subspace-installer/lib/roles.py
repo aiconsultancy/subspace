@@ -377,49 +377,64 @@ BUILD_CAPACITY = {
         "build_captain": "Coordinate with the rear\nadmiral before dispatch and release the slot when the job ends.",
         "build_missing_start": "and release any unused shared slot.",
         "build_admission": "The captain requests a slot in fleet command with the job, pinned head\n"
-                           "   and expected duration. Wait for the rear admiral's grant, which names\n"
-                           "   the holder and the order. Never occupy a slot while waiting for a\n"
-                           "   worker, quota, review or dependency.",
+                           "   and expected duration. Only the active grant holder launches. A place\n"
+                           "   on the fleet command waitlist is not a grant. Each grant names the\n"
+                           "   holder, order and next check-in, even before launch is confirmed.\n"
+                           "   Never occupy a slot while waiting for a worker, quota, review or\n"
+                           "   dependency.",
         "build_lock": "The holder runs the job through `fleet-job` with a label naming the job\n"
-                      "   and head, such as `check:desktop-1a2b3c4`. Never submit a job without a\n"
-                      "   grant. The rear admiral may name at most one standby grant. Its holder\n"
-                      "   queues with `--wait --timeout SECONDS`. `--wait` waits for the lock,\n"
-                      "   not for a grant or for queue order.",
+                      "   and head, such as `check:desktop-1a2b3c4`. If a grant covers several\n"
+                      "   of the holder's own jobs, the holder may queue them behind the same\n"
+                      "   ship lock with `--ship-lock NAME` and `--wait`. `--wait` waits for the\n"
+                      "   lock, not for a grant or for queue order.",
         "build_busy": "A busy lock refuses a non-waiting job with exit 75, recording the holder,\n"
                       "   if known. Exit 75 on contention is not an admission check. If you have\n"
                       "   no grant, keep to light work.",
         "build_handoff": "The rear admiral confirms the start and end from `fleet-job status`.\n"
-                         "   Release the slot on the granted job's ended record, not an empty\n"
-                         "   Running list. The record may say `finished`, `failed`, `skipped`,\n"
-                         "   `refused`, `left-queue` or `interrupted`. The supervisor may still be\n"
-                         "   releasing the lock. Post one result in the same thread: the outcome,\n"
-                         "   the failed step if any and the pushed head. If the granted job has no\n"
-                         "   record, the captain's result post must say it never started or that\n"
-                         "   it stopped.",
+                         "   Name the granted job's ID in the slot release. Normally release the slot\n"
+                         "   on its ended record, not an empty Running list. If the record is\n"
+                         "   missing from text status, check `fleet-job status --json --since HOURS`\n"
+                         "   with a wider window before concluding there is no record. For\n"
+                         "   `interrupted (supervisor-gone)`, other uncertain endings or a launch\n"
+                         "   without a record, the named captain or operator must confirm the\n"
+                         "   workload has stopped before release. The rear admiral cannot inspect\n"
+                         "   processes. If no job ID was issued, identify the grant instead.\n"
+                         "   Account for every job covered by the grant before promoting the next\n"
+                         "   waitlisted ship. Post one result in the same thread: the outcome, the\n"
+                         "   failed step if any and the pushed head. If the job has no record, say\n"
+                         "   whether it never started or has stopped.",
         "build_rear": """For ships sharing a VM, sequence heavy builds, full suites, database runs
 and expensive hooked pushes in one fleet command thread. A captain requests
-a slot with the job, pinned head and expected duration. Grant one active slot
-at a time unless the operator provides independent capacity, and name the
-holder and the order. Use request order among ready ships. Never grant a
-ship waiting for a review, quota or worker. The holder runs through
-`fleet-job` with a label naming the job and head. Never submit a job without
-a grant. Exit 75 on contention is not an admission check. The rear admiral
-may name at most one standby grant. Its holder queues with
-`--wait --timeout SECONDS`. `--wait` waits for the lock, not for a grant or
-for queue order.
+a slot with the job, pinned head and expected duration. Grant one active
+slot at a time unless the operator provides independent capacity. Each grant
+names the holder, order and next check-in, even before launch is confirmed.
+Only the active grant holder launches. A place on the fleet command waitlist
+is not a grant. Use request order among ready ships. Never grant a ship
+waiting for a review, quota or worker. The holder runs through `fleet-job`
+with a label naming the job and head. If a grant covers several of the
+holder's own jobs, the holder may queue them behind the same ship lock with
+`--ship-lock NAME` and `--wait`. `--wait` waits for the lock, not for a grant
+or for queue order. Exit 75 on contention is not an admission check.
 
 Confirm the start and end from `fleet-job status`, not from the captain's
-turn. Release the slot on the granted job's ended record, not an empty
-Running list. The record may say `finished`, `failed`, `skipped`, `refused`,
-`left-queue` or `interrupted`. The supervisor may still be releasing the
-lock. `--json` gives the full report within the `--since HOURS` window.
-The captain posts one result in the same thread: the outcome, the failed
-step if any and the pushed head. If the granted job has no record, the
-captain's result post must say it never started or that it stopped. If
-status says the fleet lock is held by a job outside the ledger, ask each
-ship which job holds it. If a holder goes quiet, check
-`fleet-job status` and actual activity before reassigning. Arrange an
-approved runner for recurring pressure and report the failed step.""",
+turn. Name the granted job's ID in the slot release. Normally release the
+slot on its ended record, not an empty Running list. If the record is missing
+from text status, check `fleet-job status --json --since HOURS` with a wider
+window before concluding there is no record. For `interrupted (supervisor-gone)`,
+other uncertain endings or a launch without a record, the named captain or
+operator must confirm the workload has stopped before release. The rear
+admiral cannot inspect processes. If no job ID was issued, identify the
+grant instead. Account for every job covered by the grant before promoting
+the next waitlisted ship.
+
+`--json` gives the full report within the `--since HOURS` window. The
+captain posts one result in the same thread: the outcome, the failed step
+if any and the pushed head. If the job has no record, say whether it never
+started or has stopped. If status says the fleet lock is held by a job
+outside the ledger, ask each ship which job holds it. If a holder misses
+the check-in, check `fleet-job status` and ask the named captain or operator
+before reassigning. Arrange an approved runner for recurring pressure and
+report the failed step.""",
     },
     "flock": {
         "build_captain": "Run routine heavy jobs through `fleet-job`, under the shared host lock.",

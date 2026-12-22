@@ -75,7 +75,7 @@ module, or a type check only when it is incremental, not a cold workspace
 build. A push is light only when the repository's pre-push routing, where
 it has one, selects no project checks for that exact update and no other
 expensive hook runs. A branch that merged `main` is heavy. If unsure, treat
-it as heavy and use `fleet-job`. Never wrap anything in a raw `flock` on
+it as heavy and use `fleet-job`. Never wrap anything in a raw flock on
 `/opt/subspace-fleet`, and keep every hook and check either way.
 
 1. Prepare the checkout and pin the head first. Crew ask their captain.

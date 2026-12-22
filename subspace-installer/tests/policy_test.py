@@ -2202,34 +2202,55 @@ class CaptainPolicyTests(unittest.TestCase):
 
     def test_shared_build_capacity_selects_one_consistent_policy_for_all_roles(self):
         # Whole sentences, whatever the line wrapping: each safety rule is checked as it is worded.
-        no_raw_lock = "Never wrap anything in a raw `flock` on `/opt/subspace-fleet`, and keep every hook and check either way."
+        no_raw_lock = "Never wrap anything in a raw flock on `/opt/subspace-fleet`, and keep every hook and check either way."
         recovery = (
             "`skipped (already-landed)` proves only the remote SHA, not that the checks passed.",
             "After `checkout-changed-during-push`, verify the remote SHA for the pushed ref.",
             "Rerun the required checks for the pinned head in a clean checkout, using `fleet-job run` if they are heavy.",
         )
         grant_and_release = (
-            "Never submit a job without a grant.",
+            "Only the active grant holder launches.",
+            "A place on the fleet command waitlist is not a grant.",
+            "Each grant names the holder, order and next check-in, even before launch is confirmed.",
+            ("If a grant covers several of the holder's own jobs, the holder may queue them behind the same ship lock "
+             "with `--ship-lock NAME` and `--wait`."),
             "Exit 75 on contention is not an admission check.",
-            "The rear admiral may name at most one standby grant.",
-            "Its holder queues with `--wait --timeout SECONDS`.",
             "`--wait` waits for the lock, not for a grant or for queue order.",
-            "Release the slot on the granted job's ended record, not an empty Running list.",
-            "The record may say `finished`, `failed`, `skipped`, `refused`, `left-queue` or `interrupted`.",
-            "The supervisor may still be releasing the lock.",
-            "If the granted job has no record, the captain's result post must say it never started or that it stopped.",
+            "Name the granted job's ID in the slot release.",
+            "Normally release the slot on its ended record, not an empty Running list.",
+            ("If the record is missing from text status, check `fleet-job status --json --since HOURS` with a wider "
+             "window before concluding there is no record."),
+            ("For `interrupted (supervisor-gone)`, other uncertain endings or a launch without a record, the named "
+             "captain or operator must confirm the workload has stopped before release."),
+            "The rear admiral cannot inspect processes.",
+            "If no job ID was issued, identify the grant instead.",
+            "Account for every job covered by the grant before promoting the next waitlisted ship.",
+            "If the job has no record, say whether it never started or has stopped.",
         )
 
         def section(text, level, title="Shared build capacity"):
             heading = f"{'#' * level} {title}\n"
             self.assertIn(heading, text)
-            body = re.split(rf"(?m)^#{{1,{level}}} ", text.split(heading, 1)[1], maxsplit=1)[0]
-            return " ".join(body.replace("\\\n", " ").split())
+            return re.split(rf"(?m)^#{{1,{level}}} ", text.split(heading, 1)[1], maxsplit=1)[0]
 
-        def no_raw_flock(guide):
-            # The prose ban names both tokens but is not a shell command.
-            self.assertNotRegex(guide.replace(no_raw_lock, "", 1),
-                                r"(?<![\w-])flock\b[^`;]*/opt/subspace-fleet/?(?=$|[\s`'\";|&)>])")
+        def no_raw_flock(body):
+            inline_or_fenced = re.findall(r"(?s)(?<!`)(`+)(?!`)(.*?)\1(?!`)", body)
+            tilde_fences = re.findall(r"(?ms)^ *~{3,}[^\n]*\n(.*?)^ *~{3,}[ \t]*$", body)
+            indented_or_prompted = re.findall(r"(?m)^(?: {4,}|\t| *\$ )(.+)$", body)
+            for example in [code for _, code in inline_or_fenced] + tilde_fences + indented_or_prompted:
+                self.assertNotRegex(example, r"(?<![\w-])flock(?![\w-])", "raw flock in a command example")
+
+        def assert_step_three_layout(body):
+            markers = list(re.finditer(r"(?m)^\d+\. ", body))
+            self.assertEqual([marker.group() for marker in markers], ["1. ", "2. ", "3. ", "4. "])
+            continued = body[markers[2].end():markers[3].start()].splitlines()[1:]
+            for line in continued:
+                if line.strip():
+                    self.assertTrue(line.startswith("   "), f"step 3 continuation is not indented: {line!r}")
+
+        def no_standby_submission(guide):
+            self.assertNotIn("standby grant", guide)
+            self.assertNotIn("`--wait --timeout SECONDS`", guide)
 
         shared = (
             "Light checks take no fleet lock and do not go through `fleet-job`. Light means known to be cheap end "
@@ -2257,7 +2278,6 @@ class CaptainPolicyTests(unittest.TestCase):
             *recovery,
         )
         coordinated = (
-            "Wait for the rear admiral's grant, which names the holder and the order.",
             "The holder runs the job through `fleet-job` with a label naming the job and head",
             "A busy lock refuses a non-waiting job with exit 75, recording the holder, if known.",
             "If you have no grant, keep to light work.",
@@ -2276,13 +2296,13 @@ class CaptainPolicyTests(unittest.TestCase):
         )
         rear_coordinated = (
             "A captain requests a slot with the job, pinned head and expected duration.",
-            ("Grant one active slot at a time unless the operator provides independent capacity, and name the holder "
-             "and the order."),
+            "Grant one active slot at a time unless the operator provides independent capacity.",
             "Never grant a ship waiting for a review, quota or worker.",
             "The holder runs through `fleet-job` with a label naming the job and head.",
             "Confirm the start and end from `fleet-job status`, not from the captain's turn.",
             "The captain posts one result in the same thread: the outcome, the failed step if any and the pushed head.",
-            "If a holder goes quiet, check `fleet-job status` and actual activity before reassigning.",
+            ("If a holder misses the check-in, check `fleet-job status` and ask the named captain or operator before "
+             "reassigning."),
             *grant_and_release,
         )
         rear_flock = (
@@ -2299,10 +2319,13 @@ class CaptainPolicyTests(unittest.TestCase):
                 rear_docs = roles.role_documents(cfg, rear, None, Path("/h"))
                 for text in (docs["skills"]["fleet-captain"], docs["skills"]["fleet-crew"], docs["claudePrompt"],
                              solo_docs["skills"]["fleet-captain"], solo_docs["claudePrompt"]):
-                    guide = section(text, 3)
+                    body = section(text, 3)
+                    assert_step_three_layout(body)
+                    no_raw_flock(body)
+                    guide = " ".join(body.split())
+                    no_standby_submission(guide)
                     self.assertIn("memory.pressure", guide)
                     self.assertIn("$HOME/.local/state/subspace/handoffs", text)
-                    no_raw_flock(guide)
                     for sentence in shared:
                         self.assertIn(sentence, guide)
                     for sentence in coordinated:
@@ -2310,8 +2333,10 @@ class CaptainPolicyTests(unittest.TestCase):
                     for sentence in flock:
                         self.assertEqual(sentence in guide, mode == "flock", sentence)
                 for text in (rear_docs["skills"]["fleet-rear-admiral"], rear_docs["claudePrompt"]):
-                    guide = section(text, 2)
-                    no_raw_flock(guide)
+                    body = section(text, 2)
+                    no_raw_flock(body)
+                    guide = " ".join(body.split())
+                    no_standby_submission(guide)
                     for sentence in rear_shared:
                         self.assertIn(sentence, guide)
                     for sentence in rear_coordinated:
@@ -2319,7 +2344,8 @@ class CaptainPolicyTests(unittest.TestCase):
                     for sentence in rear_flock:
                         self.assertEqual(sentence in guide, mode == "flock", sentence)
         readme = Path(__file__).resolve().parents[1] / "README.md"
-        guide = section(readme.read_text(), 3, "Scheduling heavy checks")
+        guide = " ".join(section(readme.read_text(), 3, "Scheduling heavy checks").split())
+        no_standby_submission(guide)
         for sentence in (*grant_and_release, *recovery):
             self.assertIn(sentence, guide)
         self.assertEqual(captain_fleet()["sharedBuildCapacity"], "coordinated")
