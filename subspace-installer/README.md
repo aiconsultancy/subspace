@@ -3557,13 +3557,26 @@ They run each heavy check, build or suite with `fleet-job run`, and each
 ordinary heavy Git push with `fleet-job push --remote REMOTE` from a clean
 checkout of the pinned branch at that head, after checking the approved push
 URL and ref ([Fleet jobs](#fleet-jobs)). A configured signed-publication route
-stays as it is, with its heavy checks scheduled the same way. Every job is
-then in the ledger, and the rear admiral reads `fleet-job status`; it asks
-each ship only when the fleet lock is held by a job outside the ledger.
+stays as it is, with its heavy checks scheduled the same way.
+`skipped (already-landed)` proves only the remote SHA, not that the checks
+passed. After `checkout-changed-during-push`, verify the remote SHA for the
+pushed ref. Rerun the required checks for the pinned head in a clean
+checkout, using `fleet-job run` if they are heavy.
+
 `sharedBuildCapacity` in `fleet.json` defaults to `"coordinated"`. The rear
-admiral grants slots for heavy work on the VM, and a ship granted the next
-place queues with `--wait --timeout SECONDS`. Without a grant, a job that
-finds the fleet lock busy exits 75 at once by default, recorded as refused.
+admiral grants slots for heavy work on the VM. Never submit a job without a
+grant. Exit 75 on contention is not an admission check. The rear admiral
+may name at most one standby grant. Its holder queues with
+`--wait --timeout SECONDS`. `--wait` waits for the lock, not for a grant or
+for queue order.
+
+Use `fleet-job status` to confirm the start and end. Release the slot on
+the granted job's ended record, not an empty Running list. The record may
+say `finished`, `failed`, `skipped`, `refused`, `left-queue` or `interrupted`.
+The supervisor may still be releasing the lock. If the granted job has no
+record, the captain's result post must say it never started or that it
+stopped. If status reports a fleet lock holder outside the ledger, the
+rear admiral asks the ships which job holds it.
 
 Light checks take no fleet lock and do not go through `fleet-job`: work known
 to be cheap end to end, such as targeted tests, lint or a single test module.

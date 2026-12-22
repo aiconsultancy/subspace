@@ -99,7 +99,11 @@ it as heavy and use `fleet-job`. Never wrap anything in a raw `flock` on
    pinned branch at that head, run
    `fleet-job push --remote REMOTE --repo KEY --branch BRANCH --head SHA`.
    Leave that checkout alone until the push ends: a changed checkout is
-   recorded as failed. A captain that delegates coding has its crew run the
+   recorded as failed. `skipped (already-landed)` proves only the remote
+   SHA, not that the checks passed. After `checkout-changed-during-push`,
+   verify the remote SHA for the pushed ref. Rerun the required checks for
+   the pinned head in a clean checkout, using `fleet-job run` if they are
+   heavy. A captain that delegates coding has its crew run the
    push. A configured signed-publication route stays as it is, with its
    heavy checks scheduled the same way; `--signed` is refused for now.
    Keep normal hooks and all checks, and never use `--no-verify`. The fleet

@@ -2202,6 +2202,35 @@ class CaptainPolicyTests(unittest.TestCase):
 
     def test_shared_build_capacity_selects_one_consistent_policy_for_all_roles(self):
         # Whole sentences, whatever the line wrapping: each safety rule is checked as it is worded.
+        no_raw_lock = "Never wrap anything in a raw `flock` on `/opt/subspace-fleet`, and keep every hook and check either way."
+        recovery = (
+            "`skipped (already-landed)` proves only the remote SHA, not that the checks passed.",
+            "After `checkout-changed-during-push`, verify the remote SHA for the pushed ref.",
+            "Rerun the required checks for the pinned head in a clean checkout, using `fleet-job run` if they are heavy.",
+        )
+        grant_and_release = (
+            "Never submit a job without a grant.",
+            "Exit 75 on contention is not an admission check.",
+            "The rear admiral may name at most one standby grant.",
+            "Its holder queues with `--wait --timeout SECONDS`.",
+            "`--wait` waits for the lock, not for a grant or for queue order.",
+            "Release the slot on the granted job's ended record, not an empty Running list.",
+            "The record may say `finished`, `failed`, `skipped`, `refused`, `left-queue` or `interrupted`.",
+            "The supervisor may still be releasing the lock.",
+            "If the granted job has no record, the captain's result post must say it never started or that it stopped.",
+        )
+
+        def section(text, level, title="Shared build capacity"):
+            heading = f"{'#' * level} {title}\n"
+            self.assertIn(heading, text)
+            body = re.split(rf"(?m)^#{{1,{level}}} ", text.split(heading, 1)[1], maxsplit=1)[0]
+            return " ".join(body.replace("\\\n", " ").split())
+
+        def no_raw_flock(guide):
+            # The prose ban names both tokens but is not a shell command.
+            self.assertNotRegex(guide.replace(no_raw_lock, "", 1),
+                                r"(?<![\w-])flock\b[^`;]*/opt/subspace-fleet/?(?=$|[\s`'\";|&)>])")
+
         shared = (
             "Light checks take no fleet lock and do not go through `fleet-job`. Light means known to be cheap end "
             "to end: targeted tests, lint, a single test module, or a type check only when it is incremental, not a "
@@ -2209,7 +2238,7 @@ class CaptainPolicyTests(unittest.TestCase):
             "A push is light only when the repository's pre-push routing, where it has one, selects no project "
             "checks for that exact update and no other expensive hook runs.",
             "A branch that merged `main` is heavy. If unsure, treat it as heavy and use `fleet-job`.",
-            "Never wrap anything in a raw `flock` on `/opt/subspace-fleet`, and keep every hook and check either way.",
+            no_raw_lock,
             "`fleet-job run --label check:desktop -- env CARGO_BUILD_JOBS=2 make check`.",
             "Crew add `--crew ID`. `--ship-lock NAME` takes a lock local to your ship.",
             "For an ordinary heavy Git push, first check that the approved push URL and ref are the ones the remote "
@@ -2225,18 +2254,16 @@ class CaptainPolicyTests(unittest.TestCase):
             "like the fleet lock.",
             "A job can also exit 75 itself, so check its state in `fleet-job status`.",
             "A job outlives the shell that started it: before retrying, check `fleet-job status` for the earlier one.",
+            *recovery,
         )
         coordinated = (
             "Wait for the rear admiral's grant, which names the holder and the order.",
             "The holder runs the job through `fleet-job` with a label naming the job and head",
-            "A ship granted the next place queues with `--wait --timeout SECONDS`.",
-            "Without a grant, a busy lock makes the job exit 75 at once by default, recorded `refused` with the "
-            "holder, if known.",
-            "If busy without a grant, keep to light work, report back and requeue.",
-            "The rear admiral confirms the start and end from `fleet-job status`; the slot is free when the job "
-            "leaves its running list.",
-            "Still post one result in the same thread: the outcome, the failed step if any and the pushed head, "
-            "including when the job never started.",
+            "A busy lock refuses a non-waiting job with exit 75, recording the holder, if known.",
+            "If you have no grant, keep to light work.",
+            "The rear admiral confirms the start and end from `fleet-job status`.",
+            "Post one result in the same thread: the outcome, the failed step if any and the pushed head.",
+            *grant_and_release,
         )
         flock = (
             "acquiring the shared lock authorises the run without a chat grant.",
@@ -2249,16 +2276,14 @@ class CaptainPolicyTests(unittest.TestCase):
         )
         rear_coordinated = (
             "A captain requests a slot with the job, pinned head and expected duration.",
-            "Grant one ready ship at a time unless the operator provides independent capacity, and name the holder "
-            "and the order.",
+            ("Grant one active slot at a time unless the operator provides independent capacity, and name the holder "
+             "and the order."),
             "Never grant a ship waiting for a review, quota or worker.",
-            "The holder runs through `fleet-job` with a label naming the job and head; a ship granted the next "
-            "place queues with `--wait --timeout SECONDS`.",
-            "Confirm the start and end from `fleet-job status`, not from the captain's turn: the slot is free when "
-            "the job leaves the running list.",
-            "The captain still posts one result: the outcome, the failed step if any and the pushed head, including "
-            "when the job never started.",
+            "The holder runs through `fleet-job` with a label naming the job and head.",
+            "Confirm the start and end from `fleet-job status`, not from the captain's turn.",
+            "The captain posts one result in the same thread: the outcome, the failed step if any and the pushed head.",
             "If a holder goes quiet, check `fleet-job status` and actual activity before reassigning.",
+            *grant_and_release,
         )
         rear_flock = (
             "Read `fleet-job status` for the running, waiting and recently ended jobs;",
@@ -2268,31 +2293,35 @@ class CaptainPolicyTests(unittest.TestCase):
         for mode in ("coordinated", "flock"):
             with self.subTest(mode=mode):
                 cfg = captain_fleet(sharedBuildCapacity=mode)
-                rear, captain, _ = cfg["members"]
+                rear, captain, solo = cfg["members"]
                 docs = roles.role_documents(cfg, captain, None, Path("/h"))
+                solo_docs = roles.role_documents(cfg, solo, None, Path("/h"))
                 rear_docs = roles.role_documents(cfg, rear, None, Path("/h"))
-                for name in ("fleet-captain", "fleet-crew"):
-                    guide = " ".join(docs["skills"][name].split())
+                for text in (docs["skills"]["fleet-captain"], docs["skills"]["fleet-crew"], docs["claudePrompt"],
+                             solo_docs["skills"]["fleet-captain"], solo_docs["claudePrompt"]):
+                    guide = section(text, 3)
                     self.assertIn("memory.pressure", guide)
-                    self.assertIn("$HOME/.local/state/subspace/handoffs", guide)
+                    self.assertIn("$HOME/.local/state/subspace/handoffs", text)
+                    no_raw_flock(guide)
                     for sentence in shared:
                         self.assertIn(sentence, guide)
                     for sentence in coordinated:
                         self.assertEqual(sentence in guide, mode == "coordinated", sentence)
                     for sentence in flock:
                         self.assertEqual(sentence in guide, mode == "flock", sentence)
-                rear_skill = " ".join(rear_docs["skills"]["fleet-rear-admiral"].split())
-                for sentence in rear_shared:
-                    self.assertIn(sentence, rear_skill)
-                for sentence in rear_coordinated:
-                    self.assertEqual(sentence in rear_skill, mode == "coordinated", sentence)
-                for sentence in rear_flock:
-                    self.assertEqual(sentence in rear_skill, mode == "flock", sentence)
-                # fleet-job is always installed, so no rendered guide still runs a raw flock.
-                for person in cfg["members"]:
-                    rendered = json.dumps(roles.role_documents(cfg, person, None, Path("/h")))
-                    self.assertNotIn("flock -n", rendered, person["id"])
-                    self.assertNotRegex(rendered, r"flock[^`]*git push", person["id"])
+                for text in (rear_docs["skills"]["fleet-rear-admiral"], rear_docs["claudePrompt"]):
+                    guide = section(text, 2)
+                    no_raw_flock(guide)
+                    for sentence in rear_shared:
+                        self.assertIn(sentence, guide)
+                    for sentence in rear_coordinated:
+                        self.assertEqual(sentence in guide, mode == "coordinated", sentence)
+                    for sentence in rear_flock:
+                        self.assertEqual(sentence in guide, mode == "flock", sentence)
+        readme = Path(__file__).resolve().parents[1] / "README.md"
+        guide = section(readme.read_text(), 3, "Scheduling heavy checks")
+        for sentence in (*grant_and_release, *recovery):
+            self.assertIn(sentence, guide)
         self.assertEqual(captain_fleet()["sharedBuildCapacity"], "coordinated")
         with self.assertRaisesRegex(Invalid, "shared build capacity policy"):
             captain_fleet(sharedBuildCapacity="automatic")
