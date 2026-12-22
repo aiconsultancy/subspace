@@ -48,6 +48,7 @@ REDELIVERY_POLLS = 2
 MAX_REDELIVERIES = 2
 TAIL = 1000  # characters of a failed check's output kept in the step's result
 SUPERSEDED = 5  # earlier pull requests a checkpoint remembers
+CLEANUP_NOTES = 3  # clean-up failures kept beside a failed step's own error
 PASSED = {"success", "neutral", "skipped"}  # check run conclusions that pass the head
 # Check run conclusions that fail the head and call for a repair. Any other (cancelled, stale) proves nothing.
 FAILURES = {"failure", "timed_out", "action_required", "startup_failure"}
@@ -279,8 +280,12 @@ class DeployRepoStep:
                 run.suspend_reconciliation()
         except DeployRepoError as error:
             receipt = getattr(error, "receipt", None)
+            # What else failed meanwhile, such as reclaiming the scratch area after the script's own failure: the
+            # Engineer's own messages (DeployRepoError.cleanup), a few of them, bounded.
+            cleanup = [error_text(note) for note in getattr(error, "cleanup", ())[:CLEANUP_NOTES]]
             outcome = Outcome(StepState.FAILED, {"error": error_text(error),
-                                                 **({"receipt": brief(receipt)} if receipt else {})})
+                                                 **({"receipt": brief(receipt)} if receipt else {}),
+                                                 **({"cleanup": cleanup} if cleanup else {})})
         # The checkpoint as far as this run got, even when it stopped part way: a push it recorded is reconciled.
         checkpoint = run.checkpoint
         if checkpoint.pending is not None:

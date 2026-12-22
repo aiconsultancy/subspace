@@ -22,7 +22,7 @@ from engineer_update_fixture import (  # noqa: E402
     AMBIENT_PROXY, CHECKS, KIT_FIX, PORT, RESOLUTION, RUNTIME, TEMPLATE_HELPER, FakeDecisionsAPI,
     LocalForge, ResponseLost, ScriptedModel, UPDATE_PINS, UpdateFixture, checks_file, load_runtime, passed, run_checks,
     run_check_locally, tag)
-from engineer_checks import Check, LIMIT  # noqa: E402
+from engineer_checks import Check, TAIL_BYTES  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git, url  # noqa: E402
 from engineer_deploy_repo import DeploymentStore, Move, Pin, ScratchCopy  # noqa: E402
 from engineer_forge import Pull, merge_record  # noqa: E402
@@ -136,7 +136,7 @@ class DeploymentTests(FixtureTestCase):
         private.mkdir(mode=0o700)
         store = DeploymentStore(runner=run, run_check=self.fail, store=remote, sources={"subspace": self.fx.subspace_oss},
                                 identity=("Fixture User", "fixture@example.com"), private=private, check_group=os.getgid(),
-                                plain_runner=run)
+                                plain_runner=run, reclaim_root=self.fail)
         copy = ScratchCopy(workdir=self.fx.root, tree=Path(work), index=private / "index")
         store.refresh_templates(self.fx.base, Move(Pin(candidate), Pin(self.fx.st2)), copy)
         failed = run_checks(work)
@@ -362,11 +362,11 @@ while not Path("helper-started").exists():
         program = f'''import os, sys
 assert not sys.stdin.read()
 assert os.environ["LANG"] == "C.UTF-8"
-sys.stdout.buffer.write(b"prefix" + b"x" * {LIMIT})
+sys.stdout.buffer.write(b"prefix" + b"x" * {TAIL_BYTES})
 '''
         receipt = run_check_locally(Check("log", (sys.executable, "-c", program), 5), work)
-        self.assertEqual((receipt.outcome, receipt.exit_code, receipt.tail), ("exited", 0, "x" * LIMIT))
-        self.assertEqual(receipt.sha256, hashlib.sha256(b"prefix" + b"x" * LIMIT).hexdigest())
+        self.assertEqual((receipt.outcome, receipt.exit_code, receipt.tail), ("exited", 0, "x" * TAIL_BYTES))
+        self.assertEqual(receipt.sha256, hashlib.sha256(b"prefix" + b"x" * TAIL_BYTES).hexdigest())
 
     def test_local_checks_have_private_disposable_home_and_tmp(self):
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))

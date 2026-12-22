@@ -20,7 +20,7 @@ from engineer_model import (DAILY_CHECK, DAILY_TIMER, DECISIONS_CERTIFICATE, DEC
 from engineer_trust import DIRECTORY, walk
 from engineer_update_entry import UPDATE_ENABLED, planner
 from engineer_update_credentials import app_credentials
-from engineer_systemd import SYSTEMCTL, UPDATE_SLICE
+from engineer_systemd import SYSTEMCTL, UPDATE_SLICE, UPDATE_WRITER
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, UUID, Invalid, boolean, checked_name, fields, host, ip, mapping, require, string, url
 from github_policy import is_pins_repository
 import installer_io
@@ -424,8 +424,12 @@ def update_unit(app, config, *, enabled, user, home, scratch, memory_mib, creden
     if enabled:
         systemctl = checked_cleanup_program(Path(SYSTEMCTL))
         # A run without writers has no slice. Ignore that stop error, then check for survivors as the unit user.
+        # Its writers' failed units are kept until their verdicts are read (engineer_systemd.run_transient, no
+        # --collect): clear what a killed run left of them too.
         cleanup = [f"ExecStopPost=-+{systemctl} --system --no-ask-password stop --job-mode=replace -- "
                    f"{UPDATE_SLICE}_${{INVOCATION_ID}}.slice",
+                   f"ExecStopPost=-+{systemctl} --system --no-ask-password reset-failed -- "
+                   f"{UPDATE_WRITER}-${{INVOCATION_ID}}-*.service",
                    f"ExecStopPost=/usr/bin/python3 -EsB {app}/lib/engineer_systemd.py verify-update-writers-stopped"]
     network = update_network((options or {}) if enabled else {})
     return "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", *dependencies, "",

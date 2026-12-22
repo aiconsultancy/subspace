@@ -18,7 +18,7 @@ import shutil
 from tempfile import NamedTemporaryFile
 from typing import Literal, NamedTuple
 
-from engineer_checks import LIMIT, parse_checks, run_check
+from engineer_checks import MANIFEST_BYTES, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
 from engineer_forge import (CREATE_POLLS, BaseBranchUnavailable, BranchMissing, BranchMoved, CreateLag, CreateRejected,
                             ForgeError, PublicationPrerequisite, Pull, PushRejected, PushUnavailable, ReconciliationUnavailable,
@@ -455,7 +455,7 @@ class Integrator:
         defaults = installer_checks() if fork.component == "subspace" else ()
         found = {}
         for commit in (fork.head, fork.upstream):
-            text, why = commit_file(self.mirror.objects, commit, CHECK_MANIFEST, LIMIT)
+            text, why = commit_file(self.mirror.objects, commit, CHECK_MANIFEST, MANIFEST_BYTES)
             if why is not None:
                 raise IntegrationError("Could not read the pinned check declaration")
             try:
@@ -579,7 +579,7 @@ class Integrator:
             paths = tuple(os.fsdecode(path) for _, path in entries)
 
             def read(path, commit=commit):
-                text, why = commit_file(objects, commit, path, LIMIT)
+                text, why = commit_file(objects, commit, path, MANIFEST_BYTES)
                 if why is not None or text is None:
                     raise IntegrationError("Could not safely read a pinned makefile definition")
                 return text

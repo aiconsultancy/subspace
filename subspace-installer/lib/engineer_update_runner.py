@@ -20,7 +20,7 @@ from durable_file import sync_directory, write_durable
 from engineer_checks import run_check
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
-from engineer_deploy_repo import DeploymentStore
+from engineer_deploy_repo import DeploymentStore, reclaim_as_root
 from engineer_forge import CredentialUnavailable, ForgeError, PublicationScopeError, branch_ref
 from engineer_git import GroupUncertain
 from engineer_integrate import Fork, Integrator, RepairNotConfirmed
@@ -345,8 +345,10 @@ class Production:
             sources = {name: stack.enter_context(self.cache.work_store(
                 entry["repository"], pins=[(entry["repository"], entry["commit"])])).path
                 for name, entry in selected["components"].items()}
+            # What a killed script leaves only root can remove: through the same sudo launchers as every unit.
             yield DeploymentStore(store.runner, self.check_runner, store.path, sources, ENGINEER_IDENTITY,
-                                  persistent(self.state, "deployment-private"), self.check_group, plain)
+                                  persistent(self.state, "deployment-private"), self.check_group, plain,
+                                  reclaim_root=partial(reclaim_as_root, spawn=supervisor, run=privileged))
 
     def deploy(self, plan, selected, context):
         """The deploy-repo step: deploy_step for the plan's deployment repository, publishing through its forge.

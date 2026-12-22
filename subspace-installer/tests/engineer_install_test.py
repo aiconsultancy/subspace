@@ -559,8 +559,11 @@ class SettingsTests(unittest.TestCase):
                 render()
             lines = render().splitlines()
             privileged = [line for line in lines if line.startswith("ExecStopPost=-+")]
-            self.assertEqual(privileged, ["ExecStopPost=-+/usr/bin/systemctl --system --no-ask-password stop --job-mode=replace -- "
-                                          "subspace_engineer_update_writers_${INVOCATION_ID}.slice"])
+            control = "ExecStopPost=-+/usr/bin/systemctl --system --no-ask-password"
+            self.assertEqual(privileged, [f"{control} stop --job-mode=replace -- "
+                                          "subspace_engineer_update_writers_${INVOCATION_ID}.slice",
+                                          f"{control} reset-failed -- "
+                                          "subspace-engineer-update-writer-${INVOCATION_ID}-*.service"])
             self.assertIn(f"ExecStopPost=/usr/bin/python3 -EsB {root}/lib/engineer_systemd.py verify-update-writers-stopped", lines)
 
     def test_update_namespace_allows_only_declared_dns_and_https_addresses(self):

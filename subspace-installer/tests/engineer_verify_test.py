@@ -142,6 +142,19 @@ class Verify(unittest.TestCase):
         many = self.verify(sites=lambda: [CheckReceipt(f"check-{index}", "exited", 0, 1.0) for index in range(200)])
         self.assertLessEqual(len(json.dumps(many).encode()), verify.RESULT_LIMIT)
 
+    def test_a_receipt_without_a_unit_result_is_read_only_when_it_failed_and_then_fails_closed(self):
+        # SUB-179 to-do 124: runners that predate unit_result (#580's) return receipts without it.
+        exited = SimpleNamespace(name="smoke", outcome="exited", exit_code=0)
+        failed = SimpleNamespace(name="api", outcome="failed", exit_code=None)
+        recorded = CheckReceipt("db", "failed", None, 1.0, unit_result="oom-kill")
+        result = self.verify(sites=lambda: [exited, failed, recorded])
+        checks = {entry["name"]: entry for entry in result["checks"]}
+        self.assertEqual((checks["site:smoke"]["ok"], checks["site:api"]["ok"], checks["site:db"]["ok"]),
+                         (True, False, False))
+        self.assertEqual(checks["site:api"]["observed"], "failed (unknown result)")
+        self.assertEqual(checks["site:db"]["observed"], "failed (oom-kill)")
+        self.assertIs(result["healthy"], False)
+
 
 if __name__ == "__main__":
     unittest.main()

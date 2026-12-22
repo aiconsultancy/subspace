@@ -22,7 +22,7 @@ UNIT_PROPERTIES = frozenset({
     "PrivateTmp", "PrivateDevices", "ProtectProc", "ProtectKernelTunables", "ProtectKernelModules",
     "ProtectControlGroups", "RestrictNamespaces", "RestrictSUIDSGID", "UMask", "ReadOnlyPaths",
     "TemporaryFileSystem", "RestrictAddressFamilies", "InaccessiblePaths", "ReadWritePaths", "WorkingDirectory",
-    "PrivateNetwork", "IPAddressDeny", "RequiresMountsFor", "PartOf", "BindPaths", "BindReadOnlyPaths", "SupplementaryGroups",
+    "PrivateNetwork", "IPAddressDeny", "IPAddressAllow", "RequiresMountsFor", "PartOf", "BindPaths", "BindReadOnlyPaths", "SupplementaryGroups",
 })
 # The baseline every transient unit gets (BOUNDED_UNIT and its RuntimeMaxSec), which no caller may set.
 MANAGED_LIMITS = frozenset(prop.partition("=")[0] for prop in BOUNDED_UNIT) | {"RuntimeMaxSec"}
@@ -86,6 +86,19 @@ def command(*args, timeout=8, capture=False, input=None):
 
 def show(unit, properties, run):
     return run(SYSTEMCTL, "show", "--property=" + properties, "--", unit, capture=True)
+
+
+def shown_unit(unit, properties, run):
+    """unit's properties, or None when the query failed or its reply is incomplete (no Job) or names another unit.
+    An explicit not-found reply counts, though systemctl may exit 4 with it: only a complete block for a unit
+    systemd has no record of (systemd_show.absent)."""
+    shown = show(unit, properties, run)
+    if shown.returncode not in {0, 4}:
+        return None
+    fields = single_block(shown.stdout or "", unit)
+    if "Job" not in fields or (shown.returncode == 4 and not absent(fields)):
+        return None
+    return fields
 
 
 def unit_activity(unit, run):
@@ -179,43 +192,193 @@ def literal_argv(argv):
     return tuple(str(arg).replace("$", "$$") for arg in argv)
 
 
+def systemd_run(unit, properties, argv, *options):
+    """The one systemd-run command line both launchers use: a named unit, its properties, and argv kept literal."""
+    return ("/usr/bin/systemd-run", "--quiet", *options, f"--unit={unit}",
+            *(f"--property={prop}" for prop in properties), "--", *literal_argv(argv))
+
+
 def transient(root, unit, argv, *properties, stderr, timeout=None, retain_result=False):
     # Integration repair attempts retain their journalled names. The dedicated slice lets ExecStopPost find them
     # without sweeping by stable name or stopping a different update invocation's repair.
     if os.environ.get("SUBSPACE_ENGINEER_UPDATE") == "1":
         properties = (*properties, f"Slice={writer_slice(os.environ.get('INVOCATION_ID'))}")
     flags = () if retain_result else ("--wait", "--collect")
-    return root("/usr/bin/systemd-run", "--quiet", *flags, "--unit=" + unit,
-                "--property=LogNamespace=subspace-fleet", f"--property=StandardError={stderr}",
-                *(f"--property={prop}" for prop in properties), "--", *literal_argv(argv), timeout=timeout)
+    settings = ("LogNamespace=subspace-fleet", f"StandardError={stderr}", *properties)
+    return root(*systemd_run(unit, settings, argv, *flags), timeout=timeout)
 
 
-LaunchStatus = Literal["launchFailed", "timedOut", "exited"]
+LaunchStatus = Literal["launchFailed", "timedOut", "exited", "failed"]
+# How long a unit's client may outlive the unit's own RuntimeMaxSec: its start-up and the output still in the pipe.
+CLIENT_GRACE = 15
+# How long a stop or reset of one unit may take.
+UNIT_CONTROL_TIMEOUT = 10
 
 
 class Outcome(NamedTuple):
+    """How a unit's run ended: exited with exit_code; failed, with no exit code of its own (a worker killed for
+    memory, or a stop command that failed after the command exited 0: result says which); timedOut; or
+    launchFailed, its command never known to have run."""
     status: LaunchStatus
     exit_code: int | None
     duration: float
+    result: str | None = None  # the unit's own Result, when systemd still had it
 
 
-def _read_output(child, argv, deadline, timeout, capture):
+# Every unit's main process is a shell that runs the command, never exec'd, and exits with its status: a command killed
+# by a signal exits 128 + the signal, and the traps end the shell itself the same way. systemd records a main process
+# killed by SIGTERM, SIGINT, SIGHUP or SIGPIPE as Result=success, and a successful unit is collected as soon as its
+# client lets go, so such a death could read as exit 0; as a failed unit (Result=exit-code) it is kept until its
+# verdict is read. Handled, not ignored, the signals reach the command as usual. (systemd starts a service with
+# SIGPIPE ignored, so that trap is moot there: nothing can kill the shell with it.)
+GUARDED = 'trap "exit 129" HUP; trap "exit 130" INT; trap "exit 141" PIPE; trap "exit 143" TERM; '
+# Every unit's first output line, written once the traps are in place and before its command starts ($0): without
+# it, the command never ran under the guard, whatever the exit status (systemd's own setup failures exit 200-243,
+# which a command may also exit with), and a signal before the traps cannot pass as a clean exit. A run whose output
+# the caller does not want still writes it, and the rest is read and dropped.
+REACHED = GUARDED + 'printf "%s\\n" "$0" && "$@"; exit $?'
+# The unit's Results that mean its command ran to an end of its own: anything else, it never properly ran.
+ENDED = {"success", "exit-code", "signal", "core-dump", "oom-kill"}
+# How the main process ended (ExecMainCode, the kernel's CLD_* numbers): 1 exited; 2 killed or 3 dumped by a signal
+# (BY_SIGNAL). Anything else, 0 included, means no main process was reaped: a start cancelled or failed before it ran.
+REAPED = {"1", "2", "3"}
+BY_SIGNAL = {"2", "3"}
+VERDICT = "Id,LoadState,ActiveState,Job,Result,ExecMainCode,ExecMainStatus"
+
+
+class Verdict(NamedTuple):
+    """A unit's own account of its run (unit_verdict). gone: systemd confirms it no longer has the unit, which, with
+    no --collect, only a successful one is: the other fields are then empty."""
+    active: str  # ActiveState: the other fields are final only once it is inactive or failed with no job
+    job: str  # Job: a start still queued leaves a never-run unit inactive, with the default Result=success
+    result: str  # Result
+    code: str  # ExecMainCode (REAPED, BY_SIGNAL)
+    status: int | None  # ExecMainStatus: the exit status, or the signal for BY_SIGNAL
+    gone: bool = False
+
+    @property
+    def ended(self):
+        return self.gone or (self.active in STOPPED_UNIT_STATES and self.job in {"", "0"})
+
+
+def needs_stop(verdict):
+    """Whether a unit with this verdict (None: not known) must be stopped before its run can be judged."""
+    return verdict is None or not verdict.ended
+
+
+class _Reached:
+    """Passes output on to capture (None: drops it) once the unit's first line has proved its command started
+    (REACHED). seen is None until that is known, then whether it did; finish() settles it when the output ends."""
+
+    def __init__(self, marker, capture):
+        self.line, self.capture, self.head, self.seen = f"{marker}\n".encode(), capture, b"", None
+
+    def __call__(self, chunk):
+        if self.seen is None:
+            self.head += chunk
+            if len(self.head) < len(self.line) and self.line.startswith(self.head):
+                return
+            self.seen = self.head.startswith(self.line)
+            chunk = self.head[len(self.line):] if self.seen else self.head
+            self.head = b""
+        if chunk and self.capture is not None:
+            self.capture(chunk)
+
+    def finish(self):
+        """Pass on what came before the stream ended too short to hold the line: the client's own diagnostics."""
+        if self.seen is None:
+            self.seen = False
+            if self.head and self.capture is not None:
+                self.capture(self.head)
+
+
+def unit_verdict(unit, run):
+    """The unit's Verdict, gone when systemd confirms it no longer has the unit, or None when that is not known (the
+    query failed or its reply was incomplete)."""
+    fields = shown_unit(unit, VERDICT, run)
+    if fields is None:
+        return None
+    if absent(fields):
+        return Verdict("inactive", "", "", "", None, gone=True)
+    if fields.get("LoadState") != "loaded" or not all(fields.get(name) for name in ("ActiveState", "Result")):
+        return None
+    try:
+        status = int(fields.get("ExecMainStatus", ""))
+    except ValueError:
+        status = None
+    return Verdict(fields["ActiveState"], fields["Job"], fields["Result"], fields.get("ExecMainCode", ""), status)
+
+
+def _outcome(verdict, client_code, started, duration):
+    """The Outcome from what systemd said of the unit once its client ended or passed its deadline (unit_verdict),
+    with the client's exit status (None past its deadline) and whether the command started under the guard
+    (REACHED). One decision, run_transient's only one."""
+    if needs_stop(verdict):
+        # Still running, its start still queued, or not known: run_transient stopped it. It has no Result yet.
+        return Outcome("timedOut" if client_code is None else "launchFailed", None, duration)
+    if verdict.gone:
+        # Collected, which only a successful unit is (no --collect), and its client says so.
+        if client_code == 0 and started:
+            return Outcome("exited", 0, duration)
+        return Outcome("launchFailed", None, duration)
+    result = verdict.result
+    if result == "timeout":
+        return Outcome("timedOut", None, duration, result)
+    if not started or result not in ENDED or verdict.code not in REAPED:
+        # No main process ran to an end under the guard: a start cancelled or failed before it ran keeps the
+        # default Result=success with ExecMainCode=0.
+        return Outcome("launchFailed", None, duration, result)
+    if verdict.code in BY_SIGNAL:
+        # Only a signal GUARDED could not handle (SIGKILL, or a core dump) ends the shell itself.
+        return Outcome("exited", None if verdict.status is None else 128 + verdict.status, duration, result)
+    if result == "oom-kill":
+        return Outcome("failed", None, duration, result)  # a worker was killed; the main process's status is not it
+    if result == "success":
+        if verdict.status != 0 or client_code not in (None, 0):
+            return Outcome("launchFailed", None, duration, result)
+        return Outcome("exited", 0, duration, result)
+    # Any other Result failed the unit, whatever the main process's own status: a stop command (ExecStopPost=) that
+    # failed after a command that exited 0 leaves ExecMainStatus=0. A failure is never exit 0.
+    if verdict.status:
+        return Outcome("exited", verdict.status, duration, result)
+    return Outcome("failed", None, duration, result)
+
+
+def _read_output(child, deadline, capture):
+    """Deliver child's output to capture until it ends (True) or the deadline passes (False)."""
     with selectors.DefaultSelector() as selector:
         selector.register(child.stdout, selectors.EVENT_READ)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not selector.select(remaining):
-                raise subprocess.TimeoutExpired(argv, timeout)
+                return False
             chunk = os.read(child.stdout.fileno(), 8192)
             if not chunk:
-                return
+                return True
             capture(chunk)
+
+
+def _wait(child, deadline, capture):
+    """The client's exit status once it ends, or None if the deadline passes first. The client keeps running, and
+    keeps its hold on the unit, until the caller has read the unit's verdict."""
+    if not _read_output(child, deadline, capture):
+        return None
+    try:
+        return child.wait(timeout=max(0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        return None
 
 
 def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, run=command,
                   capture: Callable[[bytes], None] | None = None) -> Outcome:
     """Run one bounded pipe-mode unit as a trusted supervisor. Deliver combined
-    output as chunks to the caller, or discard it without opening a pipe.
+    output as chunks to capture, or read and drop it when capture is None: either
+    way its first line proves the command started (REACHED).
+
+    The outcome is the unit's own verdict (unit_verdict), read before its client is let go (_outcome). A unit not
+    known to have ended (still running, its start queued, or its verdict unreadable) when its client has ended or
+    passed its deadline is stopped, its queued start replaced, and confirmed stopped (stop_unit): launchFailed or
+    timedOut, with no Result, as it has none yet. A stop that cannot be confirmed raises OSError.
     """
     properties = tuple(properties)
     names = [prop.partition("=")[0] if "=" in prop else None for prop in properties]
@@ -228,40 +391,51 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
         properties = (*properties, f"Slice={writer_slice(invocation)}")
     unit = f"{prefix}-{uuid4().hex}.service"
     settings = (*BOUNDED_UNIT, *properties, f"RuntimeMaxSec={timeout}s")
-    # ExecStart's $$ escape keeps argv literal, including on Debian 12's systemd 252.
-    launch = ("/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={unit}",
-              *(f"--property={prop}" for prop in settings), "--", *literal_argv(argv))
+    marker = uuid4().hex
+    argv, reached = ("/bin/sh", "-c", REACHED, marker, *argv), _Reached(marker, capture)
+    # ExecStart's $$ escape keeps argv literal, including on Debian 12's systemd 252. No --collect: a failed unit
+    # stays loaded until its verdict is read (unit_verdict), then reset; a successful one is collected as usual.
+    launch = systemd_run(unit, settings, argv, "--pipe", "--wait")
     # RuntimeMaxSec stops the unit; this separate deadline bounds its client.
-    client_timeout = timeout + 15
     start = time.monotonic()
-    deadline = start + client_timeout
-    stdout, stderr = (subprocess.DEVNULL, subprocess.DEVNULL) if capture is None else (subprocess.PIPE, subprocess.STDOUT)
+    deadline = start + timeout + CLIENT_GRACE
     try:
-        child = spawn(launch, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+        child = spawn(launch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                       env={"PATH": ENGINEER_PATH, "LANG": "C.UTF-8"})
     except OSError:
         return Outcome("launchFailed", None, time.monotonic() - start)
-    try:
-        code = _wait(child, launch, deadline, client_timeout, capture)
-    except subprocess.TimeoutExpired:
-        run(SYSTEMCTL, "stop", "--", unit, timeout=10)
-        return Outcome("timedOut", None, time.monotonic() - start)
-    except BaseException:
-        run(SYSTEMCTL, "stop", "--", unit, timeout=10)
-        raise
-    return Outcome("exited", code, time.monotonic() - start)
-
-
-def _wait(child, launch, deadline, timeout, capture):
-    """The unit's exit status once its client ends, killing the client if the deadline passes first."""
     with child:
         try:
-            if capture is not None:
-                _read_output(child, launch, deadline, timeout, capture)
-            return child.wait(timeout=max(0, deadline - time.monotonic()))
+            code = _wait(child, deadline, reached)
+            verdict = unit_verdict(unit, run)
+            if code is None:
+                # Quiesce the submitting client before replacing any late
+                # start job. A first not-found reply is not a stop barrier.
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+                if verdict is not None and verdict.gone:
+                    run(SYSTEMCTL, "stop", "--job-mode=replace", "--", unit, timeout=UNIT_CONTROL_TIMEOUT)
+                    stop_unit(unit, run, run)
+                elif needs_stop(verdict):
+                    stop_unit(unit, run, run)
+            elif needs_stop(verdict):
+                stop_unit(unit, run, run)
         except BaseException:
-            child.kill()
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            run(SYSTEMCTL, "stop", "--job-mode=replace", "--", unit, timeout=UNIT_CONTROL_TIMEOUT)
             raise
+        finally:
+            _collect(unit, run)
+            reached.finish()
+    return _outcome(verdict, code, reached.seen, time.monotonic() - start)
+
+
+def _collect(unit, run):
+    """Clear a failed unit's record once its verdict is read; a collected or successful one has none."""
+    run(SYSTEMCTL, "reset-failed", "--", unit, timeout=UNIT_CONTROL_TIMEOUT)
 
 
 if __name__ == "__main__":
