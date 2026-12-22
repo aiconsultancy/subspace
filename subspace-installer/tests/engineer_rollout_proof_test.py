@@ -221,6 +221,39 @@ class PhaseGateTest(Rollout):
 
 
 class PublicationTest(Rollout):
+    def test_a_rejected_first_publication_releases_its_key(self):
+        a = self.fleets()["fleet-a"]
+        write = self.exchange.write_rollout
+        self.exchange.write_rollout = lambda *args: False
+        a.rollouts.coordinate()
+        self.assertIsNone(self.document())
+        self.exchange.write_rollout = write
+        plans = a.rollouts.plans
+        self.assertTrue(plans.withdraw_ready(a.plan, "reverted"))
+        replacement = plans.create(SCOPE, {"revision": "new"}, {})
+        plans.transition(replacement, PlanState.READY, selected=SELECTED)
+        a.rollouts.coordinate()
+        self.assertEqual(a.local().plan, replacement.id)
+
+    def test_a_lease_claim_keeps_its_original_plan_through_withdrawal(self):
+        fleet = self.fleets()
+        b = fleet["fleet-b"]
+        fleet["fleet-a"].rollouts.coordinate()
+        self.time += LEASE
+        write = self.exchange.write_rollout
+
+        def withdraw(*args):
+            plans = b.rollouts.plans
+            self.assertTrue(plans.withdraw_ready(b.plan, "reverted"))
+            replacement = plans.create(SCOPE, {"revision": "new"}, {})
+            plans.transition(replacement, PlanState.READY, selected=SELECTED)
+            return write(*args)
+
+        self.exchange.write_rollout = withdraw
+        b.rollouts.coordinate()
+        self.assertEqual(b.store.intended(self.document()["key"]), b.plan.id)
+        self.assertIsNone(b.rollouts.trusted(self.document()))
+
     def test_terminal_retry_needs_canary_proof_again(self):
         a = self.fleets(waves=(("fleet-a",),), shared=(), standby=None)["fleet-a"]
         self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)

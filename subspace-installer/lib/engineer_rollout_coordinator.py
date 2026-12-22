@@ -432,6 +432,24 @@ class Rollouts:
             return document is None or lapsed
         return document is not None and lapsed and bool(lease.get("holder"))
 
+    def publish_bound(self, plan, document, version):
+        """One binding before any first publication, lease takeover or replacement.
+        A lost acknowledgement leaves its intent intact for the next read."""
+        key = document["key"]
+        reserved, fresh = self.store.reserve(key, plan)
+        if not reserved:
+            return False
+        if self.still_ready(plan.id, document["targetDigest"]) and self.exchange.write_rollout(
+                self.settings.scope, document, version):
+            return True
+        if fresh:
+            self.store.release_rejected(key, plan.id)
+        return False
+
+    def complete_canary(self, rollout):
+        return self.store.transition(rollout, RolloutState.DONE, lambda run: rollout_line(
+            run, self.settings.scope, "done", self.settings.channel, "monitor"))
+
     def coordinate(self):
         self.unpublished = []  # (from, to, event, next step, impact) of each step taken, reported once published
         read = self.exchange.read_rollout(self.settings.scope)
@@ -449,7 +467,8 @@ class Rollouts:
                     return
             else:
                 # A losing contender must neither supersede the shared plan locally nor open a pins PR.
-                if not self.trusted(document):
+                trusted = self.trusted(document)
+                if not trusted:
                     # Only a locally identified withdrawn plan permits replacement without adoption.
                     prior = self.store.find(document["key"])
                     bound = prior.plan if prior else self.store.intended(document["key"])
@@ -458,9 +477,14 @@ class Rollouts:
                         self.rollout_for(document, version=read.version)
                     return
                 claimed = {"holder": self.settings.fleet, "adopting": True, "expires": self.now() + self.settings.lease_seconds}
-                if self.exchange.write_rollout(self.settings.scope, {**document, "lease": claimed}, read.version):
+                if self.publish_bound(trusted[2], {**document, "lease": claimed}, read.version):
                     self.rollout_for(document, adopt=True)
                 return
+        if document and document["state"] == RolloutState.DONE.value:
+            prior = self.store.find(document["key"])
+            if (prior and prior.state is RolloutState.CANARY_VERIFY
+                    and after(prior.state, prior) is RolloutState.DONE and self.trusted(document)):
+                self.complete_canary(prior)
         # A crash can separate a successful lease write from the local import.
         # Repeat that import before acting until publication clears the marker.
         adopting = lease.get("adopting") is True
@@ -469,11 +493,6 @@ class Rollouts:
             return
         mine = document is not None and document["key"] == rollout.key
         if mine and document["state"] in FINAL:
-            # Recover a crash after the exchange accepted DONE but before local completion.
-            if (document["state"] == RolloutState.DONE.value and rollout.state not in FINAL
-                    and rollout.state is RolloutState.CANARY_VERIFY
-                    and after(rollout.state, rollout) is RolloutState.DONE):
-                self.store.transition(rollout, RolloutState.DONE)
             return
         if (mine and rollout.state not in FINAL and
                 (rollout.state.value, rollout.wave) != (document["state"], document["wave"])):
@@ -515,7 +534,7 @@ class Rollouts:
             return
         if self.exchange.write_rollout(self.settings.scope, updated, read.version):
             if completing:
-                self.move(rollout, RolloutState.DONE, "done", "monitor")
+                self.complete_canary(rollout)
             for old, new, event, next_step, impact in self.unpublished:
                 self.store.report(rollout, new.value, f"{old.value} to {new.value}", lambda run: rollout_line(
                     run, self.settings.scope, event, self.settings.channel, next_step, impact=impact))
@@ -531,10 +550,7 @@ class Rollouts:
                            or item["component"] in selected_names(plan))
             key = rollout_key(self.settings.scope, digest(plan.selected), waves, shared)
             eligible = self.store.intended(key) in (None, plan.id)
-            if document is None and eligible:
-                return self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
-                                         role=Role.COORDINATOR)
-            if eligible and document["key"] != key and self.store.find(key) is None:
+            if eligible and (document is None or document["key"] != key) and self.store.find(key) is None:
                 # The exchange owns supersession. Until it accepts this replacement, keep serving the old rollout.
                 names = [name for wave in waves for name in wave]
                 names.extend(SHARED_PREFIX + item["component"] for item in shared)
@@ -544,17 +560,19 @@ class Rollouts:
                                "deferredFrom": None, "sharedAt": None, "failedAttempts": {},
                                "targets": dict.fromkeys(names, TargetState.PENDING.value),
                                "lease": {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}}
-                reserved, fresh = self.store.reserve(key, plan)
-                if not reserved:
-                    return None
-                if (not self.still_ready(plan.id, replacement["targetDigest"])
-                        or not self.exchange.write_rollout(self.settings.scope, replacement, version)):
-                    if fresh:
-                        self.store.release_rejected(key, plan.id)
-                    return None
-                if self.still_ready(plan.id, replacement["targetDigest"]):
-                    self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
-                                      role=Role.COORDINATOR)
+                if document is None:
+                    deferred = self.deferred()
+                    initial = RolloutState.DEFERRED if deferred else RolloutState.CANARY
+                    replacement.update(state=initial.value,
+                                       deferredFrom=RolloutState.PLANNED.value if deferred else None)
+                if self.publish_bound(plan, replacement, version) and self.still_ready(plan.id, replacement["targetDigest"]):
+                    created = self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
+                                                role=Role.COORDINATOR)
+                    if document is None:
+                        event, action = (("deferred", "resume when the control is cleared") if deferred else
+                                         ("canary started", "verify the canary"))
+                        self.store.transition(created, initial, lambda run: rollout_line(
+                            run, self.settings.scope, event, self.settings.channel, action))
                 return None
         found = self.trusted(document) if document else None
         if found is None:
