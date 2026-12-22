@@ -26,8 +26,9 @@ state directory and hands that directory to the Engineer. A forked child then ta
 groups and runs check() through integrate, with its source cache in a temporary directory under the scratch, as
 check_installation does. Its checks and privileged commands escalate through sudo -n, as in production, so a guest
 whose Engineer has no sudo rule fails up front. The child reads the mirrors and may import from the source archive,
-so both must be readable by the Engineer; it writes only its own state and scratch, and root writes the evidence and
-handoff.json.
+so both must be readable by the Engineer (so not under /root). It closes every descriptor of root's (the acceptance
+lock, the evidence) but 0, 1, 2 and its result pipe before it becomes the Engineer, and writes only its own state and
+scratch; root writes the evidence and handoff.json.
 
 The candidate is rarely a tagged release, so name a synthetic release tag for it (--synthetic-release-tag, matching
 the stable pattern subspace-desktop-vX.Y.Z and newer than every other such tag in the mirror). Create that tag only in
@@ -47,6 +48,8 @@ SCOPE = "subspace+stargate"
 LABEL = {"standIns": ["release-catalogue", "baseline", "forge (pull request lifecycle)"],
          "skipped": ["effective", "decide", "pair-test", "deploy-repo"]}
 RUNS = 16
+NEEDS = ("the guest needs the ss-fleet-engineer account and check group, the Engineer's sudoers rule, and the mirrors "
+         "and source archive readable by ss-fleet-engineer (so not under /root)")
 CHECKS = ('{"checks": [{"name": "bash-syntax", "run": ["bash", "-n", "subspace-installer/install.sh"], '
           '"timeoutSeconds": 60, "network": false}]}\n')
 
@@ -160,14 +163,16 @@ def require_sudo(name, run=None):
 
     run = run or (lambda argv: subprocess.run(argv, capture_output=True, env={"PATH": "/usr/bin:/bin"}).returncode)
     if run([*SUDO, "-l"]) != 0:
-        raise RuntimeError(f"{name} has no usable sudo rule (sudo -n -l failed): install the Engineer's sudoers "
-                           "rule on the guest; the rehearsal keeps no root path for its checks")
+        raise RuntimeError(f"{name} has no usable sudo rule (sudo -n -l failed); the rehearsal keeps no root path "
+                           f"for its checks: {NEEDS}")
 
 
 def as_engineer(engineer, state, work):
     """work() in a forked child as the Engineer (or, with engineer None, as the caller), with UMask 0077 and the
-    unit's PATH, working in state. Its JSON result; a child that fails raises RuntimeError."""
+    unit's PATH, working in state, holding no descriptor of root's but 0, 1, 2 and its result pipe. Its JSON
+    result; a child that fails raises RuntimeError."""
     import json
+    import resource
     import traceback
 
     from engineer_model import ENGINEER_PATH
@@ -178,6 +183,9 @@ def as_engineer(engineer, state, work):
         code = 1
         try:
             os.close(read)
+            limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+            os.closerange(3, write)  # the acceptance lock, the evidence and anything else root holds
+            os.closerange(write + 1, limit if limit != resource.RLIM_INFINITY else 1 << 20)
             os.umask(0o077)
             if engineer is not None:
                 engineer.become()
@@ -196,7 +204,8 @@ def as_engineer(engineer, state, work):
         data = pipe.read()
     code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     if code != 0 or not data:
-        raise RuntimeError(f"the planner run as {engineer.name if engineer else 'the caller'} failed (exit {code})")
+        raise RuntimeError(f"the planner run as {engineer.name if engineer else 'the caller'} failed (exit {code}); "
+                           f"{NEEDS}")
     return json.loads(data)
 
 
@@ -323,7 +332,7 @@ def guest(args, state):
     try:
         engineer = Engineer()
     except KeyError as error:
-        raise LookupError(f"the guest has no Engineer account or check group: {error}") from None
+        raise LookupError(f"the guest has no Engineer account or check group ({error}): {NEEDS}") from None
     from engineer_model import check_group_id
     from engineer_scratch import bounded_scratch
     from engineer_source_cache import SourceCache

@@ -93,6 +93,22 @@ class HandoffTests(unittest.TestCase):
             handoff.as_engineer(None, self.root, lambda: 1 / 0)
         self.assertEqual(handoff.as_engineer(None, self.root, lambda: {"ok": os.getcwd()}), {"ok": str(self.root)})
 
+    def test_the_child_holds_no_inherited_descriptor(self):
+        held = os.open(self.root / "held", os.O_WRONLY | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, held)
+
+        def work():
+            try:
+                os.fstat(held)
+            except OSError:
+                return {"open": sorted(int(fd) for fd in os.listdir("/proc/self/fd"))}
+            return {"open": "inherited"}
+
+        found = handoff.as_engineer(None, self.root, work)["open"]
+        self.assertNotEqual(found, "inherited")
+        # 0, 1, 2, the result pipe and the listing's own descriptor (which may reuse held's number), nothing else.
+        self.assertEqual((found[:3], len(found)), ([0, 1, 2], 5), found)
+
     def test_the_engineer_has_exactly_the_units_groups(self):
         with patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=990, pw_gid=990)), \
                 patch("grp.getgrnam", return_value=SimpleNamespace(gr_gid=991)), \
@@ -103,7 +119,7 @@ class HandoffTests(unittest.TestCase):
 
     def test_without_a_sudo_rule_the_engineer_is_refused(self):
         calls = []
-        with self.assertRaisesRegex(RuntimeError, "no usable sudo rule"):
+        with self.assertRaisesRegex(RuntimeError, "no usable sudo rule.*sudoers rule.*not under /root"):
             handoff.require_sudo("ss-fleet-engineer", run=lambda argv: calls.append(argv) or 1)
         self.assertEqual(calls, [["/usr/bin/sudo", "-n", "-l"]])
         handoff.require_sudo("ss-fleet-engineer", run=lambda argv: 0)
