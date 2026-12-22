@@ -19,6 +19,8 @@ export interface FixturePerson {
   readonly isAdmin: boolean;
   /** Initiative id → role, in scoped access mode. */
   readonly roles: Readonly<Record<string, InitiativeRole>>;
+  readonly contributingProjectKeys?: readonly string[];
+  readonly projectMembershipRoles?: boolean;
   readonly lastActiveAt: string | null;
 }
 
@@ -135,12 +137,19 @@ export const people = {
 
 export const everyone: readonly FixturePerson[] = Object.values(people);
 
+const projectContributor = { ...people.tom, projectMembershipRoles: true };
+
 /** The person each persona signs in as. */
 export const personaPeople: Readonly<Record<Persona, FixturePerson>> = {
   admin: people.ada,
   contributor: people.rui,
   viewer: people.noor,
   waiting: people.tom,
+  "one-project": { ...projectContributor, contributingProjectKeys: ["PLAT"] },
+  "many-projects": {
+    ...projectContributor,
+    contributingProjectKeys: ["PLAT", "MOB", "LEG"],
+  },
 };
 
 /** How the mock tools name each persona. */
@@ -149,6 +158,8 @@ export const personaLabels: Readonly<Record<Persona, string>> = {
   contributor: `${people.rui.displayName}, contributor`,
   viewer: `${people.noor.displayName}, viewer`,
   waiting: `${people.tom.displayName}, awaiting access`,
+  "one-project": `${people.tom.displayName}, one project`,
+  "many-projects": `${people.tom.displayName}, several projects`,
 };
 
 /** The agents' ranks in their fleet. */

@@ -1,6 +1,7 @@
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
 
+import { awaitingAccessSearch } from "@/app/landing-state.ts";
 import { useServices } from "@/app/services-context.ts";
 import { notificationKeys } from "@/integrations/notifications/keys.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
@@ -36,6 +37,11 @@ export function useShellSync() {
   });
 
   useEffect(() => {
-    if (identity.waiting) void navigate({ to: "/awaiting-access" });
-  }, [identity.waiting, navigate]);
+    if (identity.waiting)
+      void navigate({
+        to: "/awaiting-access",
+        search: awaitingAccessSearch(router.state.location),
+        replace: true,
+      });
+  }, [identity.waiting, navigate, router]);
 }
