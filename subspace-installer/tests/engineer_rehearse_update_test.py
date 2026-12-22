@@ -215,6 +215,28 @@ class EntryTests(unittest.TestCase):
             code, _, errors = self.rehearse()
         self.assertEqual((code, errors), (0, ""))
 
+    def test_credential_bearing_inputs_are_refused_before_any_evidence(self):
+        secret = "ghp_" + "x" * 36
+        for field, value in (("subspace_repo", f"https://user:{secret}@example.com/subspace.git"),
+                             ("stargate_repo", f"https://x-access-token:{secret}@example.com/stargate.git"),
+                             ("stargate_repo", f"https://example.com/stargate.git?access_token={secret}"),
+                             ("subspace_repo", f"file:///srv/{secret}/subspace.git"),
+                             ("deployment", (f"https://{secret}@example.com/deploy.git", "a" * 40)),
+                             ("deployment", ("https://example.com/deploy.git", secret)),
+                             ("stargate_release", secret)):
+            with self.subTest(field=field, value=value), \
+                    patch("engineer_acceptance_update.require_disposable") as disposable:
+                setattr(self.args, field, value)
+                with self.assertRaises(SystemExit) as refused:
+                    self.rehearse()
+                setattr(self.args, field, vars(arguments())[field])
+                self.assertIn("the value is not shown", str(refused.exception))
+                self.assertNotIn(secret, str(refused.exception))
+                self.assertEqual(disposable.call_count, 0)
+                self.assertFalse(self.args.out.exists() or self.args.state.exists())
+        self.assertIsNone(rehearsal.refuse_credentials(arguments(deployment=("https://example.com/deploy.git", "a" * 40)),
+                                                       "test"))
+
     def test_without_yes_it_refuses(self):
         self.args.yes = False
         with self.assertRaises(SystemExit):

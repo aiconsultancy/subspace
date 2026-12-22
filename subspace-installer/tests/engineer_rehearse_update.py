@@ -116,6 +116,38 @@ def require_engineer_scratch(scratch, name):
                  "shared with its check group only there")
 
 
+TOKEN = r"(?i)(gh[pousr]_|github_pat_|glpat-|x-access-token|oauth2|bearer|token|secret|password)"
+
+
+def refuse_credentials(args, name):
+    """Refuse, before any shareable evidence is written, an input that could carry a credential into it: a URL with
+    userinfo, a query or a fragment, or token-like text in any input inputs.json records. The value is never shown."""
+    import re
+    from urllib.parse import urlsplit
+
+    from stargate_pin import STARGATE_TAG
+
+    deployment = getattr(args, "deployment", None) or ("", "")
+    urls = {"--subspace-repo": args.subspace_repo, "--stargate-repo": args.stargate_repo,
+            **({"--deployment": deployment[0]} if deployment[0] else {})}
+    for option, value in urls.items():
+        try:
+            parts = urlsplit(value)
+            userinfo = "@" in parts.netloc or parts.username is not None or parts.password is not None
+        except ValueError:
+            userinfo = True
+        if userinfo or parts.query or parts.fragment or "?" in value or "#" in value or re.search(TOKEN, value):
+            sys.exit(f"{name}: {option} must name a repository without credentials (no userinfo, query, fragment or "
+                     "token); the value is not shown")
+    words = {"--deployment COMMIT": deployment[1], "--stargate-release": args.stargate_release}
+    if deployment[1] and not (len(deployment[1]) == 40 and set(deployment[1]) <= set("0123456789abcdef")):
+        sys.exit(f"{name}: --deployment COMMIT must be a full commit SHA; the value is not shown")
+    if args.stargate_release and not STARGATE_TAG.fullmatch(args.stargate_release):
+        sys.exit(f"{name}: --stargate-release must be a Stargate release tag, vX.Y.Z; the value is not shown")
+    if any(re.search(TOKEN, value) for value in words.values() if value):
+        sys.exit(f"{name}: an input looks like it carries a token; the value is not shown")
+
+
 class ResolvedElsewhere(Exception):
     """Release resolution over the mirrors chose another commit or tag than the named candidate."""
 
@@ -297,6 +329,7 @@ def rehearse(args, *, run, clock, make_steps, wall=None, mkdtemp=None):
 
     if not args.yes:
         sys.exit("engineer-rehearse-update: the rehearsal changes the VM: pass --yes")
+    refuse_credentials(args, "engineer-rehearse-update")
     mkdtemp = mkdtemp or (lambda parent: Path(tempfile.mkdtemp(prefix="rehearsal-", dir=parent)))
     label = rehearsal_label(args)
     try:

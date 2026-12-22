@@ -222,6 +222,19 @@ class HandoffTests(unittest.TestCase):
         self.assertIn("not a root-owned file or directory", str(refused.exception))
         self.assertFalse(marker.exists())
 
+    def test_credential_bearing_inputs_are_refused_before_any_evidence(self):
+        secret = "glpat-" + "y" * 20
+        for field, value in (("subspace_repo", f"file://user:{secret}@localhost/srv/subspace.git"),
+                             ("stargate_repo", f"file:///srv/stargate.git#{secret}")):
+            args = SimpleNamespace(**{**vars(self.args), field: value})
+            with self.subTest(field=field), patch("engineer_acceptance_update.require_disposable") as disposable, \
+                    self.assertRaises(SystemExit) as refused:
+                handoff.rehearse(args, run=None, clock=lambda: 0, prepare=self.prepare, owner=self.owner)
+            self.assertNotIn(secret, str(refused.exception))
+            self.assertIn("without credentials", str(refused.exception))
+            self.assertEqual(disposable.call_count, 0)
+            self.assertFalse(self.args.state.exists() or self.args.out.exists())
+
     def test_without_the_disposable_marker_nothing_is_made(self):
         errors = StringIO()
         with redirect_stderr(errors):

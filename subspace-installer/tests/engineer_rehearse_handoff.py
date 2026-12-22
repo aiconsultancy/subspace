@@ -404,10 +404,12 @@ def rehearse(args, *, run, clock, prepare, owner=engineer_identity):
     from engineer_acceptance import acceptance_lock
     from engineer_acceptance_update import require_disposable
     from engineer_evidence import Evidence, Failure, interrupt_on_termination
-    from engineer_rehearse_update import refuse_used_state, require_engineer_scratch, synthetic_tag, versions
+    from engineer_rehearse_update import (refuse_credentials, refuse_used_state, require_engineer_scratch, synthetic_tag,
+                                          versions)
 
     if not args.yes:
         sys.exit("engineer-rehearse-handoff: the rehearsal changes the VM: pass --yes")
+    refuse_credentials(args, "engineer-rehearse-handoff")
     require_engineer_scratch(args.scratch, "engineer-rehearse-handoff")
     identity = owner()
     require_owned_mirrors(args, identity)
