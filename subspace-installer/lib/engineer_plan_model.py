@@ -72,7 +72,8 @@ PLAN_SCHEMA = ("""CREATE TABLE IF NOT EXISTS update_plans (
 )""", """CREATE TABLE IF NOT EXISTS decision_attempts (
     attempt TEXT PRIMARY KEY NOT NULL, plan INTEGER NOT NULL REFERENCES update_plans(id),
     question TEXT NOT NULL, scope TEXT NOT NULL, sent INTEGER NOT NULL, offered INTEGER,
-    requested INTEGER, actor TEXT, consumed INTEGER, refused INTEGER
+    requested INTEGER, actor TEXT, consumed INTEGER, refusal_status INTEGER,
+    state TEXT NOT NULL CHECK(state IN ('sent','offered','requested','consumed','refused','observed'))
 )""", """CREATE TABLE IF NOT EXISTS publication_creates (
     repository_id INTEGER NOT NULL, branch TEXT NOT NULL, PRIMARY KEY (repository_id, branch)
 )""", """CREATE TABLE IF NOT EXISTS rollout_discoveries (

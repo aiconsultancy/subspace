@@ -65,6 +65,12 @@ STAGES = ("resolve", "compare", "integrate", "effective", "checks", "decide", "p
 RETIRED_STAGES = frozenset({"checks"})
 # A selection's sections a later step adds to, key by key; a later step replaces any other section whole.
 MERGED_SECTIONS = frozenset({"components"})
+class Attempt(NamedTuple):
+    id: str
+    sent: int
+    state: str
+
+
 REASK_AFTER = 3600  # seconds before an empty lookup can offer an explicit retry
 NAME_LIMIT = 200  # bytes: a scope, step name or decision key
 VALUE_LIMIT = 16 * 1024  # bytes: one stored JSON value; larger artefacts live in files named by their digest
@@ -626,50 +632,67 @@ class PlanStore:
                 for identity, version, verified in rows]
 
     def _pending_attempt(self, plan_id, question, scope):
-        """One unresolved attempt for this destination. An attached candidate always wins."""
-        history = self.proposal_history(question, scope)
-        if len(history) != 1 or history[0]["decision"] != "":
+        """Sends are scoped to a question and endpoint. Only the sending plan can retry."""
+        if self.proposal_history(question, scope):
             return None
-        return self.db.execute(
-            "SELECT a.attempt, a.sent, a.offered, a.requested FROM decision_attempts a "
+        row = self.db.execute(
+            "SELECT a.attempt, a.sent, a.state FROM decision_attempts a "
             "JOIN plan_decisions d ON d.plan=a.plan AND d.key=? "
-            "WHERE a.plan=? AND a.question=? AND a.scope=? AND a.consumed IS NULL AND a.refused IS NULL "
-            "AND d.answer IS NULL AND d.decision_id IS NULL",
+            "WHERE a.plan=? AND a.question=? AND a.scope=? AND a.state IN ('sent','offered','requested') "
+            "AND d.answer IS NULL",
             (question.removeprefix("decide:"), plan_id, question, scope)).fetchone()
+        return Attempt(*row) if row else None
+
+    def may_send_first(self, question, scope):
+        return not self.proposal_history(question, scope) and not self.db.execute(
+            "SELECT 1 FROM decision_attempts WHERE question=? AND scope=? AND state!='refused'",
+            (question, scope)).fetchone()
 
     def offer_reask(self, plan_id, context, scope):
         """Only after a lookup returned empty, under the current planner claim."""
         with self.write() as db:
             row = self._pending_attempt(plan_id, context.name, scope)
             now = self.now()
-            if not row or now < row[1] + REASK_AFTER or row[3] is not None:
+            if not row or now < row.sent + REASK_AFTER or row.state == "requested":
                 return None
-            if not db.execute(f"SELECT 1 FROM plan_steps WHERE {RUNNING_CLAIM}",
-                              claim_params(plan_id, context.name, context.digest, context.token)).fetchone():
+            if not self.owns_step_claim(plan_id, context.name, context.digest, context.token):
                 return None
-            db.execute("UPDATE decision_attempts SET offered=? WHERE attempt=?", (now, row[0]))
-            return row[0]
+            if row.state == "sent":
+                db.execute("UPDATE decision_attempts SET state='offered', offered=? WHERE attempt=?", (now, row.id))
+            return row.id
 
     def request_reask(self, plan_id, key, attempt, actor):
         """Record one operator decision. Replaying a request never refreshes its authority."""
         name = "decide:" + key
         with self.write() as db:
             plan, step = self.get(plan_id), self.step(plan_id, name)
-            if (not plan or plan.state is not PlanState.DECIDING or not step or step.state is not StepState.WAITING):
+            if not plan or plan.state is not PlanState.DECIDING or not step or step.state is not StepState.WAITING:
                 return False
             found = db.execute("SELECT scope FROM decision_attempts WHERE attempt=?", (attempt,)).fetchone()
             row = self._pending_attempt(plan_id, name, found[0]) if found else None
-            if not row or row[0] != attempt or row[2] is None or self.now() < row[1] + REASK_AFTER:
+            if not row or row.id != attempt or row.state == "sent" or self.now() < row.sent + REASK_AFTER:
                 return False
-            if row[3] is None:
-                db.execute("UPDATE decision_attempts SET requested=?, actor=? WHERE attempt=?",
+            if row.state == "offered":
+                db.execute("UPDATE decision_attempts SET state='requested', requested=?, actor=? WHERE attempt=?",
                            (self.now(), checked_name(actor), attempt))
                 db.execute("UPDATE plan_steps SET due=0 WHERE plan=? AND step=?", (plan_id, name))
             return True
 
     def authorised_reask(self, plan_id, context, scope):
         row = self._pending_attempt(plan_id, context.name, scope)
-        return row[0] if row and row[3] is not None else None
+        return row.id if row and row.state == "requested" else None
+
+    def observe_proposal(self, plan_id, context, scope):
+        """Even a malformed match rules out another send. Record it before interpreting the row."""
+        with self.write() as db:
+            if not self.owns_step_claim(plan_id, context.name, context.digest, context.token):
+                return False
+            db.execute("UPDATE decision_attempts SET state='observed' WHERE question=? AND scope=? "
+                       "AND state IN ('sent','offered','requested')", (context.name, scope))
+            # Also retain a match discovered without a prior local send.
+            if self.may_send_first(context.name, scope):
+                db.execute("INSERT INTO decision_proposals VALUES (?, ?, '', 0, 0)", (scope, context.name))
+            return True
 
     def reserve_proposal(self, plan_id, context, scope, reask):
         """Consume permission and checkpoint one new intent before the HTTP request."""
@@ -678,7 +701,7 @@ class PlanStore:
             if current is None or current.answer is not None:
                 return False
             if reask is None:
-                if self.proposal_history(context.name, scope):
+                if not self.may_send_first(context.name, scope):
                     return False
             elif self.authorised_reask(plan_id, context, scope) != reask:
                 return False
@@ -687,10 +710,9 @@ class PlanStore:
             if not self.checkpoint_step(plan_id, context.name, context.digest, intent, claim=context.token):
                 return False
             if reask is not None:
-                db.execute("UPDATE decision_attempts SET consumed=? WHERE attempt=?", (now, reask))
-            db.execute("INSERT INTO decision_attempts (attempt, plan, question, scope, sent) VALUES (?, ?, ?, ?, ?)",
+                db.execute("UPDATE decision_attempts SET state='consumed', consumed=? WHERE attempt=?", (now, reask))
+            db.execute("INSERT INTO decision_attempts (attempt, plan, question, scope, sent, state) VALUES (?, ?, ?, ?, ?, 'sent')",
                        (attempt, plan_id, context.name, scope, now))
-            db.execute("INSERT OR IGNORE INTO decision_proposals VALUES (?, ?, '', 0, 0)", (scope, context.name))
             return True
 
     def refuse_proposal(self, plan_id, context, scope, status):
@@ -698,13 +720,9 @@ class PlanStore:
         with self.write() as db:
             if not self.checkpoint_step(plan_id, context.name, context.digest, {}, claim=context.token):
                 return
-            args = plan_id, context.name, scope
-            db.execute("UPDATE decision_attempts SET refused=? WHERE plan=? AND question=? AND scope=? "
-                       "AND consumed IS NULL AND refused IS NULL", (status, *args))
-            if not db.execute("SELECT 1 FROM decision_attempts WHERE question=? AND scope=? AND consumed IS NOT NULL",
-                              (context.name, scope)).fetchone():
-                db.execute("DELETE FROM decision_proposals WHERE scope=? AND question=? AND decision=''",
-                           (scope, context.name))
+            db.execute("UPDATE decision_attempts SET state='refused', refusal_status=? "
+                       "WHERE plan=? AND question=? AND scope=? AND state='sent'",
+                       (status, plan_id, context.name, scope))
 
     def save_proposal(self, plan_id, context, scope, external, *, verified=None):
         """Record an observed identity and version under the current claim."""

@@ -390,7 +390,8 @@ sudo /opt/subspace-fleet/lib/engineer_requests.py reask PLAN KEY ATTEMPT
 The journal records the caller and the attempt. The planner searches again
 before sending and consumes permission when it saves the next intent.
 Repeating the command with the same ID cannot authorise another send.
-Older pending proposals without an attempt ID still support local answers.
+When the sending plan has ended, or a legacy proposal has no attempt ID,
+the current plan can still accept a local answer but cannot retry that send.
 
 It takes an answer only from the decision it asked, at a version no older
 than the last one it read (the search's included), with a known status and

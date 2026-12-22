@@ -567,6 +567,8 @@ def send_reask(args):
     if kind is Reply.REASKED:
         print("Recorded. The planner will check for an existing proposal before sending.")
         return
+    if kind is Reply.NOT_FOUND:
+        sys.exit("This attempt is no longer eligible. Inspect the waiting step.")
     sys.exit(REFUSALS.get(kind, "Re-ask not confirmed. Inspect the waiting step before retrying."))
 
 

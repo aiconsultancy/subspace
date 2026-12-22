@@ -819,7 +819,7 @@ class Planner:
             identifier = decision.identifier if identity == decision.decision_id else None
             floor = 1
             if identity is None:
-                found = self.propose(plan, context, body, question, history, scope)
+                found = self.propose(plan, context, body, question, scope)
                 identity, identifier, floor = found.id, found.identifier, found.version
             for old in history:
                 if old.get("decision") == identity:
@@ -865,8 +865,8 @@ class Planner:
         assert isinstance(result, Answer)
         return recorded(result.option, f"decisions:{decision.identifier or decision.decision_id}", external)
 
-    def propose(self, plan, context, body, question, history, scope):
-        reask = self.store.authorised_reask(plan.id, context, scope) if history else None
+    def propose(self, plan, context, body, question, scope):
+        reask = self.store.authorised_reask(plan.id, context, scope)
 
         def reserve():
             # A scoped tag match wins. Only check old unscoped IDs when a POST would otherwise follow.
@@ -880,8 +880,11 @@ class Planner:
             if not self.store.reserve_proposal(plan.id, context, scope, reask):
                 raise DecisionsUnavailable("Lost claim before proposing")
 
-        may_create = not history or reask is not None
-        return attached(ensure(self.decisions.client, question, body, before_send=reserve, may_create=may_create))
+        may_create = reask is not None or self.store.may_send_first(context.name, scope)
+        row = ensure(self.decisions.client, question, body, before_send=reserve, may_create=may_create)
+        if not self.store.observe_proposal(plan.id, context, scope):
+            raise DecisionsUnavailable("Lost claim before recording a match")
+        return attached(row)
 
 
 def check(db, steps, *, scope, baseline: Baseline, state_dir, decisions=None, clock=time.time):
