@@ -1,6 +1,7 @@
 """The Engineer's command execution and systemd boundary."""
 
 import os
+from pathlib import Path
 import re
 import selectors
 import subprocess
@@ -12,6 +13,7 @@ from uuid import uuid4
 from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH, UPDATE, UPDATE_SCRATCH
 from systemd_show import absent, main_exit, queued_job, single_block
 
+PAIR_PROFILE = Path("/etc/apparmor.d/subspace-engineer-pair")
 SYSTEMCTL = "/usr/bin/systemctl"
 ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
 STOPPED_UNIT_STATES = {"inactive", "failed"}
@@ -386,6 +388,9 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
         raise ValueError("The transient unit property overrides the baseline limits.")
     if any(name not in UNIT_PROPERTIES for name in names):
         raise ValueError("The transient unit property is not allowlisted.")
+    # Only the pair launcher gets this site profile. Callers cannot supply arbitrary profile names.
+    if prefix == "subspace-engineer-pair" and argv[0] == "/usr/bin/bwrap" and PAIR_PROFILE.is_file():
+        properties += ("AppArmorProfile=subspace-engineer-pair",)
     if f"PartOf={UPDATE}" in properties and (invocation := os.environ.get("INVOCATION_ID")):
         prefix = writer_prefix(invocation)
         properties = (*properties, f"Slice={writer_slice(invocation)}")

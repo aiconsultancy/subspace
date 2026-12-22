@@ -27,7 +27,6 @@ import stargate_source
 
 LIB = Path(__file__).resolve().parent
 SHA256 = re.compile(r"[0-9a-f]{64}")
-PAIR_PROFILE = Path("/etc/apparmor.d/subspace-engineer-pair")
 STAGING_TIMEOUT = 300
 PLAN_TIMEOUT = 180
 EFFECTIVE_SETTINGS_BYTES = 128 * 1024
@@ -181,9 +180,6 @@ def _phase(name, app, mounts, command, timeout, spawn, run, *, capture=None, mem
     # Give each process tree explicit cgroup limits before it enters the namespace.
     properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", f"MemoryMax={memory}", "PrivateNetwork=yes",
                   *pair_lifetime(app))
-    # Opt in only on hosts provisioned for restricted user namespaces. Do not retry unprofiled.
-    if PAIR_PROFILE.is_file():
-        properties += (f"AppArmorProfile={PAIR_PROFILE.name}",)
     # Discard validation diagnostics and transport logs: these can quote inputs.
     outcome = run_transient("subspace-engineer-pair", properties, _sandbox(app, mounts, command, search_path=search_path),
                             timeout, spawn=spawn, run=run, capture=capture)

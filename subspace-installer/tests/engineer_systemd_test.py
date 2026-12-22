@@ -348,6 +348,7 @@ class TransientTests(unittest.TestCase):
                                   ("SendSIGKILL=no", "overrides the baseline"),
                                   ("RuntimeMaxSec=infinity", "overrides the baseline"),
                                   ("TimeoutStopFailureMode=abort", "not allowlisted"),
+                                  ("AppArmorProfile=unconfined", "not allowlisted"),
                                   ("ExecStop=/bin/true", "not allowlisted"), ("MemoryMax", "not allowlisted")):
             with self.subTest(property=property), self.assertRaisesRegex(ValueError, message):
                 run_transient("fixture", (property,), ("true",), 2, spawn=spawn)
