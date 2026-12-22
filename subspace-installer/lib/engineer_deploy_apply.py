@@ -65,6 +65,7 @@ from types import MappingProxyType
 from typing import Protocol
 
 import engineer_deploys as deploys
+import engineer_retirement as retirement
 from engineer_deploy_model import DeployState, Failure, StepState
 from engineer_plans import digest
 from fleet_validate import COMMIT_SHA
@@ -89,8 +90,7 @@ class Outcome(str, Enum):
     RECOVERING = "recovering"  # something may have changed that is not proved complete
 
 
-class Prior(Enum):
-    ABSENT = "absent"  # confirmed not installed
+Prior = retirement.Prior
 
 
 @dataclass(frozen=True)
@@ -135,6 +135,7 @@ class Apply(Protocol):
 class Ports:
     guard: Guard
     apply: Apply
+    identities: retirement.Identities
 
 
 def plain(value, pattern):
@@ -300,14 +301,19 @@ class Driver:
         if seen is None:
             return Outcome.BLOCKED
         revisions, receipt = seen
+        if kind == "none" and (receipt == intent.id or revisions != dict(handoff.previous)):
+            return self.recovering(entry, attempts, Failure.OUTSIDE)
+        status = retirement.retire_once(self.db, self.id, self.ports.identities, handoff, intent.id, intent.pins,
+                                        self.lease, self.clock, started=kind != "none")
+        if status is retirement.Result.UNKNOWN:
+            return Outcome.BLOCKED
+        if status is not retirement.Result.READY:
+            failure = Failure.OUTSIDE if status is retirement.Result.OUTSIDE else Failure.APPLY
+            return self.recovering(entry, attempts, failure)
         if kind != "none":
             if seen == (dict(intent.pins), intent.id) and (kind == "running" or saved == intent.id):
                 return self.settle(handoff, attempts, record, intent, revisions)
-            return self.recovering(entry, attempts, Failure.APPLY)  # Never applied again; a missing proof recovers.
-        if receipt == intent.id or revisions != dict(handoff.previous):
-            # This intent's receipt with no record of it is ambiguous, even at the baseline; any other change is
-            # not ours. Neither is applied.
-            return self.recovering(entry, attempts, Failure.OUTSIDE)
+            return self.recovering(entry, attempts, Failure.APPLY)
         return self.apply_once(handoff, attempts, record, intent)
 
     def apply_once(self, handoff, attempts, record, intent):

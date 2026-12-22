@@ -1,0 +1,162 @@
+"""Retire service identities before an incompatible apply or restore.
+
+The caller holds the deployment lease and (for apply) the pause throughout, including
+the operation that starts the selected images. The adapter binds the observation to
+the handoff's database and recovery point and checks ownership at its first write.
+"""
+
+from dataclasses import dataclass
+from enum import Enum
+import json
+import re
+from types import MappingProxyType
+from typing import Protocol
+
+import engineer_deploys as deploys
+from engineer_deploy_model import StepState
+from engineer_plans import digest
+
+
+class Prior(Enum):
+    ABSENT = "absent"
+
+
+@dataclass(frozen=True)
+class IdentityState:
+    binding: str
+    enabled: bool
+    active: int
+    active_keys: int
+    receipt: str | None
+
+    @property
+    def off(self):
+        return not self.enabled and not self.active and not self.active_keys
+
+
+@dataclass(frozen=True)
+class Retire:
+    id: str
+    lease: str
+    generation: str | None
+    binding: str
+
+
+class Identities(Protocol):
+    def needed(self, handoff, revisions) -> bool:
+        """False only with positive compatibility evidence for every selected revision."""
+        ...
+
+    def observe(self, handoff) -> IdentityState: ...
+
+    def disable(self, retire: Retire) -> None:
+        """Check lease, optional pause generation and binding atomically with retirement and its receipt."""
+        ...
+
+
+class Result(Enum):
+    READY = "ready"
+    UNKNOWN = "unknown"
+    CONTRADICTION = "contradiction"
+    OUTSIDE = "outside"
+
+
+def observe(port, handoff):
+    seen = port.observe(handoff)
+    if (type(seen) is IdentityState and type(seen.enabled) is bool
+            and all(type(n) is int and n >= 0 for n in (seen.active, seen.active_keys))
+            and type(seen.binding) is str and re.fullmatch("[0-9a-f]{64}", seen.binding)
+            and (seen.receipt is None or type(seen.receipt) is str and re.fullmatch("[0-9a-f]{32}", seen.receipt))):
+        return seen
+    return None
+
+
+def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, restore=False, started=False):
+    """Run inside the caller's guarded section. A recorded effect can only consume existing proof."""
+    key = "service-identities-off:" + ("restore:" if restore else "") + handoff.entry
+    pins = MappingProxyType(dict(revisions))
+    kind = "restore" if restore else "apply"
+    if (not re.fullmatch("[0-9a-f]{32}", intent) or not pins or set(pins) != set(handoff.components)
+            or not all((restore and pin is Prior.ABSENT) or
+                       (type(pin) is str and re.fullmatch("[0-9a-f]{40}", pin)) for pin in pins.values())):
+        return Result.UNKNOWN
+    canonical = {name: None if value is Prior.ABSENT else value for name, value in pins.items()}
+
+    def read():
+        return db.execute("SELECT state, evidence, receipt FROM deploy_steps WHERE deploy=? AND step=?",
+                          (deploy, key)).fetchone()
+
+    try:
+        needed = port.needed(handoff, pins)
+        if type(needed) is not bool:
+            return Result.UNKNOWN
+        seen = observe(port, handoff)
+    except Exception:  # noqa: BLE001 - an unavailable adapter never permits an effect
+        return Result.UNKNOWN
+    if seen is None:
+        return Result.UNKNOWN
+    proof = {"kind": kind, "intent": intent, "revisions": digest(canonical),
+             "binding": seen.binding, "needed": needed}
+    retire = Retire(digest(proof)[:32], lease, None if restore else handoff.generation, seen.binding)
+    step = read()
+    pending = step is None or tuple(step) == ("pending", None, None)
+    if started and pending:
+        return Result.CONTRADICTION
+
+    def matches(state, evidence, receipt):
+        row = read()
+        if row is None or row[0] != state.value or row[2] != receipt:
+            return False
+        try:
+            return digest(json.loads(row[1])) == digest(evidence)
+        except (TypeError, ValueError, RecursionError):
+            return False
+
+    def mark(state, evidence, receipt=None):
+        return (deploys.mark_step(db, deploy, key, state, evidence=evidence, receipt=receipt, clock=clock) is True
+                and matches(state, evidence, receipt))
+
+    passive = {**proof, "retire": None}
+    active = {**proof, "retire": retire.id}
+    terminal = StepState.DONE if needed else StepState.SKIPPED
+    if pending:
+        deploys.step(db, deploy, key, clock=clock)
+        if not needed or seen.off:
+            return Result.READY if mark(terminal, passive) else Result.UNKNOWN
+        if not mark(StepState.RUNNING, active):
+            return Result.UNKNOWN
+    elif matches(terminal, passive, None):
+        return Result.READY if not needed or seen.off else Result.CONTRADICTION
+    elif needed and matches(StepState.DONE, active, retire.id):
+        return Result.READY if seen.off and seen.receipt == retire.id else Result.CONTRADICTION
+    elif not started and step[0] in ("skipped", "done") and step[2] is None:
+        # A previous passive check for this intent involved no change of ours.
+        try:
+            old = json.loads(step[1])
+            if (isinstance(old, dict) and old.get("binding") != seen.binding
+                    and old == {**passive, "binding": old.get("binding")}):
+                return Result.OUTSIDE
+        except (TypeError, ValueError, RecursionError):
+            pass
+        return Result.CONTRADICTION
+    elif started or not needed or not matches(StepState.RUNNING, active, None):
+        return Result.CONTRADICTION
+    elif seen.receipt is not None and seen.receipt != retire.id:
+        return Result.CONTRADICTION
+
+    if seen.receipt != retire.id:
+        try:
+            if port.disable(retire) is not None:
+                return Result.UNKNOWN
+            seen = observe(port, handoff)
+        except Exception:  # noqa: BLE001 - reconcile the same intent on a later pass
+            return Result.UNKNOWN
+        if seen is None:
+            return Result.UNKNOWN
+    if seen.binding != retire.binding or seen.receipt not in (None, retire.id):
+        return Result.CONTRADICTION
+    if seen.receipt is None:
+        return Result.UNKNOWN
+    if not seen.off:
+        return Result.CONTRADICTION
+    return Result.READY if mark(StepState.DONE, active, retire.id) else Result.UNKNOWN
