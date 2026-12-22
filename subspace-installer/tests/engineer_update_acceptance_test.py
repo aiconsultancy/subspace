@@ -3,6 +3,7 @@
 preservation, with the steps of unmerged pull requests (integration, deployment repository) and the pair test faked.
 Local only: file:// remotes, a loopback Decisions API and a temporary journal."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 import fcntl
@@ -105,8 +106,8 @@ class PlannerTestCase(unittest.TestCase):
     def save(self, sha256, data):
         (self.state / sha256).write_bytes(data)
 
-    def check(self, steps=None, decisions=None):
-        return updates.check(self.db, steps or self.steps(), scope=SCOPE, baseline=Baseline.fixed(self.base),
+    def check(self, steps=None, decisions=None, *, db=None):
+        return updates.check(self.db if db is None else db, steps or self.steps(), scope=SCOPE, baseline=Baseline.fixed(self.base),
                              state_dir=self.state,
                              decisions=decisions, clock=self.clock)
 
@@ -448,21 +449,28 @@ class DecisionTests(PlannerTestCase):
     def test_a_second_planner_during_the_create_request_cannot_propose_twice(self):
         api = self.enterContext(FakeDecisionsAPI())
         decisions = self.decisions_for(api)
-        route, competing = api.route, []
+        entered, release = threading.Event(), threading.Event()
 
-        def overlap(method, path, query, body):
-            # The fixture handles HTTP on a separate thread. Open its own journal connection
-            # while the original run holds the claim and is still waiting for the POST.
-            if method == "POST" and not competing:
-                with closing(sqlite3.connect(self.state / "engineer.sqlite3")) as other:
-                    competing.append(updates.check(
-                        other, self.steps(), scope=SCOPE, baseline=Baseline.fixed(self.base),
-                        state_dir=self.state, decisions=decisions, clock=self.clock))
-            return route(method, path, query, body)
+        class Gate:
+            def wait(self, timeout):
+                entered.set()
+                return release.wait(timeout)
 
-        with patch.object(api, "route", overlap):
-            first = self.check(decisions=decisions)
-        self.assertEqual(competing, [{"busy": True}])
+        api.create_gate = Gate()
+
+        def run():
+            with closing(sqlite3.connect(self.state / "engineer.sqlite3")) as other:
+                return self.check(decisions=decisions, db=other)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            creating = pool.submit(run)
+            try:
+                self.assertTrue(entered.wait(10))
+                self.assertEqual(self.check(decisions=decisions), {"busy": True})
+            finally:
+                release.set()
+            first = creating.result()
+        self.assertEqual(api.creates_arrived, 1)
         self.assertEqual(first["state"], "deciding")
         self.assertEqual(self.check(decisions=decisions), first)
         self.assertEqual(len(api.created()), 1)
