@@ -694,3 +694,30 @@ test.describe("references on the issue page by touch", () => {
     await expect(sheet).toHaveCount(0);
   });
 });
+
+test("archives and restores a conversation entirely by keyboard", async ({
+  page,
+}) => {
+  await openIssue(page);
+  const panel = page.getByRole("region", { name: "Activity" });
+  const heading = panel.getByRole("heading", { name: "Comments" });
+  const archive = panel.getByRole("button", { name: "Archive thread" }).first();
+  const archived = panel.getByRole("button", { name: "Archived" });
+
+  await archive.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("button", { name: "People 1" })).toBeVisible();
+  await expect(heading).toBeFocused();
+  await archived.focus();
+  await page.keyboard.press("Space");
+  await expect(archived).toBeFocused();
+  const restore = panel.getByRole("button", { name: "Restore thread" });
+
+  await expect(restore).toBeVisible();
+  await restore.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByText("No archived threads.")).toBeVisible();
+  await expect(heading).toBeFocused();
+  await panel.getByRole("button", { name: "Active" }).press("Enter");
+  await expect(panel.getByRole("button", { name: "People 2" })).toBeVisible();
+});

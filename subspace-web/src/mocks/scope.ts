@@ -32,6 +32,7 @@ export const decisionLifecycleFeature = "decisionLifecycle";
 export const features = [
   accessContractFeature,
   decisionLifecycleFeature,
+  "issueThreadArchive",
   "projectEvidence",
   "globalSearch",
   "fleetAccess",

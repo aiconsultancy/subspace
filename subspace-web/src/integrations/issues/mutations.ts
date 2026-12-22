@@ -22,6 +22,7 @@ import {
   resolveThread,
   restoreAttachment,
   setFollowing,
+  setThreadArchive,
   updateTodo,
 } from "./api.ts";
 import {
@@ -38,6 +39,7 @@ import { refreshAfterIssueWrite, refreshIssueLists } from "./post-write.ts";
 import { useSessionMutation } from "./session-mutation.ts";
 import { issueUploadsFor } from "./uploads.ts";
 
+import type { Thread } from "./api.ts";
 import type { QueryClient } from "@tanstack/react-query";
 import type {
   AddIssueEvidence,
@@ -332,6 +334,37 @@ export function useEditComment(issue: EvidenceIssue) {
     mutationFn: async ({ comment, body }: CommentEdit) =>
       editComment(api, key, comment, body),
     onSuccess: async () => refreshConversation(queryClient, issue),
+  });
+}
+
+interface ThreadArchive {
+  readonly root: Pick<Comment, "id" | "version">;
+  readonly archived: boolean;
+}
+
+export function useSetThreadArchive(issue: EvidenceIssue) {
+  const { api, queryClient, accessResets } = useServices();
+  const key = issue.identifier;
+
+  return useSessionMutation(accessResets, {
+    mutationFn: async ({ root, archived }: ThreadArchive) =>
+      setThreadArchive(api, key, root, archived),
+    onSuccess: async (saved, { archived }) => {
+      // Remove the moved thread even if the following refresh fails.
+      const from = archived
+        ? issueKeys.threads(key)
+        : issueKeys.archivedThreads(key);
+
+      queryClient.setQueryData<readonly Thread[]>(from, (threads) =>
+        threads?.filter(
+          ({ root }) => root.id !== saved.id || root.version > saved.version,
+        ),
+      );
+      await refreshConversation(queryClient, issue);
+    },
+    onError: async () => {
+      await refreshConversation(queryClient, issue);
+    },
   });
 }
 

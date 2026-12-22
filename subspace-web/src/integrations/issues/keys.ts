@@ -30,6 +30,8 @@ export const issueKeys = {
     ["issues", "detail", key, "attachments", "removed"] as const,
   activity: (key: string) => ["issues", "detail", key, "activity"] as const,
   threads: (key: string) => ["issues", "detail", key, "threads"] as const,
+  archivedThreads: (key: string) =>
+    [...issueKeys.threads(key), "archived"] as const,
   workflow: (projectKey: string) => ["issues", "workflow", projectKey] as const,
   labels: ["issues", "labels"] as const,
 };

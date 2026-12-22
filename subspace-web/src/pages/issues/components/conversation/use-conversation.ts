@@ -12,10 +12,10 @@ import {
   useDecisionKeys,
   useThreads,
 } from "@/integrations/issues/queries.ts";
+import { findComment, useThreadArchive } from "./use-thread-archive.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
-import type { Thread } from "@/integrations/issues/api.ts";
 import type {
   Comment,
   IssueDetail,
@@ -45,21 +45,6 @@ interface Draft {
 const replyTarget = (rootId: string) => `reply:${rootId}`;
 const editTarget = (commentId: string) => `edit:${commentId}`;
 
-function findComment(
-  threads: readonly Thread[] | undefined,
-  id: string,
-): Comment | undefined {
-  for (const thread of threads ?? []) {
-    if (thread.root.id === id) return thread.root;
-
-    const reply = thread.replies.find((comment) => comment.id === id);
-
-    if (reply) return reply;
-  }
-
-  return undefined;
-}
-
 /**
  * The Activity panel's data and state: activity lines, comment threads,
  * the new comment's text, which comment is being replied to or edited and
@@ -78,6 +63,7 @@ export function useConversation(
   const key = issue.identifier;
   const { queryClient } = useServices();
   const threads = useThreads(key, true);
+  const archive = useThreadArchive(issue, threads.data);
   const activity = useActivity(issue, true);
   const entries = activity.data?.items ?? [];
   const decisionKeys = useDecisionKeys(loggedDecisionIds(entries));
@@ -129,12 +115,8 @@ export function useConversation(
   // After a conflict: read the comments again, and edit on top of the
   // newer comment, which is shown above the person's kept text.
   const rebaseEdit = async (id: string) => {
-    await queryClient.refetchQueries({ queryKey: issueKeys.threads(key) });
-
-    const latest = findComment(
-      queryClient.getQueryData<readonly Thread[]>(issueKeys.threads(key)),
-      id,
-    );
+    const { data } = await threads.refetch();
+    const latest = findComment(data, id);
 
     if (latest)
       setEditing((current) =>
@@ -164,7 +146,9 @@ export function useConversation(
       void threads.refetch();
       void activity.refetch();
     },
-    busy: writes.busy,
+    busy: writes.busy || archive.busy,
+    archive,
+    refreshFailed: threads.isRefetchError,
     notice,
     /** The text in the new comment box. */
     projectKey: issue.projectKey,

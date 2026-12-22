@@ -63,6 +63,7 @@ export interface CommentRecord {
   version: number;
   createdAt: string;
   editedAt: string | null;
+  archivedAt: string | null;
   deletedAt: string | null;
   resolvedById: string | null;
   resolvedAt: string | null;
@@ -186,6 +187,7 @@ function seedComments(): CommentRecord[] {
       version: 1,
       createdAt: seed.at,
       editedAt: seed.editedAt ?? null,
+      archivedAt: null,
       deletedAt: seed.deleted === true ? seed.at : null,
       resolvedById: seed.resolvedBy ? people[seed.resolvedBy].id : null,
       resolvedAt: seed.resolvedBy ? seed.at : null,

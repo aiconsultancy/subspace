@@ -20,11 +20,14 @@ export function CommentActions({
   own,
   conversation,
 }: CommentActionsProps) {
-  const resolved = thread?.root.resolved === true;
-  const canReply = thread !== null && !resolved;
-  const canResolve = thread !== null && !resolved && thread.replies.length > 0;
+  const { archive } = conversation;
+  const canWrite = !archive.archived && comment.deletedAt === null;
+  const canMove = thread !== null && archive.canChange;
+  const resolved = canWrite && thread?.root.resolved === true;
+  const canReply = canWrite && thread !== null && !resolved;
+  const canResolve = canReply && thread.replies.length > 0;
 
-  if (!canReply && !own && !canResolve && !resolved) return null;
+  if (!canMove && !canReply && !(own && canWrite) && !resolved) return null;
 
   return (
     <div className="flex flex-wrap gap-1">
@@ -39,7 +42,7 @@ export function CommentActions({
           Reply
         </Button>
       ) : null}
-      {own ? (
+      {own && canWrite ? (
         <Button
           variant="ghost"
           size="sm"
@@ -60,6 +63,18 @@ export function CommentActions({
           }}
         >
           {resolved ? "Reopen thread" : "Resolve thread"}
+        </Button>
+      ) : null}
+      {canMove ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={conversation.busy}
+          onClick={() => {
+            archive.move(comment);
+          }}
+        >
+          {archive.archived ? "Restore thread" : "Archive thread"}
         </Button>
       ) : null}
     </div>
