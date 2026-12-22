@@ -148,18 +148,10 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, c
     retire = Retire(digest(operation)[:32], lease, None if restore else handoff.generation, seen.binding, previous)
     active = {**operation, "retire": retire.id}
     terminal = StepState.DONE if needed else StepState.SKIPPED
-    # Reconciliation needs no new admission. Check after external observations, only for a new disable.
-    if needed and (pending and not seen.off or not pending and not started and seen.receipt != retire.id
-                   and matches(StepState.RUNNING, active, None)):
-        admission = check()
-        if admission is not Result.READY:
-            return admission
     if pending:
-        deploys.step(db, deploy, key, clock=clock)
         if not needed or seen.off:
+            deploys.step(db, deploy, key, clock=clock)
             return Result.READY if mark(terminal, passive) else Result.UNKNOWN
-        if not mark(StepState.RUNNING, active):
-            return Result.UNKNOWN
     elif matches(terminal, passive, None):
         return Result.READY if not needed or seen.off else Result.CONTRADICTION
     elif needed and matches(StepState.DONE, active, retire.id):
@@ -179,7 +171,16 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, c
     elif seen.receipt not in (previous, retire.id):
         return Result.CONTRADICTION
 
-    if seen.receipt != retire.id:
+    if pending or seen.receipt != retire.id:
+        # Only a new disable or a replay with the exact prior receipt needs admission.
+        # Handle contradictions first, even if the current inventory is unreadable.
+        admission = check()
+        if admission is not Result.READY:
+            return admission
+        if pending:
+            deploys.step(db, deploy, key, clock=clock)
+            if not mark(StepState.RUNNING, active):
+                return Result.UNKNOWN
         try:
             if port.disable(retire) is not None:
                 return Result.UNKNOWN

@@ -258,7 +258,16 @@ class Tick(unittest.TestCase):
         self.assertEqual(self.identities.calls[0], self.identities.calls[1])
         self.assertEqual(self.port.applied, [])
         self.identities.state = replace(self.identities.state, receipt="b" * 32)
+        original = self.guard.handoff
+
+        def unavailable(deploy, admit):
+            if admit:
+                raise OSError("inventory unavailable")
+            return original(deploy, admit)
+
+        self.guard.handoff = unavailable
         self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual(len(self.identities.calls), 2)
 
     def test_unknown_compatibility_and_malformed_counts_never_allow_apply(self):
         deploy_id = self.applying()
