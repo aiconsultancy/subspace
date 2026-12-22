@@ -57,17 +57,37 @@ CHECKS = ('{"checks": [{"name": "bash-syntax", "run": ["bash", "-n", "subspace-i
           '"timeoutSeconds": 60, "network": false}]}\n')
 
 
+def untrusted_path(here, siblings, owner=0):
+    """Why a directory from / down to here, or a sibling about to be imported from it, could be changed by anyone
+    but root, or None. Only os and stat: it runs before root imports anything from the archive."""
+    paths, path = [os.sep], os.sep
+    for part in here.split(os.sep)[1:]:
+        path = os.path.join(path, part)
+        paths.append(path)
+    for path in (*paths, *(os.path.join(here, name) for name in siblings)):
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return f"{path} cannot be inspected"
+        if stat.S_ISLNK(info.st_mode) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)) \
+                or info.st_uid != owner or info.st_mode & 0o022:
+            return f"{path} is not a root-owned file or directory that only root can write"
+    return None
+
+
 def guard(invoked):
-    """The proved archive, by the main rehearsal's guard, once its own file is proved root's."""
+    """The proved archive, by the main rehearsal's guard. Before root imports that sibling, which imports
+    engineer_prepare_update, every directory from / to them and both files must be root's alone."""
     here = os.path.dirname(os.path.abspath(invoked))
-    info = os.lstat(os.path.join(here, SIBLING))
-    if stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-        sys.exit("engineer-rehearse-handoff: run only from a trusted, root-owned clean source archive.")
+    siblings = (SIBLING, "engineer_prepare_update.py")
+    refused = untrusted_path(here, siblings)
+    if refused:
+        sys.exit(f"engineer-rehearse-handoff: run only from a trusted, root-owned clean source archive: {refused}")
     sys.path.insert(0, here)
     import engineer_rehearse_update
 
     del sys.path[0]
-    return engineer_rehearse_update.guard(invoked)
+    return engineer_rehearse_update.guard(invoked, siblings)
 
 
 def git(*argv, cwd=None):

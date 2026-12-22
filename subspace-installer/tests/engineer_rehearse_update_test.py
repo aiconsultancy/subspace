@@ -4,6 +4,7 @@
 from contextlib import closing, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -237,6 +238,26 @@ class EntryTests(unittest.TestCase):
         self.assertEqual(json.loads((run / "versions.json").read_text())["git"], "git 1.0")
         self.assertEqual((run / "outcome.txt").read_text(), "passed\n")
 
+
+
+class GuardTests(unittest.TestCase):
+    def test_an_untrusted_archive_is_refused_before_any_sibling_is_imported(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        marker = root / "imported"
+        (root / "engineer_prepare_update.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+        with patch.dict(sys.modules), self.assertRaises(SystemExit) as refused:
+            sys.modules.pop("engineer_prepare_update", None)
+            rehearsal.guard(str(root / "engineer_rehearse_update.py"))
+        self.assertIn("not a root-owned file or directory", str(refused.exception))
+        self.assertFalse(marker.exists())
+
+    def test_every_directory_from_the_root_down_and_each_sibling_is_checked(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "sibling.py").write_text("")
+        owner = os.getuid()
+        # The temporary directory's ancestors are root's (or a sticky /tmp, which only root may exempt): refused.
+        self.assertIsNotNone(rehearsal.untrusted_path(str(root), ("sibling.py",), owner))
+        self.assertIn("missing.py cannot be inspected", rehearsal.untrusted_path("/", ("missing.py",)))
 
 
 class RealStepsTests(unittest.TestCase):

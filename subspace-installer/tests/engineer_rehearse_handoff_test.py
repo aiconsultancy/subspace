@@ -160,6 +160,18 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "root-owned"):
             engineer.own(state)
 
+    def test_an_untrusted_archive_is_refused_before_any_sibling_is_imported(self):
+        archive, marker = self.root / "archive", self.root / "imported"
+        archive.mkdir()
+        for name in ("engineer_rehearse_update.py", "engineer_prepare_update.py"):
+            (archive / name).write_text(f"open({str(marker)!r}, 'w').close()\n")
+        with patch.dict(sys.modules), self.assertRaises(SystemExit) as refused:
+            for name in ("engineer_rehearse_update", "engineer_prepare_update"):
+                sys.modules.pop(name, None)
+            handoff.guard(str(archive / "engineer_rehearse_handoff.py"))
+        self.assertIn("not a root-owned file or directory", str(refused.exception))
+        self.assertFalse(marker.exists())
+
     def test_without_the_disposable_marker_nothing_is_made(self):
         errors = StringIO()
         with redirect_stderr(errors):

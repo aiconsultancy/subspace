@@ -43,14 +43,32 @@ import sys
 GUARD = "engineer_prepare_update.py"  # Its archive checks import only os, stat and sys.
 
 
-def guard(invoked):
-    """The archive this script was started from, once proved, using engineer_prepare_update's own checks. That
-    sibling is itself refused unless it is a root-owned regular file in a root-owned directory no one else writes."""
+def untrusted_path(here, siblings, owner=0):
+    """Why a directory from / down to here, or a sibling about to be imported from it, could be changed by anyone
+    but root, or None. Only os and stat: it runs before root imports anything from the archive."""
+    paths, path = [os.sep], os.sep
+    for part in here.split(os.sep)[1:]:
+        path = os.path.join(path, part)
+        paths.append(path)
+    for path in (*paths, *(os.path.join(here, name) for name in siblings)):
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return f"{path} cannot be inspected"
+        if stat.S_ISLNK(info.st_mode) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)) \
+                or info.st_uid != owner or info.st_mode & 0o022:
+            return f"{path} is not a root-owned file or directory that only root can write"
+    return None
+
+
+def guard(invoked, siblings=(GUARD,)):
+    """The archive this script was started from, once proved, using engineer_prepare_update's own checks. Before
+    that sibling is imported, every directory from / to it and each sibling root loads (siblings) must be root's
+    alone."""
     here = os.path.dirname(os.path.abspath(invoked))
-    for path in (here, os.path.join(here, GUARD)):
-        info = os.lstat(path)
-        if stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-            sys.exit("engineer-rehearse-update: run only from a trusted, root-owned clean source archive.")
+    refused = untrusted_path(here, siblings)
+    if refused:
+        sys.exit(f"{os.path.basename(invoked)}: run only from a trusted, root-owned clean source archive: {refused}")
     sys.path.insert(0, here)
     import engineer_prepare_update
 
