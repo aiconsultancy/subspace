@@ -12,6 +12,10 @@ it ended, so the job outlives the shell that started it. It holds <job>.lock for
 that finds that lock free and no recorded end derives `interrupted` (it had started) or `left-queue` (it had not),
 and the owning officer's next call writes that down.
 
+`status` shows the running job, the waiting jobs in queue order and the jobs that ended within --since hours,
+however they ended (finished, failed, skipped, refused, left the queue or interrupted), with their exit status:
+the most recent ten as text, every one with --json.
+
 The ledger is /var/lib/subspace-fleet/jobs/<officer>/<job>.json: owned by the officer, in the group every officer
 shares (GROUP), directories 0750 and files 0640. It records what job ran where and how it ended, never a command
 line, environment or output; each job's output goes to a private log in the officer's home. A job may report its
@@ -74,7 +78,7 @@ JOB = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{8}")
 
 ACTIVE = ("queued", "started")
 ENDED = ("finished", "failed", "skipped", "refused", "left-queue", "interrupted")
-SHOWN_ENDED = ("left-queue", "refused", "interrupted")
+ENDED_SHOWN = 10  # The ended jobs status's text lists, the most recent; --json gives every one.
 # The exit status of a job that ended without its own (an interrupted job's derived ending among them).
 EXIT = {"finished": 0, "skipped": 0, "refused": EXIT_BUSY, "left-queue": EXIT_BUSY, "interrupted": 1, "failed": 1}
 POLL = 0.2
@@ -778,7 +782,7 @@ def follow(supervisor, record_path, log):
 
 def status(config, since_hours):
     at = datetime.now(timezone.utc)
-    running, waiting, ended = [], [], []
+    running, waiting, ended, now_stamp = [], [], [], at.strftime("%Y-%m-%dT%H:%M:%SZ")
     for record, _ in read_records(config["root"]):
         entry = {key: record.get(key) for key in ("job", "officer", "crew", "label", "repository", "branch", "head",
                                                     "state", "step", "waitingOn", "reason", "exitStatus",
@@ -789,12 +793,15 @@ def status(config, since_hours):
         elif record["state"] == "queued":
             entry["waitedSeconds"] = seconds_since(record["queuedAt"], at) if record.get("queuedAt") else 0
             waiting.append(entry)
-        elif record["state"] in SHOWN_ENDED:
-            last = record.get("endedAt") or record.get("startedAt") or record.get("queuedAt")
-            if last is None or seconds_since(last, at) <= since_hours * 3600:
-                ended.append(entry)
+        elif record["state"] in ENDED:
+            # One end time for both the window and the order. An ending derived now (its supervisor gone) has none
+            # recorded, so it ended now.
+            end = now_stamp if record.get("derived") else (
+                record.get("endedAt") or record.get("startedAt") or record.get("queuedAt"))
+            if end is None or seconds_since(end, at) <= since_hours * 3600:
+                ended.append((end or "", entry))
     waiting.sort(key=lambda entry: entry.get("queuedAt") or "")
-    ended.sort(key=lambda entry: entry.get("endedAt") or entry.get("queuedAt") or "")
+    ended = [entry for _, entry in sorted(ended, key=lambda pair: pair[0])]
     held = fleet_lock_held(config["fleetLock"])
     return {"running": running, "waiting": waiting, "ended": ended, "fleetLockHeld": held,
             "unrecordedHolder": bool(held) and not running}
@@ -820,12 +827,24 @@ def status_text(report):
     lines += [f"  {e['job']}  {who(e)}  {e['label']}  waited {duration(e['waitedSeconds'])}"
               + (f"  for the {e['waitingOn']} lock" if e.get("waitingOn") else "") for e in report["waiting"]] \
         or ["  none"]
-    lines.append("Left the queue, refused or interrupted:")
-    lines += [f"  {e['job']}  {who(e)}  {e['label']}  {e['state']}" + (f" ({e['reason']})" if e.get("reason") else "")
-              + (f"  at step {e['step']}" if e["state"] == "interrupted" and e.get("step") else "")
-              + (f"  held by {e['holder']['job']}" if e["state"] == "refused" and (e.get("holder") or {}).get("job")
-                 else "") for e in report["ended"]] or ["  none"]
+    lines.append("Ended, the most recent last:")
+    left_out = max(0, len(report["ended"]) - ENDED_SHOWN)
+    if left_out:
+        lines.append(f"  {left_out} earlier {'one' if left_out == 1 else 'ones'} left out; --json lists every one")
+    lines += [ended_line(e) for e in report["ended"][left_out:]] or ["  none"]
     return "\n".join(lines) + "\n"
+
+
+def ended_line(e):
+    """One ended job: its state and reason, its exit status, the step an interrupted job was at, the job that held
+    a refused one's lock, and the remote's SHA as a push recorded it (its prefix), each when known and well formed."""
+    code, sha = e.get("exitStatus"), e.get("remoteSha")
+    return (f"  {e['job']}  {who(e)}  {e['label']}  {e['state']}" + (f" ({e['reason']})" if e.get("reason") else "")
+            + (f"  exit {code}" if isinstance(code, int) and not isinstance(code, bool) else "")
+            + (f"  at step {e['step']}" if e["state"] == "interrupted" and e.get("step") else "")
+            + (f"  held by {e['holder']['job']}" if e["state"] == "refused" and (e.get("holder") or {}).get("job")
+               else "")
+            + (f"  remote {sha[:12]}" if isinstance(sha, str) and SHA.fullmatch(sha) else ""))
 
 
 # --- Command line --------------------------------------------------------------------------------------------------
@@ -854,7 +873,8 @@ def parser():
             sub.add_argument("--signed", action="store_true", help="refused for now; see the module docstring")
     show = verbs.add_parser("status")
     show.add_argument("--json", action="store_true")
-    show.add_argument("--since", type=float, default=24, help="hours of ended jobs to show (default 24)")
+    show.add_argument("--since", type=float, default=24,
+                      help="hours of ended jobs, however they ended, to show (default 24)")
     return top
 
 
