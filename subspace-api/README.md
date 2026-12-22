@@ -371,6 +371,20 @@ linked to the project with the newest current revisions. Each summary includes
 `lastEditedAt`, the timestamp of that revision. Adding a reference to a
 project leaves the document's edit date intact.
 
+To browse a linked project document’s history, use
+`GET /api/v1/projects/{project}/documents/{documentId}/revisions`. The response
+lists published revisions newest first, without their Markdown. Pass `limit`
+and then `cursor` to page through the same project's linked document.
+
+Append `/{number}` to read one published revision's title and Markdown.
+`revisionNumber` identifies that snapshot. The document type, archive state,
+`version` and `latestRevisionNumber` describe the document now. Both reads
+include the revision timestamp and `authorUserId`. Only the first publication
+has a recorded author in existing project documents. Later revisions without
+a recorded author return `null`. The original document URL still reads the
+latest content. Removing the project link also removes access through these
+URLs.
+
 ## Issue evidence
 
 Issue evidence shows that an issue's work was done right. Each entry has a
