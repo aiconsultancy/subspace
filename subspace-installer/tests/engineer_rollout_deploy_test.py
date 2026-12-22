@@ -19,7 +19,11 @@ import engineer_deploys as deploys  # noqa: E402
 from engineer_deploy_model import DeployState  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 from engineer_rollout_coordinator import Rollouts, Settings  # noqa: E402
-from engineer_rollout_deploy import DeployRecord  # noqa: E402
+import engineer_deploy_status as status  # noqa: E402
+from engineer_deploy_check import Outcome  # noqa: E402
+from engineer_deploy_recheck import Settled, Unsettled  # noqa: E402
+from engineer_deploy_scope_verify import Held, Proof, Reason, Request  # noqa: E402
+from engineer_rollout_deploy import DeployRecord, ProofContext  # noqa: E402
 from engineer_rollout_fakes import SCOPE, FakePins, MemoryExchange  # noqa: E402
 from engineer_rollout_model import RolloutState, TargetState  # noqa: E402
 
@@ -259,6 +263,104 @@ class AcceptanceTest(Harness):
         self.assertEqual([row["rollout"] for row in a.rows()], [self.document()["key"]])
         self.assertEqual(self.pins.opened, 1)
         self.quiet()
+
+
+class ProofTest(Harness):
+    """The winning proof reader: what stream A hands over after one lock-held recheck, on the real deploy record."""
+
+    def drifted(self):
+        """A done canary that drifted: its target failed at driftAt, with the old done receipt unchanged."""
+        fleet = self.fleets(shared=())
+        a = fleet["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        a.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        a.running.update({name: pin["commit"] for name, pin in SELECTED["components"].items()})
+        return a, a.target("fleet-a")
+
+    def request(self, a, target, commit=True):
+        """A check requested after the drift and, with commit, settled as A's winning recheck commits it: the result
+        A hands over and what that recheck was made for."""
+        record = deploys.get(a.db, key=target.deploy_key)
+        self.time += 1
+        run, check = status.check_now(a.db, clock=self.clock)
+        requested = status.check_result(a.db, check)["requested"]
+        self.time += 1
+        pins = {name: pin["commit"] for name, pin in SELECTED["components"].items()}
+        if commit:
+            verification = {"at": self.time, "healthy": True, "revisions": pins, "checks": []}
+            a.db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=?",
+                         (self.time, json.dumps(verification), check))
+            a.db.commit()
+        proof = Proof(deploy=record["id"], key=record["key"], plan=a.plan.id, digest=DIGEST, check=check, run=run,
+                      requested=requested, at=self.time, pins=tuple(sorted(pins.items())))
+        context = ProofContext(record["id"], record["key"], record["attempts"], target.verification["driftAt"],
+                               Held(a.plan.id, DIGEST), Request(check, run, requested))
+        return Settled(proof), context
+
+    def row(self, a, key):
+        cursor = a.db.execute("SELECT * FROM deploys WHERE key=?", (key,))
+        return cursor.fetchone()
+
+    def test_a_healthy_survey_never_heals_a_drifted_canary_and_only_the_winning_proof_resumes_it(self):
+        a, target = self.drifted()
+        done = self.row(a, target.deploy_key)
+        for _ in range(5):  # the old receipt is still fresh: a later healthy survey alone heals nothing
+            self.round()
+        self.assertEqual((self.state(), self.all_rows("fleet-b")), (S.HALTED.value, []))
+        settled, context = self.request(a, target)
+        refused = [("already", Unsettled(Outcome.ALREADY), context),
+                   ("unhealthy", Settled(Reason.UNHEALTHY), context),
+                   ("not after its request", Settled(replace(settled.verdict, at=context.request.requested)), context),
+                   ("another attempt", settled, context._replace(attempt=context.attempt + 1)),
+                   ("another drift", settled, context._replace(drift=context.drift - 1)),
+                   ("another plan", settled, context._replace(held=Held(a.plan.id + 1, DIGEST))),
+                   ("another check", settled, context._replace(request=context.request._replace(run=0)))]
+        for name, result, bound in refused:
+            with self.subTest(refused=name):
+                self.assertFalse(a.record.accept_proof(a.db, result, bound))
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.row(a, target.deploy_key), done, "the done row is never rewritten")
+        self.assertEqual(len(self.all_rows("fleet-a")), 1, "the canary is never deployed again")
+
+    def test_an_uncommitted_check_or_a_withdrawn_plan_is_refused(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target, commit=False)
+        self.assertFalse(a.record.accept_proof(a.db, settled, context))
+        settled, context = self.request(a, target)
+        self.assertTrue(a.rollouts.plans.withdraw_ready(a.plan, "deployment reverted"))
+        self.assertFalse(a.record.accept_proof(a.db, settled, context))
+
+    def test_a_proof_lapses_on_a_later_drift_expiry_or_restart_and_a_new_check_is_needed(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+
+        def shown(record=a.record):
+            return record.get(a.db, key=target.deploy_key)["verification"]["at"]
+
+        for lapse in ("drift", "expiry", "restart"):
+            with self.subTest(lapse=lapse):
+                self.assertTrue(a.record.accept_proof(a.db, settled, context))
+                self.assertEqual(shown(), settled.verdict.at)
+                if lapse == "drift":
+                    current = a.target("fleet-a")
+                    rollout = a.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+                    later = {**current.verification, "driftAt": context.drift + 1}
+                    self.assertTrue(a.store.record_failure_retry(current, rollout.id, later))
+                    self.assertLess(shown(), context.drift)
+                    a.store.record_failure_retry(a.target("fleet-a"), rollout.id, current.verification)
+                elif lapse == "expiry":
+                    before = self.time
+                    self.time = context.request.requested + a.record.proofs.max_age + 1
+                    self.assertLess(shown(), context.drift)
+                    self.assertFalse(a.record.accept_proof(a.db, settled, context))
+                    self.time = before
+                else:
+                    restarted = DeployRecord(a.config, clock=self.clock)
+                    self.assertLess(shown(restarted), context.drift, "a restart keeps no proof")
+        self.time = settled.verdict.at - 1
+        self.assertFalse(a.record.accept_proof(a.db, settled, context), "never a proof from the future")
 
 
 class WaitTest(Harness):

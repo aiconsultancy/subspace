@@ -339,6 +339,13 @@ class LeaseTest(Rollout):
         self.assertEqual(self.state(), S.HALTED.value)
 
         a.deploy.running = dict(TARGET)
+        # A healthy survey within the old receipt's freshness never heals the drifted canary on its own.
+        for _ in range(5):
+            self.round()
+        self.assertEqual((self.state(), self.pins.opened, self.submits("fleet-b")), (S.HALTED.value, 0, []))
+        # Only the done receipt proved again after the drift, as the port shows a winning check, releases it.
+        receipt = a.deploy.rows[a.store.target(a.local().id, "fleet-a").deploy_key]
+        receipt["verification"] = {**receipt["verification"], "at": self.time}
         self.run_until(lambda: self.pins.opened)
 
     def test_withdrawal_during_pins_lookup_preserves_rollout_and_canary_receipt(self):

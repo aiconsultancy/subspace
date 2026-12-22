@@ -4,6 +4,7 @@ orphan branch, document limits, an unreachable remote, the designation file, and
 fleet on its own clone."""
 
 from contextlib import ExitStack
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploy_scope_verify_test as fixture  # noqa: E402
 from engineer_deploy_check import Outcome  # noqa: E402
 from engineer_deploy_recheck import Collected, Settled, Unsettled, settle_and_prove  # noqa: E402
+from engineer_rollout_deploy import ProofContext, WinningProofs  # noqa: E402
 from engineer_deploy_scope_verify import Held, Proof, Reason, Request  # noqa: E402
 from engineer_deploy_status import check_now, check_result  # noqa: E402
 from engineer_git import Result, run  # noqa: E402
@@ -991,10 +993,10 @@ class GitAcceptanceTest(GitRollout):
         self.assertEqual(original["state"], "done")
         done = original["verification"]["at"]
         selected = fixture.encoded(a.plan.selected)
-        a.db.execute("INSERT INTO deploys (id, key, plan, trigger, scope, target, state, phase, phase_inputs, "
-                     "created, updated) VALUES (?, ?, ?, 'plan', 'fleet', ?, 'done', ?, ?, ?, ?)",
-                     (original["id"], target.deploy_key, a.plan.id, selected, fixture.encoded({"done": done}),
-                      fixture.encoded(fixture.inputs(sorted(TARGET))), done, done))
+        a.db.execute("INSERT INTO deploys (id, key, plan, trigger, scope, target, state, attempts, phase, "
+                     "phase_inputs, created, updated) VALUES (?, ?, ?, 'plan', 'fleet', ?, 'done', ?, ?, ?, ?, ?)",
+                     (original["id"], target.deploy_key, a.plan.id, selected, original["attempts"],
+                      fixture.encoded({"done": done}), fixture.encoded(fixture.inputs(sorted(TARGET))), done, done))
         a.db.commit()
         # The exact SQLite done row: the fake receipt's equality alone would miss an in-place change to it.
         row = self.deploy_row(a.db, original["id"])
@@ -1036,16 +1038,19 @@ class GitAcceptanceTest(GitRollout):
             self.round()
         self.assertEqual((self.state(), self.rollout_identity()), (S.HALTED.value, identity))
         self.assertEqual({name: list(self.submits(name)) for name in self.fleet}, submissions)
-        # Project only the committing Settled(Proof) into the fixture's outgoing copy. The done row is immutable.
+        # The real B reader seam: only the committing Settled(Proof) for this exact context is taken, then shown on
+        # the unchanged done receipt this fleet's deploy port reads. The done row is immutable.
+        proofs = WinningProofs(a.name, self.clock, a.rollouts.settings.stale_seconds)
+        context = ProofContext(original["id"], target.deploy_key, target.verification["attempt"],
+                               target.verification["driftAt"], Held(a.plan.id, DIGEST), request)
+        forged = Settled(replace(proof, at=proof.at + 1))
+        for name, refused in [*losers, ("already", again), ("forged", forged)]:
+            with self.subTest(refused=name):
+                self.assertFalse(proofs.accept(a.db, refused, context))
+        self.assertFalse(proofs.accept(a.db, won, context._replace(attempt=context.attempt + 1)))
+        self.assertTrue(proofs.accept(a.db, won, context))
         get = a.deploy.get
-
-        def verified(db, key=None, id=None):
-            row = get(db, key=key, id=id)
-            if key == proof.key and row["attempts"] == target.verification["attempt"]:
-                row["verification"].update(at=proof.at, revisions=dict(proof.pins))
-            return row
-
-        a.deploy.get = verified
+        a.deploy.get = lambda db, key=None, id=None: proofs.project(db, get(db, key=key, id=id))
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
         self.assertEqual(self.rollout_identity(), identity)

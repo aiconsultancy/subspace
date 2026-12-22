@@ -842,13 +842,19 @@ class Rollouts:
         run = entry.get("run")
         drift = (target.verification or {}).get("driftAt")
         observed = status["health"].get("at")
+        verified = (run.get("verification") or {}).get("at") if gate(run) is TargetState.HEALTHY else None
+        canary = name in rollout.waves[0]
         if (name == fleet and target.state is TargetState.FAILED and type(drift) is int
                 and self.recent(observed) and observed > drift and gate(run) is TargetState.HEALTHY
                 and run.get("key") == target.deploy_key and run.get("attempts") == target.verification["attempt"]
-                and running_target(self.local(rollout), status)):
-            # An observation failed after a successful deploy. Only a newer healthy observation repairs drift.
+                and running_target(self.local(rollout), status)
+                and (not canary or type(verified) is int and drift < verified <= observed)):
+            # An observation failed after a successful deploy. Only a newer healthy observation repairs drift, and
+            # for the canary only together with its done receipt proved again after the drift (a fresh check that
+            # won its settlement): an old receipt and a healthy survey never heal it.
             self.store.set_target(rollout.id, name, TargetState.HEALTHY, target.state,
-                                  verification={"healthy": True, "at": observed, "attempt": run["attempts"]})
+                                  verification={"healthy": True, "at": verified if canary else observed,
+                                                "attempt": run["attempts"]})
         elif (not self.record_run(rollout, target, run) and target.state is TargetState.PENDING
                 and name == fleet and name not in rollout.waves[0] and self.recent(status["health"].get("at"))):
             self.store.resume_from_observed(rollout.id, name, status, shared=self.bound(rollout.shared))
