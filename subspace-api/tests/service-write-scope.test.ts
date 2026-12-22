@@ -1,3 +1,4 @@
+import { organisations } from "../src/db/sqlite-schema";
 import { expect, test } from "bun:test";
 import { Deferred, Effect, Fiber } from "effect";
 import { Database, databaseLayer } from "../src/db";
@@ -16,14 +17,15 @@ const denied = <A, E>(effect: Effect.Effect<A, E>) =>
     expect(result).toMatchObject({ _tag: "Failure", failure: { status: 409 } }),
   );
 
-const exercise = (...[tx, value]: Parameters<typeof requireServiceWrite>) =>
+const exercise = (...[tx, id, value]: Parameters<typeof requireServiceWrite>) =>
   Effect.gen(function* () {
-    yield* requireServiceWrite(tx, value);
+    yield* requireServiceWrite(tx, id, value);
+    yield* denied(requireServiceWrite(tx, crypto.randomUUID(), value));
     if (!value) throw new Error("Missing authority");
-    yield* denied(requireServiceWrite(tx, { ...value }));
-    yield* Fiber.join(yield* Effect.forkDetach(denied(requireServiceWrite(tx, value))));
+    yield* denied(requireServiceWrite(tx, id, { ...value }));
+    yield* Fiber.join(yield* Effect.forkDetach(denied(requireServiceWrite(tx, id, value))));
     const release = yield* Deferred.make<void>();
-    const check = requireServiceWrite(tx, value);
+    const check = requireServiceWrite(tx, id, value);
     const child = yield* Effect.forkDetach(Effect.andThen(Deferred.await(release), denied(check)));
     return Effect.gen(function* () {
       yield* Deferred.succeed(release, undefined);
@@ -55,11 +57,11 @@ test.skipIf(!testDatabase)(
           Effect.gen(function* () {
             yield* tx.transaction((nested) =>
               Effect.gen(function* () {
-                yield* denied(requireServiceWrite(nested, value));
-                yield* denied(requireServiceWrite(tx, value));
+                yield* denied(requireServiceWrite(nested, id, value));
+                yield* denied(requireServiceWrite(tx, id, value));
               }),
             );
-            return yield* exercise(tx, value);
+            return yield* exercise(tx, id, value);
           }),
         );
         yield* after;
@@ -74,25 +76,42 @@ test.skipIf(!testDatabase)(
 
 test("SQLite requires the original open service transaction and fibre", async () => {
   const fixture = await isolatedSqliteDatabase();
+  const second = await isolatedSqliteDatabase();
   try {
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
           const db = yield* openSqlite(fixture.path);
-          yield* denied(guardedServiceWriteSqlite(db, () => Effect.void));
+          const [org] = yield* db
+            .insert(organisations)
+            .values({ provider: "dev", externalId: "service-write" })
+            .returning({ id: organisations.id });
+          if (!org) throw new Error("Missing test organisation");
+          const { id } = org;
+          yield* denied(guardedServiceWriteSqlite(db, id, () => Effect.void));
           yield* Effect.promise(() =>
             enableServiceIdentitiesForTest({
               DATABASE_BACKEND: "sqlite",
               SQLITE_DATABASE_PATH: fixture.path,
             }),
           );
-          yield* db.transaction(() => denied(guardedServiceWriteSqlite(db, () => Effect.void)));
-          const after = yield* guardedServiceWriteSqlite(db, exercise);
+          yield* db.transaction(() => denied(guardedServiceWriteSqlite(db, id, () => Effect.void)));
+          const other = yield* openSqlite(second.path);
+          const after = yield* guardedServiceWriteSqlite(db, id, (tx, value) =>
+            Effect.gen(function* () {
+              yield* tx.transaction((nested) => denied(requireServiceWrite(nested, id, value)));
+              yield* other.transaction((foreign) =>
+                denied(requireServiceWrite(foreign, id, value)),
+              );
+              return yield* exercise(tx, id, value);
+            }),
+          );
           yield* after;
         }),
       ),
     );
   } finally {
+    await second.drop();
     await fixture.drop();
   }
 }, 30000);
