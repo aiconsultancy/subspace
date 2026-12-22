@@ -288,7 +288,7 @@ class ForkPublicationTests(ProductionFixture):
     def test_head_moved_during_final_pr_lookup_does_not_post(self):
         self.fixture.clean_release()
         fx = self.fork_publication()
-        self.prepare_publication(fx)
+        plan = self.prepare_publication(fx)
         reply = fx.transport.reply
         moved = []
 
