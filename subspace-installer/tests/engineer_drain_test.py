@@ -131,3 +131,7 @@ class FleetDrainTests(unittest.TestCase):
             self.assertIsNone(observe(self.port, ENTRY))
             self.port.undo(ENTRY)
         self.assertEqual(len(self.markers), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
