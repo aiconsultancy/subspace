@@ -1,3 +1,5 @@
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
+import type { EnrolmentEdits } from "../service-agents/contract";
 import { requireServiceWrite, type ServiceWrite } from "../service-switch/guard";
 import { Effect } from "effect";
 import {
@@ -65,25 +67,21 @@ const activeConflict = () => problem(409, "This certificate is already registere
  * key stays revoked. Only guarded service writes can register a decisions-only key.
  */
 export function registerCertificate(edits: CredentialEdits, values: CertificateRegistration) {
-  return register(edits, values);
-}
-
-type Authority = { tx: Parameters<typeof requireServiceWrite>[0]; lease: ServiceWrite };
-
-function register(edits: CredentialEdits, values: CertificateRegistration, authority?: Authority) {
   return Effect.gen(function* () {
-    const { certificate } = values;
-    const scopes = [...new Set(values.scopes)].sort();
-    const service = yield* edits.isServiceAgent(values.organisationId, values.userId);
-    if (service) {
-      if (!authority || scopes.length !== 1 || scopes[0] !== "decisions")
-        return yield* Effect.fail(serviceIdentitiesDisabled());
-      yield* requireServiceWrite(authority.tx, values.organisationId, authority.lease);
-    } else if (authority || scopes.includes("decisions")) {
+    if (yield* edits.isServiceAgent(values.organisationId, values.userId))
+      return yield* Effect.fail(serviceIdentitiesDisabled());
+    if (values.scopes.includes("decisions"))
       return yield* Effect.fail(
         problem(409, "Only a service identity's key has the scope decisions."),
       );
-    }
+    return yield* insertCredential(edits, values);
+  });
+}
+
+function insertCredential(edits: CredentialEdits, values: CertificateRegistration) {
+  return Effect.gen(function* () {
+    const { certificate } = values;
+    const scopes = [...new Set(values.scopes)].sort();
     if (yield* edits.activeCredential(certificate.fingerprint))
       return yield* Effect.fail(activeConflict());
     if (yield* edits.revokedInOrganisation(values.organisationId, certificate.fingerprint))
@@ -108,48 +106,53 @@ function register(edits: CredentialEdits, values: CertificateRegistration, autho
   });
 }
 
-export function addServiceCredential(
+function auditCredential(
   edits: CredentialEdits,
-  authority: Authority,
   actor: Member,
-  userId: string,
-  certificate: ParsedCertificate,
-  label: string | null,
+  row: CredentialRow,
+  summary: string,
 ) {
-  return addAgentCredential(
-    edits,
-    actor,
-    {
-      organisationId: actor.organisationId,
-      userId,
-      certificate,
-      label,
-      scopes: ["decisions"],
-      createdById: actor.id,
-    },
-    authority,
-  );
+  return edits.audit(actor, {
+    action: "agentCredentialAdded",
+    entityType: "AgentCredential",
+    entityId: row.id,
+    summary,
+    changes: { agentId: row.userId, fingerprint: row.fingerprint, scopes: row.scopes },
+  });
 }
 
-function addAgentCredential(
-  edits: CredentialEdits,
+/** Construct both writes from the transaction holding the switch and organisation locks. */
+export function initialServiceCredential<T extends Parameters<typeof requireServiceWrite>[0]>(
+  tx: T,
+  lease: ServiceWrite,
   actor: Member,
-  values: CertificateRegistration,
-  authority?: Authority,
-) {
-  return Effect.gen(function* () {
-    const row = yield* register(edits, values, authority);
-    yield* edits.audit(actor, {
-      action: "agentCredentialAdded",
-      entityType: "AgentCredential",
-      entityId: row.id,
-      summary: authority
-        ? "Added a key credential to a service identity."
-        : "Added a key credential to an agent.",
-      changes: { agentId: values.userId, fingerprint: row.fingerprint, scopes: row.scopes },
+  credentials: (transaction: T) => CredentialEdits,
+  confine: (
+    transaction: T,
+    row: Parameters<EnrolmentEdits["confineAndIssue"]>[0],
+  ) => Effect.Effect<unknown, EffectDrizzleQueryError>,
+): EnrolmentEdits["confineAndIssue"] {
+  return (row, certificate, label) =>
+    Effect.gen(function* () {
+      yield* requireServiceWrite(tx, row.organisationId, lease);
+      yield* confine(tx, row);
+      const edits = credentials(tx);
+      const credential = yield* insertCredential(edits, {
+        organisationId: row.organisationId,
+        userId: row.userId,
+        certificate,
+        label,
+        scopes: ["decisions"],
+        createdById: actor.id,
+      });
+      yield* auditCredential(
+        edits,
+        actor,
+        credential,
+        "Added a key credential to a service identity.",
+      );
+      return credential;
     });
-    return row;
-  });
 }
 
 const adminOnly = (member: Member) =>
@@ -188,7 +191,7 @@ export function addCredentialWith(
       Effect.gen(function* () {
         if (!(yield* tx.agentExists(organisationId, agentId)))
           return yield* Effect.fail(agentNotFound());
-        const row = yield* addAgentCredential(tx, member, {
+        const row = yield* registerCertificate(tx, {
           organisationId,
           userId: agentId,
           certificate,
@@ -196,6 +199,7 @@ export function addCredentialWith(
           label: payload.label,
           createdById: member.id,
         });
+        yield* auditCredential(tx, member, row, "Added a key credential to an agent.");
         return credentialDto(row);
       });
     return yield* store.transaction(add, organisationId);

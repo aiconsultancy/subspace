@@ -197,7 +197,7 @@ describe("the shipped API has no activation operation (a tripwire)", () => {
     ).toEqual({
       "src/stores/service-agents/postgres.ts": [
         ".update(serviceAgents) .set({ assigneeId }) .where( and(eq(serviceAgents.organisationId, organisationId), eq(serviceAgents.userId, userId)), ), ),",
-        ".insert(serviceAgents).values(row); return yield* addServiceCredential( credentialEditsPostgres(tx), { tx, lease }, member, row.userId, certificate, label, );",
+        ".insert(serviceAgents).values(row), ),",
       ],
       "src/stores/service-agents/sqlite.ts": [
         ".update(sqlite.serviceAgents) .set({ assigneeId: canonical(assigneeId) }) .where( and( eq(sqlite.serviceAgents.organisationId, canonical(organisationId)), eq(sqlite.serviceAgents.userId, canonical(userId)), ), ), ),",

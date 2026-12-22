@@ -1,5 +1,5 @@
-import { addServiceCredential } from "../credential-management/policy";
-import { guardedServiceWriteSqlite, requireServiceWrite } from "../service-switch/guard";
+import { initialServiceCredential } from "../credential-management/policy";
+import { guardedServiceWriteSqlite } from "../service-switch/guard";
 import { credentialEditsSqlite } from "../credential-management/sqlite";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
@@ -75,25 +75,20 @@ export function serviceAgentStoreSqlite(activity: SqliteIssueActivity): ServiceA
       guardedServiceWriteSqlite(activity.db, member.organisationId, (tx, lease) =>
         work({
           ...serviceAgentEditsSqlite(tx, activity.publishAccessChanged, member),
-          confineAndIssue: (row, certificate, label) =>
-            Effect.gen(function* () {
-              yield* requireServiceWrite(tx, row.organisationId, lease);
-              yield* tx.insert(sqlite.serviceAgents).values({
+          confineAndIssue: initialServiceCredential(
+            tx,
+            lease,
+            member,
+            credentialEditsSqlite,
+            (transaction, row) =>
+              transaction.insert(sqlite.serviceAgents).values({
                 organisationId: canonical(row.organisationId),
                 userId: canonical(row.userId),
                 projectId: canonical(row.projectId),
                 assigneeId: canonical(row.assigneeId),
                 createdById: canonical(row.createdById),
-              });
-              return yield* addServiceCredential(
-                credentialEditsSqlite(tx),
-                { tx, lease },
-                member,
-                row.userId,
-                certificate,
-                label,
-              );
-            }),
+              }),
+          ),
         }),
       ),
     transaction: (member, work) =>
