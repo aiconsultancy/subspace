@@ -22,10 +22,9 @@ class Service:
     def __init__(self):
         self.row, self.sends, self.lost = None, 0, False
 
-    def find(self, project, tag):
+    def matches(self, project, tag):
         if self.row and not self.lost and project == self.row["projectId"] and tag in self.row["tags"]:
-            return self.row
-        return None
+            yield self.row
 
     def create(self, body, *, before_send):
         before_send()
@@ -89,7 +88,7 @@ class Recovery(Store):
 
     def test_unverified_hit_is_rediscovered_and_floors_are_per_id(self):
         item = remote.proposal(self.db, self.service, self.choice, self.question)
-        self.client.create(item.body, before_send=lambda: None)
+        self.client.create(item.body, before_send=lambda: remote.reserve(self.db, item, remote.time.time))
         self.client.row.update(recordedByUserId="other", version=8)
         with self.assertRaises(api.InvalidDecision):
             self.reconcile()
@@ -128,7 +127,7 @@ class Recovery(Store):
 
     def test_search_only_discovery_prevents_duplicate_post(self):
         item = remote.proposal(self.db, self.service, self.choice, self.question)
-        self.client.create(item.body, before_send=lambda: None)
+        self.client.create(item.body, before_send=lambda: remote.reserve(self.db, item, remote.time.time))
         self.client.row.update(recordedByUserId="other")
         with self.assertRaises(api.InvalidDecision):
             self.reconcile()
@@ -157,6 +156,15 @@ class Recovery(Store):
         self.service = replace(self.service, agent=("Chief Engineer", "updated-model"), assignee_id=None)
         self.client.accept()
         self.assertEqual(self.reconcile(), "certificate")
+
+    def test_unrelated_tag_match_cannot_hide_a_verified_proposal(self):
+        item = remote.proposal(self.db, self.service, self.choice, self.question)
+        self.client.create(item.body, before_send=lambda: remote.reserve(self.db, item, remote.time.time))
+        other = dict(self.client.row, id="other", recordedByUserId="wrong")
+        self.client.matches = lambda *_: iter([other, self.client.row])
+        self.client.get = lambda identity: other if identity == "other" else self.client.row
+        self.assertIsInstance(self.reconcile(), api.Pending)
+        self.assertEqual(self.client.sends, 1)
 
     def test_local_before_first_pass_needs_no_post(self):
         choices.answer_local(self.db, self.choice, "keep-release", "root")

@@ -239,16 +239,19 @@ class DecisionsClient:
     def __init__(self, base_url, credential=NO_CREDENTIAL, timeout=TIMEOUT):
         # ProxyHandler({}) replaces urllib's default, which reads *_proxy from the environment: the bearer token goes
         # to the configured origin, loopback included, and nowhere else.
-        self.open = build_opener(ProxyHandler({}), NoRedirect(), DirectHandler()).open
+        self.open = build_opener(ProxyHandler({}), NoRedirect()).open
         self.base, self.credential, self.timeout = checked_base(base_url), credential, timeout
 
     def call(self, method, path, body=None, *, before_send=None):
         request = Request(self.base + path, method=method, data=None if body is None else json.dumps(body).encode(),
                           headers={"Accept": "application/json", "Content-Type": "application/json",
                                    "Authorization": f"Bearer {self.credential()}"})
-        request.reserve = before_send
+        send = self.open
+        if before_send is not None:
+            request.reserve = before_send
+            send = build_opener(ProxyHandler({}), NoRedirect(), DirectHandler()).open
         try:
-            with self.open(request, timeout=self.timeout) as response:
+            with send(request, timeout=self.timeout) as response:
                 raw = response.read(4 * 1024 * 1024 + 1)
                 if len(raw) > 4 * 1024 * 1024:
                     raise DecisionsUnavailable("Decisions API response too large")
@@ -272,6 +275,10 @@ class DecisionsClient:
 
     def find(self, project_id, decision_tag):
         """The project's decision tagged decision_tag, or None."""
+        return next(self.matches(project_id, decision_tag), None)
+
+    def matches(self, project_id, decision_tag):
+        """Yield matches across bounded pages. Tags are not unique."""
         cursor = None
         for _ in range(SEARCH_PAGES):
             query = {"project": project_id, "tag": decision_tag, **({"cursor": cursor} if cursor else {})}
@@ -283,7 +290,7 @@ class DecisionsClient:
                 if not isinstance(item, dict) or not isinstance(item.get("tags"), list):
                     raise DecisionsUnavailable("Expected a tagged decision")
                 if decision_tag in item["tags"]:
-                    return item
+                    yield item
             cursor = page.get("nextCursor")
             if not cursor:
                 return None
@@ -302,13 +309,9 @@ def ensure(client, question, body, *, may_create=True, before_send=None):
     create may still be committing. When a create fails in any way, after the API may have committed it, the same
     search reconciles it before anything is sent again: found, it is the decision; not found, the failure is raised. A
     create is never repeated in the same call."""
-    return ensure_tag(client, question.tag, body, may_create=may_create, before_send=before_send)
-
-
-def ensure_tag(client, tag, body, *, may_create, before_send):
-    if not TAG.fullmatch(tag) or body.get("tags") != [tag]:
+    if body.get("tags") != [question.tag]:
         raise ValueError("The body must carry only the question's tag")
-    found = client.find(body["projectId"], tag)
+    found = client.find(body["projectId"], question.tag)
     if found is not None:
         return found
     if not may_create:
@@ -323,7 +326,7 @@ def ensure_tag(client, tag, body, *, may_create, before_send):
     except ProposalRefused:
         raise
     except DecisionsUnavailable:
-        found = client.find(body["projectId"], tag)
+        found = client.find(body["projectId"], question.tag)
         if found is not None:
             return found
         raise

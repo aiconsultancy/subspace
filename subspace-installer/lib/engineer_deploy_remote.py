@@ -77,6 +77,7 @@ class Binding:
     reserved: bool
     identifier: str | None
     answer: str | None
+    candidate: str | None
 
 
 class Stale(api.InvalidDecision):
@@ -85,23 +86,15 @@ class Stale(api.InvalidDecision):
 
 def binding(db, item):
     choice = item.choice
-    row = db.execute("SELECT c.options, c.disposition, c.decision_id, p.reserved, c.identifier, c.answer, p.scope, p.contract "
+    row = db.execute("SELECT c.options, c.disposition, c.decision_id, p.reserved, c.identifier, c.answer, p.candidate, p.scope, p.contract "
                      "FROM deploy_decisions c LEFT JOIN deploy_proposals p USING (deploy,attempt,target_digest) "
                      "WHERE c.deploy=? AND c.attempt=? AND c.target_digest=? AND c.key=?", choice.identity()).fetchone()
     require(row)
     if row[1] == "stale" or not choice.matches(deploys.one(db, "d.id=?", choice.deploy)):
         raise Stale("Deployment attempt changed")
-    require(sorted(loaded(row[0])) == sorted(item.options) and row[6] in (None, item.scope))
-    require(row[7] is None or loaded(row[7]) == item.body)
-    return Binding(*row[1:6])
-
-
-def history(db, item):
-    rows = db.execute("SELECT candidate,version FROM deploy_candidates JOIN deploy_proposals "
-                      "USING(deploy,attempt,target_digest,scope,candidate) WHERE deploy=? AND attempt=? "
-                      "AND target_digest=? AND scope=?",
-                      (*item.choice.identity()[:3], item.scope))
-    return [{"decision": identity, "version": version, "verified": False} for identity, version in rows]
+    require(sorted(loaded(row[0])) == sorted(item.options) and row[7] in (None, item.scope))
+    require(row[8] is None or loaded(row[8]) == item.body)
+    return Binding(*row[1:7])
 
 
 def bind_scope(db, item, *, reserved):
@@ -113,16 +106,13 @@ def reserve(db, item, clock):
     """The last check before the client sends. An earlier sender may still commit."""
     with deploys.writing(db, clock, housekeeping=False):
         state = binding(db, item)
-        if state.reserved or state.attached or state.disposition != "open" or history(db, item):
+        if state.reserved or state.attached or state.disposition != "open" or state.candidate:
             raise api.CreateUncertain("The proposal cannot be sent again")
         bind_scope(db, item, reserved=True)
 
 
-def discover(db, service, item, state, clock):
-    saved = api.recover_candidate(service.client, item.body["projectId"], item, history(db, item))
-    if saved:
-        observe(db, item, saved, clock)
-        return saved.id
+def submit(db, service, item, clock):
+    """The unique tag has never left this journal until the first reserved POST."""
     reserved = False
 
     def before_send():
@@ -131,8 +121,7 @@ def discover(db, service, item, state, clock):
         reserved = True
 
     try:
-        found = api.ensure_tag(service.client, item.tag, item.body, may_create=not state.reserved,
-                               before_send=before_send)
+        found = service.client.create(item.body, before_send=before_send)
     except api.ProposalRefused:
         if reserved:
             with deploys.writing(db, clock, housekeeping=False):
@@ -168,6 +157,34 @@ def observe(db, item, candidate, clock):
                    (*item.choice.identity()[:3], item.scope, candidate.id, candidate.version))
 
 
+def verified(db, service, item, state, clock):
+    def read(identity):
+        detail = service.client.get(identity)
+        result = api.read_detail(detail, identity, item.options, floor(db, item, identity),
+                                 lambda row: observe(db, item, api.attached(row), clock))
+        api.verified_proposal(detail, item.body, service.recorder)
+        return detail, result
+
+    if state.attached:
+        return read(state.attached)
+    if not state.reserved:
+        return read(submit(db, service, item, clock))
+    failure = api.CreateUncertain("The proposal is not yet visible")
+    if state.candidate:
+        try:
+            return read(state.candidate)
+        except (api.InvalidDecision, api.DecisionMissing) as error:
+            failure = error
+    for hit in service.client.matches(item.body["projectId"], item.tag):
+        try:
+            candidate = api.attached(hit)
+            observe(db, item, candidate, clock)
+            return read(candidate.id)
+        except (api.InvalidDecision, api.DecisionMissing) as error:
+            failure = error
+    raise failure
+
+
 def reconcile(db, service, choice, question, *, administrator, clock=time.time):
     """Recovery never waits for a remote response if a local answer stands."""
     answer = current_answer(db, choice)
@@ -186,14 +203,11 @@ def sync(db, service, choice, question, *, administrator, clock=time.time):
     """Independent conflict reconciliation. Stale ends polling for this attempt."""
     item = proposal(db, service, choice, question, clock)
     state = binding(db, item)
-    if state.answer and not state.reserved and not state.attached and not history(db, item):
+    if state.answer and not state.reserved and not state.attached:
         return state.answer
-    identity = state.attached or discover(db, service, item, state, clock)
-    detail = service.client.get(identity)
-    result = api.read_detail(detail, identity, item.options, floor(db, item, identity),
-                             lambda row: observe(db, item, api.attached(row), clock))
-    api.verified_proposal(detail, item.body, service.recorder)
+    detail, result = verified(db, service, item, state, clock)
     candidate = api.attached(detail)
+    identity = candidate.id
     by = None
     if isinstance(result, api.Answer):
         require(detail.get("madeByType") == "human")
