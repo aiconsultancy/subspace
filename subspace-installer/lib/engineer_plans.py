@@ -78,7 +78,7 @@ STARTABLE = (StepState.PENDING, StepState.WAITING, StepState.FAILED, StepState.B
 ANSWER_ORDER = ("table", "plan_answer_order")
 ANSWERERS = ("table", "plan_decision_answerers")
 READ_OBJECTS = tuple(item for item in PLAN_OBJECTS if item not in (ANSWER_ORDER, ANSWERERS,
-                                                                          ("table", "decision_proposals"),
+                                                                          ("table", "decision_proposals"), ("table", "decision_reasks"),
                                                                           ("table", "rollout_discoveries"), ("table", "publication_creates")))
 UNFINISHED_PLANS = f"SELECT id FROM update_plans WHERE {UNFINISHED_SQL}"
 RUNNING_CLAIM = ("plan=:plan AND step=:step AND input_digest=:digest AND state='running' AND EXISTS "
@@ -624,11 +624,49 @@ class PlanStore:
         return [{"decision": identity, "version": version, "verified": verified}
                 for identity, version, verified in rows]
 
-    def save_proposal(self, plan_id, context, scope, external, *, verified=None):
+    def request_reask(self, plan_id, key, attempt, actor):
+        """One explicit operator request after an unresolved lookup. Never erase the original intent."""
+        name = "decide:" + key
+        with self.write() as db:
+            plan, step, decision = self.get(plan_id), self.step(plan_id, name), self.decision(plan_id, key)
+            if (not plan or plan.state is not PlanState.DECIDING or not step or step.state is not StepState.WAITING
+                    or not decision or decision.answer is not None or decision.decision_id is not None):
+                return False
+            external = step.external or {}
+            scope = external.get("scope")
+            if (not scope or not attempt or external.get("attempt") != attempt
+                    or (step.result or {}).get("reask") != attempt):
+                return False
+            history = self.proposal_history(name, scope)
+            if len(history) != 1 or history[0]["decision"] != "":
+                return False
+            db.execute("INSERT OR IGNORE INTO decision_reasks VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                       (attempt, plan_id, name, scope, self.now(), checked_name(actor)))
+            db.execute("UPDATE plan_steps SET due=0 WHERE plan=? AND step=?", (plan_id, name))
+            return True
+
+    def authorised_reask(self, plan_id, context, scope):
+        previous = context.previous.external or {}
+        if previous.get("scope") != scope:
+            return None
+        row = self.db.execute("SELECT attempt FROM decision_reasks WHERE attempt=? AND plan=? AND question=? "
+                              "AND scope=? AND consumed IS NULL",
+                              (previous.get("attempt"), plan_id, context.name, scope)).fetchone()
+        return row[0] if row else None
+
+    def save_proposal(self, plan_id, context, scope, external, *, verified=None, reask=None):
         """Commit intent, refusal or observed version under the same claim as the plan's display record."""
         with self.write() as db:
+            if reask is not None:
+                decision = self.decision(plan_id, context.name.removeprefix("decide:"))
+                if not decision or decision.answer is not None or decision.decision_id is not None:
+                    return False
+                if self.authorised_reask(plan_id, context, scope) != reask:
+                    return False
             if not self.checkpoint_step(plan_id, context.name, context.digest, external, claim=context.token):
                 return False
+            if reask is not None:
+                db.execute("UPDATE decision_reasks SET consumed=? WHERE attempt=?", (self.now(), reask))
             if not external:
                 db.execute("DELETE FROM decision_proposals WHERE scope=? AND question=? AND decision=''",
                            (scope, context.name))

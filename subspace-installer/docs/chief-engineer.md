@@ -371,12 +371,26 @@ in fleet settings. Repair, survey and the disposable fixture do not load them.
 
 The Decisions client connects straight to `baseUrl`. It ignores the proxy
 variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) and never follows a
-redirect, so the bearer goes nowhere else. It asks each question once:
+redirect, so the bearer goes nowhere else. It asks each question once by default.
 
 - It searches for the question's `engineer-<key>` tag before it proposes.
 - It saves the proposal intent after signing and immediately before sending.
 - After an uncertain response it only searches for the existing decision.
   If a proposal never arrived, root can answer locally.
+
+With update preparation enabled, an empty lookup at least an hour after an
+uncertain send exposes a `reask` attempt ID in the waiting step result. First
+verify the original proposal did not commit. An empty lookup alone cannot
+prove this. To authorise one more attempt for this plan and destination, run
+
+```sh
+sudo /opt/subspace-fleet/lib/engineer_requests.py reask PLAN KEY ATTEMPT
+```
+
+The journal records the caller and the attempt. The planner searches again
+before sending and consumes permission when it saves the next intent.
+Repeating the command with the same ID cannot authorise another send.
+Older pending proposals without an attempt ID still support local answers.
 
 It takes an answer only from the decision it asked, at a version no older
 than the last one it read (the search's included), with a known status and

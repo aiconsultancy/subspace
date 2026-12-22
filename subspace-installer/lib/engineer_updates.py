@@ -31,10 +31,11 @@ from pathlib import Path
 import sqlite3
 import sys
 import time
+import uuid
 from typing import TYPE_CHECKING, Literal
 
 from engineer_compare import bounded_record, compare
-from engineer_decisions import (Answer, Closed, DecisionMissing, DecisionsUnavailable, InvalidDecision, Option, Pending,
+from engineer_decisions import (Answer, Closed, CreateUncertain, DecisionMissing, DecisionsUnavailable, InvalidDecision, Option, Pending,
                                 ProposalRefused, Question, attached, decide_step, decision_body, ensure, poll,
                                 question_record, verified_proposal)
 from engineer_forge import (RECONCILIATION_SECONDS, CreateRejected, CredentialUnavailable, HTTPFailure,
@@ -842,9 +843,18 @@ class Planner:
                 raise DecisionsUnavailable("Lost claim before decision attachment")
             decision = self.store.decision(plan.id, key)
         except ProposalRefused as error:
-            self.store.save_proposal(plan.id, context, scope, {})
+            # A refused re-ask says nothing about the original ambiguous send.
+            if not history:
+                self.store.save_proposal(plan.id, context, scope, {})
             action = refusal_action(error.status, error.problem)
-            return Outcome(StepState.WAITING, {**record, "error": error_text(error), "action": action}, {}, retry_after=60)
+            return Outcome(StepState.WAITING, {**record, "error": error_text(error), "action": action}, retry_after=60)
+        except CreateUncertain as error:
+            previous = context.previous.external or {}
+            retry = previous.get("attempt") if previous.get("scope") == scope else None
+            if retry and int(self.clock()) - previous["creating"] >= RECONCILIATION_SECONDS:
+                record = {**record, "reask": retry}
+            return Outcome(StepState.WAITING, {**record, "error": error_text(error),
+                                               "action": "verify the earlier proposal or answer locally"})
         except DecisionsUnavailable as error:
             return Outcome(StepState.WAITING, {**record, "error": error_text(error), "action": "retry or answer locally"})
         except InvalidDecision as error:
@@ -870,11 +880,13 @@ class Planner:
                 except DecisionMissing:
                     continue
                 raise InvalidDecision("Check the existing decision whose question tag is missing")
-            intent = {"creating": int(self.clock()), "scope": scope}
-            if not self.store.save_proposal(plan.id, context, scope, intent):
+            intent = {"creating": int(self.clock()), "scope": scope, "attempt": uuid.uuid4().hex}
+            if not self.store.save_proposal(plan.id, context, scope, intent, reask=reask):
                 raise DecisionsUnavailable("Lost claim before proposing")
 
-        may_create = not any("creating" in old or "decision" in old for old in history)
+        reask = self.store.authorised_reask(plan.id, context, scope) if history and not any(
+            old["decision"] for old in history) else None
+        may_create = not history or reask is not None
         return attached(ensure(self.decisions.client, question, body, before_send=reserve, may_create=may_create))
 
 

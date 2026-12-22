@@ -69,6 +69,9 @@ PLAN_SCHEMA = ("""CREATE TABLE IF NOT EXISTS update_plans (
     scope TEXT NOT NULL, question TEXT NOT NULL, decision TEXT NOT NULL,
     version INTEGER NOT NULL, verified INTEGER NOT NULL,
     PRIMARY KEY (scope, question, decision)
+)""", """CREATE TABLE IF NOT EXISTS decision_reasks (
+    attempt TEXT PRIMARY KEY NOT NULL, plan INTEGER NOT NULL REFERENCES update_plans(id),
+    question TEXT NOT NULL, scope TEXT NOT NULL, requested INTEGER NOT NULL, actor TEXT NOT NULL, consumed INTEGER
 )""", """CREATE TABLE IF NOT EXISTS publication_creates (
     repository_id INTEGER NOT NULL, branch TEXT NOT NULL, PRIMARY KEY (repository_id, branch)
 )""", """CREATE TABLE IF NOT EXISTS rollout_discoveries (
@@ -78,4 +81,5 @@ PLAN_SCHEMA = ("""CREATE TABLE IF NOT EXISTS update_plans (
 EXPECTED_OBJECTS = (("table", "update_plans"), ("index", "plan_target"), ("index", "active_plan"),
                     ("table", "plan_steps"), ("table", "plan_decisions"), ("table", "plan_step_claims"),
                     ("table", "plan_step_outcomes"), ("table", "plan_answer_order"), ("table", "publication_creates"),
-                    ("table", "plan_decision_answerers"), ("table", "decision_proposals"), ("table", "rollout_discoveries"))
+                    ("table", "plan_decision_answerers"), ("table", "decision_proposals"),
+                    ("table", "decision_reasks"), ("table", "rollout_discoveries"))
