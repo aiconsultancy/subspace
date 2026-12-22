@@ -289,7 +289,7 @@ class Production:
     def fork_store(self, fork, upstream_repository):
         """Open the update-owned fork store and admit abandoned-lock recovery."""
         path = self.state / f"fork-{digest(remote_key(fork.repository))}.git"
-        return self.cache.persistent_work_store(fork.repository, path, recover_locks=True,
+        return self.cache.persistent_work_store(fork.repository, path,
                                                 pins=((fork.repository, fork.head), (upstream_repository, fork.upstream)))
 
     def integrate(self, plan, component, context):
@@ -331,7 +331,7 @@ class Production:
             return result
 
         with self.cache.persistent_work_store(repository, path, pins=[(repository, base)],
-                                              recover_locks=True, deployment=True) as store, ExitStack() as stack:
+                                              recover_legacy_shallow=True) as store, ExitStack() as stack:
             sources = {name: stack.enter_context(self.cache.work_store(
                 entry["repository"], pins=[(entry["repository"], entry["commit"])])).path
                 for name, entry in selected["components"].items()}

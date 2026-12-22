@@ -57,7 +57,7 @@ from engineer_model import BOOTSTRAP_CHECKOUT
 from engineer_observe import (Observed, Roster, containers, observe_deployed, observe_gateway, process_reader,
                               read_input, read_unit)
 from engineer_repository_lease import SourceError
-from engineer_source_cache import SURVEY_STORE, credential_config, source_cache
+from engineer_source_cache import credential_config, source_cache, survey_path
 import engineer_trust
 from engineer_trust import named_uids, trusted_uids
 from fleet_validate import Invalid, plain_absolute
@@ -131,7 +131,7 @@ def redact(value):
 def deployment_inventory_path(config):
     """Read the fleet's own survey snapshot, or a named repository directly for local-only inventory."""
     if config.get("deploymentRepositoryUrl"):
-        return Path(config["stateDir"]) / SURVEY_STORE
+        return survey_path(config["stateDir"])
     path = config.get("deploymentRepository")
     return Path(path) if path else None
 

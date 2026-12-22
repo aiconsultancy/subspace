@@ -3419,8 +3419,9 @@ parents are present. Keep the boundaries until Git restores the history.
 On upgrade, the updater can clear old shallow boundaries in `deployment.git`
 from the verified local mirror under the repository lock. If the mirror lacks
 a boundary, the updater names the store and missing commits and refuses to use
-it. Restore the missing history at the configured repository and retry. If
-that is not possible, stop the writers and hold the store's flock as above.
+it. Make the missing commits reachable from a branch or tag mirrored from
+the configured repository and retry. If that is impossible, stop the writers
+and hold the store's flock as above.
 Preserve the intact repository, including its refs, objects and shallow
 metadata. Reconcile any unpublished changes and recorded plans or pull
 requests before rebuilding the store. Never delete or edit the `shallow` file
