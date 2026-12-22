@@ -27,9 +27,9 @@ class Decisions(Fixture):
         self.plan = plan.id
         number, _, _ = deploys.submit(self.db, plan.id, digest(selected()), config=CONFIG)
         self.choice = choices.Choice(number, 1, digest(selected()), "a"*24)
-        deploys.transition(self.db, number, deploys.S.FAILED)
         self.options = ["restore", "leave-off"]
-        self.assertTrue(choices.offer(self.db, self.choice, self.options))
+        self.assertFalse(choices.offer(self.db, self.choice, self.options))
+        deploys.transition(self.db, number, deploys.S.FAILED, recovery_choice=(self.choice, self.options))
         self.frame = {"op": "answer", "deploy": number, "attempt": 1, "key": self.choice.key,
                       "targetDigest": self.choice.target, "option": "restore", "sudoUser": "example-user"}
 
@@ -42,6 +42,7 @@ class Decisions(Fixture):
             self.assertEqual(self.send(**change)["reply"], "invalid")
         self.assertEqual(self.send(targetDigest="b"*64)["reply"], "not-found")
         self.assertEqual(self.send()["answer"], "restore")
+        self.assertEqual(choices.current_answer(self.db, self.choice), "restore")
         self.assertIsNone(deploys.get(self.db, id=self.choice.deploy)["decision"])
         self.assertEqual(self.rows("SELECT answerer FROM deploy_decisions"), [("local:0:root:sudo=example-user",)])
 

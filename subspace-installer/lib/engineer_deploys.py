@@ -330,7 +330,7 @@ def move(journal, deploy, state, via, cause="", control=None, phase=None, **colu
     return run
 
 
-def transition(db, id, state, expected=None, *, clock=time.time, **fields):
+def transition(db, id, state, expected=None, *, clock=time.time, recovery_choice=None, **fields):
     """The executor's move of deploy id to state (a STEP or HONOUR edge), only from expected if given;
     DeployRefused otherwise. fields (FIELDS) are written with it."""
     state = S(state)
@@ -347,7 +347,13 @@ def transition(db, id, state, expected=None, *, clock=time.time, **fields):
             raise LookupError(f"No deploy {id}")
         if expected is not None and S(expected).value != deploy["state"]:
             raise DeployRefused(f"Deploy {id} is {deploy['state']}, not {S(expected).value}")
-        return move(journal, deploy, state, STEP, **columns)
+        run = move(journal, deploy, state, STEP, **columns)
+        if recovery_choice is not None:
+            from engineer_deploy_choices import offer_locked
+            choice, options = recovery_choice
+            if choice.deploy != id or "decision" in fields or not offer_locked(journal, choice, options):
+                raise DeployRefused("Recovery choice does not match the ending attempt")
+        return run
 
 
 def fleet_hold(journal):
