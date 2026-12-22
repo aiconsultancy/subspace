@@ -208,6 +208,21 @@ class PairTests(unittest.TestCase):
                              spawn=self.vm.launch, check_runner=self.vm.check, run=self.vm.stop,
                              probe=overrides.pop("probe", self.probe), **overrides)
 
+    def test_pair_normalises_the_private_host_but_keeps_the_fork_path(self):
+        pin = replace(self.sources.stargate, repo="HTTPS://EXAMPLE.TEST/Site/Private")
+        self.run_pair(sources=replace(self.sources, stargate=pin))
+        self.assertEqual(self.vm.config["stargate"]["repo"], "https://example.test/Site/Private")
+        self.assertIn("https://example.test/Site/Private", self.vm.launches[0][0])
+
+    def test_staged_receipt_and_plan_use_the_same_canonical_stargate_source(self):
+        pin = replace(self.sources.stargate, repo=REPO.removesuffix(".git"))
+        with patch("fleet_sections.STARGATE_REPO", REPO):
+            self.run_pair(sources=replace(self.sources, stargate=pin))
+        stage = self.vm.launches[0][0]
+        self.assertEqual(list(stage[-3:]), [REPO, pin.ref, pin.release])
+        self.assertEqual(self.vm.config["stargate"]["repo"], REPO)
+        self.assertEqual(self.vm.config["stargate"]["ref"], pin.ref)
+
     def test_refuses_shared_or_oversized_scratch_before_launching(self):
         for device, extra_blocks in ((1, 0), (2, 0), (3, 1)):
             with self.subTest(device=device, extra_blocks=extra_blocks):
