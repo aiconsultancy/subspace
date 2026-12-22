@@ -332,6 +332,46 @@ class ProofTest(Harness):
         self.assertTrue(a.rollouts.plans.withdraw_ready(a.plan, "deployment reverted"))
         self.assertFalse(a.record.accept_proof(a.db, settled, context))
 
+    def test_a_malformed_check_record_fails_closed_on_acceptance_and_on_use(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        good = a.db.execute("SELECT verification FROM deploy_checks WHERE id=?", (context.request.check,)).fetchone()[0]
+
+        def corrupt(text):
+            a.db.execute("UPDATE deploy_checks SET verification=? WHERE id=?", (text, context.request.check))
+            a.db.commit()
+
+        malformed = ["[]", "true", '"healthy"', "1", "null", "{not json", "[" * 100000 + "]" * 100000,
+                     json.dumps({**json.loads(good), "revisions": []})]
+        for text in malformed:
+            with self.subTest(check=text[:20]):
+                corrupt(text)
+                self.assertFalse(a.record.accept_proof(a.db, settled, context))
+                corrupt(good)
+                self.assertTrue(a.record.accept_proof(a.db, settled, context))
+                corrupt(text)
+                self.assertLess(a.record.get(a.db, key=target.deploy_key)["verification"]["at"], context.drift)
+                corrupt(good)
+
+    def test_a_non_fleet_done_row_is_refused(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        a.db.execute("UPDATE deploys SET scope='shared:subspace' WHERE id=?", (context.receipt,))
+        a.db.commit()
+        self.assertFalse(a.record.accept_proof(a.db, settled, context))
+
+    def test_a_healed_target_keeps_a_taken_proof_but_never_takes_a_fresh_one(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        rollout = a.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+        healed = {"healthy": True, "at": settled.verdict.at, "attempt": context.attempt}
+        self.assertTrue(a.store.set_target(rollout.id, "fleet-a", TargetState.HEALTHY, TargetState.FAILED,
+                                           verification=healed))
+        self.assertEqual(a.record.get(a.db, key=target.deploy_key)["verification"]["at"], settled.verdict.at)
+        self.assertFalse(DeployRecord(a.config, clock=self.clock).accept_proof(a.db, settled, context),
+                         "a fresh proof needs the target failed with that drift")
+
     def test_a_proof_lapses_on_a_later_drift_expiry_or_restart_and_a_new_check_is_needed(self):
         a, target = self.drifted()
         settled, context = self.request(a, target)

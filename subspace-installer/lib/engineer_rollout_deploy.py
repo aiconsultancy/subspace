@@ -10,11 +10,12 @@ engineer_deploy_recheck.settle_and_prove, with that call's result and what the c
     record.accept_proof(db, result, ProofContext(receipt, key, attempt, drift, Held(plan, digest), Request(...)))
 
 Only a result that is Settled with a Proof is taken, and only when it names exactly that context, was requested after
-the drift it answers, verified strictly after it was requested, and every source still agrees: the done deploy row
-(its id, key, attempt, plan and target digest), the READY plan with that digest, the committed check row (healthy,
-showing the proof's pins; it corroborates the proof and is never its source), and this fleet's own target in the one
-active rollout of that plan and digest, recorded with that key and exactly that attempt, either failed with exactly
-that drift or healed by this proof (healthy at the proof's time, with no drift). A proof lives at most max_age
+the drift it answers, verified strictly after it was requested, and every source still agrees: the done fleet deploy
+row (its id, key, scope, attempt, plan and target digest), the READY plan with that digest, the committed check row
+(a healthy object showing the proof's pins; it corroborates the proof and is never its source), and this fleet's own
+target in the one active rollout of that plan and digest, recorded with that key and exactly that attempt and failed
+with exactly that drift. Once taken, a later read also holds while that target is healed by this proof (healthy at
+the proof's time, with no drift); a fresh proof is never taken for a healed target. A proof lives at most max_age
 from its request (the request time alone is never evidence; it only bounds a proof already checked), never from the
 future. A proof is kept in memory only: after a restart, a later drift on the same key and attempt, expiry, or any
 other change of those sources, it is gone and a new check is needed. get() then shows that proof's time and
@@ -52,7 +53,7 @@ def decoded(text):
     """A JSON column's value, or None when it is absent or not JSON."""
     try:
         return json.loads(text) if isinstance(text, str) else None
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
 
@@ -83,19 +84,20 @@ class WinningProofs:
         if ((proof.deploy, proof.key, proof.plan, proof.digest) != (context.receipt, context.key, *context.held)
                 or (proof.check, proof.run, proof.requested) != tuple(request)
                 or not count(proof.at) or not context.drift < request.requested < proof.at
-                or not proof.pins or not self.bound(db, context, proof)):
+                or not proof.pins or not self.bound(db, context, proof, fresh=True)):
             return False
         self._proofs[context.key] = (context, proof)
         return True
 
-    def bound(self, db, context, proof):
-        """Whether the proof is current and the done row, the READY plan, the committed check and this fleet's
-        rollout targets for its key still say what it does."""
+    def bound(self, db, context, proof, fresh=False):
+        """Whether the proof is current and the done fleet deploy row, the READY plan, the committed check and this
+        fleet's rollout target for its key still say what it does. A fresh proof needs that target still failed."""
         now = int(self.clock())
-        if proof.at > now or now - context.request.requested > self.max_age or not self.answers(db, context, proof):
+        if proof.at > now or now - context.request.requested > self.max_age or not self.answers(db, context, proof, fresh):
             return False
         record = engineer_deploys.get(db, id=context.receipt, clock=self.clock)
-        if (not isinstance(record, dict) or record.get("key") != context.key or record.get("state") != "done"
+        if (not isinstance(record, dict) or record.get("key") != context.key or record.get("scope") != "fleet"
+                or record.get("state") != "done"
                 or record.get("attempts") != context.attempt or record.get("plan") != context.held.plan
                 or not isinstance(record.get("target"), dict) or digest(record["target"]) != context.held.digest):
             return False
@@ -108,14 +110,16 @@ class WinningProofs:
         if row is None or (row[0], row[1], row[2]) != (context.request.run, context.request.requested, proof.at):
             return False
         check = decoded(row[3])
-        revisions = check.get("revisions") if isinstance(check, dict) else None
-        return (check is not None and check.get("healthy") is True and check.get("at") == proof.at
-                and isinstance(revisions, dict) and all(revisions.get(name) == commit for name, commit in proof.pins))
+        if type(check) is not dict:
+            return False
+        revisions = check.get("revisions")
+        return (check.get("healthy") is True and check.get("at") == proof.at and type(revisions) is dict
+                and all(revisions.get(name) == commit for name, commit in proof.pins))
 
-    def answers(self, db, context, proof):
+    def answers(self, db, context, proof, fresh):
         """Whether this fleet's own target in the one active rollout of the held plan and digest records the proof's
-        key and exactly its attempt, and either fails with exactly the drift the proof answers or was healed by this
-        proof. Without rollout tables there is no rollout to release."""
+        key and exactly its attempt, and fails with exactly the drift the proof answers or, for a proof already taken
+        in that failed context (not fresh), was healed by it. Without rollout tables there is no rollout to release."""
         tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"rollouts", "rollout_targets"} <= tables:
             return False
@@ -131,7 +135,8 @@ class WinningProofs:
             return False
         if state == "failed":
             return type(verification.get("driftAt")) is int and verification["driftAt"] == context.drift
-        return state == "healthy" and "driftAt" not in verification and verification.get("at") == proof.at
+        return (not fresh and state == "healthy" and "driftAt" not in verification
+                and verification.get("at") == proof.at)
 
     def project(self, db, run):
         """run with its proof's time and revisions, when a proof for its key and attempt still holds; else run."""
