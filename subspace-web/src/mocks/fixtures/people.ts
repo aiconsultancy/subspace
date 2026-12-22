@@ -20,6 +20,7 @@ export interface FixturePerson {
   /** Initiative id → role, in scoped access mode. */
   readonly roles: Readonly<Record<string, InitiativeRole>>;
   readonly contributingProjectKeys?: readonly string[];
+  readonly projectMembershipRoles?: boolean;
   readonly lastActiveAt: string | null;
 }
 
@@ -136,15 +137,17 @@ export const people = {
 
 export const everyone: readonly FixturePerson[] = Object.values(people);
 
+const projectContributor = { ...people.tom, projectMembershipRoles: true };
+
 /** The person each persona signs in as. */
 export const personaPeople: Readonly<Record<Persona, FixturePerson>> = {
   admin: people.ada,
   contributor: people.rui,
   viewer: people.noor,
   waiting: people.tom,
-  "one-project": { ...people.tom, contributingProjectKeys: ["PLAT"] },
+  "one-project": { ...projectContributor, contributingProjectKeys: ["PLAT"] },
   "many-projects": {
-    ...people.tom,
+    ...projectContributor,
     contributingProjectKeys: ["PLAT", "MOB", "LEG"],
   },
 };

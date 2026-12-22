@@ -1,7 +1,9 @@
 import { Navigate } from "@tanstack/react-router";
 
+import { automaticLandingState } from "@/app/landing-state.ts";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
@@ -27,7 +29,7 @@ export function LandingPage() {
         <Navigate
           to={projectRoute}
           params={{ projectKey: landing.key }}
-          state={{ automaticProjectLanding: true }}
+          state={automaticLandingState}
           replace
         />
       );
@@ -61,12 +63,14 @@ export function LandingPage() {
       return (
         <>
           <PageHeader title="Choose a project" width="narrow" />
-          <ul className="flex flex-col gap-2">
+          <RefreshNotice failed={landing.refreshFailed} />
+          <ul className="flex flex-col gap-2" aria-busy={landing.checking}>
             {landing.projects.map((project) => (
               <li key={project.id}>
                 <Button
                   variant="outline"
                   type="button"
+                  disabled={landing.checking}
                   className="h-auto min-h-11 w-full justify-between px-4 text-left whitespace-normal"
                   onClick={() => {
                     void landing.choose(project);

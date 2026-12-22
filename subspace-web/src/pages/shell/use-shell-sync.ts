@@ -1,6 +1,7 @@
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
 
+import { awaitingAccessSearch } from "@/app/landing-state.ts";
 import { useServices } from "@/app/services-context.ts";
 import { notificationKeys } from "@/integrations/notifications/keys.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
@@ -8,7 +9,6 @@ import {
   useLiveConnection,
   useOnAccessChange,
 } from "@/integrations/live/hooks.ts";
-import { awaitingAccessSearch } from "@/lib/auth/return-url.ts";
 
 /**
  * Keeps the shell in step with the person's access: holds the live

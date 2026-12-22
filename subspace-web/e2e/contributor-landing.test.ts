@@ -5,7 +5,9 @@ test("chooses a project at sign-in and keeps My issues available", async ({
 }) => {
   await page.goto("/?as=many-projects&latency=0");
 
-  await expect(page).toHaveTitle("Choose a project · Subspace");
+  await expect(
+    page.getByRole("heading", { name: "Choose a project" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Mobile app MOB" }).click();
   await expect(page).toHaveURL(/\/projects\/MOB$/u);
   await expect(

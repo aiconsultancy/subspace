@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
+import { useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { sortByName } from "@/integrations/identity/identity.ts";
@@ -21,6 +22,7 @@ export const projectRoute = "/projects/$projectKey";
 function landingProjects(data: readonly Project[]) {
   const active = data.filter(({ archived }) => !archived);
 
+  // The project membership contract reports a direct grant on the project itself.
   return active.some(
     ({ access }) =>
       access?.source === "direct" &&
@@ -45,6 +47,8 @@ export function useLandingProjects() {
     me.features.includes("projectMembershipRoles") &&
     initiatives.length === 0;
 
+  const [hasConfirmed, setHasConfirmed] = useState(false);
+
   const directory = useQuery({
     ...projectDirectoryQuery(api),
     enabled,
@@ -55,26 +59,39 @@ export function useLandingProjects() {
 
   if (!enabled) return { status: "mine" } as const;
 
-  if (directory.isFetching || directory.isPending)
-    return { status: "loading" } as const;
+  const unconfirmed =
+    directory.isError && !directory.isFetching
+      ? ({
+          status: "failed",
+          error: directory.error,
+          retry: directory.refetch,
+        } as const)
+      : ({ status: "loading" } as const);
 
-  if (directory.isError)
-    return {
-      status: "failed",
-      error: directory.error,
-      retry: directory.refetch,
-    } as const;
+  // The shell can cache the directory. Wait for a successful read since arrival
+  // even when a failed refresh has retained that cached data.
+  const confirmed =
+    directory.isFetchedAfterMount &&
+    directory.isSuccess &&
+    directory.fetchStatus === "idle";
+
+  if (confirmed && !hasConfirmed) setHasConfirmed(true);
+
+  if (directory.data === undefined || (!confirmed && !hasConfirmed))
+    return unconfirmed;
 
   const active = landingProjects(directory.data);
   const saved = readLastProject();
-
-  if (saved === allProjects || active.length === 0)
-    return { status: "mine" } as const;
-
   const preferred = saved === null ? undefined : projectByKey(active, saved);
   const automatic = preferred ?? (active.length === 1 ? active[0] : undefined);
 
-  if (automatic) return { status: "project", key: automatic.key } as const;
+  if (saved === allProjects || active.length === 0 || automatic) {
+    if (!confirmed) return unconfirmed;
+
+    return saved === allProjects || automatic === undefined
+      ? ({ status: "mine" } as const)
+      : ({ status: "project", key: automatic.key } as const);
+  }
 
   const choose = async ({ id, key }: Project) => {
     const scope = accessResets.scope();
@@ -100,5 +117,11 @@ export function useLandingProjects() {
     if (sameAccess()) rememberProject(key);
   };
 
-  return { status: "choose", projects: sortByName(active), choose } as const;
+  return {
+    status: "choose",
+    projects: sortByName(active),
+    checking: directory.isFetching,
+    refreshFailed: directory.isRefetchError,
+    choose,
+  } as const;
 }

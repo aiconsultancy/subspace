@@ -6,10 +6,10 @@ import { redirect } from "@tanstack/react-router";
 
 import { identityQuery } from "@/integrations/identity/queries.ts";
 import { isApiError } from "@/lib/api/errors.ts";
-import { awaitingAccessSearch } from "@/lib/auth/return-url.ts";
 import { readString } from "@/lib/search-params.ts";
 
 import { NoAccessError } from "./errors.ts";
+import { awaitingAccessSearch } from "./landing-state.ts";
 
 import type { ParsedLocation } from "@tanstack/react-router";
 import type { RouterContext } from "@/routes/__root.tsx";
