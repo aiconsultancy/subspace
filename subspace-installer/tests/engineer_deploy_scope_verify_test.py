@@ -144,7 +144,7 @@ class Prove(unittest.TestCase):
         return installed.decode(installed.record(selected))
 
     def recheck(self, receipt, collect=None, now=AT, observed=None, clock=None):
-        def batch(_config, _pins, _clock, *, deployment):
+        def batch(_config, _pins, _clock, *, origins):
             return Collected(self.verification(_pins), dict.fromkeys(EXPECTED, AT), dict.fromkeys(_pins, AT))
 
         capture = mock.Mock(return_value=receipt)
@@ -171,9 +171,9 @@ class Prove(unittest.TestCase):
             clock.return_value = AT
             return ()
 
-        def collect(config, pins, _clock, *, deployment):
+        def collect(config, pins, _clock, *, origins):
             self.assertEqual(pins, {"subspace": A, "stargate": A})
-            batch = self.collector(lambda: SCAN, sites)(config, pins, clock, deployment=deployment)
+            batch = self.collector(lambda: SCAN, sites)(config, pins, clock, origins=origins)
             self.assertEqual(batch.verification["at"], AT)
             self.assertEqual(batch.pins, dict.fromkeys(pins, GATHERED))
             return batch
@@ -186,8 +186,7 @@ class Prove(unittest.TestCase):
         for commit, verdict in ((A, Proof), (None, Reason.UNKNOWN)):
             with self.subTest(commit=commit):
                 receipt = self.pending_batch()
-                report = inventory({"subspace": A, "stargate": A, "api": B})
-                report["components"]["api"]["status"] = "drift"
+                report = inventory({"subspace": A, "stargate": A})
                 report["components"]["subspace"]["runningRevision"] = None
                 sample = InventorySnapshot(report, {"subspace": SimpleNamespace(payload_commit=commit)})
                 scan = mock.Mock(return_value=SCAN)
@@ -197,7 +196,7 @@ class Prove(unittest.TestCase):
                     scan.assert_not_called()
                     self.assertIsNone(self.snapshot().check.verification)
                     result = self.recheck(receipt, collect)
-                    survey.assert_called_with(self.config, collect.host, admitted_entries=installed.record(receipt)["pins"])
+                    survey.assert_called_with(self.config, collect.host, admitted_entries=receipt.components)
                     scan.assert_called_once_with()
                 if verdict is Proof:
                     self.assertIsInstance(result.verdict, Proof)
@@ -246,7 +245,7 @@ class Prove(unittest.TestCase):
     def test_drift_while_probing_rolls_back_the_settlement(self):
         receipt = self.pending_batch()
 
-        def move(_config, _pins, _clock, *, deployment):
+        def move(_config, _pins, _clock, *, origins):
             self.store("UPDATE deploys SET state='recovering' WHERE id=3")
             return Collected(self.verification(_pins), dict.fromkeys(EXPECTED, AT), dict.fromkeys(_pins, AT))
 
@@ -256,7 +255,7 @@ class Prove(unittest.TestCase):
     def test_stale_negative_check_cannot_consume_the_request(self):
         receipt = self.pending_batch()
 
-        def failed(_config, _pins, _clock, *, deployment):
+        def failed(_config, _pins, _clock, *, origins):
             return Collected(self.verification(signin=lambda: False), dict.fromkeys(EXPECTED, REQUESTED),
                              dict.fromkeys(_pins, AT))
 
@@ -281,7 +280,7 @@ class Prove(unittest.TestCase):
     def test_json_boolean_changed_to_integer_cannot_pass_locked_admission(self):
         receipt = self.pending_batch()
 
-        def move(_config, _pins, _clock, *, deployment):
+        def move(_config, _pins, _clock, *, origins):
             self.store("UPDATE deploys SET target=json_set(target, '$.upgrade', 1) WHERE id=3")
             return Collected(self.verification(_pins), dict.fromkeys(EXPECTED, AT), dict.fromkeys(_pins, AT))
 
@@ -291,7 +290,7 @@ class Prove(unittest.TestCase):
     def test_wrong_deployment_cannot_spend_even_a_failed_check(self):
         receipt = self.pending_batch()
 
-        def failed(_config, _pins, _clock, *, deployment):
+        def failed(_config, _pins, _clock, *, origins):
             return Collected(self.verification(signin=lambda: False), dict.fromkeys(EXPECTED, AT), dict.fromkeys(_pins, AT))
 
         self.assertIs(self.recheck(receipt._replace(commit=B), failed).outcome, Reason.PIN_MISMATCH)
@@ -307,7 +306,7 @@ class Prove(unittest.TestCase):
             clock.return_value = GATHERED + 301
             return receipt.components
 
-        def collect(_config, _pins, _clock, *, deployment):
+        def collect(_config, _pins, _clock, *, origins):
             at = int(clock())
             return Collected(self.verification(at=at), dict.fromkeys(EXPECTED, at), dict.fromkeys(_pins, at))
 
@@ -349,7 +348,7 @@ class Prove(unittest.TestCase):
     def test_identical_competitor_result_cannot_prove_the_deployment(self):
         receipt = self.pending_batch()
 
-        def race(_config, _pins, _clock, *, deployment):
+        def race(_config, _pins, _clock, *, origins):
             self.assertIs(settle(self.db, 1, self.verification, expected=EXPECTED, clock=lambda: AT), Outcome.SETTLED)
             return Collected(self.verification(_pins), dict.fromkeys(EXPECTED, AT), dict.fromkeys(_pins, AT))
 

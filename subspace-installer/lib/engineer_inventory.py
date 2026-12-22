@@ -50,7 +50,7 @@ from engineer_config import (COMPONENT_NAME, CONFIG_PATH, InventoryEntry, invent
                              read_inventory_config)
 import fleet_sections
 from fleet_sections import GATEWAY_UNIT, RETIRED_UNITS, UNITS, decode_unit_list
-from engineer_declare import (IRC_ANSWER, NOTHING, PINS_SOURCE, STARGATE_ANSWER, Input, Presence, State, engineer,
+from engineer_declare import (IRC_ANSWER, NOTHING, PINS_SOURCE, STARGATE_ANSWER, Declaration, Input, Presence, State, engineer,
                               decode_fleet, from_file, irc_fleet, pins, stargate_fleet)
 from engineer_git import Head, read_repository, read_subtree, run, subtree_id, unknown_snapshot
 from engineer_model import BOOTSTRAP_CHECKOUT
@@ -117,14 +117,7 @@ LocalReport = namedtuple("LocalReport", "report upstream derived provenance inst
 RunningRevision = namedtuple("RunningRevision", "commit repository")
 
 
-class InventorySnapshot(namedtuple("InventorySnapshot", "report components deployment_head", defaults=(None,))):
-    __slots__ = ()
-
-    def restricted(self, names):
-        """Keep survey failures visible while judging only the admitted components."""
-        reports = self.report["components"]
-        return self._replace(report={**self.report, "components": {n: reports[n] for n in names if n in reports}},
-                             components={n: self.components[n] for n in names if n in self.components})
+InventorySnapshot = namedtuple("InventorySnapshot", "report components deployment_head", defaults=(None,))
 
 
 def redact(value):
@@ -587,6 +580,8 @@ def inventory_snapshot(config, host, *, deployment_failure=None, plans=None, adm
     """The inventory of every component a validated configuration and the installed files name."""
     entries = inventory_components(config["components"])
     # A recheck judges installed pins. Never let a newer survey mirror replace the admitted target.
+    if admitted_entries is not None:
+        host = host._replace(cache=None)
     deployment_path = deployment_inventory_path(config) if admitted_entries is None else None
     repositories = Repositories(host, {deployment_path: (PINS,)} if deployment_path else {})
     evidence = list(host.notes)
@@ -594,8 +589,7 @@ def inventory_snapshot(config, host, *, deployment_failure=None, plans=None, adm
     if admitted_entries is not None:
         if deployment_failure is not None:
             raise ValueError("Cannot combine survey failure with admitted pins")
-        if admitted_entries:
-            pinned, named = Input(Presence.READ, admitted_entries), tuple(admitted_entries)
+        named = tuple(admitted_entries)
     elif deployment_failure:
         pinned = Input(Presence.UNAVAILABLE, why=deployment_failure)
     elif deployment_path:
@@ -613,13 +607,20 @@ def inventory_snapshot(config, host, *, deployment_failure=None, plans=None, adm
     gateways = gateway_roster(host, evidence)
     reports, fetches, locals_by_name = {}, {}, {}
     derived_irc = False
-    for name in component_names(entries, named, evidence):
+    names = component_names(entries, named, evidence) if admitted_entries is None else named
+    for name in names:
         component = COMPONENTS.get(name, CUSTOM)
         entry = entries.get(name, InventoryEntry({}))
         spec = entry.spec
         builtin_remote = component.remote()
         oss = builtin_remote if spec.get("oss") is None else spec["oss"]
         declared = declarations(name, component, entry, sources, builtin_remote)
+        if admitted_entries is not None:
+            # Desired refs in setup inputs and survey settings can move independently of the rollout.
+            # Retain the installed fleet declaration, including conflicts and unavailable evidence.
+            repo, commit = admitted_entries[name]
+            wanted = Declaration("admitted deployment", "deployment", State.PIN, repo, commit)
+            declared = (wanted, *(d for d in declared if d.kind == "installed"))
         # An unreadable installed fleet may have deployed any component it can declare.
         required = not component.optional or name in entries or name in named or (
             component.fleet is not None and sources.fleet.state is Presence.UNAVAILABLE)

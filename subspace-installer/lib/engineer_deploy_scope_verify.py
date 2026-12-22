@@ -68,10 +68,13 @@ scope, and engineer_deploy_check.checked for the result.
 A Proof holds only at now, the moment it was evaluated; nothing here keeps or renews it. A Reason only says the
 deploy is not proved now. It is no evidence of a fault and no authority for a recovery, restore or retry.
 
-Not delivered here, for wiring, each needing an agreed source before this can be used live:
-- a trusted producer of gather times. engineer_verify.verify stamps every check with the time it ran, so today a gather
-  time exists only for samples collected first and handed to it; honest per-probe completion stamps would be a
-  producer change;
+For a deployment write, gathered.pins and Proof.pins cover the entire installed pair, even
+when only one or neither component is in the local write set. Both revisions are installed
+locally. Checking them does not grant authority to update a shared service. Component-only
+checks use the local write set. FreshChecks ages all samples from the start of the batch.
+The result is stamped after collection. A clock reversal can invalidate a batch.
+
+Still needed for live operation:
 - an admission that supplies request and held independently (check_now's pair and its own record of the requested
   time, and the plan it deployed), not copies from the rows read;
 - where the caller keeps the Engineer settings the deploy was admitted under (config), which nothing records today;

@@ -40,13 +40,11 @@ class FreshChecks:
     signin: Callable[[], bool | None]
     round_trip: Callable[[], bool | None]
 
-    def __call__(self, config, pins, clock, *, deployment):
+    def __call__(self, config, pins, clock, *, origins):
         # Conservatively age the entire batch from before the first read, even on a slow fetch.
         started = int(clock())
-        entries = installed.record(deployment)["pins"] if deployment is not None else {}
-        snapshot = inventory_snapshot(config, self.host._replace(cache=None), admitted_entries=entries)
-        # A different fleet may own the shared service. Only judge this admitted write set.
-        scoped = snapshot.restricted(pins)
+        entries = {name: (origins[name], commit) for name, commit in pins.items()}
+        scoped = inventory_snapshot(config, self.host, admitted_entries=entries)
         result = verify(pins, inventory=scoped, scan=run_probe(self.scan), migrations=self.migrations,
                         sites=self.sites, signin=self.signin, round_trip=self.round_trip, clock=clock)
         # A sampled component with an unknown revision is still evidence, even if the result was clipped.
@@ -112,7 +110,9 @@ def settle_and_prove(db, *, deploy, held, config, request, expected, collect, ob
     if isinstance(pins, Reason):
         return Unsettled(pins)
     try:
-        batch = collect(config, pins, clock, deployment=sample)
+        origins = ({name: pair[0] for name, pair in sample.components.items()} if sample is not None else
+                   {name: before.deploy.target["components"][name]["repository"] for name in pins})
+        batch = collect(config, pins, clock, origins=origins)
     except Exception:  # noqa: BLE001 - no result from the injected collector
         return Unsettled(Outcome.UNAVAILABLE)
     if type(batch) is not Collected:
