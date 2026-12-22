@@ -9,6 +9,7 @@ const pages = [
   ["/sign-in", "/sign-in", "Sign in"],
   ["/awaiting-access", "/awaiting-access", "Waiting for access"],
   ["/problem", "/problem", "Problem"],
+  ["/inbox", "/_shell/inbox", "Inbox"],
   ["/issues/mine", "/_shell/issues/mine", "My issues"],
   ["/issues?project=SUB&view=board", "/_shell/issues/", "Issues"],
   ["/issues/WEB-1", "/_shell/issues/$issueKey", "WEB-1"],
