@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { migrate } from "drizzle-orm/effect-postgres/migrator";
-import { Cause, Effect, Result } from "effect";
+import { Cause, Deferred, Effect, Result } from "effect";
 import { isSqlError } from "effect/sql/SqlError";
 import { fileURLToPath } from "node:url";
 import type { Database } from "../db";
@@ -14,7 +14,7 @@ type Db = (typeof Database)["Service"];
 function appliedNames(db: Db) {
   return Effect.gen(function* () {
     const [journal] = yield* db.execute<{ name: string | null }>(
-      sql`SELECT to_regclass('drizzle.__drizzle_migrations')::text AS name`,
+      sql`SELECT pg_catalog.to_regclass('drizzle.__drizzle_migrations')::pg_catalog.text AS name`,
       "objects",
     );
     if (!journal?.name) return undefined;
@@ -45,6 +45,9 @@ export function migrationLockRetrySeconds(setting: string | undefined) {
 }
 
 export class MigrationConfigurationError extends Error {}
+
+export const initialMigrationAdmissionDeadline = (retrySeconds: number) =>
+  performance.now() + Math.min(5000, retrySeconds * 1000);
 
 export class MigrationLocksBusy extends Error {
   constructor(readonly holders: readonly MigrationClient[] | undefined) {
@@ -156,11 +159,34 @@ function requireIdleDatabase(db: Db) {
   );
 }
 
-function letAutovacuumYield(db: Db, deadline: number) {
+const identifier = '([a-z_][a-z0-9_]*|"[a-z_][a-z0-9_]*")';
+const alterTable = new RegExp(
+  `^\\s*ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?${identifier}(?:\\s*\\.\\s*${identifier})?\\s+(?:ADD|ALTER|DROP|RENAME|SET|RESET|VALIDATE|ENABLE|DISABLE)\\b`,
+  "iu",
+);
+
+/** Use only the target of an unambiguous ALTER TABLE; other forms keep the short wait. */
+function alterTarget(statement: string) {
+  return alterTable
+    .exec(statement)
+    ?.slice(1)
+    .filter(Boolean)
+    .map((part) => (part.startsWith('"') ? part : `"${part.toLowerCase()}"`))
+    .join(".");
+}
+
+function letAutovacuumYield(db: Db, target: string, deadline: number) {
   const probe = db.transaction((tx) =>
     Effect.gen(function* () {
       yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
-      const [vacuum] = yield* catalogActivity(tx, (schemas) =>
+      // Resolve the DDL's name using the restored migration path, not the
+      // trusted path used to look at the activity and lock catalogs.
+      const [resolved] = yield* tx.execute<{ oid: number | null }>(
+        sql`SELECT pg_catalog.to_regclass(${target})::pg_catalog.oid AS oid`,
+        "objects",
+      );
+      if (!resolved?.oid) return;
+      const [vacuum] = yield* catalogActivity(tx, () =>
         tx.execute<{
           deadlock_ms: number;
           schema: string;
@@ -175,7 +201,7 @@ function letAutovacuumYield(db: Db, deadline: number) {
         CROSS JOIN pg_catalog.pg_settings s
         WHERE a.datname = current_database() AND a.backend_type = 'autovacuum worker'
           AND s.name = 'deadlock_timeout' AND l.granted AND l.mode = 'ShareUpdateExclusiveLock'
-          AND c.relkind = 'r' AND n.nspname = ANY(${sql.param(schemas)}::name[])
+          AND c.relkind = 'r' AND l.relation = ${resolved.oid}::oid
           AND NOT EXISTS (
             SELECT 1 FROM pg_catalog.pg_stat_activity
             WHERE datname = current_database() AND pid <> pg_backend_pid()
@@ -205,65 +231,126 @@ function letAutovacuumYield(db: Db, deadline: number) {
   });
 }
 
+/** Bound acquisition, BEGIN and all admission reads, but never interrupt admitted DDL. */
+function withAdmission<A, E>(
+  deadline: number,
+  close: Effect.Effect<void>,
+  transaction: (admit: Effect.Effect<void, MigrationLocksBusy>) => Effect.Effect<A, E>,
+) {
+  return Effect.gen(function* () {
+    const admitted = yield* Deferred.make<void>();
+    const timedOut = new MigrationLocksBusy(undefined);
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return yield* Effect.fail(timedOut);
+    let expired = false;
+    const admit = Effect.suspend(() =>
+      expired || performance.now() >= deadline
+        ? Effect.fail(timedOut)
+        : Effect.asVoid(Deferred.succeed(admitted, undefined)),
+    );
+    const watchdog = Effect.raceFirst(
+      Effect.as(Deferred.await(admitted), false),
+      Effect.as(Effect.sleep(remaining), true),
+    ).pipe(
+      Effect.flatMap((done) => {
+        if (!done || Deferred.isDoneUnsafe(admitted)) return Effect.never;
+        expired = true;
+        // The CLI owns this connection and can close its transport even when a
+        // transaction-control command is masked by the driver.
+        return Effect.andThen(close, Effect.fail(timedOut));
+      }),
+    );
+    return yield* Effect.raceFirst(
+      transaction(admit).pipe(
+        Effect.catchCause((cause): Effect.Effect<never, E | MigrationLocksBusy> =>
+          expired ? Effect.fail(timedOut) : Effect.failCause(cause),
+        ),
+      ),
+      watchdog,
+    );
+  });
+}
+
 export function migratePostgres(
   db: Db,
   {
     folder = postgresMigrationsFolder,
     retrySeconds = DEFAULT_MIGRATION_LOCK_RETRY_SECONDS,
     requireIdle = false,
-  }: { folder?: string; retrySeconds?: number; requireIdle?: boolean } = {},
+    admission,
+  }: {
+    folder?: string;
+    retrySeconds?: number;
+    requireIdle?: boolean;
+    admission?: { firstDeadline: number; close: Effect.Effect<void> };
+  } = {},
 ) {
   return Effect.gen(function* () {
     const lineage = migrationLineage(folder);
-    const migrationStatements = new Set(
-      [...lineage.active, ...lineage.legacy].flatMap(({ sql }) => sql),
+    const statements = [...lineage.active, ...lineage.legacy].flatMap(({ sql }) => sql);
+    // Do not infer the meaning of an unqualified table name from the initial
+    // path if these migrations explicitly change it.
+    const targets = new Map(
+      statements.some((stmt) =>
+        /\b(?:search_path|set\s+(?:(?:local|session)\s+)?schema|create\s+(?:(?:global|local)\s+)?temp(?:orary)?)\b/iu.test(
+          stmt,
+        ),
+      )
+        ? []
+        : statements.map((stmt) => [stmt, alterTarget(stmt)] as const),
     );
-    const migrateOnce = db.transaction((tx) =>
-      Effect.gen(function* () {
+    const migrateOnce = (admit: Effect.Effect<void, MigrationLocksBusy>) =>
+      db.transaction((tx) =>
+        Effect.gen(function* () {
         // Also bound the idle read itself. A timeout rolls back the attempt and
         // the next attempt checks clients again before ever taking the advisory lock.
         yield* tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
-        // Check before looking for the advisory lock, on every attempt. This
-        // is not a fence against reconnects; all API instances must stay stopped.
-        if (requireIdle) yield* requireIdleDatabase(tx);
-        // Serialise the legacy upgrade and its baseline receipt with API startup on any replica.
-        const [lock] = yield* tx.execute<{ acquired: boolean }>(
-          sql`SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('subspace-api-migrations')) AS acquired`,
-          "objects",
-        );
-        if (!lock?.acquired) return false;
-        const applied = (yield* appliedNames(tx)) ?? [];
-        const plan = migrationPlan(lineage, applied);
-        if (lineage.baseline && plan.pending.length > 0 && plan.unknown > 0)
-          return yield* Effect.fail(new Error("The database has unknown migrations."));
+          // Check before looking for the advisory lock, on every attempt. This
+          // is not a fence against reconnects; all API instances must stay stopped.
+          if (requireIdle) yield* requireIdleDatabase(tx);
+          // Serialise the legacy upgrade and its baseline receipt with API startup on any replica.
+          const [lock] = yield* tx.execute<{ acquired: boolean }>(
+            sql`SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('subspace-api-migrations')) AS acquired`,
+            "objects",
+          );
+          if (!lock?.acquired) return false;
+          const applied = (yield* appliedNames(tx)) ?? [];
+          const plan = migrationPlan(lineage, applied);
+          if (lineage.baseline && plan.pending.length > 0 && plan.unknown > 0)
+            return yield* Effect.fail(new Error("The database has unknown migrations."));
 
-        if (plan.bridging) {
-          yield* migrate(tx, { migrationsFolder: lineage.legacyFolder });
-          const { name, hash, folderMillis } = plan.bridging;
-          yield* tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (name, hash, created_at)
+          yield* admit;
+          if (plan.bridging) {
+            yield* migrate(tx, { migrationsFolder: lineage.legacyFolder });
+            const { name, hash, folderMillis } = plan.bridging;
+            yield* tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (name, hash, created_at)
         VALUES (${name}, ${hash}, ${folderMillis})`);
-        }
-        yield* migrate(tx, { migrationsFolder: folder });
-        return true;
-      }),
-    );
+          }
+          yield* migrate(tx, { migrationsFolder: folder });
+          return true;
+        }),
+      );
     let deadline: number | undefined;
+    const firstDeadline =
+      admission?.firstDeadline ?? initialMigrationAdmissionDeadline(retrySeconds);
     let backoff = 100;
     while (deadline === undefined || performance.now() < deadline) {
-      const result = yield* Effect.result(migrateOnce);
-      let ddlContended = false;
+      const result = yield* Effect.result(
+        withAdmission(deadline ?? firstDeadline, admission?.close ?? Effect.void, migrateOnce),
+      );
+      let blockedTarget: string | undefined;
       // The outer transaction has rolled back all DDL, journal writes and partial locks.
       if (Result.isSuccess(result)) {
         if (result.success) return;
       } else {
         if (!isMigrationLockTimeout(result.failure)) return yield* Effect.fail(result.failure);
-        ddlContended = migrationStatements.has(result.failure.query);
+        blockedTarget = targets.get(result.failure.query);
       }
       const now = performance.now();
       deadline ??= now + retrySeconds * 1000;
       // This is the application's own migration statement, not a session SQL lookup.
       // Exclude the guard and both our and Drizzle's migration history queries.
-      if (ddlContended) yield* letAutovacuumYield(db, deadline);
+      if (blockedTarget) yield* letAutovacuumYield(db, blockedTarget, deadline);
       const remaining = deadline - performance.now();
       if (remaining <= 1) break;
       const delay = backoff * (0.5 + Math.random() * 0.5);

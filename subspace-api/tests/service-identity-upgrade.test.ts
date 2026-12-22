@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
@@ -51,7 +51,12 @@ async function upgradedFrom(start: Before, work: (fixture: Fixture) => Promise<v
 }
 
 /** Record outer transaction failures after rollback, not a transient lock waiter that can last 1 ms. */
-function beginUpgrade(database: Fixture, folder?: string, retrySeconds?: number) {
+function beginUpgrade(
+  database: Fixture,
+  folder?: string,
+  retrySeconds?: number,
+  requireIdle = false,
+) {
   const failures: unknown[] = [];
   const advisoryMisses: false[] = [];
   const done = Effect.runPromise(
@@ -70,7 +75,7 @@ function beginUpgrade(database: Fixture, folder?: string, retrySeconds?: number)
             }),
           ),
         );
-      return migratePostgres(observed, { folder, retrySeconds });
+      return migratePostgres(observed, { folder, retrySeconds, requireIdle });
     }).pipe(Effect.provide(databaseLayer(database.url, 1))),
   ).then(
     () => ({ ok: true as const }),
@@ -232,6 +237,61 @@ $fixture$;
 );
 
 test.skipIf(!testDatabase)(
+  "an idle migration ignores a shadow journal helper and uses the original search path for DDL",
+  async () => {
+    const database = await isolatedDatabase("migration_search_path", false);
+    const folder = await mkdtemp(join(tmpdir(), "subspace-journal-search-path-"));
+    try {
+      const before = join(folder, "20261221131043_fixture_before");
+      const after = join(folder, "20261221131044_fixture_after");
+      await mkdir(before);
+      await writeFile(join(before, "migration.sql"), "CREATE TABLE fixture_before (id integer);");
+      await applyMigrations(database.url, folder);
+      const { client } = database;
+      const {
+        rows: [db],
+      } = await client.query<{ name: string }>("SELECT current_database() AS name");
+      expect(db!.name).toMatch(/^[a-z0-9_]+$/u);
+      await client.query(`CREATE SCHEMA idle_fixture;
+        CREATE DOMAIN idle_fixture.text AS pg_catalog.text CHECK (false);
+        CREATE FUNCTION idle_fixture.to_regclass(pg_catalog.text) RETURNS pg_catalog.regclass
+          LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture journal lookup resolved the shadow function'; END; $$;
+        ALTER DATABASE "${db!.name}" SET search_path = idle_fixture, public, pg_catalog;`);
+      await mkdir(after);
+      await writeFile(
+        join(after, "migration.sql"),
+        `DO $fixture$
+        BEGIN
+          IF pg_catalog.current_setting('search_path') <> 'idle_fixture, public, pg_catalog' THEN
+            RAISE EXCEPTION 'fixture DDL did not use the original search_path';
+          END IF;
+          CREATE TABLE fixture_after (id integer);
+        END;
+        $fixture$;`,
+      );
+      await client.end();
+      const upgrade = beginUpgrade(database, folder, undefined, true);
+      expect(await upgrade.done).toEqual({ ok: true });
+      const verify = new pg.Client({ connectionString: database.url });
+      await verify.connect();
+      try {
+        expect(
+          (await verify.query("SELECT count(*)::int AS applied FROM drizzle.__drizzle_migrations"))
+            .rows,
+        ).toEqual([{ applied: 2 }]);
+        expect((await verify.query("SELECT id FROM idle_fixture.fixture_after")).rows).toEqual([]);
+      } finally {
+        await verify.end();
+      }
+    } finally {
+      await database.drop();
+      await rm(folder, { recursive: true });
+    }
+  },
+  20_000,
+);
+
+test.skipIf(!testDatabase)(
   "a low deadlock-timeout enrolment requests its second lock during a migration attempt",
   async () => {
     await upgradedFrom({ before: serviceAgents }, async (database) => {
@@ -338,6 +398,7 @@ test.skipIf(!testDatabase || process.env.TEST_MIGRATION_AUTOVACUUM !== "1")(
   async () => {
     const log = process.env.TEST_MIGRATION_AUTOVACUUM_LOG;
     if (!log) throw new Error("Set TEST_MIGRATION_AUTOVACUUM_LOG to the disposable server log.");
+    let offset = (await stat(log)).size;
     const database = await isolatedDatabase("migration_vacuum", false);
     const folder = await mkdtemp(join(tmpdir(), "subspace-vacuum-migration-"));
     const observer = new pg.Client({ connectionString: testDatabase });
@@ -355,8 +416,8 @@ test.skipIf(!testDatabase || process.env.TEST_MIGRATION_AUTOVACUUM !== "1")(
       `);
       const {
         rows: [target],
-      } = await client.query<{ oid: number; relation: number }>(`
-        SELECT oid, 'fixture_vacuum'::regclass::oid AS relation
+      } = await client.query<{ oid: number; name: string; relation: number }>(`
+        SELECT oid, datname AS name, 'fixture_vacuum'::regclass::oid AS relation
         FROM pg_catalog.pg_database WHERE datname = current_database()
       `);
       const fixture = join(folder, "20261221131043_vacuum_fixture");
@@ -385,8 +446,32 @@ test.skipIf(!testDatabase || process.env.TEST_MIGRATION_AUTOVACUUM !== "1")(
       try {
         await firstLockFailure(upgrade, /ALTER TABLE fixture_vacuum/u);
         expect(await upgrade.done).toEqual({ ok: true });
-        const cancellation = new RegExp(`^${worker} ERROR:\\s+canceling autovacuum task`, "mu");
-        await until(async () => cancellation.test(await readFile(log, "utf8")));
+        const serverLog = await open(log);
+        try {
+          const bytes = Buffer.alloc(64 * 1024);
+          let partial = "";
+          let cancelled = false;
+          await until(async () => {
+            const { bytesRead } = await serverLog.read(bytes, 0, bytes.length, offset);
+            offset += bytesRead;
+            const lines = (partial + bytes.toString("utf8", 0, bytesRead)).split("\n");
+            partial = lines.pop() ?? "";
+            for (const line of lines) {
+              if (line.startsWith(`${worker} ERROR:`))
+                cancelled = line.includes("canceling autovacuum task");
+              if (
+                cancelled &&
+                line.startsWith(`${worker} CONTEXT:`) &&
+                (line.includes('"public.fixture_vacuum"') ||
+                  line.includes(`"${target!.name}.public.fixture_vacuum"`))
+              )
+                return true;
+            }
+            return false;
+          });
+        } finally {
+          await serverLog.close();
+        }
         const verify = new pg.Client({ connectionString: database.url });
         await verify.connect();
         try {

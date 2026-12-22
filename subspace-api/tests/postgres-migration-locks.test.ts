@@ -95,7 +95,13 @@ test.each([false, true])(
         }),
     };
     const result = await Effect.runPromise(
-      Effect.flip(migratePostgres(db as never, { retrySeconds: 0.001, requireIdle })),
+      Effect.flip(
+        migratePostgres(db as never, {
+          retrySeconds: 0.001,
+          requireIdle,
+          admission: { firstDeadline: performance.now() + 5000, close: Effect.void },
+        }),
+      ),
     );
     expect(result).toBeInstanceOf(MigrationLocksBusy);
     expect((result as MigrationLocksBusy).holders).toEqual([holder]);
@@ -112,6 +118,7 @@ test.each([false, true])(
 test.each([
   ["a DDL lock timed out", "ddl", 100, true, ["200ms", "200ms"]],
   ["the retry window is too short", "ddl", 2000, true, []],
+  ["the failed statement has no unambiguous target", "unknown", 100, false, []],
   ["the application journal timed out", "journal", 100, false, []],
   ["Drizzle's journal timed out", "drizzle", 100, false, []],
 ] as const)(
@@ -119,6 +126,11 @@ test.each([
   async (_label, failure, deadlockMs, probe, expected) => {
     const dialect = new PgDialect();
     const [first] = migrationLineage(postgresMigrationsFolder).active;
+    const ddl = first!.sql.find((stmt) =>
+      /ALTER TABLE ONLY public\.agent_credentials\s+ADD/iu.test(stmt),
+    );
+    expect(ddl).toBeDefined();
+    const failed = failure === "unknown" ? first!.sql[0] : ddl;
     const stop = new Error("fixture finished before a second DDL attempt");
     const configured: unknown[] = [];
     let attempts = 0,
@@ -127,7 +139,7 @@ test.each([
     const session = {
       execute: (query: SQL) => {
         const { sql } = dialect.sqlToQuery(query);
-        return sql === first!.sql[0] ? Effect.fail(lockTimeout(sql)) : Effect.succeed([]);
+        return sql === failed ? Effect.fail(lockTimeout(sql)) : Effect.succeed([]);
       },
       objects: (query: SQL) => {
         const { sql } = dialect.sqlToQuery(query);
@@ -157,15 +169,35 @@ test.each([
             expect(attempts).toBe(1);
             expect(sql).toContain("backend_type = 'autovacuum worker'");
             expect(sql).toContain("AND NOT EXISTS");
-            return Effect.succeed([
-              { deadlock_ms: deadlockMs, schema: "public", relation: "fixture_vacuum" },
-            ]);
+            // Worker 11 has the lower PID but is vacuuming an unrelated table.
+            const workers = [
+              {
+                pid: 11,
+                oid: 88,
+                deadlock_ms: deadlockMs,
+                schema: "public",
+                relation: "unrelated",
+              },
+              {
+                pid: 12,
+                oid: 42,
+                deadlock_ms: deadlockMs,
+                schema: "public",
+                relation: "agent_credentials",
+              },
+            ];
+            expect(sql).toContain("AND l.relation = $1::oid");
+            return Effect.succeed(workers.filter(({ oid }) => oid === params[0]));
+          }
+          if (sql.includes("AS oid")) {
+            expect(params).toEqual(['"public"."agent_credentials"']);
+            return Effect.succeed([{ oid: 42 }]);
           }
           if (sql.includes("pg_catalog.set_config('statement_timeout'")) {
             configured.push(...params);
             return Effect.succeed([]);
           }
-          if (sql.includes('LOCK TABLE ONLY "public"."fixture_vacuum"')) {
+          if (sql.includes('LOCK TABLE ONLY "public"."agent_credentials"')) {
             locks++;
             return Effect.succeed([]);
           }
@@ -186,6 +218,91 @@ test.each([
     expect(locks).toBe(expected.length ? 1 : 0);
   },
 );
+
+test.each(["checkout", "activity", "advisory"])(
+  "admission expires before DDL on a stalled %s",
+  async (stall) => {
+    const dialect = new PgDialect();
+    const issued: string[] = [];
+    let closed = false;
+    const db = {
+      execute: (query: SQL) =>
+        Effect.suspend(() => {
+          const { sql } = dialect.sqlToQuery(query);
+          issued.push(sql);
+          if (sql.includes("pg_catalog.current_setting"))
+            return Effect.succeed([path] as unknown[]);
+          if (
+            (stall === "activity" && sql.includes("pg_stat_activity")) ||
+            (stall === "advisory" && sql.includes("pg_try_advisory_xact_lock"))
+          )
+            return Effect.never;
+          return Effect.succeed([]);
+        }),
+      transaction: (work: (tx: unknown) => Effect.Effect<unknown, unknown>) =>
+        Effect.suspend(() => (stall === "checkout" ? Effect.never : work(db))),
+    };
+    expect(
+      await Effect.runPromise(
+        Effect.flip(
+          migratePostgres(db as never, {
+            requireIdle: true,
+            admission: {
+              firstDeadline: performance.now() + 100,
+              close: Effect.sync(() => {
+                closed = true;
+              }),
+            },
+          }),
+        ),
+      ),
+    ).toBeInstanceOf(MigrationLocksBusy);
+    expect(closed).toBe(true);
+    expect(issued.join("\n")).not.toContain("to_regclass");
+    if (stall === "activity") expect(issued.join("\n")).not.toContain("pg_try_advisory_xact_lock");
+  },
+);
+
+test("admitted DDL can outlive the admission timer", async () => {
+  const dialect = new PgDialect();
+  let closed = false,
+    ranDDL = false;
+  const session = {
+    execute: (query: SQL) =>
+      dialect.sqlToQuery(query).sql.includes("CREATE SCHEMA IF NOT EXISTS")
+        ? Effect.sleep(300).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                ranDDL = true;
+              }),
+            ),
+          )
+        : Effect.void,
+    objects: () => Effect.succeed([]),
+    transaction: (work: (tx: unknown) => Effect.Effect<unknown, unknown>) => work(session),
+  };
+  const db = {
+    session,
+    execute: (query: SQL) =>
+      Effect.succeed(
+        dialect.sqlToQuery(query).sql.includes("pg_try_advisory_xact_lock")
+          ? [{ acquired: true }]
+          : [{ name: null }],
+      ),
+    transaction: (work: (tx: unknown) => Effect.Effect<unknown, unknown>) => work(db),
+  };
+  await Effect.runPromise(
+    migratePostgres(db as never, {
+      admission: {
+        firstDeadline: performance.now() + 200,
+        close: Effect.sync(() => {
+          closed = true;
+        }),
+      },
+    }),
+  );
+  expect([ranDDL, closed]).toEqual([true, false]);
+});
 
 test("standalone Compose uses the API's migration budget for the health start period", () => {
   const compose = readFileSync(join(import.meta.dir, "..", "compose.yaml"), "utf8");
@@ -270,3 +387,51 @@ test("the migration CLI reports invalid PostgreSQL configuration before opening 
     "SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS must be an integer from 1 to 1800",
   );
 });
+
+test.each(["startup", "BEGIN"])(
+  "the migration CLI closes a socket stalled during %s",
+  async (stall) => {
+    let startup = Buffer.alloc(0);
+    let started = false,
+      began = false;
+    const listener = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data(socket, chunk) {
+          if (stall === "startup") return;
+          if (started) {
+            began ||= chunk.includes("BEGIN");
+            return;
+          }
+          startup = Buffer.concat([startup, chunk]);
+          if (startup.length < 4 || startup.length < startup.readUInt32BE(0)) return;
+          started = true;
+          // The loopback fixture replies AuthenticationOk and ReadyForQuery only.
+          socket.write(Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0, 0x5a, 0, 0, 0, 5, 0x49]));
+        },
+      },
+    });
+    try {
+      const process = Bun.spawn(["bun", "scripts/migrate.ts", "--require-idle"], {
+        cwd: join(import.meta.dir, ".."),
+        env: {
+          PATH: globalThis.process.env.PATH,
+          DATABASE_URL: `postgresql://fixture@127.0.0.1:${listener.port}/fixture?sslmode=disable`,
+          SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS: "1",
+        },
+        stderr: "pipe",
+        signal: AbortSignal.timeout(4000),
+      });
+      const [code, stderr] = await Promise.all([
+        process.exited,
+        new Response(process.stderr).text(),
+      ]);
+      expect(code).toBe(4);
+      expect(stderr).toContain("before the retry budget expired");
+      if (stall === "BEGIN") expect(began).toBe(true);
+    } finally {
+      listener.stop(true);
+    }
+  },
+);

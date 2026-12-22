@@ -613,11 +613,17 @@ workers from clients, `pg_read_all_stats` grants the necessary visibility.
 grant is needed to refuse an ordinary client session.
 
 The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for the
-idle check and DDL. If an actual migration statement times out on a lock,
-the migrator can give PostgreSQL's deadlock timer time to make an interruptible
-autovacuum yield. It probes a single table held by autovacuum in a separate
-short transaction, only when it sees no other clients and enough retry time
-remains. It never uses the longer wait for DDL. PostgreSQL does not interrupt anti-wraparound
+idle check and DDL. Admission (connection, idle check, advisory lock and
+migration history) has a deadline separate from DDL execution. The first
+admission has at most five seconds, or less if the retry setting is lower;
+later admissions share the remaining retry window. If admission stalls, the
+CLI closes its migration connection without starting DDL.
+
+If an `ALTER TABLE` times out on a lock and the migrator can identify its
+target, it can let PostgreSQL make an interruptible autovacuum yield. It
+probes only that table in a separate short transaction, when it sees no other
+clients and enough retry time remains. It never uses the longer wait for
+DDL. PostgreSQL does not interrupt anti-wraparound
 autovacuum for a lock waiter. A limited role that cannot see the worker's
 backend type keeps the short wait. These waits do not limit how long an
 acquired statement runs, nor guarantee that a concurrent writer cannot
