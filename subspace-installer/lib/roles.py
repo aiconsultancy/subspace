@@ -375,8 +375,8 @@ ISSUE_EVIDENCE = {
 # The admission and recovery rules and each role's own actions: the single source for both policies.
 COORDINATED_BUILD_CAPACITY = {
     "build_captain": "Coordinate with the rear\nadmiral before dispatch and release the slot when the job ends.",
-    "build_missing_start": "and pass the one gate in **Shared build capacity**\n"
-                           "   before retrying or releasing the slot.",
+    "build_missing_start": "and follow the one gate in\n"
+                           "   **Shared build capacity**.",
     # The admission and recovery rules, rendered once into the captain and crew guide and once into the rear
     # admiral's skill; the other values hold only each role's own actions around it.
     "build_protocol": """**Admission and recovery under the coordinated policy.** The rear admiral
@@ -391,9 +391,10 @@ operator provides independent capacity.
   check, and `--wait` waits for the lock, not for a grant or for queue
   order.
 - A grant may cover several of the holder's jobs, but submit each only
-  after the previous job's end is confirmed. Automatic queueing returns
-  with the SUB-181 reliability work (to-do 82dcef20), once losing the
-  supervisor stops the workload. Until then, launch with `--no-wait`.
+  after clearance for the one gate on the previous one. Automatic
+  queueing returns with the SUB-181 reliability work (to-do 82dcef20),
+  once losing the supervisor stops the workload. Until then, launch with
+  `--no-wait`.
 - The holder runs each job through `fleet-job` with a label naming the job
   and head. Crew send the job ID to their captain as soon as it is known,
   and the captain posts it in the grant thread.
@@ -401,29 +402,31 @@ operator provides independent capacity.
   from the captain's turn, and cannot inspect processes. If a record is
   missing from text status, check `fleet-job status --json --since HOURS`
   with a wider window before concluding there is no record.
-- **One gate.** Before submitting or retrying another job under the same
-  grant, and before releasing the grant, the named captain or the operator
-  resolves any uncertain ending, such as `interrupted (supervisor-gone)`,
-  by confirming the workload has stopped; even after a normal ending, the
-  holder checks that no detached (`setsid`) descendant of the previous job
-  survives. If there is no record, confirm both that no workload is
-  running and that no launcher or supervisor can still start it.
-- Before the release or any reassignment, the named captain or the
-  operator posts clearance in the grant thread that the full one gate is
-  passed. The release names the granted job's ID, or the grant if no ID
-  was issued, never an empty Running list. Account for every job covered
-  by the grant before the next waitlisted ship is promoted.
+- **One gate.** Clearance means that every pending launcher and supervisor
+  can no longer start work, and that every workload process, including
+  every descendant whatever its process group or session, has stopped. It
+  is needed before the next job or a retry under a grant, before the
+  release, before any reassignment and at rollout, with or without a
+  record and after any ending, normal or not. The named captain or the
+  operator posts it in the grant thread; at rollout, each ship's captain
+  or the operator posts it in fleet command.
+- The release names the granted job's ID, or the grant if no ID was
+  issued, never an empty Running list. Account for every job covered by
+  the grant before the next waitlisted ship is promoted.
 - The captain posts one result in the grant thread: the outcome, the failed
   step if any and the pushed head. If the job has no record, say whether it
   never started or has stopped.
-- **Rollout.** When this guidance first takes effect, no ship submits a
-  heavy job until the rear admiral's first grant. Each captain stops its
-  ship's waiting `fleet-job` jobs: SIGTERM to each one's supervisor (the
-  `fleet_job.py _supervise` process) records the job `left-queue`
-  (`stopped`). The captain then accounts for the ship's running jobs and
-  their descendants, and posts in fleet command that the ship is clear.
-  The rear admiral makes the first grant only after every ship has
-  posted.""",
+- **Rollout.** When this guidance first takes effect, and until the rear
+  admiral posts in fleet command that rollout is complete, no ship submits
+  a heavy job before the rear admiral's first grant. Each ship first
+  passes the one gate for all its work, including waiting jobs and any
+  launcher still pending before the ledger records it, such as a
+  dispatched crew task that has not run `fleet-job` yet. Running jobs
+  finish, or are accounted for until they pass it. A waiting job's
+  supervisor is the process `/proc/locks` lists as holding that job's
+  `<job>.lock` in the ledger; the captain, its crew or the operator may
+  stop it. The rear admiral makes the first grant only after every ship
+  has posted clearance, then posts that rollout is complete.""",
     "build_admission": "The captain requests a slot in fleet command and waits for the grant,\n"
                        "   by the admission rules above. Never occupy a slot while waiting for a\n"
                        "   worker, quota, review or dependency.",
@@ -433,9 +436,9 @@ operator provides independent capacity.
                   "   never wait for the lock. Crew report the holder to their captain, who\n"
                   "   posts it from `fleet-job status` in the grant thread and waits for the\n"
                   "   rear admiral. Without a grant, keep to light work.",
-    "build_handoff": "Pass the one gate above and post clearance for it in the grant thread\n"
-                     "   before the next job or the release. Crew report the clearance and the\n"
-                     "   result to their captain, who posts them in the grant thread.",
+    "build_handoff": "Crew report the result and what they checked to their captain. The\n"
+                     "   named captain or the operator posts clearance for the one gate above\n"
+                     "   in the grant thread.",
     "build_rear": """Sequence heavy builds, full suites, database runs and expensive hooked
 pushes on a shared VM by these rules. Use request order among ready ships.
 Never grant a ship waiting for a review, quota or worker. Read

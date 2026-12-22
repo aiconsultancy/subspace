@@ -2351,8 +2351,8 @@ class CaptainPolicyTests(unittest.TestCase):
             "Only the active grant holder launches. A place on the fleet command waitlist is not a grant.",
             "Exit 75 on contention is not an admission check, and `--wait` waits for the lock, not for a grant or "
             "for queue order.",
-            "A grant may cover several of the holder's jobs, but submit each only after the previous job's end is "
-            "confirmed.",
+            "A grant may cover several of the holder's jobs, but submit each only after clearance for the one gate "
+            "on the previous one.",
             "Automatic queueing returns with the SUB-181 reliability work (to-do 82dcef20), once losing the "
             "supervisor stops the workload. Until then, launch with `--no-wait`.",
             "The holder runs each job through `fleet-job` with a label naming the job and head.",
@@ -2362,25 +2362,26 @@ class CaptainPolicyTests(unittest.TestCase):
             "and cannot inspect processes.",
             "If a record is missing from text status, check `fleet-job status --json --since HOURS` with a wider "
             "window before concluding there is no record.",
-            "**One gate.** Before submitting or retrying another job under the same grant, and before releasing "
-            "the grant, the named captain or the operator resolves any uncertain ending, such as "
-            "`interrupted (supervisor-gone)`, by confirming the workload has stopped; even after a normal ending, "
-            "the holder checks that no detached (`setsid`) descendant of the previous job survives. If there is no "
-            "record, confirm both that no workload is running and that no launcher or supervisor can still start "
-            "it.",
-            "Before the release or any reassignment, the named captain or the operator posts clearance in the grant "
-            "thread that the full one gate is passed.",
+            "**One gate.** Clearance means that every pending launcher and supervisor can no longer start work, and "
+            "that every workload process, including every descendant whatever its process group or session, has "
+            "stopped.",
+            "It is needed before the next job or a retry under a grant, before the release, before any reassignment "
+            "and at rollout, with or without a record and after any ending, normal or not.",
+            "The named captain or the operator posts it in the grant thread; at rollout, each ship's captain or the "
+            "operator posts it in fleet command.",
             "The release names the granted job's ID, or the grant if no ID was issued, never an empty Running list.",
             "Account for every job covered by the grant before the next waitlisted ship is promoted.",
             "The captain posts one result in the grant thread: the outcome, the failed step if any and the pushed "
             "head. If the job has no record, say whether it never started or has stopped.",
-            "**Rollout.** When this guidance first takes effect, no ship submits a heavy job until the rear "
-            "admiral's first grant.",
-            "Each captain stops its ship's waiting `fleet-job` jobs: SIGTERM to each one's supervisor (the "
-            "`fleet_job.py _supervise` process) records the job `left-queue` (`stopped`).",
-            "The captain then accounts for the ship's running jobs and their descendants, and posts in fleet command "
-            "that the ship is clear.",
-            "The rear admiral makes the first grant only after every ship has posted.",
+            "**Rollout.** When this guidance first takes effect, and until the rear admiral posts in fleet command "
+            "that rollout is complete, no ship submits a heavy job before the rear admiral's first grant.",
+            "Each ship first passes the one gate for all its work, including waiting jobs and any launcher still "
+            "pending before the ledger records it, such as a dispatched crew task that has not run `fleet-job` yet.",
+            "Running jobs finish, or are accounted for until they pass it.",
+            "A waiting job's supervisor is the process `/proc/locks` lists as holding that job's `<job>.lock` in the "
+            "ledger; the captain, its crew or the operator may stop it.",
+            "The rear admiral makes the first grant only after every ship has posted clearance, then posts that "
+            "rollout is complete.",
         )
         interim = (
             "Until SUB-181 to-do 82dcef20 lands, heavy jobs on a flock fleet are admitted exactly as under the "
@@ -2394,7 +2395,8 @@ class CaptainPolicyTests(unittest.TestCase):
                    "authorises the run without a chat grant", "Fleet-wide stop", "suspends lock-only admission",
                    "This is a stop, not a grant", "abnormal-ending rule",
                    # No alternate publication route, and no publication wrapped in fleet-job run.
-                   "approved publication route", "alternate route", "wrap an approved shell command", "--label push:",
+                   "approved publication route", "alternate route", "wrap an approved shell command",
+                   "fleet-job run --no-wait --label push:",
                    "ask the named captain or operator before reassigning",
                    # A fresh shell per call loses an export; under flock, leaving out --no-wait waits.
                    "exported to cap build workers", "do not add `--wait`",
@@ -2403,7 +2405,12 @@ class CaptainPolicyTests(unittest.TestCase):
                    "If the job has no record, the release", "reassign only after the one gate above:",
                    # The rollout rule lives in the block; the captain's hand-off posts clearance.
                    "ask each ship once for its active heavy jobs",
-                   "Pass the one gate above before the next job or the release.")
+                   "Pass the one gate above before the next job or the release.",
+                   # One invariant replaces the earlier gate clauses and the rollout mechanics.
+                   "uncertain ending", "detached (`setsid`) descendant", "no launcher or supervisor can still start it",
+                   "the workload has stopped", "no workload is running", "even after a normal ending",
+                   "the full one gate is passed", "end is confirmed", "SIGTERM", "_supervise",
+                   "Pass the one gate above and post clearance")
         # The command examples and each role's own actions, outside the block.
         steps = (
             "Light checks take no fleet lock and do not go through `fleet-job`. Light means known to be cheap end "
@@ -2419,7 +2426,8 @@ class CaptainPolicyTests(unittest.TestCase):
             "URL.",
             "`refs/heads/BRANCH` must be the approved destination.",
             "Then, from a clean checkout of the pinned branch at that head, run "
-            "`fleet-job push --no-wait --remote REMOTE --repo KEY --branch BRANCH --head SHA`.",
+            "`fleet-job push --no-wait --label push:project-1a2b3c4 --remote REMOTE --repo KEY --branch BRANCH "
+            "--head SHA`.",
             "Leave that checkout alone until the push ends: a checkout that differs between snapshots taken before "
             "and after the push is recorded as failed, so a change undone in between is not detected.",
             "`skipped (already-landed)` proves only the remote SHA, not that the checks passed.",
@@ -2443,9 +2451,8 @@ class CaptainPolicyTests(unittest.TestCase):
             "A busy lock under a grant means the slot is not free: keep `--no-wait`; never wait for the lock.",
             "Crew report the holder to their captain, who posts it from `fleet-job status` in the grant thread "
             "and waits for the rear admiral. Without a grant, keep to light work.",
-            "Pass the one gate above and post clearance for it in the grant thread before the next job or the "
-            "release. Crew report the clearance and the result to their captain, who posts them in the grant "
-            "thread.",
+            "Crew report the result and what they checked to their captain. The named captain or the operator posts "
+            "clearance for the one gate above in the grant thread.",
         )
         rear_steps = (
             "Never grant a ship waiting for a review, quota or worker.",
@@ -2457,13 +2464,13 @@ class CaptainPolicyTests(unittest.TestCase):
             "If status says the fleet lock is held by a job outside the ledger, ask each ship which job holds it.",
         )
         # Each rule lives in the block only: its key phrases appear in no role's own text.
-        block_only = ("**One gate.**", "never an empty Running list", "descendant of the previous job survives",
-                      "**Rollout.**", "no ship submits a heavy job until",
-                      "the first grant only after every ship has posted")
+        block_only = ("**One gate.**", "never an empty Running list", "**Rollout.**",
+                      "no ship submits a heavy job before", "the first grant only after every ship has posted",
+                      "rollout is complete", "`/proc/locks`")
         # The gate's conditions, stated once: in a document that renders the block, exactly once; elsewhere, never.
-        gate_conditions = ("uncertain ending", "detached (`setsid`) descendant",
-                           "no launcher or supervisor can still start it", "confirming the workload has stopped",
-                           "the workload has stopped", "no workload is running", "even after a normal ending")
+        gate_conditions = ("every pending launcher and supervisor can no longer start work", "every workload process",
+                           "whatever its process group or session", "with or without a record",
+                           "after any ending, normal or not")
 
         def leaves(value):
             if isinstance(value, str):
@@ -2474,7 +2481,7 @@ class CaptainPolicyTests(unittest.TestCase):
             elif isinstance(value, (list, tuple)):
                 for item in value:
                     yield from leaves(item)
-        missing_start = "pass the one gate in **Shared build capacity** before retrying or releasing the slot."
+        missing_start = "and follow the one gate in **Shared build capacity**."
 
         def section(text, level, title="Shared build capacity"):
             heading = f"{'#' * level} {title}\n"
@@ -2565,13 +2572,13 @@ class CaptainPolicyTests(unittest.TestCase):
                     self.assertEqual(len(launches), 2, launches)
                     for launch in launches:
                         self.assertIn("--no-wait", launch)
+                        # A label naming the job and head, and for run a real command after --.
+                        self.assertRegex(launch, r"--label [a-z]+:[a-z0-9._-]+-[0-9a-f]{7,} ")
                         if launch.startswith("fleet-job run"):
-                            # A label naming the job and head, and a real command after --.
                             self.assertRegex(launch, r"--label [a-z]+:[a-z0-9._-]+-[0-9a-f]{7,} -- \w")
                     guide = flat(outside)
                     for phrase in block_only:
                         self.assertNotIn(phrase, guide)
-                    self.assertEqual(flat(body).count("**Rollout.**"), 1)
                     self.assertIn("memory.pressure", guide)
                     self.assertIn("$HOME/.local/state/subspace/handoffs", text)
                     for sentence in (*steps, *captain_steps):
@@ -2586,7 +2593,6 @@ class CaptainPolicyTests(unittest.TestCase):
                     guide = flat(body.replace(block, ""))
                     for phrase in block_only:
                         self.assertNotIn(phrase, guide)
-                    self.assertEqual(flat(body).count("**Rollout.**"), 1)
                     for sentence in (*rear_shared, *rear_steps):
                         self.assertIn(sentence, guide)
         # The README points to the block rather than repeating it, and says flock admits by grant for now.

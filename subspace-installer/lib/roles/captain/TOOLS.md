@@ -99,7 +99,7 @@ $build_protocol
    and require exactly one URL, which must be the approved push URL.
    `refs/heads/BRANCH` must be the approved destination. Then, from a clean
    checkout of the pinned branch at that head, run
-   `fleet-job push --no-wait --remote REMOTE --repo KEY --branch BRANCH --head SHA`.
+   `fleet-job push --no-wait --label push:project-1a2b3c4 --remote REMOTE --repo KEY --branch BRANCH --head SHA`.
    Leave that checkout alone until the push ends: a checkout that differs
    between snapshots taken before and after the push is recorded as failed,
    so a change undone in between is not detected. `skipped (already-landed)`
