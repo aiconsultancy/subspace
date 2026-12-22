@@ -135,7 +135,9 @@ class Prove(unittest.TestCase):
         sample = scope_verify.InstalledDeployment(request=ADMITTED, repository=repo, commit=A, at=GATHERED)
         gathered = self.gathered()._replace(deployment=sample)
         self.assertIs(self.prove(gathered=gathered), Reason.SCOPE)
-        self.config["deploymentRepositoryUrl"] = repo
+        self.config["deploymentRepositoryUrl"] = repo + ".git"
+        alias = sample._replace(repository="git@github.com:example-oss/deployment.git")
+        self.assertIsInstance(self.prove(gathered=gathered._replace(deployment=alias)), Proof)
         self.assertIs(self.prove(), Reason.UNCOVERED)
         self.assertEqual(self.prove(gathered=gathered).deployment_commit, A)
         for changes, reason in (({"request": ADMITTED._replace(run=8)}, Reason.EVIDENCE_MISSING),

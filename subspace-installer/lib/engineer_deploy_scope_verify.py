@@ -88,6 +88,7 @@ from engineer_deploy_proof_reader import Check, Deploy, PlanRow, Refusal, Snapsh
 import engineer_deploys as deploys
 from engineer_plan_model import PlanState
 from engineer_plans import digest
+from git_source import remote_key
 
 
 class Reason(str, Enum):
@@ -200,6 +201,11 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
     entry, writes = frozen(deploy.phase_inputs)
     if admitted is None or entry is None or writes != admitted:
         return Reason.SCOPE  # A deployment or settings flag frozen for a component-only target included.
+    if sample is not None:
+        pin = deploy.target["deployment"]
+        repository = remote_key(pin["repository"])
+        if repository is None or remote_key(config.get("deploymentRepositoryUrl")) != repository:
+            return Reason.SCOPE
     pins = {name: deploy.target["components"][name]["commit"] for name in writes.components}
     if type(check) is not Check:
         return Reason.INVALID if check is Refusal.MALFORMED else Reason.REQUEST
@@ -226,24 +232,26 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
     if gathered is None or not identity(gathered.request) or gathered.request != request:
         return Reason.EVIDENCE_MISSING
     used = {entry["name"]: entry["at"] for entry in record["checks"]}  # Complete: every expected check is there.
-    evidence = [(gathered.checks, {name: used[name] for name in expected}),
-                (gathered.pins, dict.fromkeys(pins, used["revisions"]))]
+
+    def fresh(value, limit):
+        when = stamp(value)
+        return when is not None and request.requested < when <= limit and now - when <= max_age
+
     if sample is not None:
-        pin = deploy.target["deployment"]
         if not identity(sample.request) or sample.request != request:
             return Reason.EVIDENCE_MISSING
-        if not writes.deployment or config.get("deploymentRepositoryUrl") != pin["repository"]:
-            return Reason.SCOPE
         if (type(sample.repository) is not str or type(sample.commit) is not str
-                or sample.repository != pin["repository"] or sample.commit != pin["commit"]):
+                or remote_key(sample.repository) != repository or sample.commit != pin["commit"]):
             return Reason.PIN_MISMATCH
-        evidence.append(({"deployment": sample.at}, {"deployment": used["revisions"]}))
+        if not fresh(sample.at, used["revisions"]):
+            return Reason.EVIDENCE_STALE
+    evidence = [(gathered.checks, {name: used[name] for name in expected}),
+                (gathered.pins, dict.fromkeys(pins, used["revisions"]))]
     for times, limits in evidence:
         if type(times) is not dict or any(name not in times for name in limits):
             return Reason.EVIDENCE_MISSING
         for name, limit in limits.items():
-            when = stamp(times[name])
-            if when is None or not request.requested < when <= limit or now - when > max_age:
+            if not fresh(times[name], limit):
                 # After requested is after done and drift too: REUSED refused a request not after both.
                 return Reason.EVIDENCE_STALE
     return Proof(deploy=deploy.id, key=deploy.key, plan=held.plan, digest=held.digest, check=request.check,
