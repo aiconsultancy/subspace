@@ -301,16 +301,17 @@ class Planner:
             fresh = baseline.fresh()
         except UnprovedBaseline as error:
             unproved = error
-            fresh = None  # No scope-level discovery, invalidation or new work without fresh inputs.
+            fresh = None  # No preparation without fresh inputs. A verified rollout may still queue a release.
 
-        if self.steps.guarded_deployment:
-            self.review_ready_scope(scope, fresh)
+        rolling = self.review_ready_scope(scope, fresh) if self.steps.guarded_deployment else None
         installed = self.discover(scope, fresh) if fresh is not None else None
         plan = self.store.active(scope)
         if plan is None and fresh is not None:
             plan = self.store.promote(scope)
         if plan is None:
             if unproved is not None:
+                if rolling and baseline.proves(rolling.base):
+                    return self.discover_during_rollout(rolling)
                 raise unproved
             return {"plan": None, "state": None}
         predecessor = self.review_predecessor(plan)
@@ -498,6 +499,7 @@ class Planner:
         This read-only sweep never creates a plan, repairs a branch or treats a failed read as withdrawal.
         The matching target uses the journalled successor for uncertain observations.
         """
+        rolling = None
         for prior in self.store.ready_for_scope(scope):
             try:
                 reason, context = self.withdrawal_inputs(prior, base)
@@ -508,10 +510,27 @@ class Planner:
                 if context is not None:
                     observed = self.steps.deploy_repo(prior, prior.selected, context)
                     reason = observed.withdraw
-                    if (observed.result or {}).get("reason") == "PublicationIdentityUnproved":
+                    outcome = (observed.result or {}).get("reason")
+                    if (not reason and rolling is None and outcome == "PublicationAlreadySelected"
+                            and not context.unchanged and context.selected_commit == self.steps.deployment_head):
+                        rolling = prior
+                    if outcome == "PublicationIdentityUnproved":
                         reason = "unproved deployment identity; verify the installation and reset the plan"
             if reason:
                 self.store.withdraw_ready(prior, reason)
+        return rolling
+
+    def discover_during_rollout(self, prior):
+        """A rechecked merge at the surveyed tip can support discovery, never preparation.
+
+        Keep the original release and fork provenance until the normal fresh inventory
+        path can promote and rebase a queued target on the installed selection.
+        """
+        target = self.steps.resolve(prior.base)
+        if target and all(recorded_revision(target[name], prior.target[name]["repository"]) for name in NAMES):
+            if any(target[name]["commit"] != prior.target[name]["commit"] for name in NAMES):
+                self.store.create(prior.scope, target, prior.base, defer=True)
+        return {"plan": prior.id, "state": prior.state.value}
 
     def withdrawal_inputs(self, prior, base):
         from engineer_update_deploy import DeploymentContext

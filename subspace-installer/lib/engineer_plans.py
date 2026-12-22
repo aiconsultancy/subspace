@@ -342,14 +342,14 @@ class PlanStore:
         if report is not None:
             self.journal.write_observation(f"update {scope}", state.value, f"plan {plan_id}", report)
 
-    def create(self, scope, target, base):
-        """The plan for (scope, target), created once. Queue by plan ID if the scope has unfinished work."""
+    def create(self, scope, target, base, *, defer=False):
+        """The plan for (scope, target), created once. Queue by plan ID if deferred or the scope has unfinished work."""
         key = (checked_name(scope), encoded(target))
         with self.write() as db:
             if db.execute("SELECT 1 FROM update_plans WHERE scope=? AND target=?", key).fetchone() is None:
                 unfinished = db.execute(f"SELECT 1 FROM update_plans WHERE scope=? AND {UNFINISHED_SQL} LIMIT 1",
                                         (scope,)).fetchone()
-                state = PlanState.PREPARING if unfinished is None else PlanState.QUEUED
+                state = PlanState.PREPARING if unfinished is None and not defer else PlanState.QUEUED
                 now = self.now()
                 db.execute("INSERT INTO update_plans (scope, target, base, state, created, updated) "
                            "VALUES (?, ?, ?, ?, ?, ?)", (*key, encoded(base), state.value, now, now))

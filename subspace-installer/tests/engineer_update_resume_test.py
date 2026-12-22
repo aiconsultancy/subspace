@@ -774,6 +774,46 @@ class ResumeTests(fixtures.ProductionDeployFixture):
                        {"components": {**partial, "stargate": {**partial["stargate"], "commit": "f" * 40}}}):
             self.assertTrue(Planner.changed_installation(prior, {**base, **change}))
 
+    def test_merged_ready_pair_discovers_without_preparing_against_old_pins(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        self.forge.merge(REPO, old["pull"], "squash")
+        ready = {"plan": plan, "state": "ready"}
+        self.assertEqual(self.run_production(), ready)
+        self.assertEqual(self.run_production(), ready)
+        self.assertFalse(fixtures.PlanStore(self.db).queued("fleet"))
+        next_release = self.fx.newer_release()
+        calls = list(self.calls)
+        for _ in range(2):
+            self.assertEqual(self.run_production(), ready)
+            self.assert_queued(next_release)
+            self.assertEqual(self.calls, calls)
+            self.assertEqual(len(self.forge.pulls(REPO)), 1)
+        self.running = (self.candidate, self.fx.st2)
+        result = self.run_production()
+        self.assertNotEqual(result["plan"], plan)
+        self.assertEqual(result["state"], "waiting")
+        new = fixtures.PlanStore(self.db).get(result["plan"])
+        self.assertEqual(new.base["components"]["subspace"]["commit"], self.candidate)
+        self.assertEqual(new.target["subspace"]["commit"], next_release)
+
+    def test_rolling_discovery_requires_original_running_pair_and_exact_merged_tip(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        self.forge.merge(REPO, old["pull"], "squash")
+        self.assertEqual(self.run_production()["state"], "ready")
+        self.fx.newer_release()
+        with self.assertRaisesRegex(ValueError, "installed component revision"):
+            self.run_production(self.observed_production(dirty=True))
+        with self.forge.worktree(REPO, "main") as work:
+            git("commit", "--allow-empty", "-m", "Unrelated change", cwd=work)
+            git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+        with self.assertRaisesRegex(ValueError, "installed component revision"):
+            self.run_production()
+        store = fixtures.PlanStore(self.db)
+        self.assertFalse(store.queued("fleet"))
+        self.assertIs(store.get(plan).state, PlanState.READY)
+
     def test_installed_target_does_not_count_as_withdrawal(self):
         plan, old = self.published()
         self.forge.run_ci(REPO, old["pull"])
