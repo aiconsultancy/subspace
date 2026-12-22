@@ -746,6 +746,31 @@ class PairTests(unittest.TestCase):
         self.assertEqual((export / stage.BUN_CACHE / "fixture").read_text(), "private write")
         self.assertEqual((self.sources.bun_cache / "fixture").read_bytes(), b"")
 
+    def test_projection_check_supplies_disposable_tool_settings_without_host_accounts(self):
+        worktree = self.root / "source"
+        worktree.mkdir()
+        with patch.object(pair, "_phase") as phase:
+            def inspect(name, app, mounts, *args, **kwargs):
+                nonlocal etc
+                ((etc, target),) = mounts
+                self.assertEqual(target, "/etc")
+                self.assertEqual(etc.parent.parent, self.root)
+                self.assertEqual((etc / "os-release").readlink(), Path("/usr/lib/os-release"))
+                self.assertEqual((etc / "hosts").read_text(), "127.0.0.1 localhost\n")
+                self.assertEqual((etc / "ssl/certs/ca-certificates.crt").readlink().parent,
+                                 Path("/usr/share/ca-certificates/mozilla"))
+                self.assertIn("distinguished_name", (etc / "ssl/openssl.cnf").read_text())
+                self.assertEqual(len((etc / "passwd").read_text().splitlines()), 1)
+                if Path("/usr/bin/mawk").is_file():
+                    self.assertEqual((etc / "alternatives/awk").readlink(), Path("/usr/bin/mawk"))
+                raise TimeoutError
+
+            etc = None
+            phase.side_effect = inspect
+            with self.assertRaises(TimeoutError):
+                pair.projection_check(Check("fixture", ("true",), 5), worktree)
+            self.assertFalse(etc.parent.exists())
+
     def test_plan_passwd_contains_only_root_and_synthetic_requesters(self):
         etc = self.root / "plan-etc"
         config = {"engineer": {"requestUsers": ["fixture-reader", "root", "fixture-admin", "fixture-reader"]}}

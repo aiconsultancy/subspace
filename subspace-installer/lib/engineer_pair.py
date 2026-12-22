@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 from typing import NamedTuple
 
 from engineer_checks import CheckReceipt, read_checks, run_check, tool_binding
@@ -232,8 +233,25 @@ def projection_check(check, worktree, *, tools=None, spawn=subprocess.Popen, run
     programs, the check finds them first on its PATH, bound read-only at engineer_checks.TOOLS."""
     bind, search_path = tool_binding(tools)
     mounts = () if bind is None else (bind,)
-    return _phase(check.name, worktree, mounts, check.run, check.timeout_seconds, spawn, run,
-                  memory=f"{check.memory_mib}M", search_path=search_path)
+    # Debian and Ubuntu resolve awk through /etc/alternatives. OpenSSL also needs a request
+    # configuration for the installer's ephemeral certificates. Never expose the host's /etc.
+    with tempfile.TemporaryDirectory(dir=worktree.parent) as temp:
+        etc = Path(temp) / "etc"
+        _plan_etc(etc, {})
+        (etc / "os-release").symlink_to("/usr/lib/os-release")
+        (etc / "hosts").write_text("127.0.0.1 localhost\n")
+        (etc / "ssl/certs").mkdir(parents=True)
+        # One public distribution root for tests of the Git trust prerequisite. The namespace stays offline.
+        (etc / "ssl/certs/ca-certificates.crt").symlink_to("/usr/share/ca-certificates/mozilla/ISRG_Root_X1.crt")
+        (etc / "ssl/openssl.cnf").write_text("[req]\ndistinguished_name = dn\n[dn]\n")
+        (etc / "alternatives").mkdir()
+        for name in ("mawk", "gawk", "original-awk"):
+            program = Path("/usr/bin") / name
+            if program.is_file():
+                (etc / "alternatives/awk").symlink_to(program)
+                break
+        return _phase(check.name, worktree, (*mounts, (etc, "/etc")), check.run, check.timeout_seconds, spawn, run,
+                      memory=f"{check.memory_mib}M", search_path=search_path)
 
 
 def _plan_command(offline=True, installed=False):

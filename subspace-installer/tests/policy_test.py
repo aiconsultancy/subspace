@@ -4964,7 +4964,10 @@ class PayloadInstallTests(unittest.TestCase):
         activate = script[render:script.index('\n', check + 1)]
         # Exercise retirement even with a mount left by an enabled build. The shipped dormant build does not
         # emit that mount. The daily check, survey, update preparation and mount units have no [Install].
-        with patch.object(runtime.engineer_install, "UPDATE_ENABLED", True):
+        # This test simulates systemd. The pair namespace deliberately maps the real systemctl's
+        # owner to nobody, so provide the simulated cleanup command only while rendering its units.
+        with (patch.object(runtime.engineer_install, "UPDATE_ENABLED", True),
+              patch.object(runtime.engineer_install, "checked_cleanup_program", return_value=Path("/usr/bin/systemctl"))):
             files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                                         Path("/etc/subspace-fleet/engineer.json"),
                                                         Path("/opt/subspace-fleet"), owner=(990, 990), memory_mib=4096, kernel="6.1")
