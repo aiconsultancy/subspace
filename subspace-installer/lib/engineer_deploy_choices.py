@@ -101,14 +101,18 @@ def answer_local(db, choice, option, by, *, clock=time.time):
             return None
         found = db.execute("SELECT options, disposition, answer FROM deploy_decisions "
                            "WHERE deploy=? AND attempt=? AND target_digest=? AND key=?", choice.identity()).fetchone()
+        # A lost reply can be confirmed even after a retry. The full identity and option
+        # must match an accepted answer. Never forward a historical choice to the new attempt.
+        if found and found[1] in ("answered", "stale") and found[2] == option:
+            record(journal, choice, option, by, "copy")
+            return option
         if not found or not choice.matches(row) or found[1] == "stale":
             record(journal, choice, option, by, "stale")
             return None
         if option not in loaded(found[0]):
             raise NotOffered("Option not offered")
         if found[1] == "answered":
-            outcome = "copy" if option == found[2] else "conflict"
-            if record(journal, choice, option, by, outcome) and outcome == "conflict":
+            if record(journal, choice, option, by, "conflict"):
                 journal.write_observation("deploy decision", "conflict", "first answer retained",
                                           lambda run: f"Engineer #{run}: conflicting answer for deploy "
                                           f"{choice.deploy} attempt {choice.attempt}, kept {found[2]}")

@@ -356,8 +356,8 @@ def transition_locked(journal, id, state, expected, **fields):
 
 
 def decision_pointer(journal, deploy_id, value):
-    journal.db.execute("UPDATE deploys SET decision=?, updated=?, version=version+1 WHERE id=?",
-                       (encoded(value), journal.now(), deploy_id))
+    # Choice activity must not change the reported deployment completion time.
+    journal.db.execute("UPDATE deploys SET decision=?, version=version+1 WHERE id=?", (encoded(value), deploy_id))
 
 
 def fleet_hold(journal):
@@ -525,7 +525,7 @@ def admit_locked(journal, plan, target_digest, components, rollout, retry, now, 
     if refused is not None and not isinstance(refused, DeployWaiting):
         raise refused  # Rolled back: a refused submit writes nothing, not even expiry (the next write records it).
     if refused is None and deploy is not None:
-        db.execute("UPDATE deploy_decisions SET disposition='stale' WHERE deploy=? AND disposition='open'",
+        db.execute("UPDATE deploy_decisions SET disposition='stale' WHERE deploy=? AND disposition<>'stale'",
                    (deploy["id"],))
         db.execute("UPDATE deploy_steps SET state=?, evidence=NULL, receipt=NULL, started=NULL, finished=NULL "
                    "WHERE deploy=? AND step NOT LIKE 'migrate:%'", (StepState.PENDING.value, deploy["id"]))

@@ -105,6 +105,34 @@ def run(deploy, **fields):
     return {"id": deploy["id"], "key": deploy["key"], "state": deploy["state"], **fields}
 
 
+def reported_time(row):
+    """Older journals also touched updated when an operator answered a terminal choice."""
+    if row["state"] in ("failed", "restored"):
+        return row["phase"].get(row["state"], row["updated"])
+    return row["updated"]
+
+
+def page(db, **selector):
+    """Read one bounded page of runs and their current choice keys in the same snapshot."""
+    db.execute("SAVEPOINT deploy_status_page")
+    try:
+        if "rollout" in selector:
+            rows = deploys.runs_for_rollout(db, **selector, limit=33)
+        else:
+            row = deploys.get(db, **selector)
+            rows = [row] if row else []
+        ids = [row["id"] for row in rows if row["state"] in ("failed", "restored")]
+        pending = {}
+        if ids and "deploy_decisions" in tables(db):
+            slots = ",".join("?" for _ in ids)
+            pending = {(deploy, attempt, target): key for deploy, attempt, target, key in db.execute(
+                "SELECT deploy, attempt, target_digest, key FROM deploy_decisions WHERE disposition='open' "
+                f"AND deploy IN ({slots})", ids)}
+        return rows, pending
+    finally:
+        db.execute("RELEASE deploy_status_page")
+
+
 def snapshot(db, config=None, *, clock=time.time):
     """The §4 status object (the module docstring); it never writes."""
     if config is None:
@@ -126,8 +154,8 @@ def snapshot(db, config=None, *, clock=time.time):
         "components": components(config, ((ready.selected or {}).get("components") or {}) if ready else {}),
         "health": health(journal) if "status" in present else {"at": None, "ok": None, "failing": []},
         "activeRun": active and run(active, since=active["phase"].get(active["state"])),
-        "lastRun": ended and run(ended, failure=ended["failure"], at=ended["updated"]),
-        "recent": [run(deploy, at=deploy["updated"]) for deploy in rows[:RECENT]],
+        "lastRun": ended and run(ended, failure=ended["failure"], at=reported_time(ended)),
+        "recent": [run(deploy, at=reported_time(deploy)) for deploy in rows[:RECENT]],
         "releaseHolds": [{"targetDigest": digest, "failures": failures, "nextAllowed": after}
                          for digest, failures, after in db.execute(
                              "SELECT target_digest, failures, next_allowed FROM release_failures "
