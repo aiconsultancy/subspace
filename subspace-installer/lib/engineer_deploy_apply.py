@@ -189,11 +189,12 @@ def captured_handoff(db, deploy, ports, *, config=None, clock=time.time):
     An observation failure propagates to the driver's unknown path. Rechecking the live pause and
     holding it across effects remain the guard's responsibility.
     """
-    driver = executor.Driver(db, deploy["id"], ports, config, clock)
-    generation, writes = driver.verified_capture(deploy)
-    previous = {name: Prior.ABSENT if value is None else value for name, value in deploy["previous"].items()}
-    return checked(Handoff(entry_of(deploy), generation, deploy["scope"], digest(deploy["target"]),
-                           deploy["recovery"]["handle"], writes.components, previous), deploy)
+    proof = executor.verified_capture(db, deploy, ports, config=config, clock=clock)
+    if proof is None:
+        return None
+    previous = {name: Prior.ABSENT if value is None else value for name, value in proof.record["revisions"].items()}
+    return checked(Handoff(proof.entry, proof.generation, deploy["scope"], digest(deploy["target"]),
+                           proof.record["handle"], proof.writes.components, previous), deploy)
 
 
 def installed(seen, components):
@@ -321,6 +322,15 @@ class Driver:
             failure = Failure.APPLY if retirement.began(self.db, self.id, entry) else Failure.OUTSIDE
             return self.recovering(entry, attempts, failure)
         if kind != "none" and (seen != (dict(intent.pins), intent.id) or kind == "done" and saved != intent.id):
+            return self.recovering(entry, attempts, Failure.APPLY)
+        # Recheck admission after entering the guarded section and observing the baseline.
+        deploy = deploys.get(self.db, id=self.id, clock=self.clock)
+        current = self.ask(self.ports.guard.handoff, deploy)
+        if current is UNKNOWN:
+            return Outcome.BLOCKED
+        if checked(current, deploy) != handoff:
+            if kind == "none" and not retirement.began(self.db, self.id, entry):
+                return Outcome.STALE
             return self.recovering(entry, attempts, Failure.APPLY)
         status = retirement.retire_once(self.db, self.id, self.ports.identities, handoff, intent.id, intent.pins,
                                         self.lease, self.clock, started=kind != "none")

@@ -232,8 +232,55 @@ class Driver(unittest.TestCase):
             handoff.previous["subspace"] = "c" * 40
         self.assertEqual(self.snapshot(), before)
         self.quiesce.interrupt(entry)
-        with self.assertRaises(executor.Unknown):
-            apply.captured_handoff(self.db, deploy, self.ports, config=self.config, clock=self.clock)
+        self.assertIsNone(apply.captured_handoff(self.db, deploy, self.ports, config=self.config, clock=self.clock))
+
+    def through_apply(self):
+        from engineer_deploy_apply_test import FakeApply, FakeGuard, Identities
+
+        deploy_id, _ = self.submit(self.ready(selected(deployment=False, settings=False)))
+        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        guard = FakeGuard()
+        guard.handoff = lambda deploy: apply.captured_handoff(self.db, deploy, self.ports,
+                                                              config=self.config, clock=self.clock)
+        effect = FakeApply(guard)
+        effect.revisions = self.get(deploy_id)["previous"]
+        return deploy_id, apply.Ports(guard, effect, Identities(guard))
+
+    def test_interrupted_apply_distinguishes_confirmed_loss_from_outage(self):
+        from engineer_deploy_apply_test import Crash
+
+        for change in ("absent", "retaken", "withdrawn", "unverified", "unreadable", "intact"):
+            with self.subTest(change):
+                self.setUp()
+                deploy_id, ports = self.through_apply()
+                ports.apply.crash = "after"
+                with self.assertRaises(Crash):
+                    apply.tick(self.db, deploy_id, ports, clock=self.clock)
+                expected = apply.Outcome.RECOVERING
+                if change == "absent":
+                    self.quiesce.reply = Pause.NONE
+                elif change == "retaken":
+                    self.quiesce.interrupt(self.entry(deploy_id))
+                elif change == "withdrawn":
+                    plan = self.plans.get(self.get(deploy_id)["plan"])
+                    self.plans.invalidate_ready(plan.scope, {"moved": True})
+                elif change == "unverified":
+                    self.capture.reply = replace(self.capture.points[self.entry(deploy_id)], verified=False)
+                elif change == "unreadable":
+                    self.quiesce.reply = None
+                    expected = apply.Outcome.BLOCKED
+                else:
+                    expected = apply.Outcome.MIGRATING
+                self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), expected)
+                self.assertEqual(len(ports.apply.applied), 1)
+
+    def test_withdrawal_entering_the_guard_prevents_retirement_and_apply(self):
+        deploy_id, ports = self.through_apply()
+        ports.identities.required = True
+        plan = self.plans.get(self.get(deploy_id)["plan"])
+        ports.guard.before_write = lambda: self.plans.invalidate_ready(plan.scope, {"moved": True})
+        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.STALE)
+        self.assertEqual((ports.identities.calls, ports.apply.applied), ([], []))
 
     def test_revalidate_rechecks_both_steps_and_the_capture_receipt_after_observation(self):
         for step, column, value in (("capture", "receipt", "rp-elsewhere-0001"),
@@ -746,6 +793,20 @@ class Driver(unittest.TestCase):
         self.capture.shape = {"revisions": Unreadable(dict.fromkeys(WRITTEN, "b" * 40))}
         self.assertIs(self.advance(deploy_id), Outcome.FAILED)
         self.assertFalse(self.quiesce.paused, "no orphaned pause")
+
+    def test_a_contradictory_capture_receipt_never_reaches_apply(self):
+        deploy_id, _ = self.submit()
+        original = self.capture.observe
+
+        def changing(entry):
+            self.db.execute("UPDATE deploy_steps SET receipt=? WHERE deploy=? AND step=? AND state='done'",
+                            ("rp-elsewhere-0001", deploy_id, f"capture:{entry}"))
+            self.db.commit()
+            return original(entry)
+
+        self.capture.observe = changing
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.assertFalse(self.quiesce.paused)
 
     def test_a_capture_that_changes_before_the_handover_fails_closed(self):
         deploy_id, _ = self.submit()

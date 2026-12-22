@@ -129,6 +129,14 @@ class Recovery:
     verified: bool  # the port verified it durable and restorable against the observed baseline
 
 
+@dataclass(frozen=True)
+class Captured:
+    entry: str
+    generation: str
+    writes: WriteSet
+    record: dict
+
+
 class Quiesce(Protocol):
     def observe(self, entry: str) -> "Owned | Pause": ...
     def apply(self, entry: str) -> None: ...
@@ -304,15 +312,19 @@ class Driver:
             return False
 
     def row(self, name, entry):
-        """(state, evidence) of a step, read without writing: state is None when absent, or a StepState; evidence
+        state, evidence, _ = self.step_record(name, entry)
+        return state, evidence
+
+    def step_record(self, name, entry):
+        """(state, evidence, receipt) of a step, read without writing: state is None when absent, or a StepState; evidence
         is decoded JSON, or EMPTY for SQL NULL (unlike the JSON text null, which decodes to None).
         Unknown("step-unreadable") for an unknown state or undecodable evidence."""
-        found = self.db.execute("SELECT state, evidence FROM deploy_steps WHERE deploy=? AND step=?",
+        found = self.db.execute("SELECT state, evidence, receipt FROM deploy_steps WHERE deploy=? AND step=?",
                                 (self.id, f"{name}:{entry}")).fetchone()
         if found is None:
-            return None, None
+            return None, None, None
         try:
-            return StepState(found[0]), EMPTY if found[1] is None else json.loads(found[1])
+            return StepState(found[0]), EMPTY if found[1] is None else json.loads(found[1]), found[2]
         except (ValueError, TypeError, RecursionError):  # RecursionError: nested too deeply to decode
             raise Unknown("step-unreadable") from None
 
@@ -376,6 +388,10 @@ class Driver:
         self.mark("quiesce", entry, StepState.DONE, {"pause": "owned", "generation": seen.generation})
         return True
 
+    def recorded_capture(self, entry, generation, record):
+        return (self.generation(entry) == generation and
+                self.step_record("capture", entry) == (StepState.DONE, record, record["handle"]))
+
     def capture(self, deploy, entry, writes):
         """Take or adopt the entry's recovery point under its uninterrupted pause, then hand over to applying."""
         generation = self.generation(entry)
@@ -399,6 +415,8 @@ class Driver:
         # Last, after every capture effect and observation: the same accepted plan, selection, scope and write set,
         # and the same entry and attempt, read afresh. Revoked meanwhile, the deploy unwinds and fails instead.
         self.readmitted(deploy, entry, writes, S.CAPTURING)
+        if not self.recorded_capture(entry, generation, record):
+            raise Unknown("capture-changed")
         previous, recovery = handover(record)
         return Outcome.APPLYING if self.move(deploy, S.APPLYING, previous=previous, recovery=recovery) else None
 
@@ -544,39 +562,46 @@ class Driver:
         return None
 
     def verified_capture(self, deploy):
-        """Reconcile the caller's applying snapshot against live ports and the journal, under its driver lease.
-
-        Return the uninterrupted pause generation and frozen write set. Never infer either from target pins.
-        Raise Unknown or Unreadable on an inconclusive observation so an apply guard can defer recovery.
-        """
+        """Under the caller's lease, return Captured, None for confirmed loss, or raise on an unreadable observation."""
         entry, writes = frozen(deploy["phase_inputs"])
         if (deploy["state"] != S.APPLYING.value or entry is None or writes is None
                 or admitted(self.db, deploy, self.settings()) != writes):
-            raise Unknown("admission")
+            return None
         generation = self.generation(entry)
-        seen = proof(observe(self.ports.capture, entry), entry, generation, writes)
-        self.fenced(entry, generation)
-        # Re-read both step records after the last port call. A matching recovery handle alone
-        # cannot establish the previous revisions, configuration or data recovery point.
-        fresh = self.readmitted(deploy, entry, writes, S.APPLYING)
-        if (any(fresh[key] != deploy[key] for key in ("plan", "key", "scope", "target", "previous", "recovery"))
+        if generation is None:
+            return None
+        capture = observe(self.ports.capture, entry)
+        pause = observe(self.ports.quiesce, entry)
+        if (pause is Pause.NONE or pause is Pause.PARTIAL or owned(pause) and pause.generation != generation
+                or capture is Absent.NONE):
+            return None
+        if not owned(pause) or type(capture) is not Recovery:
+            raise Unknown("capture-unknown")
+        if (capture.verified is False or plain(capture.entry, ENTRY) and capture.entry != entry
+                or plain(capture.pause, GENERATION) and capture.pause != generation):
+            return None
+        seen = proof(capture, entry, generation, writes)
+        # Re-read the plan, frozen inputs and both step records after the last port call.
+        fresh = self.read()
+        if (any(fresh[key] != deploy[key] for key in ("plan", "key", "scope", "target", "previous", "recovery",
+                                                     "state", "attempts", "phase_inputs"))
+                or admitted(self.db, fresh, self.settings()) != writes
                 or handover(seen) != (fresh["previous"], fresh["recovery"])
-                or self.generation(entry) != generation
-                or self.row("capture", entry) != (StepState.DONE, seen)):
-            raise Unknown("capture-changed")
-        receipt = self.db.execute("SELECT receipt FROM deploy_steps WHERE deploy=? AND step=?",
-                                  (self.id, f"capture:{entry}")).fetchone()
-        if receipt is None or receipt[0] != seen["handle"]:
-            raise Unknown("capture-changed")
-        return generation, writes
+                or not self.recorded_capture(entry, generation, seen)):
+            return None
+        return Captured(entry, generation, writes, seen)
 
     def revalidate(self):
         """Boolean check for callers that do not need the captured write set."""
         try:
-            self.verified_capture(self.read())
-            return True
+            return self.verified_capture(self.read()) is not None
         except (Unknown, Unreadable):
             return False
+
+
+def verified_capture(db, deploy, ports, *, config=None, clock=time.time):
+    """The apply guard's read-only check, with the caller holding the driver lease."""
+    return Driver(db, deploy["id"], ports, config, clock).verified_capture(deploy)
 
 
 def advance(db, deploy_id, ports, *, config=None, clock=time.time):
