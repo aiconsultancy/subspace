@@ -74,6 +74,21 @@ function fileTarget(
   return `/api/v1/issues/${area}/${canonical}`;
 }
 
+/** Distinct issue images in Markdown order. Links and code are not images. */
+export function issueImageUrls(content: string) {
+  const parser = sharedMarkdownParser({ origin: null, fileImages: "inline" });
+  const urls = new Set<string>();
+
+  void parser.walkTokens(parser.lexer(content), (token) => {
+    if (token.type !== "image" || typeof token.href !== "string") return;
+    const url = fileTarget(token.href, "media");
+
+    if (url !== null && isIssueFileUrl(url)) urls.add(url);
+  });
+
+  return [...urls];
+}
+
 function imageLabel(text: string): string {
   return `[Image: ${escapeHtml(text.trim() === "" ? "Image" : text)}]`;
 }

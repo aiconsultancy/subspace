@@ -1,0 +1,8 @@
+{
+  "title": "Review the screenshots pinned to a decision",
+  "crop": [210, 117, 1032, 649],
+  "panels": [
+    { "image": "decision-before.png" },
+    { "image": "decision-after.png" }
+  ]
+}

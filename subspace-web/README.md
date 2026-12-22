@@ -50,6 +50,17 @@ screenshots. An editor can confirm permanent removal of one screenshot
 or an entry and all of its screenshots. See the
 [issue evidence change record](docs/changes/issue-evidence/README.md).
 
+## Design screenshots
+
+On an issue, **Design screenshots** opens the most recently updated active
+design. Choose a design and revision to see the issue images embedded in
+that round, in document order. Select a thumbnail to open the viewer, or
+follow the revision link to read the design. Other files stay in **Attachments**.
+
+On a design decision the gallery stays on the revision named by the decision.
+Warnings identify newer revisions, archived designs and missing screenshots.
+See the [design screenshots change record](docs/changes/screenshot-rounds/README.md).
+
 ## Project evidence
 
 In the main menu, **Work** lists **My issues**, **Issues**, **Decisions**,

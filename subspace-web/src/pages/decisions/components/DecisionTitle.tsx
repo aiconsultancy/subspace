@@ -1,6 +1,7 @@
+import { RefText } from "@/components/content";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { DateText } from "@/components/patterns/DateText.tsx";
-import { RefText } from "@/components/content";
+import { DesignScreenshots } from "@/components/patterns/DesignScreenshots.tsx";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 
@@ -12,6 +13,7 @@ export interface DecisionTitleProps {
 
 /** The title, its sub line, and the "Decision logged." flash. */
 export function DecisionTitle({ decision, logged }: DecisionTitleProps) {
+  const design = decision.choices?.designApproval;
   const proposed = decision.status === "proposed";
 
   return (
@@ -33,6 +35,9 @@ export function DecisionTitle({ decision, logged }: DecisionTitleProps) {
         <output className="block">
           <Callout tone="info">Decision logged.</Callout>
         </output>
+      ) : null}
+      {design ? (
+        <DesignScreenshots issueId={design.issueId} target={design} />
       ) : null}
     </>
   );

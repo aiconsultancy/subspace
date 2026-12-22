@@ -1,4 +1,5 @@
 import { useServices } from "@/app/services-context.ts";
+import { invalidateDesignHistory } from "@/integrations/issues/design-cache.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
@@ -69,6 +70,9 @@ export function useIssueLive(
       !concerns(change, relatedKeys(key, issue, relations), issue?.id)
     )
       return;
+
+    if (issue && (change === null || change.issueId === issue.id))
+      invalidateDesignHistory(queryClient, issue.id);
 
     void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
 

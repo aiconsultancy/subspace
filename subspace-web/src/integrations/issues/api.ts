@@ -104,6 +104,30 @@ export async function fetchRelations(
   );
 }
 
+/** Design metadata and managed images are separate from file attachments. */
+export async function fetchDesigns(api: ApiClient, reference: string) {
+  return collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/documents", {
+        params: {
+          path: { reference },
+          query: { ...page, type: "design", includeArchived: "true" },
+        },
+      }),
+    ),
+  );
+}
+
+export async function fetchIssueImages(api: ApiClient, reference: string) {
+  return collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/images", {
+        params: { path: { reference }, query: page },
+      }),
+    ),
+  );
+}
+
 export async function fetchAttachments(
   api: ApiClient,
   reference: string,
