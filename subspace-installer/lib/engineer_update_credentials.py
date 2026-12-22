@@ -5,14 +5,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import time
 from uuid import uuid4
 
+import github_app
 from engineer_decisions import DecisionsUnavailable
 from engineer_forge import CredentialUnavailable, Forge, ForgeError, NoAnswer, PublicationScopeError
 from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL
-from engineer_trust import read_trusted, trusted_uids
+from engineer_trust import DIRECTORY, read_trusted, trusted_uids, walk
 from github_app import GitHubAppError, GitHubAppUnavailable, app_material, encode, installation_token
 from github_policy import is_pins_repository
 
@@ -24,10 +26,39 @@ def app_credentials(owner):
     return (f"engineer-forge-{owner}-app.json", f"engineer-forge-{owner}-app.pem")
 
 
+def service_credential_read(path):
+    """Only systemd's unit directory may use the root-owned ACL layout."""
+    unit = path.parent
+    if str(unit) != os.environ.get("CREDENTIALS_DIRECTORY") or unit.parent != Path("/run/credentials"):
+        return github_app.private_read(path)
+    fd, _ = walk(unit, trusted_uids(), DIRECTORY)
+    if fd is None:
+        raise GitHubAppError("Cannot open the protected unit credential directory.")
+    try:
+        # Debian uses a service-owned private copy. Ubuntu grants the unit read access by ACL.
+        directory = os.fstat(fd)
+        layout = (directory.st_uid, directory.st_gid, stat.S_IMODE(directory.st_mode))
+        modes = {(os.geteuid(), 0, 0o500): 0o400, (0, 0, 0o550): 0o440}
+        if layout not in modes:
+            raise GitHubAppError("Unexpected unit credential directory permissions.")
+        with os.fdopen(os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != directory.st_uid or info.st_gid != 0
+                    or stat.S_IMODE(info.st_mode) != modes[layout]):
+                raise GitHubAppError("Unexpected unit credential permissions.")
+            data = stream.read(65537)
+            if len(data) > 65536:
+                raise GitHubAppError("Unit credential exceeds 64 KiB.")
+            return data
+    finally:
+        os.close(fd)
+
+
 class PublicationCredentials:
     """Mint at most once per configured installation, and refuse every other repository."""
 
-    def __init__(self, mode, repositories, directory=None, *, mint=installation_token, inspect=app_material, opener=None):
+    def __init__(self, mode, repositories, directory=None, *, mint=partial(installation_token, read=service_credential_read),
+                 inspect=partial(app_material, read=service_credential_read), opener=None):
         if (mode not in {"app", "token"} or not isinstance(repositories, list) or not 1 <= len(repositories) <= 3
                 or not all(is_pins_repository(repo) for repo in repositories)):
             raise ForgeError("Invalid Engineer publication scope")
