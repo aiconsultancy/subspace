@@ -4952,6 +4952,13 @@ class PayloadInstallTests(unittest.TestCase):
                 self.assertEqual(result.stdout.splitlines(), expected)
                 self.assertEqual("the Chief Engineer survey did not start" in result.stderr, rc != 0)
 
+    def test_update_cleanup_refuses_an_untrusted_systemctl(self):
+        path = Path("/usr/bin/systemctl")
+        with patch.object(runtime.engineer_install, "walk", return_value=(None, "untrusted owner")) as walk:
+            with self.assertRaisesRegex(Invalid, "protected root-owned systemctl"):
+                runtime.engineer_install.checked_cleanup_program(path)
+        walk.assert_called_once_with(path, {0})
+
     def test_engineer_units_reconcile_after_sudo_even_if_the_fleet_check_fails(self):
         installer = Path(__file__).resolve().parents[1]
         script = (installer / "install.sh").read_text()

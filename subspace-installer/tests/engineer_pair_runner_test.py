@@ -112,6 +112,7 @@ class FleetVM:
             phase = exec_argv[0]
             binds = {inner[i + 2]: Path(inner[i + 1]) for i, flag in enumerate(inner) if flag == "--ro-bind"}
             path = next(inner[i + 2] for i, flag in enumerate(inner) if flag == "--setenv" and inner[i + 1] == "PATH")
+            assert ("/etc" in binds) == (tuple(exec_argv) != ("test", "-f", "fixture"))
             if "/etc" in binds:
                 assert not (binds["/etc"] / "sudoers").exists()
                 assert len((binds["/etc"] / "passwd").read_text().splitlines()) == 1
@@ -144,7 +145,7 @@ class FleetVM:
         shutil.copytree(source, path)
         yield path
 
-    def check(self, check, worktree, tools=None):
+    def check(self, check, worktree, tools=None, etc=None):
         self.checked.append((check, worktree))
         # The tools a check is given, as they are while it runs: the scratch goes with the pair.
         self.tools.append(None if tools is None else (tools, stargate_source.file_digest(tools / "bun")))
@@ -751,6 +752,14 @@ class PairTests(unittest.TestCase):
         self.assertEqual((export / stage.BUN_CACHE / "fixture").read_text(), "private write")
         self.assertEqual((self.sources.bun_cache / "fixture").read_bytes(), b"")
 
+    def test_missing_installer_tools_keep_the_other_receipts(self):
+        with patch.object(pair, "_installer_tools", side_effect=FileNotFoundError):
+            results = self.run_pair()
+        self.assertEqual([r.exit_code for r in results[:3]], [0, 0, 0])
+        self.assertEqual(results[3].outcome, "notRun")
+        self.assertEqual([r.name for r in results[-2:]], ["repository:fixture", "stargate:fixture"])
+        self.assertEqual([r.exit_code for r in results[-2:]], [0, 0])
+
     def test_installer_tools_use_the_configured_awk_and_public_roots(self):
         usr = self.root / "usr"
         (usr / "bin").mkdir(parents=True)
@@ -766,7 +775,7 @@ class PairTests(unittest.TestCase):
         etc.mkdir()
         pair._installer_tools(etc, usr)
         self.assertEqual((etc / "alternatives/awk").readlink(), usr / "bin/gawk")
-        self.assertEqual((etc / "ssl/certs/ca-certificates.crt").read_bytes(), b"fixture")
+        self.assertEqual((etc / "ssl/certs/ca-certificates.crt").read_bytes(), b"fixture\n")
         self.assertEqual((etc / "hosts").read_text(), "127.0.0.1 localhost\n")
         self.assertIn("distinguished_name", (etc / "ssl/openssl.cnf").read_text())
         awk.unlink()
@@ -780,6 +789,7 @@ class PairTests(unittest.TestCase):
         etc = self.root / "plan-etc"
         config = {"engineer": {"requestUsers": ["fixture-reader", "root", "fixture-admin", "fixture-reader"]}}
         pair._synthetic_etc(etc, config["engineer"]["requestUsers"])
+        pair._no_sudo_grants(etc)
         accounts = [line.split(":") for line in (etc / "passwd").read_text().splitlines()]
         self.assertEqual([(fields[0], fields[2], fields[3]) for fields in accounts],
                          [("root", "0", "0"), ("fixture-admin", "40000", "40000"), ("fixture-reader", "40001", "40001")])
@@ -793,6 +803,7 @@ class PairTests(unittest.TestCase):
         (app / "plan").mkdir(parents=True, mode=0o700)
         etc = self.root / "etc"
         pair._synthetic_etc(etc, engineer_fixture().config["engineer"]["requestUsers"])
+        pair._no_sudo_grants(etc)
         stargate = self.root / "stargate"
         mirror = self.sources.stargate_mirror
         stargate_source.git(mirror, "init", "--quiet")

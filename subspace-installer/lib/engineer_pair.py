@@ -12,7 +12,7 @@ import stat
 import subprocess
 from typing import NamedTuple
 
-from engineer_checks import CheckReceipt, read_checks, run_check, tool_binding
+from engineer_checks import CheckReceipt, read_checks, tool_binding
 from engineer_model import ENGINEER_PATH
 from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LIB, HELPER_PROGRAM, PAIR_MARKER,
                                  PAYLOAD_MANIFEST, STARGATE_INPUT, STARGATE_MIRROR, STARGATE_TREE,
@@ -102,8 +102,8 @@ def _write_inputs(app, inputs):
             json.dump(value, stream, allow_nan=False)
 
 
-def _synthetic_etc(directory, users=(), *, installer=False):
-    """Only synthetic accounts. Built-in installer tests also use the distribution's public tools."""
+def _synthetic_etc(directory, users):
+    """Resolve only root and the named synthetic accounts."""
     accounts = sorted(set(users) - {"root"})
     if len(accounts) > 1024:
         raise ValueError("Too many synthetic Engineer requester accounts")
@@ -112,10 +112,10 @@ def _synthetic_etc(directory, users=(), *, installer=False):
     (directory / "passwd").write_text("root:x:0:0:root:/root:/bin/sh\n" + "".join(
         f"{user}:x:{uid}:{uid}:Fixture requester:/nonexistent:/usr/sbin/nologin\n" for uid, user in ids))
     (directory / "group").write_text("root:x:0:\n" + "".join(f"{user}:x:{uid}:\n" for uid, user in ids))
-    (directory / "nsswitch.conf").write_text("passwd: files\ngroup: files\n")
-    if installer:
-        _installer_tools(directory)
-        return
+    (directory / "nsswitch.conf").write_text("passwd: files\ngroup: files\nhosts: files\n")
+
+
+def _no_sudo_grants(directory):
     (directory / "sudoers.d").mkdir(mode=0o755)
     (directory / "sudoers").write_text("# Synthetic policy; no grants.\n@includedir /etc/sudoers.d\n")
     (directory / "sudoers").chmod(0o440)
@@ -133,10 +133,11 @@ def _installer_tools(directory, usr=Path("/usr")):
             if cert.is_file() and not cert.is_symlink():
                 with cert.open("rb") as source:
                     shutil.copyfileobj(source, bundle)
+                    bundle.write(b"\n")
         if not bundle.tell():
             raise ValueError("Installer checks require the distribution ca-certificates package")
     awk = (usr / "bin/awk").resolve(strict=True)
-    if awk.parent != usr / "bin" or not awk.is_file() or not os.access(awk, os.X_OK):
+    if awk.parent != (usr / "bin").resolve() or not awk.is_file() or not os.access(awk, os.X_OK):
         raise ValueError("Installer checks need awk under /usr/bin")
     (directory / "alternatives").mkdir()
     (directory / "alternatives/awk").symlink_to(awk)
@@ -252,7 +253,8 @@ def effective_settings(mirror, commit, inputs, scratch, *, spawn=subprocess.Pope
 
 def projection_check(check, worktree, *, tools=None, etc=None, spawn=subprocess.Popen, run=systemd_command):
     """Run a pair check in the projection worktree, in the pair's sandbox. With tools, a directory of verified
-    programs, the check finds them first on its PATH, bound read-only at engineer_checks.TOOLS."""
+    programs, the check finds them first on its PATH, bound read-only at engineer_checks.TOOLS. Only built-in
+    installer checks get a synthetic etc directory."""
     bind, search_path = tool_binding(tools)
     mounts = () if bind is None else (bind,)
     if etc is not None:
@@ -313,8 +315,7 @@ def _verified_bun(sources, tools):
 
 
 def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, state_dir: Path, check_workspace,
-             spawn=subprocess.Popen, check_runner=run_check, run=systemd_command,
-             installer_runner=None, probe: Probe = Probe()) -> list[CheckReceipt]:
+             spawn=subprocess.Popen, check_runner=None, run=systemd_command, probe: Probe = Probe()) -> list[CheckReceipt]:
     """Prepare two exact commits, run the dry plan, and collect ordered check receipts.
 
     check_workspace is a trusted context manager factory for credential-free
@@ -327,6 +328,8 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
     supervisor's memory as well as each writer's. Use noswap or a no-swap
     supervisor memory cgroup.
     """
+    if check_runner is None:
+        check_runner = partial(projection_check, spawn=spawn, run=run)
     selected = sources.stargate
     if (not stargate_source.COMMIT_SHA.fullmatch(sources.subspace) or not stargate_source.COMMIT_SHA.fullmatch(selected.ref)
             or not HTTPS_GIT_URL.fullmatch(selected.repo)
@@ -357,7 +360,9 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         _write_inputs(plan_app, pair_inputs(inputs, selected))
         shutil.copyfile(app / PAYLOAD_MANIFEST, plan_app / PAYLOAD_MANIFEST)
         accounts = root / "plan-etc"
-        _synthetic_etc(accounts, linux_users(inputs.config.get("engineer", {}).get("requestUsers", []), "engineer.requestUsers"))
+        users = linux_users(inputs.config.get("engineer", {}).get("requestUsers", []), "engineer.requestUsers")
+        _synthetic_etc(accounts, users)
+        _no_sudo_grants(accounts)
         plan_mounts = ((subspace, BOOTSTRAP), (stargate, STARGATE_INPUT), (accounts, "/etc"))
         declared = interface(subspace)
         offline, upgrade = OFFLINE in declared, inputs.installed is not None
@@ -376,13 +381,16 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
                       _isolated_helper("install-deps"), STAGING_TIMEOUT, spawn, run)
         receipts = [staged, plan, deps, *repository_refused]
         builtins = named_checks("installer", installer_checks())
-        if installer_runner is not None:
-            etc = root / "installer-etc"
-            _synthetic_etc(etc, installer=True)
-            receipts.extend(run_check_group(builtins, subspace, scratch, check_workspace,
-                                            partial(installer_runner, etc=etc)))
-            builtins = ()
-        receipts.extend(run_check_group((*builtins, *repository), subspace, scratch, check_workspace, check_runner))
+        etc = root / "installer-etc"
+        _synthetic_etc(etc, ())
+        try:
+            _installer_tools(etc)
+        except (OSError, ValueError, RuntimeError):
+            receipts.extend(CheckReceipt.not_run(name, "Check the distribution's awk and ca-certificates packages.")
+                            for name, _ in builtins)
+        else:
+            receipts.extend(run_check_group(builtins, subspace, scratch, check_workspace, partial(check_runner, etc=etc)))
+        receipts.extend(run_check_group(repository, subspace, scratch, check_workspace, check_runner))
         receipts.extend(gateway_refused)
         if deps.exit_code != 0:
             receipts.extend(CheckReceipt.not_run(name, "Stargate's dependencies did not install.")
