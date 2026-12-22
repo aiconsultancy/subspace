@@ -406,15 +406,13 @@ operator provides independent capacity.
   resolves any uncertain ending, such as `interrupted (supervisor-gone)`,
   by confirming the workload has stopped; even after a normal ending, the
   holder checks that no detached (`setsid`) descendant of the previous job
-  survives. If there is no record, confirm
-  both that no workload is running and that no launcher or supervisor can
-  still start it.
-- The slot release names the granted job's ID and follows its ended
-  record, never an empty Running list. If the job has no record, the
-  release names the grant and follows the named captain's or the
-  operator's confirmation in the grant thread that no workload is running
-  and none can start. Account for every job covered by the grant before
-  the next waitlisted ship is promoted.
+  survives. If there is no record, confirm both that no workload is
+  running and that no launcher or supervisor can still start it.
+- Before the release or any reassignment, the named captain or the
+  operator posts clearance in the grant thread that the full one gate is
+  passed. The release names the granted job's ID, or the grant if no ID
+  was issued, never an empty Running list. Account for every job covered
+  by the grant before the next waitlisted ship is promoted.
 - The captain posts one result in the grant thread: the outcome, the failed
   step if any and the pushed head. If the job has no record, say whether it
   never started or has stopped.""",
@@ -434,21 +432,22 @@ pushes on a shared VM by these rules. Use request order among ready ships.
 Never grant a ship waiting for a review, quota or worker. Read
 `fleet-job status`; `--json` gives the full report within the
 `--since HOURS` window. If status says the fleet lock is held by a job
-outside the ledger, ask each ship which job holds it. If a holder misses
-the check-in, reassign only after the one gate above: the granted job's
-ended record, or the named captain's or operator's confirmation in the
-grant thread that the workload has stopped, even if status shows
-`interrupted`. Arrange an approved runner for recurring pressure and
-report the failed step.""",
+outside the ledger, ask each ship which job holds it. When this guidance
+first takes effect, ask each ship once for its active heavy jobs, as jobs
+started earlier may be outside the ledger. Release or reassign a slot,
+including after a missed check-in, only on posted clearance for the one
+gate in the grant thread, even if status shows `interrupted`.
+Arrange an approved runner for recurring pressure and report the failed
+step.""",
 }
 # Until SUB-181 to-do 82dcef20 lands, a flock fleet admits heavy jobs exactly as a coordinated one: only this note,
 # rendered right before the shared block, differs.
 FLOCK_INTERIM = """**Interim rule under the flock policy.** Until SUB-181 to-do 82dcef20
 lands, heavy jobs on a flock fleet are admitted exactly as under the
-coordinated policy, by the rules below: by the rear admiral's grant, one
-at a time, and released on the job's ended record. When 82dcef20 lands,
-lock-only admission returns under flock, and so does automatic queueing
-of a holder's own jobs.
+coordinated policy, by the rules below, and a slot is released or
+reassigned only on posted clearance for the one gate in the grant thread.
+When 82dcef20 lands, lock-only admission returns under flock, and so does
+automatic queueing of a holder's own jobs.
 
 """
 BUILD_CAPACITY = {

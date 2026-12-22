@@ -2368,17 +2368,17 @@ class CaptainPolicyTests(unittest.TestCase):
             "the holder checks that no detached (`setsid`) descendant of the previous job survives. If there is no "
             "record, confirm both that no workload is running and that no launcher or supervisor can still start "
             "it.",
-            "The slot release names the granted job's ID and follows its ended record, never an empty Running "
-            "list. If the job has no record, the release names the grant and follows the named captain's or the "
-            "operator's confirmation in the grant thread that no workload is running and none can start.",
+            "Before the release or any reassignment, the named captain or the operator posts clearance in the grant "
+            "thread that the full one gate is passed.",
+            "The release names the granted job's ID, or the grant if no ID was issued, never an empty Running list.",
             "Account for every job covered by the grant before the next waitlisted ship is promoted.",
             "The captain posts one result in the grant thread: the outcome, the failed step if any and the pushed "
             "head. If the job has no record, say whether it never started or has stopped.",
         )
         interim = (
             "Until SUB-181 to-do 82dcef20 lands, heavy jobs on a flock fleet are admitted exactly as under the "
-            "coordinated policy, by the rules below: by the rear admiral's grant, one at a time, and released on "
-            "the job's ended record.",
+            "coordinated policy, by the rules below, and a slot is released or reassigned only on posted clearance "
+            "for the one gate in the grant thread.",
             "When 82dcef20 lands, lock-only admission returns under flock, and so does automatic queueing of a "
             "holder's own jobs.",
         )
@@ -2390,7 +2390,10 @@ class CaptainPolicyTests(unittest.TestCase):
                    "approved publication route", "alternate route", "wrap an approved shell command", "--label push:",
                    "ask the named captain or operator before reassigning",
                    # A fresh shell per call loses an export; under flock, leaving out --no-wait waits.
-                   "exported to cap build workers", "do not add `--wait`")
+                   "exported to cap build workers", "do not add `--wait`",
+                   # No short summary of the release or reassignment condition: posted clearance for the gate only.
+                   "ended record, or", "released on the job's ended record", "follows its ended record",
+                   "If the job has no record, the release", "reassign only after the one gate above:")
         # The command examples and each role's own actions, outside the block.
         steps = (
             "Light checks take no fleet lock and do not go through `fleet-job`. Light means known to be cheap end "
@@ -2407,7 +2410,8 @@ class CaptainPolicyTests(unittest.TestCase):
             "`refs/heads/BRANCH` must be the approved destination.",
             "Then, from a clean checkout of the pinned branch at that head, run "
             "`fleet-job push --no-wait --remote REMOTE --repo KEY --branch BRANCH --head SHA`.",
-            "Leave that checkout alone until the push ends: a changed checkout is recorded as failed.",
+            "Leave that checkout alone until the push ends: a checkout that differs between snapshots taken before "
+            "and after the push is recorded as failed, so a change undone in between is not detected.",
             "`skipped (already-landed)` proves only the remote SHA, not that the checks passed.",
             "After `checkout-changed-during-push`, verify the remote SHA for the pushed ref.",
             "Rerun the required checks for the pinned head in a clean checkout, using `fleet-job run` if they are "
@@ -2434,9 +2438,10 @@ class CaptainPolicyTests(unittest.TestCase):
         )
         rear_steps = (
             "Never grant a ship waiting for a review, quota or worker.",
-            "If a holder misses the check-in, reassign only after the one gate above: the granted job's ended "
-            "record, or the named captain's or operator's confirmation in the grant thread that the workload has "
-            "stopped, even if status shows `interrupted`.",
+            "When this guidance first takes effect, ask each ship once for its active heavy jobs, as jobs started "
+            "earlier may be outside the ledger.",
+            "Release or reassign a slot, including after a missed check-in, only on posted clearance for the one "
+            "gate in the grant thread, even if status shows `interrupted`.",
         )
         rear_shared = (
             "`--json` gives the full report within the `--since HOURS` window.",
@@ -2444,7 +2449,20 @@ class CaptainPolicyTests(unittest.TestCase):
         )
         # Each rule lives in the block only: its key phrases appear in no role's own text.
         block_only = ("**One gate.**", "never an empty Running list", "no launcher or supervisor can still start it",
-                      "descendant of the previous job survives")
+                      "descendant of the previous job survives", "uncertain ending")
+        # The gate's conditions, stated once: in a document that renders the block, exactly once; elsewhere, never.
+        gate_conditions = ("uncertain ending", "detached (`setsid`) descendant",
+                           "no launcher or supervisor can still start it")
+
+        def leaves(value):
+            if isinstance(value, str):
+                yield value
+            elif isinstance(value, dict):
+                for item in value.values():
+                    yield from leaves(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    yield from leaves(item)
         missing_start = "pass the one gate in **Shared build capacity** before retrying or releasing the slot."
 
         def section(text, level, title="Shared build capacity"):
@@ -2510,9 +2528,14 @@ class CaptainPolicyTests(unittest.TestCase):
                 rear_docs = roles.role_documents(cfg, rear, None, Path("/h"))
                 self.assertIn(missing_start, flat(docs["skills"]["fleet-captain"]))
                 for person in cfg["members"]:
-                    rendered = flat(json.dumps(roles.role_documents(cfg, person, None, Path("/h"))))
+                    documents = roles.role_documents(cfg, person, None, Path("/h"))
+                    rendered = flat(json.dumps(documents))
                     for phrase in retired:
                         self.assertNotIn(phrase, rendered, person["id"])
+                    for document in leaves(documents):
+                        expected = 1 if "**One gate.**" in document else 0
+                        for condition in gate_conditions:
+                            self.assertEqual(flat(document).count(condition), expected, (person["id"], condition))
                 for text in (docs["skills"]["fleet-captain"], docs["skills"]["fleet-crew"], docs["claudePrompt"],
                              solo_docs["skills"]["fleet-captain"], solo_docs["claudePrompt"]):
                     body = section(text, 3)
@@ -2563,6 +2586,8 @@ class CaptainPolicyTests(unittest.TestCase):
                       "coordinated one, by the rear admiral's grant, one at a time, as the block's interim note says; "
                       "lock-only admission and automatic queueing of a holder's own jobs return with it.", flat(body))
         self.assertNotIn("no chat grants", flat(body))
+        for condition in gate_conditions:
+            self.assertNotIn(condition, flat(readme.read_text()))
         self.assertEqual(raw_lock_commands(body), [])
         for sentence in (*rules, *interim):
             self.assertNotIn(sentence, flat(body))
