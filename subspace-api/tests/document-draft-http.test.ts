@@ -237,6 +237,47 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(await call(200, sourcePath, editor)).toEqual({ latestRevision: 2, draft: null });
     });
 
+    test("refuses unknown sources and publication when a project revision or version is exhausted", async () => {
+      const { doc } = await createDocument("LIMITS");
+      const draftPath = `/projects/LIMITS/document-drafts/project/${doc.id}`;
+      const document = `select r.document_id from project_document_references r
+        join projects p on p.organisation_id = r.organisation_id and p.id = r.project_id
+        where p.key = 'LIMITS'`;
+      const emptySources = engine === "postgres" ? "'{}'" : "'[]'";
+      await execute(
+        `update project_documents set source_project_ids = ${emptySources} where id in (${document})`,
+      );
+      await call(404, draftPath, admin, "PUT", next);
+      if (engine === "postgres") {
+        await execute(
+          `update project_documents set source_project_ids = array[null]::uuid[] where id in (${document})`,
+        );
+        await call(404, draftPath, admin, "PUT", next);
+      }
+      const sources = engine === "postgres" ? "array[p.id]" : "json_array(p.id)";
+      await execute(`update project_documents set version = 2147483647,
+        source_project_ids = (select ${sources} from projects p where p.key = 'LIMITS')
+        where id in (${document})`);
+      const saved = await call<State>(200, draftPath, admin, "PUT", next);
+      const finish = { token: saved.draft!.token };
+      await call(409, `${draftPath}/publish`, admin, "POST", finish);
+      expect(await call(200, draftPath)).toEqual(saved);
+      await call(200, `${draftPath}/discard`, admin, "POST", finish);
+
+      await execute(
+        `update project_document_revisions set number = 2147483647 where document_id in (${document})`,
+      );
+      await execute(
+        `update project_documents set revision_number = 2147483647, version = 1 where id in (${document})`,
+      );
+      const last = await call<State>(200, draftPath, admin, "PUT", {
+        ...next,
+        baseRevision: 2147483647,
+      });
+      await call(409, `${draftPath}/publish`, admin, "POST", { token: last.draft!.token });
+      expect(await call(200, draftPath)).toEqual(last);
+    });
+
     test("applies issue revision checks atomically and preserves review evidence", async () => {
       const host = await project("ISSUE");
       await grant(host.id, "contributor");

@@ -8,7 +8,7 @@ import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middlewa
 import { lockInitiativeWrites } from "./organisation-lock";
 import { endpointErrors } from "./problems";
 import type { DraftAction, DraftTarget } from "./stores/document-drafts/contract";
-import { useDraft } from "./stores/document-drafts/policy";
+import { runDraftAction } from "./stores/document-drafts/policy";
 import { draftQueries } from "./stores/document-drafts/queries";
 import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
 import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite";
@@ -39,7 +39,7 @@ export function documentDraft(member: Member, target: DraftTarget, action: Draft
             // This also serialises competing first saves before a draft row exists.
             if (!readOnly) yield* lockInitiativeWrites(tx, member.organisationId);
             const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
-            return yield* useDraft(
+            return yield* runDraftAction(
               {
                 drafts: draftQueries(
                   (statement) => tx.execute(statement, "objects"),
@@ -60,7 +60,7 @@ export function documentDraft(member: Member, target: DraftTarget, action: Draft
       const transaction = activity.withIssueActivity((tx, append) =>
         Effect.gen(function* () {
           const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
-          return yield* useDraft(
+          return yield* runDraftAction(
             {
               drafts: draftQueries((statement) => tx.all(statement), actor, target),
               issues: documentWritesSqlite(tx, actor, append, activity.publishAfterCommit),
