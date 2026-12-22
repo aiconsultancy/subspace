@@ -5,13 +5,16 @@ Run as root, as the script itself, from a trusted, root-owned clean source archi
 (/etc/subspace-disposable):
 
   engineer_rehearse_update.py --yes --fixtures DIR --bun PATH --bun-cache DIR --scratch TMPFS \\
-      --subspace-repo URL --stargate-repo URL --installed SUBSPACE STARGATE --candidate SUBSPACE STARGATE \\
-      [--subspace-tag TAG] [--stargate-release TAG] [--deployment URL COMMIT] [--ca FILE] [--answer prepare]
+      --subspace-repo file:///MIRROR --stargate-repo file:///MIRROR --installed SUBSPACE STARGATE \\
+      --candidate SUBSPACE STARGATE [--stargate-release TAG] [--deployment URL COMMIT] [--ca FILE] [--answer prepare]
 
 It drives the real planner (engineer_updates.check) with the real update steps (engineer_update_runner.Production):
-compare, effective settings, decide and the pair test in bubblewrap, as an upgrade from the installed baseline. Three
-seams are stand-ins, and the evidence says so (rehearsal.standIns): resolve returns the named candidate rather than
-discovering releases; the baseline is the named installed commits rather than a survey of an installed fleet; and,
+release resolution, compare, effective settings, decide and the pair test in bubblewrap, as an upgrade from the
+installed baseline. Releases resolve over the exact local mirrors (file:// or a private HTTPS host): the newest stable
+Subspace tag and the Stargate release its runtime.py pins, and the rehearsal fails unless they are the named candidate.
+Three seams are stand-ins, and the evidence says so (rehearsal.standIns): the release catalogue counts every mirrored
+tag as published, as the GitHub Releases API would say; the baseline is the named installed commits rather than a
+survey of an installed fleet; and,
 with --deployment, deploy-repo selects an already-merged deployment commit whose pins.json pins exactly the
 candidate, rather than opening and following a forge pull request. integrate is skipped: a fork base is refused.
 A question is answered locally (--answer). The journal is a fresh state directory of its own, never a fleet's.
@@ -41,7 +44,7 @@ def guard(invoked):
     return engineer_prepare_update.guard(invoked)
 
 
-STAND_INS = ("resolve", "baseline")
+STAND_INS = ("release-catalogue", "baseline")
 SKIPPED = ("integrate",)
 RUNS = 12  # check() runs before the rehearsal gives up on a plan that neither finishes nor waits on a person.
 SCOPE = "subspace+stargate"
@@ -62,10 +65,30 @@ def base_for(args, inputs, digest):
     return base
 
 
-def target_for(args):
-    """The named candidate, as resolve's target."""
-    return {"subspace": {"repository": args.subspace_repo, "tag": args.subspace_tag, "commit": args.candidate[0]},
-            "stargate": {"repository": args.stargate_repo, "tag": args.stargate_release, "commit": args.candidate[1]}}
+class ResolvedElsewhere(Exception):
+    """Release resolution over the mirrors chose another commit than the named candidate."""
+
+
+def mirror_resolve(cache, args, catalogue, found):
+    """resolve: the real release resolution (release_candidates, release_target) over the mirrors, with the
+    candidate's Subspace stream as the installed stable pattern and Stargate as its recommendation. Every resolution
+    is appended to found; one that is not the named candidate raises ResolvedElsewhere."""
+    from engineer_inventory import COMPONENTS
+    from engineer_releases import RecommendedStargate, Stream, release_candidates
+    from engineer_updates import release_target
+    from stargate_pin import release_pattern
+
+    def resolve(_base):
+        stream = Stream(args.subspace_repo, release_pattern(COMPONENTS["subspace"].stable_tag))
+        newest = next(release_candidates(cache, stream, catalogue=catalogue), None)
+        target = newest and release_target(cache, newest, RecommendedStargate(args.stargate_repo), catalogue=catalogue)
+        picked = {name: (target or {}).get(name, {}).get("commit") for name in ("subspace", "stargate")}
+        found.append({"target": target, "matches": picked == dict(zip(("subspace", "stargate"), args.candidate))})
+        if not found[-1]["matches"]:
+            raise ResolvedElsewhere("release resolution picked another candidate")
+        return target
+
+    return resolve
 
 
 def deployment_stand_in(cache, args):
@@ -188,21 +211,21 @@ def inputs_record(args, inputs):
     return {"subspaceRepository": args.subspace_repo, "stargateRepository": args.stargate_repo,
             "installed": dict(zip(("subspace", "stargate"), args.installed)),
             "candidate": dict(zip(("subspace", "stargate"), args.candidate)),
-            "subspaceTag": args.subspace_tag, "stargateRelease": args.stargate_release,
+            "stargateRelease": args.stargate_release,
             "deployment": dict(zip(("repository", "commit"), args.deployment)) if args.deployment else None,
             "answer": args.answer, "bunDigest": inputs.bun_digest, "settingsDigest": digest(inputs.wire()),
             "installedIsFixture": inputs.installed is None}
 
 
-def production_steps(args, inputs, cache, scratch, state):
-    """The real update steps, with the rehearsal's stand-ins in place of resolve and, if used, deploy-repo."""
+def production_steps(args, inputs, cache, scratch, state, found):
+    """The real update steps, with resolve over the mirrors and, if used, the deploy-repo stand-in."""
     from dataclasses import replace
 
+    from engineer_inventory_fixture import GitTagCatalogue
     from engineer_update_runner import Production
 
     production = Production(cache, None, inputs, scratch, state, SCOPE, catalogue=None)
-    target = target_for(args)
-    steps = replace(production.steps(), resolve=lambda _base: target)
+    steps = replace(production.steps(), resolve=mirror_resolve(cache, args, GitTagCatalogue(cache), found))
     return replace(steps, deploy_repo=deployment_stand_in(cache, args) if args.deployment else None)
 
 
@@ -235,13 +258,16 @@ def rehearse(args, *, run, clock, make_steps, wall=None, mkdtemp=None):
             args.state.mkdir(mode=0o700, parents=True, exist_ok=True)
             state = mkdtemp(args.state)
             refuse_used_state(state)
-            steps, base = make_steps(args, inputs, state), base_for(args, inputs, digest)
+            found = []
+            steps, base = make_steps(args, inputs, state, found), base_for(args, inputs, digest)
             with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
                 results = drive(db, steps, base=base, state=state, option=args.answer,
                                 clock=wall or time.time)
                 last = results[-1] if results else {}
                 summary = plan_evidence(db, last.get("plan"), label)
-            evidence.write("plan.json", {**summary, "runs": results})
+            evidence.write("plan.json", {**summary, "resolutions": found, "runs": results})
+            if found and not found[-1]["matches"]:
+                raise Failure("release resolution over the mirrors picked another candidate than the one named")
             if summary.get("state") != "ready":
                 raise Failure(f"the plan ended {summary.get('state') or 'without a plan'}, not ready")
             line = {key: summary[key] for key in ("rehearsal", "plan", "state", "selectedDigest")}
@@ -255,7 +281,7 @@ def rehearse(args, *, run, clock, make_steps, wall=None, mkdtemp=None):
         return 1
 
 
-def real_steps(args, inputs, state):
+def real_steps(args, inputs, state, found):
     """The source cache, scratch and runner a guest provides, around production_steps."""
     import time
 
@@ -269,7 +295,7 @@ def real_steps(args, inputs, state):
     cache, why = source_cache(state / "sources", runner, schemes=("https", "file"), credentials=credentials)
     if cache is None:
         raise ValueError(why)
-    return production_steps(args, inputs, cache, scratch, state)
+    return production_steps(args, inputs, cache, scratch, state, found)
 
 
 def parser_commit(value):
@@ -295,8 +321,7 @@ def parser():
     parse.add_argument("--stargate-repo", required=True)
     parse.add_argument("--installed", nargs=2, required=True, type=commit, metavar=("SUBSPACE", "STARGATE"))
     parse.add_argument("--candidate", nargs=2, required=True, type=commit, metavar=("SUBSPACE", "STARGATE"))
-    parse.add_argument("--subspace-tag", default="")
-    parse.add_argument("--stargate-release", default="")
+    parse.add_argument("--stargate-release", default="", help="the installed Stargate's release tag")
     parse.add_argument("--deployment", nargs=2, metavar=("URL", "COMMIT"))
     parse.add_argument("--ca", type=Path, help="CA bundle for a private HTTPS Git host")
     parse.add_argument("--answer", choices=("prepare", "keep"), default="prepare")

@@ -34,7 +34,7 @@ RECEIPTS = [{"name": "installer-plan", "status": "exited", "exitCode": 0}]
 def arguments(**overrides):
     values = {"yes": True, "subspace_repo": "https://10.50.60.11:8443/oss/subspace.git",
               "stargate_repo": "https://10.50.60.11:8443/oss/stargate.git", "installed": INSTALLED,
-              "candidate": CANDIDATE, "subspace_tag": "subspace-desktop-v1.1.0", "stargate_release": "v0.2.0",
+              "candidate": CANDIDATE, "stargate_release": "v0.2.0",
               "deployment": None, "answer": "prepare"}
     return SimpleNamespace(**{**values, **overrides})
 
@@ -74,7 +74,8 @@ def fake_steps(args, cache=None):
         calls.append(("pair-test", selected))
         return done({"receipts": RECEIPTS})
 
-    target = rehearsal.target_for(args)
+    target = {name: {"repository": getattr(args, f"{name}_repo"), "tag": "", "commit": commit}
+              for name, commit in zip(("subspace", "stargate"), args.candidate)}
     deploy = rehearsal.deployment_stand_in(cache, args) if args.deployment else None
     return Steps(lambda _base: target, lambda _base, _target: {}, effective, pair_test, deploy_repo=deploy), calls
 
@@ -94,7 +95,8 @@ class RehearsalTests(unittest.TestCase):
         steps, calls = fake_steps(args)
         results, evidence = self.drive(args, steps)
         self.assertEqual([result["state"] for result in results], ["deciding", "ready"])
-        self.assertEqual(evidence["rehearsal"], {"standIns": ["resolve", "baseline"], "skipped": ["integrate"]})
+        self.assertEqual(evidence["rehearsal"], {"standIns": ["release-catalogue", "baseline"],
+                                                 "skipped": ["integrate"]})
         self.assertEqual(evidence["selected"]["components"]["subspace"]["commit"], CANDIDATE[0])
         self.assertEqual(evidence["selectedDigest"], digest(evidence["selected"]))
         self.assertEqual(evidence["pairReceipts"], RECEIPTS)
@@ -139,6 +141,41 @@ class RehearsalTests(unittest.TestCase):
             rehearsal.refuse_used_state(self.state)
 
 
+class ResolutionTests(unittest.TestCase):
+    """The real release resolution over local file:// mirrors, as the guests hold them."""
+
+    def setUp(self):
+        from engineer_git import run as git_run
+        from engineer_inventory_fixture import GitTagCatalogue, url
+        from engineer_source_cache import SourceCache
+        from engineer_update_fixture import UpdateFixture
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fx = UpdateFixture(root / "repos")
+        self.candidate = self.fx.release("1.1.0", stargate=("v0.2.0", self.fx.st2))
+        (root / "cache").mkdir(mode=0o700)
+        self.cache = SourceCache(root / "cache", git_run, schemes=("file",))
+        self.catalogue = GitTagCatalogue(self.cache)
+        self.args = arguments(subspace_repo=url(self.fx.subspace_oss), stargate_repo=url(self.fx.stargate_oss),
+                              candidate=(self.candidate, self.fx.st2))
+
+    def test_the_newest_mirrored_release_and_its_recommended_stargate_are_the_candidate(self):
+        found = []
+        target = rehearsal.mirror_resolve(self.cache, self.args, self.catalogue, found)({})
+        self.assertEqual({name: entry["commit"] for name, entry in target.items()},
+                         {"subspace": self.candidate, "stargate": self.fx.st2})
+        self.assertEqual((target["subspace"]["tag"], target["stargate"]["tag"]), ("subspace-desktop-v1.1.0", "v0.2.0"))
+        self.assertTrue(found[0]["matches"])
+
+    def test_resolution_that_picks_another_commit_is_refused(self):
+        for candidate in ((self.fx.base, self.fx.st2), (self.candidate, self.fx.st1)):
+            with self.subTest(candidate=candidate):
+                found, args = [], arguments(**{**vars(self.args), "candidate": candidate})
+                with self.assertRaises(rehearsal.ResolvedElsewhere):
+                    rehearsal.mirror_resolve(self.cache, args, self.catalogue, found)({})
+                self.assertFalse(found[0]["matches"])
+
+
 class EntryTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -153,7 +190,8 @@ class EntryTests(unittest.TestCase):
         output, errors = StringIO(), StringIO()
         with redirect_stdout(output), redirect_stderr(errors):
             code = rehearsal.rehearse(self.args, run=run, clock=lambda: 0,
-                                      make_steps=lambda args, _inputs, _state: fake_steps(args)[0], **patches)
+                                      make_steps=lambda args, _inputs, _state, _found: fake_steps(args)[0],
+                                      **patches)
         return code, output.getvalue(), errors.getvalue()
 
     def test_without_the_disposable_marker_nothing_is_created(self):
@@ -173,7 +211,7 @@ class EntryTests(unittest.TestCase):
             code, output, errors = self.rehearse()
         self.assertEqual((code, errors), (0, ""))
         line = json.loads(output.splitlines()[0])
-        self.assertEqual((line["state"], line["rehearsal"]["standIns"]), ("ready", ["resolve", "baseline"]))
+        self.assertEqual((line["state"], line["rehearsal"]["standIns"]), ("ready", ["release-catalogue", "baseline"]))
         [run] = [path for path in self.args.out.iterdir() if path.is_dir()]
         plan = json.loads((run / "plan.json").read_text())
         self.assertEqual(plan["selectedDigest"], line["selectedDigest"])
