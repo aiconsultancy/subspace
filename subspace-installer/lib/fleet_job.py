@@ -42,7 +42,6 @@ accepts one.
 """
 
 import argparse
-import contextlib
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -57,8 +56,6 @@ import signal
 import subprocess
 import sys
 import time
-
-import durable_file
 
 COMMAND = "fleet-job"
 GROUP = "ss-fleet-jobs"
@@ -158,10 +155,30 @@ def share(fd, directory):
 
 
 def write_record(directory, record):
-    """Replace <job>.json durably (durable_file.write_durable: written whole, synced, renamed over the old one, the
-    directory synced, no temporary file left if it fails), shared with the fleet's officers."""
-    durable_file.write_durable(directory / f"{record['job']}.json", json.dumps(record, sort_keys=True) + "\n",
-                               0o640, prepare=lambda fd: share(fd, directory))
+    """Rewrite <job>.json atomically, shared with the fleet's officers: the whole record into this process's own
+    temporary file, synced, then renamed over the record, the last step. A write that fails before the rename
+    removes the temporary file."""
+    target = directory / f"{record['job']}.json"
+    temporary = directory / f".{record['job']}.{os.getpid()}.tmp"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+    try:
+        share(fd, directory)
+        data = memoryview((json.dumps(record, sort_keys=True) + "\n").encode())
+        while data:
+            written = os.write(fd, data)
+            if written <= 0:
+                raise OSError(f"writing {temporary} made no progress")
+            data = data[written:]
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.replace(temporary, target)
 
 
 def lock_free(path):
@@ -271,15 +288,11 @@ class Supervisor:
         self.directory = self.root / spec["record"]["officer"]
         self.record = dict(spec["record"])
         self.child = None
-        self.attempted_event = None  # The (line, text) of the last step event tried, saved or not.
-        self.stopping = None  # The stop signal, once one has arrived: whatever fails after it, the supervisor exits.
         self.destination = None  # The checked push URL, as git push takes it and the reads name it.
         self.redirect_rules = None  # A private config file with the checked URL's own redirect rule.
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
 
     def save(self, **changes):
-        """Take changes into the record, then write it, as on main: a stop that lands during the write records them
-        too, and a save that fails keeps them, the ending written next among them."""
         self.record.update(changes)
         write_record(self.directory, self.record)
 
@@ -506,18 +519,10 @@ class Supervisor:
                 "--receive-pack=git-receive-pack", "--end-of-options", remote, f"{commit(head)}:refs/heads/{branch}"]
 
     def stop(self, signum, _frame):
-        """The stop signal's handler: whatever recording the ending does, even failing, the supervisor exits
-        (SystemExit), so a stop that lands in a step's save is never taken for that save failing."""
-        if self.stopping:  # A second stop during the first: the first records the ending and exits with its status.
-            return
-        self.stopping = signum
-        try:
-            if self.child is not None:
-                with contextlib.suppress(OSError):
-                    terminate(self.child)
-            self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
-        finally:
-            sys.exit(128 + self.stopping)
+        if self.child is not None:
+            terminate(self.child)
+        self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
+        sys.exit(128 + signum)
 
     def run(self):
         """The job, then whatever is left of its process group stopped before the supervisor exits, which is
@@ -525,14 +530,7 @@ class Supervisor:
         try:
             return self.supervise()
         except (JobError, OSError, ValueError):
-            if self.stopping:  # An error that replaced the stop while it unwound: stop() recorded the ending.
-                sys.exit(128 + self.stopping)
-            try:
-                return self.end("failed", "supervisor-error")
-            except OSError:
-                if self.stopping:  # A stop that landed in this ending, then an error that replaced it.
-                    sys.exit(128 + self.stopping)
-                raise
+            return self.end("failed", "supervisor-error")
         finally:
             if self.child is not None:
                 terminate(self.child)
@@ -614,33 +612,13 @@ class Supervisor:
         return self.end("failed", "signal" if status < 0 else "exit-status", status if status > 0 else 128 - status)
 
     def follow_step(self, events):
-        """Record the last step the job reported: the last whole line (ending in a line feed) of the events file
-        that is a step name. The job appends to that file and never rewrites it. A step only informs: an event is
-        tried once, by its line and text, so the same name reported again is tried again; one the ledger cannot
-        take (a full disk) is noted in the supervisor's own log, the record keeps its last step and the job runs
-        on. Every other save still ends the job if it fails."""
         try:
-            data = events.read_bytes()
+            lines = events.read_text(errors="replace").split()
         except OSError:
             return
-        lines = data[:data.rfind(b"\n") + 1].decode(errors="replace").split("\n")[:-1]  # Whole lines only.
-        number = next((number for number in range(len(lines) - 1, -1, -1) if STEP.fullmatch(lines[number].strip())),
-                      None)
-        if number is None or (number, lines[number]) == self.attempted_event:
-            return
-        self.attempted_event, step = (number, lines[number]), lines[number].strip()
-        previous = self.record.get("step")
-        if step == previous:
-            return
-        try:
+        step = next((line for line in reversed(lines) if STEP.fullmatch(line)), None)
+        if step and step != self.record.get("step"):
             self.save(step=step)
-        except OSError as error:  # The step's own save only: a stop that lands in it exits (stop()).
-            if self.stopping:  # An error that replaced the stop while it unwound.
-                raise SystemExit(128 + self.stopping) from error
-            if not isinstance(error, durable_file.NotSynced):  # Not published: the record keeps its last step.
-                self.record["step"] = previous
-                with contextlib.suppress(OSError):
-                    self.say(f"the step {step} was not recorded: {error}")
 
 
 def transport(url):

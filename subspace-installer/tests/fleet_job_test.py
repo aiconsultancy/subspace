@@ -2,7 +2,6 @@
 fleet lock in temporary directories: no root, no real users. Each officer is named through the test overrides,
 which the installed command drops. The pushes are in fleet_job_push_test.py."""
 
-from contextlib import redirect_stderr
 import fcntl
 import io
 import json
@@ -316,48 +315,62 @@ class FleetJobTests(unittest.TestCase):
             copied = stdout.buffer.getvalue()
         self.assertEqual(copied, b"first line\nfinal child output\n")
 
-    @unittest.skipIf(os.geteuid() == 0, "root writes to a read-only directory")
-    def test_a_step_the_ledger_cannot_take_leaves_the_job_running(self):
-        """Only the step is advisory: the ledger refuses a step's save (here a read-only directory, as a full disk
-        would), the job runs on to its end, and the record keeps its last step. The same event is not tried again,
-        but the next one is, though it names the same step."""
-        def at(gate):
-            return f'while [ ! -e "{self.base}/{gate}" ]; do sleep 0.05; done'
-        script = (f'{at("a")}; echo check:a >> "$FLEET_JOB_EVENTS"; {at("a-again")}; '
-                  f'echo check:a >> "$FLEET_JOB_EVENTS"; {at("go")}')
-        self.fleet.run("alpha", "run", "--label", "build:desktop", "--detach", "--", "sh", "-c", script)
-        record = wait_for(lambda: self.fleet.record("alpha", "started"), message="the job to start")
-        ledger = self.fleet.root / "alpha"
-        ledger.chmod(0o550)
-        self.addCleanup(ledger.chmod, self.fleet.officer_mode)
-        (self.base / "a").touch()
-        log, job_lock = Path(record["log"]), ledger / f"{record['job']}.lock"
-        wait_for(lambda: "the step check:a was not recorded" in log.read_text() or fleet_job.lock_free(job_lock),
-                 message="the note in the log, or the supervisor's end")
-        ledger.chmod(self.fleet.officer_mode)
-        self.assertFalse(fleet_job.lock_free(job_lock), f"the supervisor ended:\n{log.read_text()}")
-        (self.base / "a-again").touch()
-        wait_for(lambda: self.fleet.record("alpha")["step"] == "check:a", message="the same step, reported again")
-        (self.base / "go").touch()
-        ended = wait_for(lambda: self.fleet.record("alpha", "finished"), message="the job to finish")
-        self.assertEqual((ended["exitStatus"], ended["step"], ended["reason"]), (0, "check:a", None))
-        self.assertEqual(log.read_text().count("was not recorded"), 1)
+    def short_writes(self, fail_after=None):
+        """os.write for the writer, taking at most half the bytes given, and failing once fail_after writes are
+        done."""
+        real, writes = os.write, []
 
-    def test_the_fixture_makes_the_installers_ledger_whatever_the_umask(self):
-        (self.base / "under-umask-077").mkdir()
-        previous = os.umask(0o077)
-        try:
-            fleet = Fleet(self.base / "under-umask-077")
-        finally:
-            os.umask(previous)
-        self.assertEqual(os.umask(previous), previous)  # Restored.
-        self.assertIn(fleet.officer_mode, (0o2750, 0o750))
-        self.assertEqual(stat.S_IMODE(fleet.root.stat().st_mode), 0o750)
-        for officer in OFFICERS:
-            self.assertEqual(stat.S_IMODE((fleet.root / officer).stat().st_mode), fleet.officer_mode)
+        def write(fd, data):
+            if fail_after is not None and len(writes) >= fail_after:
+                raise OSError(28, "No space left on device")
+            writes.append(len(data))
+            return real(fd, bytes(memoryview(data)[:max(1, len(data) // 2)]))
+
+        return mock.patch.object(fleet_job.os, "write", write), writes
+
+    def test_a_record_written_in_short_writes_is_whole(self):
+        directory = self.fleet.root / "alpha"
+        record = {"job": "20261221T000000Z-0123abcd", "state": "started", "step": "x" * 4000}
+        writes_patch, writes = self.short_writes()
+        with writes_patch:
+            fleet_job.write_record(directory, record)
+        self.assertGreater(len(writes), 1)
+        self.assertEqual(json.loads((directory / f"{record['job']}.json").read_text()), record)
+        self.assertEqual(stat.S_IMODE((directory / f"{record['job']}.json").stat().st_mode), 0o640)
+
+    def test_a_write_that_fails_part_way_leaves_the_previous_record_and_no_temporary_file(self):
+        directory = self.fleet.root / "alpha"
+        record = {"job": "20261221T000000Z-0123abcd", "state": "started", "step": None}
+        fleet_job.write_record(directory, record)
+        writes_patch, writes = self.short_writes(fail_after=1)
+        with writes_patch, self.assertRaises(OSError):
+            fleet_job.write_record(directory, {**record, "step": "x" * 4000})
+        self.assertEqual(len(writes), 1)  # One partial write, then the failure.
+        self.assertEqual(json.loads((directory / f"{record['job']}.json").read_text()), record)
+        self.assertEqual(sorted(path.name for path in directory.iterdir()), [f"{record['job']}.json"])
+
+    def test_every_save_syncs_its_record(self):
+        supervisor = fleet_job.Supervisor({
+            "root": str(self.fleet.root), "timeout": None,
+            "record": {"job": "20261221T000000Z-0123abcd", "officer": "alpha", "log": str(self.base / "job.log")}})
+        real, synced = os.fsync, []
+
+        def fsync(fd):
+            synced.append(stat.S_ISREG(os.fstat(fd).st_mode))
+            real(fd)
+
+        with mock.patch.object(fleet_job.os, "fsync", fsync):
+            supervisor.save(state="started")
+            supervisor.save(step="check:a")
+            supervisor.end("finished")
+        self.assertEqual(synced, [True, True, True])
+        self.assertEqual(self.fleet.record("alpha")["state"], "finished")
+
+    def logs(self):
+        return self.base / "home-alpha" / ".local" / "state" / "subspace" / "fleet-jobs"
 
     def test_the_log_directory_is_made_exactly_0700(self):
-        logs = self.base / "home-alpha" / ".local" / "state" / "subspace" / "fleet-jobs"
+        logs = self.logs()
         for mode in (0o750, 0o2700):
             with self.subTest(mode=oct(mode)):
                 logs.mkdir(parents=True, exist_ok=True)
@@ -375,305 +388,12 @@ class FleetJobTests(unittest.TestCase):
         target = self.base / "elsewhere"
         target.mkdir()
         target.chmod(0o750)
-        logs = self.base / "home-alpha" / ".local" / "state" / "subspace" / "fleet-jobs"
+        logs = self.logs()
         logs.parent.mkdir(parents=True)
         logs.symlink_to(target)
         completed = self.fleet.run("alpha", "run", "--label", "check:demo", "--", "true")
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertEqual((logs.is_symlink(), stat.S_IMODE(target.stat().st_mode)), (True, 0o750))
-
-    def supervisor(self, **record):
-        return fleet_job.Supervisor({
-            "root": str(self.fleet.root), "timeout": None,
-            "record": {"job": "20261221T000000Z-0123abcd", "officer": "alpha", "log": str(self.base / "job.log"),
-                       **record}})
-
-    def short_files(self, fail_after=None):
-        """durable_file's temporary file, through a raw file whose writes take at most half the bytes given, and
-        that fails once fail_after writes are done."""
-        writes = []
-
-        class Short(io.FileIO):
-            def write(self, data):
-                if fail_after is not None and len(writes) >= fail_after:
-                    raise OSError(28, "No space left on device")
-                writes.append(len(data))
-                return super().write(bytes(memoryview(data)[:max(1, len(data) // 2)]))
-
-        def temporary(mode, dir, delete, encoding):
-            fd, name = tempfile.mkstemp(dir=dir)
-            os.close(fd)
-            return io.TextIOWrapper(io.BufferedWriter(Short(name, "w")), encoding=encoding)
-
-        return mock.patch.object(fleet_job.durable_file.tempfile, "NamedTemporaryFile", temporary), writes
-
-    def test_a_record_written_in_short_writes_is_whole(self):
-        directory = self.fleet.root / "alpha"
-        record = {"job": "20261221T000000Z-0123abcd", "state": "started", "step": "x" * 4000}
-        files, writes = self.short_files()
-        with files:
-            fleet_job.write_record(directory, record)
-        self.assertGreater(len(writes), 1)
-        self.assertEqual(json.loads((directory / f"{record['job']}.json").read_text()), record)
-        self.assertEqual(stat.S_IMODE((directory / f"{record['job']}.json").stat().st_mode), 0o640)
-
-    def test_a_write_that_fails_part_way_leaves_the_previous_record_and_no_temporary_file(self):
-        directory = self.fleet.root / "alpha"
-        record = {"job": "20261221T000000Z-0123abcd", "state": "started", "step": None}
-        fleet_job.write_record(directory, record)
-        files, writes = self.short_files(fail_after=1)
-        with files, self.assertRaises(OSError):
-            fleet_job.write_record(directory, {**record, "step": "x" * 4000})
-        self.assertEqual(writes, [len(writes) and writes[0]])  # One partial write, then the failure.
-        self.assertEqual(json.loads((directory / f"{record['job']}.json").read_text()), record)
-        self.assertEqual(sorted(path.name for path in directory.iterdir()), [f"{record['job']}.json"])
-
-    def test_every_save_syncs_the_record_and_its_directory_a_steps_too(self):
-        supervisor = self.supervisor()
-        events = self.base / "job.events"
-        events.write_text("check:a\n")
-        with mock.patch.object(fleet_job.durable_file.os, "fsync", wraps=os.fsync) as fsync:
-            supervisor.save(state="started")
-            supervisor.follow_step(events)
-            supervisor.end("finished")
-        self.assertEqual(fsync.call_count, 6)  # The record and its directory, for each of three saves.
-        self.assertEqual(self.fleet.record("alpha")["step"], "check:a")
-
-    def test_a_step_event_is_tried_once_by_its_line_and_text(self):
-        supervisor = self.supervisor()
-        supervisor.save(state="started")
-        events = self.base / "job.events"
-        real, tried = fleet_job.write_record, []
-
-        def failing_once(directory, record):
-            tried.append(record["step"])
-            if len(tried) == 1:
-                raise OSError(28, "No space left on device")
-            real(directory, record)
-
-        with mock.patch.object(fleet_job, "write_record", failing_once), redirect_stderr(io.StringIO()) as said:
-            events.write_text("check:a\n")
-            supervisor.follow_step(events)  # Fails: noted, the record keeps its step.
-            supervisor.follow_step(events)  # The same event: not tried again.
-            self.assertEqual((tried, supervisor.record.get("step")), (["check:a"], None))
-            with events.open("a") as output:
-                output.write("check:a\n")  # The same name, a new event.
-            supervisor.follow_step(events)
-            self.assertEqual((tried, supervisor.record.get("step")), (["check:a", "check:a"], "check:a"))
-            events.write_text("check:b\ncheck:c\n")  # The second line again, other text: a new event.
-            supervisor.follow_step(events)
-            with events.open("a") as output:
-                output.write("check:d")  # Not a whole line yet.
-            supervisor.follow_step(events)
-        self.assertEqual((tried, supervisor.record.get("step")), (["check:a", "check:a", "check:c"], "check:c"))
-        self.assertEqual(said.getvalue().count("the step check:a was not recorded"), 1)
-
-    def test_a_stop_during_a_step_save_exits_even_when_recording_the_stop_fails(self):
-        supervisor = self.supervisor(startedAt="2026-12-21T00:00:00Z")
-        supervisor.save(state="started")
-        events = self.base / "job.events"
-        events.write_text("check:a\n")
-        real, calls = fleet_job.write_record, []
-
-        def stopped_during_the_step(directory, record):
-            calls.append(record["state"])
-            if len(calls) == 1:  # The step's save: the stop signal lands in it.
-                supervisor.stop(signal.SIGTERM, None)
-            if len(calls) == 2:  # Recording the stop fails, once.
-                raise OSError(28, "No space left on device")
-            real(directory, record)
-
-        with mock.patch.object(fleet_job, "write_record", stopped_during_the_step), \
-                redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit) as exited:
-            supervisor.follow_step(events)
-        self.assertEqual(exited.exception.code, 128 + signal.SIGTERM)
-        self.assertEqual(calls, ["started", "interrupted"])
-        self.assertEqual(self.fleet.record("alpha")["state"], "started")  # Never finished; readers derive it.
-        self.assertNotIn("was not recorded", said.getvalue())
-
-    def test_a_stop_survives_an_error_the_real_writer_raises_while_it_unwinds(self):
-        """The stop lands inside the real writer during a step's save (here in its prepare callback); the stop's
-        own save records the ending; then the writer's cleanup, removing the step's temporary file, fails once,
-        and that OSError replaces the stop's SystemExit. The supervisor still exits as stopped."""
-        supervisor = self.supervisor(startedAt="2026-12-21T00:00:00Z")
-        supervisor.save(state="started")
-        events = self.base / "job.events"
-        events.write_text("check:a\n")
-        real_share, real_unlink, failed = fleet_job.share, Path.unlink, []
-
-        def share_then_stop(fd, directory):
-            real_share(fd, directory)
-            if supervisor.stopping is None:
-                supervisor.stop(signal.SIGTERM, None)
-
-        def unlink(path, missing_ok=False):
-            if supervisor.stopping and path.exists() and not failed:  # The step's own temporary file.
-                failed.append(path)
-                raise OSError(5, "Input/output error")
-            return real_unlink(path, missing_ok=missing_ok)
-
-        with mock.patch.object(fleet_job, "share", share_then_stop), mock.patch.object(Path, "unlink", unlink), \
-                redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit) as exited:
-            supervisor.follow_step(events)
-        self.assertEqual(exited.exception.code, 143)
-        self.assertEqual(len(failed), 1)
-        self.assertEqual(self.fleet.record("alpha")["state"], "interrupted")
-        self.assertNotIn("was not recorded", said.getvalue())
-        with self.assertRaises(SystemExit) as exited:  # run()'s failure path takes the same exit, writing nothing.
-            with mock.patch.object(supervisor, "supervise", side_effect=OSError(5, "Input/output error")):
-                supervisor.run()
-        self.assertEqual((exited.exception.code, self.fleet.record("alpha")["state"]), (143, "interrupted"))
-
-    def started(self):
-        supervisor = self.supervisor(startedAt="2026-12-21T00:00:00Z")
-        supervisor.save(state="started")
-        return supervisor
-
-    def test_a_save_that_fails_after_publishing_keeps_what_it_published(self):
-        """NotSynced: the directory's sync fails after the rename; the record keeps the new remoteSha, and run()'s
-        fallback ending carries it."""
-        supervisor = self.started()
-        real, calls = fleet_job.durable_file.sync_directory, []
-
-        def fails_once(path):
-            calls.append(path)
-            if len(calls) == 1:
-                raise OSError(5, "Input/output error")
-            real(path)
-
-        def supervise():
-            supervisor.save(remoteSha="a" * 40)
-
-        with mock.patch.object(fleet_job.durable_file, "sync_directory", fails_once), \
-                mock.patch.object(supervisor, "supervise", supervise):
-            self.assertEqual(supervisor.run(), 1)
-        self.assertEqual(supervisor.record["remoteSha"], "a" * 40)
-        record = self.fleet.record("alpha")
-        self.assertEqual((record["state"], record["reason"], record["remoteSha"]),
-                         ("failed", "supervisor-error", "a" * 40))
-
-    def test_a_save_that_fails_before_the_rename_keeps_the_change_for_the_ending(self):
-        """As on main: the ledger keeps its old record, but the change stays in memory, so the ending written next
-        (run()'s fallback) carries the remoteSha the push observed."""
-        supervisor = self.started()
-        before, real_share, refusals = self.fleet.record("alpha"), fleet_job.share, []
-
-        def refused_once(fd, directory):
-            if not refusals:
-                refusals.append(fd)
-                raise OSError(28, "No space left on device")
-            real_share(fd, directory)
-
-        with mock.patch.object(fleet_job, "share", refused_once), self.assertRaises(OSError) as raised:
-            supervisor.save(remoteSha="a" * 40)
-        self.assertNotIsInstance(raised.exception, fleet_job.durable_file.NotSynced)
-        self.assertEqual(self.fleet.record("alpha"), before)
-        self.assertEqual(supervisor.record["remoteSha"], "a" * 40)
-        supervisor.end("failed", "supervisor-error")
-        self.assertEqual(self.fleet.record("alpha")["remoteSha"], "a" * 40)
-
-    def test_a_failed_step_save_puts_back_only_the_step_and_a_published_one_stays(self):
-        supervisor = self.started()
-        events = self.base / "job.events"
-        events.write_text("check:a\n")
-        with mock.patch.object(fleet_job, "write_record", side_effect=OSError(28, "No space left on device")), \
-                redirect_stderr(io.StringIO()) as said:
-            supervisor.follow_step(events)
-        self.assertIsNone(supervisor.record.get("step"))
-        self.assertIn("the step check:a was not recorded", said.getvalue())
-        with events.open("a") as output:
-            output.write("check:b\n")
-        with mock.patch.object(fleet_job.durable_file, "sync_directory", side_effect=OSError(5, "I/O error")), \
-                redirect_stderr(io.StringIO()) as said:
-            supervisor.follow_step(events)  # Renamed into place; only the directory's sync failed.
-        self.assertEqual((supervisor.record["step"], self.fleet.record("alpha")["step"]), ("check:b", "check:b"))
-        self.assertEqual(said.getvalue(), "")
-
-    def test_the_writer_never_removes_a_name_after_its_rename(self):
-        directory = self.fleet.root / "alpha"
-        target = directory / "20261221T000000Z-0123abcd.json"
-        real_unlink, unlinked = Path.unlink, []
-
-        def unlink(path, missing_ok=False):
-            unlinked.append(path)
-            return real_unlink(path, missing_ok=missing_ok)
-
-        with mock.patch.object(Path, "unlink", unlink):
-            fleet_job.durable_file.write_durable(target, "{}\n", 0o640)
-            with mock.patch.object(fleet_job.durable_file, "sync_directory", side_effect=OSError(5, "I/O error")), \
-                    self.assertRaises(fleet_job.durable_file.NotSynced):
-                fleet_job.durable_file.write_durable(target, "[]\n", 0o640)
-        self.assertEqual((unlinked, target.read_text()), ([], "[]\n"))
-
-    def test_a_stop_after_the_rename_records_the_published_change(self):
-        """The stop lands in the directory's sync of the remoteSha save, after the rename: its ending keeps the
-        remoteSha the ledger already has."""
-        supervisor = self.started()
-        real = fleet_job.durable_file.sync_directory
-
-        def stop_in_sync(path):
-            if supervisor.stopping is None:
-                supervisor.stop(signal.SIGTERM, None)
-            real(path)
-
-        with mock.patch.object(fleet_job.durable_file, "sync_directory", stop_in_sync), \
-                self.assertRaises(SystemExit) as exited:
-            supervisor.save(remoteSha="a" * 40)
-        record = self.fleet.record("alpha")
-        self.assertEqual((exited.exception.code, record["state"], record.get("remoteSha")),
-                         (143, "interrupted", "a" * 40))
-
-    def test_a_stop_whose_terminate_fails_still_records_the_ending(self):
-        supervisor = self.started()
-        supervisor.child = object()
-        with mock.patch.object(fleet_job, "terminate", side_effect=OSError(1, "Operation not permitted")), \
-                self.assertRaises(SystemExit) as exited:
-            supervisor.stop(signal.SIGTERM, None)
-        self.assertEqual((exited.exception.code, self.fleet.record("alpha")["state"]), (143, "interrupted"))
-
-    def test_a_second_signal_during_a_stop_starts_no_second_ending(self):
-        supervisor = self.started()
-        real_share, real_write, nested, endings = fleet_job.share, fleet_job.write_record, [], []
-
-        def share(fd, directory):
-            real_share(fd, directory)
-            if not nested:  # The stop's own save: a second signal lands in it.
-                nested.append(True)
-                supervisor.stop(signal.SIGINT, None)
-
-        def write_record(directory, record):
-            endings.append(record["state"])
-            real_write(directory, record)
-
-        with mock.patch.object(fleet_job, "share", share), mock.patch.object(fleet_job, "write_record", write_record), \
-                self.assertRaises(SystemExit) as exited:
-            supervisor.stop(signal.SIGTERM, None)
-        self.assertEqual((exited.exception.code, endings), (143, ["interrupted"]))
-        self.assertEqual(self.fleet.record("alpha")["state"], "interrupted")
-
-    def test_a_stop_during_the_fallback_ending_exits_as_stopped(self):
-        """supervise() fails; run()'s fallback ending is under way, in the real writer, when the stop lands; the stop
-        records its ending; the writer's cleanup then fails, replacing the stop's exit. run() still exits 143."""
-        supervisor = self.started()
-        real_share, real_unlink, failed = fleet_job.share, Path.unlink, []
-
-        def share(fd, directory):
-            real_share(fd, directory)
-            if supervisor.stopping is None:
-                supervisor.stop(signal.SIGTERM, None)
-
-        def unlink(path, missing_ok=False):
-            if supervisor.stopping and path.exists() and not failed:  # The fallback ending's temporary file.
-                failed.append(path)
-                raise OSError(5, "Input/output error")
-            return real_unlink(path, missing_ok=missing_ok)
-
-        with mock.patch.object(supervisor, "supervise", side_effect=OSError(5, "Input/output error")), \
-                mock.patch.object(fleet_job, "share", share), mock.patch.object(Path, "unlink", unlink), \
-                self.assertRaises(SystemExit) as exited:
-            supervisor.run()
-        self.assertEqual((exited.exception.code, len(failed)), (143, 1))
-        self.assertEqual(self.fleet.record("alpha")["state"], "interrupted")
 
     def test_a_log_directory_whose_descriptor_will_not_close_is_still_made_0700(self):
         logs = self.base / "logs"
@@ -690,6 +410,19 @@ class FleetJobTests(unittest.TestCase):
             fleet_job.private_directory(logs)
         self.assertEqual(len(closes), 1)
         self.assertEqual(stat.S_IMODE(logs.stat().st_mode), 0o700)
+
+    def test_the_fixture_makes_the_installers_ledger_whatever_the_umask(self):
+        (self.base / "under-umask-077").mkdir()
+        previous = os.umask(0o077)
+        try:
+            fleet = Fleet(self.base / "under-umask-077")
+        finally:
+            os.umask(previous)
+        self.assertEqual(os.umask(previous), previous)  # Restored.
+        self.assertIn(fleet.officer_mode, (0o2750, 0o750))
+        self.assertEqual(stat.S_IMODE(fleet.root.stat().st_mode), 0o750)
+        for officer in OFFICERS:
+            self.assertEqual(stat.S_IMODE((fleet.root / officer).stat().st_mode), fleet.officer_mode)
 
     def test_a_label_outside_the_pattern_is_refused(self):
         for label in ("check:Desktop", "deploy:api", "check:api --token=x", "check:", "check:a/b", "push:a b"):
