@@ -449,6 +449,25 @@ def validate(config, *args, **kwargs):
                     "stargate": {"repository": self.fixture.stargate_oss.as_uri(), "commit": self.fixture.st1}}
         return production.effective({"components": components(base)}, components(candidate), {})
 
+    def test_effective_accepts_the_installers_public_stargate_spelling_only_for_that_source(self):
+        public = "https://example.com/team/stargate.git"
+        fork = "https://example.com/site/stargate"
+        ref = self.fixture.st1
+        for repo, reported, commit, expected in (
+                (public.removesuffix(".git"), public, ref, StepState.DONE),
+                (fork, public, ref, StepState.BLOCKED),
+                (public, fork, ref, StepState.BLOCKED),
+                (fork, fork + ".git", ref, StepState.BLOCKED),
+                (public.removesuffix(".git"), public, "0" * 40, StepState.BLOCKED)):
+            with self.subTest(repo=repo, reported=reported, commit=commit), patch("fleet_sections.STARGATE_REPO", public):
+                components = {"subspace": {"repository": self.fixture.subspace_oss.as_uri(), "commit": self.fixture.base},
+                              "stargate": {"repository": repo, "commit": ref}}
+                production = self.production()
+                production.effective_runner = lambda *_a, **_kw: Effective(
+                    {"stargate": {"repo": reported, "ref": commit}}, {}, True)
+                outcome = production.effective({"components": components}, components, {})
+                self.assertIs(outcome.state, expected, outcome)
+
     def test_legacy_base_still_requires_a_candidate_upgrade(self):
         upgrading, legacy = self.declaring(INSTALLED), self.declaring()
         for prior, expected in ((upgrading, self.inputs.fleet), (legacy, None)):

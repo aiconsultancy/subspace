@@ -16,6 +16,7 @@ import subprocess
 from tempfile import NamedTemporaryFile
 import time
 
+import fleet_sections
 from durable_file import sync_directory, write_durable
 from engineer_checks import run_check
 from engineer_config import check_inventory
@@ -283,9 +284,15 @@ class Production:
             if not isinstance(report.settings["stargate"], dict):
                 return None
             settings = dict(report.settings["stargate"])
-            for key in ("repo", "ref"):
-                if key in settings and settings.pop(key) != inputs.config["stargate"][key]:
-                    return None
+            expected = inputs.config["stargate"]
+            if settings.pop("ref", expected["ref"]) != expected["ref"]:
+                return None
+            # The installer canonicalises the public remote, including its .git suffix. Keep fork paths exact.
+            source = expected["repo"]
+            reported = settings.pop("repo", source)
+            if reported != source and not (fleet_sections.is_public_stargate(source)
+                                           and reported == fleet_sections.STARGATE_REPO):
+                return None
             return report._replace(settings={**report.settings, "stargate": settings})
 
         # Older bases can only report the configuration as installed. Never use that
