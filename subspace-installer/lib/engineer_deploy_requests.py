@@ -75,7 +75,8 @@ def repair(peer, frame):
 
 
 def defer(_peer, frame):
-    args = arguments(frame, "key", "reason", "until")
+    args = arguments(frame, "key", "reason", "until", "requestID")
+    args["request_id"] = request_id(args)
     require(valid_text(args["reason"], deploys.REASON_LIMIT))
     if "until" in args:
         require(valid_request_number(args["until"]))
@@ -83,7 +84,9 @@ def defer(_peer, frame):
 
 
 def resume(_peer, frame):
-    return arguments(frame, "key")
+    args = arguments(frame, "key", "requestID")
+    args["request_id"] = request_id(args)
+    return args
 
 
 def record(row):
@@ -113,29 +116,29 @@ def lookup(db, limit, **args):
     return {"runs": runs}
 
 
-def change_hold(action, db, args):
+def change_hold(operation, db, args):
     try:
-        return action(db, **args)
+        result = deploys.local_control(db, operation=operation, **args)
     except LookupError as error:
         if type(error) is LookupError:
             raise UnknownRun from error
         raise
-
-
-def hold(db, **args):
-    if not change_hold(deploys.hold, db, args):
+    if not result["ok"]:
         raise deploys.DeployRefused("Too late to hold this run")
     return {}
 
 
+def hold(db, **args):
+    return change_hold("defer", db, args)
+
+
 def release(db, **args):
-    change_hold(deploys.release, db, args)
-    return {}
+    return change_hold("resume", db, args)
 
 
-def submit(db, **args):
-    number, key, reused = deploys.submit_local(db, **args)
-    return {"id": number, "key": key, "reused": reused}
+def submit(db, request_id, plan, target_digest, components=None, rollout=None, retry=False, now=False):
+    return deploys.local_control(db, request_id, "deploy", plan=plan, target_digest=target_digest,
+                                 components=components, rollout=rollout, retry=retry, now=now)
 
 
 def check(db):
@@ -171,7 +174,6 @@ def verbs(parsers, handler, number, request_id):
         return parser
 
     deploy = verb("deploy")
-    deploy.add_argument("--request-id", dest="requestID", type=request_id)
     deploy.add_argument("plan", type=number)
     deploy.add_argument("targetDigest")
     deploy.add_argument("--components", nargs="+")
@@ -187,9 +189,11 @@ def verbs(parsers, handler, number, request_id):
     verb("check-now")
     repair = verb("repair")
     repair.add_argument("--target")
-    repair.add_argument("--request-id", dest="requestID", type=request_id)
     defer = verb("defer")
     defer.add_argument("--key")
     defer.add_argument("--reason", required=True)
     defer.add_argument("--until", type=number, help="Unix time in seconds")
-    verb("resume").add_argument("--key")
+    resume_parser = verb("resume")
+    resume_parser.add_argument("--key")
+    for parser in (deploy, repair, defer, resume_parser):
+        parser.add_argument("--request-id", dest="requestID", type=request_id, default=str(uuid.uuid4()))

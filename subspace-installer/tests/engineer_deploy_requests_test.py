@@ -29,7 +29,7 @@ class Controls(socket_tests.Fixture):
             self.args = dict(plan=plan.id, targetDigest=digest(selected()), rollout="wave")
 
     def send(self, op, **args):
-        if op == "deploy":
+        if op in ("deploy", "defer", "resume"):
             args.setdefault("requestID", str(uuid.uuid4()))
         frame = {"op": op, **args}
         messages = self.handle(frame, 0)[1]
@@ -70,7 +70,7 @@ class Controls(socket_tests.Fixture):
         self.send("defer", reason="window")
         for op, args in (("deploy", {**self.args, "now": 1}), ("deploy", {**self.args, "components": []}),
                          ("deploy", {**self.args, "plan": True}), ("deploy-status", dict(id=1, rollout="wave")),
-                         ("check-now", dict(uid=0)), ("repair", dict(target="../x")), ("defer", dict(reason="")),
+                         ("check-now", dict(uid=0)), ("repair", dict(target="../x", requestID=str(uuid.uuid4()))), ("defer", dict(reason="")),
                          ("resume", dict(key=None)), ("resume", dict(key="")), ("resume", dict(keys="abc"))):
             self.assertEqual(self.send(op, **args), {"reply": "invalid"})
         self.assertEqual(self.handle({"op": "resume"}, socket_tests.OUTSIDER)[1], [{"reply": "not-authorised"}])
@@ -79,7 +79,7 @@ class Controls(socket_tests.Fixture):
 
     def test_granted_requester_can_check_but_cannot_control_installation(self):
         for frame in ({"op": "deploy", **self.args, "requestID": str(uuid.uuid4())}, {"op": "resume"}, {"op": "defer", "reason": "hold"}):
-            self.assertEqual(self.handle(frame)[1][-1], {"reply": "not-authorised"})
+            self.assertEqual(self.handle({**frame, "requestID": str(uuid.uuid4())})[1][-1], {"reply": "not-authorised"})
         self.assertEqual(self.handle({"op": "check-now"})[1][-1]["reply"], "check-admitted")
         self.assertEqual(self.handle({"op": "repair"})[1][-1]["reply"], "invalid")
 
@@ -110,8 +110,17 @@ class Controls(socket_tests.Fixture):
         self.assertEqual(self.send("deploy-status", id=second["id"])["runs"][0]["state"], "queued")
         self.assertEqual(self.send("deploy-status", id=first["id"])["runs"][0]["state"], "superseded")
 
+    def test_resume_replay_cannot_release_an_intervening_hold(self):
+        token = str(uuid.uuid4())
+        self.send("defer", reason="one")
+        self.send("resume", requestID=token)
+        self.send("defer", reason="two")
+        self.assertEqual(self.send("resume", requestID=token)["reply"], "resumed")
+        deploy = self.send("deploy", **self.args)
+        self.assertEqual(self.send("deploy-status", id=deploy["id"])["runs"][0]["state"], "held")
+
     def test_waiting_refusal_and_audit(self):
-        with patch.object(controls.deploys, "submit_local", side_effect=controls.deploys.DeployWaiting):
+        with patch.object(controls.deploys, "local_control", return_value={"waiting": 2}):
             reply = self.send("deploy", sudoUser="example-user", **self.args)
             self.assertEqual(reply["reply"], "supersede-requested")
             self.assertIn("local:0:root:sudo=example-user", socket_tests.sys.stderr.getvalue())

@@ -272,9 +272,8 @@ def deploy_operations():
             if not allowed:
                 return Reply.NOT_AUTHORISED, {}
             try:
-                result = success, action(journal.db, **args)
-            except controls.deploys.DeployWaiting:
-                result = Reply.WAITING, {}
+                body = action(journal.db, **args)
+                result = (Reply.WAITING, {"id": body["waiting"]}) if "waiting" in body else (success, body)
             except controls.UnknownRun:
                 return Reply.NOT_FOUND, {}
             except controls.deploys.DeployRefused:
@@ -288,7 +287,7 @@ def deploy_operations():
 
         allowed = {success: parse_body, Reply.NOT_FOUND: bare, Reply.NOT_AUTHORISED: bare, Reply.REFUSED: bare}
         if name == "deploy":
-            allowed[Reply.WAITING] = bare
+            allowed[Reply.WAITING] = admitted
         return Operation(name, False, decode, handle_control, allowed)
 
     def read_runs(db, **args):
@@ -586,17 +585,21 @@ def deploy_control(args):
     request["op"] = args.verb
     if args.verb in ("deploy", "defer", "resume") and os.environ.get("SUDO_USER"):
         request["sudoUser"] = os.environ["SUDO_USER"]
-    if args.verb in ("deploy", "repair"):
-        request.setdefault("requestID", str(uuid.uuid4()))
     kind, body = exchange_or_retry(request)
+    if kind is Reply.WAITING:
+        sys.exit(f"Supersession requested. Check deploy-status --id {body} before submitting again.")
     if kind in REFUSALS:
         sys.exit(REFUSALS[kind])
-    if kind is Reply.RETRY:
-        hint = " Retry with --request-id " + request["requestID"] if "requestID" in request else ""
-        sys.exit("Engineer control unconfirmed." + hint)
-    if kind is Reply.REPAIR:
-        body = {"id": body}
-    print(json.dumps({"reply": kind.value, **(body or {})}))
+    if kind is not Reply.RETRY:
+        if kind is Reply.REPAIR:
+            body = {"id": body}
+        try:
+            print(json.dumps({"reply": kind.value, **(body or {})}), flush=True)
+            return
+        except (OSError, KeyboardInterrupt):
+            pass
+    hint = " Retry with --request-id " + request["requestID"] if "requestID" in request else ""
+    sys.exit("Engineer control unconfirmed." + hint)
 
 
 def update_check(_args):

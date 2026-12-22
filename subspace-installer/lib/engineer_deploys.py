@@ -450,35 +450,38 @@ def submit(db, plan, target_digest, components=None, rollout=None, retry=False, 
         return None
 
 
-def submit_local(db, request_id, plan, target_digest, components=None, rollout=None, retry=False, now=False):
-    """Retries of the same socket admission cannot supersede a newer target."""
-    config = read_inventory_config(CONFIG_PATH)
-    fleet, shared = settings(config)
-    return admitted(db, plan, target_digest, components, rollout, retry, now, None, fleet, shared, time.time,
-                    config.get("components"), request_id=request_id)
-
-
-def admitted(db, plan, target_digest, components, rollout, retry, now, authorised, fleet, shared, clock, configured,
-             *, request_id=None):
+def admitted(db, plan, target_digest, components, rollout, retry, now, authorised, fleet, shared, clock, configured):
     with writing(db, clock, housekeeping=False) as journal:
-        if request_id is not None:
-            intent = digest([plan, target_digest, components, rollout, retry, now])
-            saved = db.execute("SELECT intent, receipt FROM deploy_submissions WHERE request_id=?", (request_id,)).fetchone()
-            if saved:
-                if saved[0] != intent:
-                    raise DeployRefused("Request ID reused for different inputs")
-                receipt = loaded(saved[1])
-                if receipt == "waiting":
-                    raise DeployWaiting("Supersession already requested")
-                return tuple(receipt)
         result = admit_locked(journal, plan, target_digest, components, rollout, retry, now, authorised,
                               fleet, shared, configured)
-        if request_id is not None:
-            db.execute("INSERT INTO deploy_submissions VALUES (?,?,?)",
-                       (request_id, intent, encoded("waiting" if isinstance(result, DeployWaiting) else result)))
     if isinstance(result, DeployWaiting):
         raise result
     return result
+
+
+def local_control(db, request_id, operation, **args):
+    """Persist each socket mutation and its response together, including supersession requests."""
+    intent = digest([operation, args])
+    with writing(db, time.time, housekeeping=False) as journal:
+        saved = db.execute("SELECT intent, receipt FROM deploy_submissions WHERE request_id=?", (request_id,)).fetchone()
+        if saved:
+            if saved[0] != intent:
+                raise DeployRefused("Request ID reused for different inputs")
+            receipt = loaded(saved[1])
+        else:
+            if operation == "deploy":
+                config = read_inventory_config(CONFIG_PATH)
+                fleet, shared = settings(config)
+                result = admit_locked(journal, authorised=None, fleet=fleet, shared=shared,
+                                      configured=config.get("components"), **args)
+                receipt = {"waiting": active(db)["id"]} if isinstance(result, DeployWaiting) else {
+                    "id": result[0], "key": result[1], "reused": result[2]}
+            else:
+                expire(journal)
+                action = {"defer": hold_locked, "resume": release_locked}[operation]
+                receipt = {"ok": action(journal, **args)}
+            db.execute("INSERT INTO deploy_submissions VALUES (?,?,?)", (request_id, intent, encoded(receipt)))
+    return receipt
 
 
 def admit_locked(journal, plan, target_digest, components, rollout, retry, now, authorised, fleet, shared, configured):
@@ -535,62 +538,72 @@ def admit_locked(journal, plan, target_digest, components, rollout, retry, now, 
 
 def hold(db, key=None, until=None, reason="", *, clock=time.time):
     """Hold deploy key, or with no key the fleet (module docstring); False if that deploy can no longer be held."""
+    with writing(db, clock) as journal:
+        return hold_locked(journal, key, until, reason)
+
+
+def hold_locked(journal, key=None, until=None, reason=""):
+    db = journal.db
     if not isinstance(reason, str):
         raise ValueError("A hold's reason is text")
     until, reason, who = number(until, "until"), clip(reason, REASON_LIMIT) or None, "key" if key else "fleet"
     cause = printable(f" (held: {reason})" if reason else " (held)", REASON_LIMIT + 9)
-    with writing(db, clock) as journal:
-        if key is None:
-            current = fleet_hold(journal)
-            journal.put_status(FLEET_HOLD, joined({} if current is None else {who: current}, who, until, reason)[who])
-            deploy = active(db)
-        elif (deploy := one(db, "key=?", key)) is None:
-            raise LookupError("No deploy with that key")
-        if deploy is None:
-            return True
-        state, control, holds = S(deploy["state"]), deploy["control"], holding(journal, deploy)
-        if state is S.HELD or state in REQUESTABLE and control.get("request") == S.HELD.value:
-            save_control(journal, deploy, with_control(control, holds=joined(holds, who, until, reason)))
-        elif state in REQUESTABLE:
-            save_control(journal, deploy, with_control(control, request=S.HELD.value, replaced=control.get("request"),
-                                                       holds=joined({}, who, until, reason)))
-        elif EDGES.get(state, {}).get(S.HELD) == HOLD:
-            move(journal, deploy, S.HELD, HOLD, cause, with_control(control, holds=joined({}, who, until, reason)))
-        else:
-            return key is None
+    if key is None:
+        current = fleet_hold(journal)
+        journal.put_status(FLEET_HOLD, joined({} if current is None else {who: current}, who, until, reason)[who])
+        deploy = active(db)
+    elif (deploy := one(db, "key=?", key)) is None:
+        raise LookupError("No deploy with that key")
+    if deploy is None:
         return True
+    state, control, holds = S(deploy["state"]), deploy["control"], holding(journal, deploy)
+    if state is S.HELD or state in REQUESTABLE and control.get("request") == S.HELD.value:
+        save_control(journal, deploy, with_control(control, holds=joined(holds, who, until, reason)))
+    elif state in REQUESTABLE:
+        save_control(journal, deploy, with_control(control, request=S.HELD.value, replaced=control.get("request"),
+                                                   holds=joined({}, who, until, reason)))
+    elif EDGES.get(state, {}).get(S.HELD) == HOLD:
+        move(journal, deploy, S.HELD, HOLD, cause, with_control(control, holds=joined({}, who, until, reason)))
+    else:
+        return key is None
+    return True
 
 
 def release(db, key=None, *, clock=time.time):
     """End the key's hold of deploy key, or with no key the fleet's (module docstring). A deploy no longer held by
     anyone starts again by start_state."""
-    who = "key" if key else "fleet"
     with writing(db, clock) as journal:
-        if key is None:
-            journal.put_status(FLEET_HOLD, None)
-            db.execute("UPDATE release_failures SET failures=0 WHERE failures>=?", (HOLD_AFTER,))  # next_allowed kept
-            deploy = active(db)
-        else:
-            if (deploy := one(db, "key=?", key)) is None:
-                raise LookupError("No deploy with that key")
-            db.execute("UPDATE release_failures SET failures=0 WHERE target_digest=? AND failures>=?",
-                       (digest(deploy["target"]), HOLD_AFTER))
-        holds = holding(journal, deploy) if deploy else {}
-        if who not in holds:
-            return True
-        rest = {holder: hold for holder, hold in holds.items() if holder != who}
-        control = with_control(deploy["control"], holds=rest or None)
-        if rest:  # Still held by the other, until its own until.
-            save_control(journal, deploy, control)
-        elif deploy["state"] != S.HELD.value:  # A hold request, withdrawn: the supersede it replaced is back.
-            save_control(journal, deploy, with_control(control, request=control.get("replaced"), replaced=None))
-        else:
-            state, due, control = starting(journal, control, digest(deploy["target"]), own_due(deploy))
-            if state is S.HELD:
-                save_control(journal, deploy, control)
-            else:
-                move(journal, deploy, state, RELEASE, " (released)", control, due=due)
+        return release_locked(journal, key)
+
+
+def release_locked(journal, key=None):
+    db = journal.db
+    who = "key" if key else "fleet"
+    if key is None:
+        journal.put_status(FLEET_HOLD, None)
+        db.execute("UPDATE release_failures SET failures=0 WHERE failures>=?", (HOLD_AFTER,))  # next_allowed kept
+        deploy = active(db)
+    else:
+        if (deploy := one(db, "key=?", key)) is None:
+            raise LookupError("No deploy with that key")
+        db.execute("UPDATE release_failures SET failures=0 WHERE target_digest=? AND failures>=?",
+                   (digest(deploy["target"]), HOLD_AFTER))
+    holds = holding(journal, deploy) if deploy else {}
+    if who not in holds:
         return True
+    rest = {holder: hold for holder, hold in holds.items() if holder != who}
+    control = with_control(deploy["control"], holds=rest or None)
+    if rest:  # Still held by the other, until its own until.
+        save_control(journal, deploy, control)
+    elif deploy["state"] != S.HELD.value:  # A hold request, withdrawn: the supersede it replaced is back.
+        save_control(journal, deploy, with_control(control, request=control.get("replaced"), replaced=None))
+    else:
+        state, due, control = starting(journal, control, digest(deploy["target"]), own_due(deploy))
+        if state is S.HELD:
+            save_control(journal, deploy, control)
+        else:
+            move(journal, deploy, state, RELEASE, " (released)", control, due=due)
+    return True
 
 
 def release_failure(db, target_digest, deploy=None, reason="", *, clock=time.time):
