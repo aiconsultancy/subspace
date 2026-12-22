@@ -19,7 +19,10 @@ the most recent ten as text, every one with --json.
 The ledger is /var/lib/subspace-fleet/jobs/<officer>/<job>.json: owned by the officer, in the group every officer
 shares (GROUP), directories 0750 and files 0640. It records what job ran where and how it ended, never a command
 line, environment or output; each job's output goes to a private log in the officer's home. A job may report its
-current step by appending a step name as a line to the file FLEET_JOB_EVENTS names.
+current step by appending a step name as a line to the file FLEET_JOB_EVENTS names. Each record is written whole,
+as JSON with no trailing line feed, into a temporary file that is synced and renamed over the record, and then its
+directory is synced. A step is advisory: one the ledger cannot take is noted in the log and the job runs on. The
+first stop signal wins, and the supervisor exits with it however recording the ending goes.
 
 A push resolves its remote's one push URL (rewriting applied, and refused if a second pass of rewriting would
 change it) and checks the head there, takes its checkout's lock, then reads the checkout once: that snapshot must
@@ -46,6 +49,7 @@ accepts one.
 """
 
 import argparse
+import contextlib
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -82,6 +86,7 @@ ENDED_SHOWN = 10  # The ended jobs status's text lists, the most recent; --json 
 # The exit status of a job that ended without its own (an interrupted job's derived ending among them).
 EXIT = {"finished": 0, "skipped": 0, "refused": EXIT_BUSY, "left-queue": EXIT_BUSY, "interrupted": 1, "failed": 1}
 POLL = 0.2
+STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)  # The signals that stop a job.
 GIT_TIMEOUT = 300  # Seconds for any one git read, ls-remote and fetch included.
 # The transports any git command of a push may use, in the one setting that overrides every protocol.* one:
 # no plain HTTP, git:// or remote helper (`name::url`, `name://`, remote.<name>.vcs).
@@ -158,18 +163,50 @@ def share(fd, directory):
         os.fchown(fd, -1, group)
 
 
+class NotSynced(OSError):
+    """write_record renamed the record into place, but syncing its directory failed: readers see the new record,
+    though it may not be on disk yet. An OSError, so every caller that handles one still does."""
+
+
+def sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def write_record(directory, record):
-    """Rewrite <job>.json atomically, shared with the fleet's officers."""
+    """Rewrite <job>.json atomically and durably, shared with the fleet's officers: the whole record into this
+    process's own temporary file, synced, renamed over the record, then the directory synced. The record is JSON
+    with no trailing line feed (every reader parses JSON), so a write that fits the record is the whole write. A
+    write that fails or makes no progress before the rename leaves the previous record in place, and removes the
+    temporary file; once renamed, the record is published, and a failed sync of the directory raises NotSynced to
+    say so."""
     target = directory / f"{record['job']}.json"
     temporary = directory / f".{record['job']}.{os.getpid()}.tmp"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
     try:
-        share(fd, directory)
-        os.write(fd, (json.dumps(record, sort_keys=True) + "\n").encode())
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(temporary, target)
+        try:
+            share(fd, directory)
+            data = memoryview(json.dumps(record, sort_keys=True).encode())
+            while data:
+                written = os.write(fd, data)
+                if written <= 0:
+                    raise OSError(f"writing {temporary} made no progress")
+                data = data[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        raise
+    try:
+        sync_directory(directory)
+    except OSError as error:
+        raise NotSynced(error.errno, f"{target} was replaced, but its directory was not synced: {error}") from error
 
 
 def lock_free(path):
@@ -279,22 +316,39 @@ class Supervisor:
         self.directory = self.root / spec["record"]["officer"]
         self.record = dict(spec["record"])
         self.child = None
+        self.attempted_event = None  # The (line, text) of the last step event tried, saved or not.
+        self.stopping = None  # The stop signal, once one has arrived: whatever fails after it, the supervisor exits.
+        self.ended = None  # The exit status, once an ending is published: nothing writes another after it.
         self.destination = None  # The checked push URL, as git push takes it and the reads name it.
         self.redirect_rules = None  # A private config file with the checked URL's own redirect rule.
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
 
     def save(self, **changes):
+        """Take changes into the record, then write it, as on main: a stop that lands during the write records them
+        too, and a save that fails keeps them, the ending written next among them. A record that was renamed into
+        place but whose directory did not sync is published: noted, never raised, so no fallback overwrites it."""
         self.record.update(changes)
-        write_record(self.directory, self.record)
+        try:
+            write_record(self.directory, self.record)
+        except NotSynced as error:
+            with contextlib.suppress(OSError):
+                self.say(str(error))
 
     def say(self, message):
         print(f"{COMMAND}: {message}", file=sys.stderr, flush=True)
 
     def end(self, state, reason=None, code=None):
-        """Record how the job ended; returns its exit status."""
+        """Record how the job ended; returns its exit status. A stop that comes meanwhile waits until the ending is
+        published, synced and latched (self.ended), so it never overwrites the ending nor cuts its sync short."""
         code = EXIT[state] if code is None else code
-        self.save(state=state, reason=reason, exitStatus=code, endedAt=now(), waitingOn=None)
-        self.say(f"{self.record['job']} {state}" + (f" ({reason})" if reason else ""))
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+        try:
+            self.save(state=state, reason=reason, exitStatus=code, endedAt=now(), waitingOn=None)
+            self.ended = code  # save() returns once the ending is published (NotSynced, it notes).
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        with contextlib.suppress(OSError):  # Published: a log that cannot take the line (full) changes nothing.
+            self.say(f"{self.record['job']} {state}" + (f" ({reason})" if reason else ""))
         return code
 
     def acquire(self, name, path):
@@ -510,29 +564,53 @@ class Supervisor:
                 "--receive-pack=git-receive-pack", "--end-of-options", remote, f"{commit(head)}:refs/heads/{branch}"]
 
     def stop(self, signum, _frame):
-        if self.child is not None:
-            terminate(self.child)
-        self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
-        sys.exit(128 + signum)
+        """The stop signal's handler: whatever recording the ending does, even failing, the supervisor exits
+        (SystemExit), so a stop that lands in a step's save is never taken for that save failing. The first signal
+        wins: a second one during the stop is ignored. Once an ending is published, a stop writes nothing."""
+        if self.stopping:
+            return
+        self.stopping = signum
+        try:
+            if self.ended is not None:
+                return
+            if self.child is not None:
+                with contextlib.suppress(OSError):
+                    terminate(self.child)
+            self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
+        finally:
+            sys.exit(128 + self.stopping)
 
     def run(self):
-        """The job, then whatever is left of its process group stopped before the supervisor exits, which is
-        when its locks are released."""
+        """The job, then whatever is left of it stopped before the supervisor exits, which is when its locks are
+        released."""
         try:
             return self.supervise()
         except (JobError, OSError, ValueError):
-            return self.end("failed", "supervisor-error")
+            if self.stopping:  # An error that replaced the stop while it unwound: stop() recorded the ending.
+                sys.exit(128 + self.stopping)
+            if self.ended is not None:  # An error after the ending was published: it stands.
+                return self.ended
+            try:
+                return self.end("failed", "supervisor-error")
+            except OSError:
+                if self.stopping:  # A stop that landed in this ending, then an error that replaced it.
+                    sys.exit(128 + self.stopping)
+                raise
         finally:
-            if self.child is not None:
-                terminate(self.child)
-            if self.redirect_rules:
-                self.redirect_rules.unlink(missing_ok=True)
+            try:
+                if self.child is not None:
+                    terminate(self.child)
+                if self.redirect_rules:
+                    self.redirect_rules.unlink(missing_ok=True)
+            except OSError:
+                if not self.stopping:  # After a stop, its exit status wins over a cleanup that fails.
+                    raise
 
     def supervise(self):
         job_lock = os.open(self.directory / f"{self.record['job']}.lock", os.O_RDONLY | os.O_CREAT, 0o640)
         share(job_lock, self.directory)
         fcntl.flock(job_lock, fcntl.LOCK_EX)
-        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        for signum in STOPS:
             signal.signal(signum, self.stop)
         self.save(state="queued", queuedAt=now(), holding=[], waitingOn=None)
         is_push = self.record["kind"] == "push"
@@ -586,7 +664,7 @@ class Supervisor:
         while (status := self.child.poll()) is None:
             self.follow_step(events)
             time.sleep(POLL)
-        self.follow_step(events)
+        self.follow_step(events, final=True)
         terminate(self.child)  # What the job left behind in its group, before the locks are released.
         if baseline is not None:
             self.save(remoteSha=self.remote_sha())
@@ -602,14 +680,38 @@ class Supervisor:
             return self.end("finished")
         return self.end("failed", "signal" if status < 0 else "exit-status", status if status > 0 else 128 - status)
 
-    def follow_step(self, events):
+    def follow_step(self, events, final=False):
+        """Record the last step the job reported: the last word of the events file that is a step name, as on main.
+        While the job runs only whole lines count (a line feed ends each), as a word still being written could be
+        the start of another name; once the job has ended (final) its last line counts too.
+        A step only informs: an event is tried once, by its line and text, so the same name reported again is tried
+        again; one the ledger cannot take (a full disk) is noted in the supervisor's own log, the record keeps its
+        last step and the job runs on. Every other save still ends the job if it fails."""
         try:
-            lines = events.read_text(errors="replace").split()
+            data = events.read_bytes()
         except OSError:
             return
-        step = next((line for line in reversed(lines) if STEP.fullmatch(line)), None)
-        if step and step != self.record.get("step"):
+        if not final:
+            data = data[:data.rfind(b"\n") + 1]
+        lines = data.decode(errors="replace").split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        number, step = next(((number, word) for number in range(len(lines) - 1, -1, -1)
+                             for word in reversed(lines[number].split()) if STEP.fullmatch(word)), (None, None))
+        if number is None or (number, lines[number]) == self.attempted_event:
+            return
+        self.attempted_event = (number, lines[number])
+        previous = self.record.get("step")
+        if step == previous:
+            return
+        try:
             self.save(step=step)
+        except OSError as error:  # The step's own save only: a stop that lands in it exits (stop()).
+            if self.stopping:  # An error that replaced the stop while it unwound.
+                raise SystemExit(128 + self.stopping) from error
+            self.record["step"] = previous  # Not published: the record keeps its last step.
+            with contextlib.suppress(OSError):
+                self.say(f"the step {step} was not recorded: {error}")
 
 
 def transport(url):
