@@ -661,11 +661,12 @@ def compared(cache, save_detail):
     return run
 
 
-def kept_defaults(before, candidate, inputs, validate_candidate, input_paths):
+def kept_defaults(before, candidate, inputs, validate_candidate, input_paths, *, baseline=None):
     """The effective outcome when no option needs a person: each changed default kept by setting its old value
     explicitly at its raw input path (preserve_defaults, with the candidate runtime's input_paths), and what still
     differs."""
-    preserved, remaining = preserve_defaults(before, candidate, inputs, validate_candidate, input_paths)
+    preserved, remaining = preserve_defaults(before, candidate, inputs, validate_candidate, input_paths,
+                                               baseline=baseline)
     settings = {".".join(path): value for path, value in preserved.items()}
     return done({"remaining": sorted(".".join(path) for path in remaining)},
                 selected={"settings": settings} if settings else None)

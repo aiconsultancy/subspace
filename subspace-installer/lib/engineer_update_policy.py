@@ -137,13 +137,19 @@ def _has_redacted(value):
     return value == REDACTED
 
 
-def preserve_defaults(before, candidate, inputs, validate_candidate, input_paths):
+def preserve_defaults(before, candidate, inputs, validate_candidate, input_paths, *, baseline=None):
     """({raw input path: old value} to set explicitly in the inputs, the remaining diff, by effective path). A changed
     default is kept only when validate_candidate (inputs -> redacted settings, or None if refused) accepts the old
     value at its raw input path (raw_input, with the candidate runtime's input_paths) and nothing else moves."""
     configured = deepcopy(inputs)
     preserved = {}
     for path, change in settings_diff(before, candidate, inputs, input_paths).items():
+        if baseline is not None:
+            installed, report = baseline
+            # A fresh-install report cannot prove which defaults an existing installation used.
+            # Nor is an omitted explicit input permission to restore it as an old default.
+            if not report.upgrade or _at(installed, raw_input(path, report.input_paths)[0]) is not MISSING:
+                continue
         raw, writable = raw_input(path, input_paths)
         if (change.kind != "changed-default" or not path or path[0] in GENERATED_ROOTS or not writable
                 or _has_redacted(change.before) or _has_redacted(change.after)):

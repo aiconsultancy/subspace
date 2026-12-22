@@ -456,13 +456,23 @@ def validate(config, *args, **kwargs):
 
     def test_every_revalidation_uses_the_installed_snapshot(self):
         candidate = self.declaring(INSTALLED, on=self.fixture.default_change_release())
-        for base, expected in ((self.declaring(INSTALLED), self.inputs.fleet), (self.declaring(), None)):
-            self.installed.clear()
-            outcome = self.compare(base, candidate)
-            self.assertIs(outcome.state, StepState.DONE, outcome)
-            self.assertGreaterEqual(len(self.installed), 3)
-            self.assertEqual(self.installed, [expected] + [self.inputs.fleet] * (len(self.installed) - 1))
-            self.assertEqual(outcome.selected["settings"], {"stargate.exampleTimeout": 30})
+        outcome = self.compare(self.declaring(INSTALLED), candidate)
+        self.assertIs(outcome.state, StepState.DONE, outcome)
+        self.assertGreaterEqual(len(self.installed), 3)
+        self.assertEqual(self.installed, [self.inputs.fleet] * len(self.installed))
+        self.assertEqual(outcome.selected["settings"], {"stargate.exampleTimeout": 30})
+
+    def test_legacy_defaults_and_removed_explicit_settings_cannot_be_written_back(self):
+        candidate = self.declaring(INSTALLED, on=self.fixture.default_change_release())
+        for base, installed in ((self.declaring(), self.inputs.fleet),
+                                (self.declaring(INSTALLED), {"stargate": {"exampleTimeout": 30}})):
+            with self.subTest(base=base):
+                inputs = replace(self.inputs, installed=installed)
+                with patch.object(runner.Production, "pair", return_value=done()):
+                    outcome = self.compare(base, candidate, inputs)
+                self.assertEqual(outcome.result["remaining"], ["stargate.exampleTimeout"])
+                self.assertNotIn("settings", outcome.selected)
+                self.assertIn("question", outcome.result)
 
     def test_an_unreported_base_points_to_the_inputs_and_sandbox(self):
         # Sol P2, Opus P3-2: a base from before this report cannot give an address in an egress setting, so its

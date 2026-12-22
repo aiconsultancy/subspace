@@ -91,8 +91,8 @@ class UpdateInputs:
             raise ValueError("A trusted compatibility projection with fixture inputs and a pinned Bun is required")
         if not (isinstance(data.get("installed"), dict)) ^ (data.get("installedIsFixture") is True) or (
                 "installed" in data and "installedIsFixture" in data):
-            raise MissingBaseline("Republish compatibility inputs with either installed.json or "
-                                  "installedIsFixture set to true in options.json")
+            raise MissingBaseline("Stage installed.json or set installedIsFixture to true in options.json, "
+                                  "then republish compatibility inputs")
         patterns, branches = data.get("tagPatterns", {}), data.get("forkBranches", {})
         if any(not isinstance(items, dict) or not items.keys() <= set(NAMES) for items in (patterns, branches)):
             raise ValueError("Update tag patterns and fork branches must name supported components")
@@ -266,7 +266,8 @@ class Production:
             return evaluated.settings if evaluated is not None and evaluated.upgrade else None
 
         # The candidate's validate() reads the edited inputs, so its report says where each setting is set.
-        outcome = kept_defaults(before.settings, candidate.settings, config, revalidate, candidate.input_paths)
+        outcome = kept_defaults(before.settings, candidate.settings, config, revalidate, candidate.input_paths,
+                                baseline=(installed, before))
         outcome = replace(outcome, result={**outcome.result, "mode": "upgrade"},
                           selected={**(outcome.selected or {}), "upgrade": True})
         paths = outcome.result["remaining"]
@@ -277,7 +278,7 @@ class Production:
         candidate_inputs = {"components": target, "settings": selection.get("settings", {}),
                             "upgrade": True}
         # An answer is about these two options, not a later installation or a rebuilt integration.
-        pair_key = digest([base, candidate_inputs])
+        pair_key = digest([base, candidate_inputs, installed, before.upgrade, config])
         question = Question(Reason.BEHAVIOUR_CHOICE, self.scope, "Keep the current tested pair",
                             f"Prepare the candidate with the listed settings changes (tested choices {pair_key})",
                             (Option("prepare", "Prepare candidate", "Candidate pair checks passed."),
