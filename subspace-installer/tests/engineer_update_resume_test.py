@@ -326,6 +326,19 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assert_held(plan, "PublicationWithdrawn", "no longer has the tested pins")
         self.assertTrue(self.deploy(plan).result["publicationObsolete"])
         self.assertIsNone(show(self.db, plan)["selected"])
+        # The default now matches the running pins again, so a fresh successor can be discovered.
+        base = fixtures.PlanStore(self.db).get(plan).base["deployment"]["commit"]
+        git("update-ref", "refs/heads/main", base, cwd=self.deployment)
+        self.fx.newer_release()
+        real_step = fixtures.PlanStore.step
+
+        def read(store, identifier, name):
+            if identifier == plan and name == CONFIRM_DEPLOYMENT:
+                raise json.JSONDecodeError("fixture", "", 0)
+            return real_step(store, identifier, name)
+
+        with patch.object(fixtures.PlanStore, "step", read):
+            self.assertEqual(self.run_production()["state"], "superseded")
 
     def test_unrelated_later_changes_do_not_withdraw_a_tested_merge(self):
         plan, old = self.published()
@@ -689,6 +702,26 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         store = fixtures.PlanStore(self.db)
         self.assertEqual(store.get(self.run_production()["plan"]).target["subspace"]["commit"], newer)
         self.assertIs(store.get(previous.id).state, PlanState.SUPERSEDED)
+
+    def test_missing_deployment_base_commit_does_not_block_discovery(self):
+        previous, _ = self.ready_then_reset_default()
+        del previous.base["deployment"]["commit"]
+        with self.db:
+            self.db.execute("UPDATE update_plans SET base=? WHERE id=?", (json.dumps(previous.base), previous.id))
+        newer = self.fx.newer_release()
+        store = fixtures.PlanStore(self.db)
+        self.assertEqual(store.get(self.run_production()["plan"]).target["subspace"]["commit"], newer)
+        self.assertIs(store.get(previous.id).state, PlanState.SUPERSEDED)
+
+    def test_wrong_publication_repository_retires_selection(self):
+        previous, _ = self.ready_then_reset_default()
+        altered = {**self.deploy(previous.id).external, "repository": "example/other"}
+        with self.db:
+            self.db.execute("UPDATE plan_steps SET external=? WHERE plan=? AND step='deploy-repo'",
+                            (json.dumps(altered), previous.id))
+        self.fx.newer_release()
+        self.run_production()
+        self.assertIs(fixtures.PlanStore(self.db).get(previous.id).state, PlanState.SUPERSEDED)
 
     def test_receipt_identity_uses_the_canonical_repository(self):
         entry = {"repository": "git@github.com:Example/Repo.git", "commit": "a" * 40}

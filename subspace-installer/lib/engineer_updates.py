@@ -311,9 +311,19 @@ class Planner:
         deployment = self.store.step(plan.id, "deploy-repo") if self.steps.guarded_deployment else None
         if deployment and fresh and self.executable_successor(plan):
             # Only a positively withdrawn publication releases the scope. Unknown, closed and failed remain held.
-            for receipt in (deployment, self.store.step(plan.id, CONFIRM_DEPLOYMENT)):
-                if receipt and receipt.due == HELD and (receipt.result or {}).get("reason") == "PublicationWithdrawn":
-                    return self.supersede(plan)
+            def withdrawn(receipt):
+                return (receipt and receipt.due == HELD and isinstance(receipt.result, dict)
+                        and receipt.result.get("reason") == "PublicationWithdrawn")
+
+            if withdrawn(deployment):
+                return self.supersede(plan)
+            try:
+                confirmation = self.store.step(plan.id, CONFIRM_DEPLOYMENT)
+            except json.JSONDecodeError:
+                return self.finish(plan, PlanState.BLOCKED, reason="PublicationIdentityUnproved",
+                                   action="Unreadable confirmation; verify the deployment or reset the plan")
+            if withdrawn(confirmation):
+                return self.supersede(plan)
         if deployment is not None and deployment.due == HELD:
             result = deployment.result or {}
             action = result.get("action") or "The deployment publication could not be verified; reconcile the pull request or reset the plan"
@@ -470,7 +480,10 @@ class Planner:
                 reason = "unreadable deployment evidence; verify the installation and reset the plan"
             else:
                 if context is not None:
-                    reason = self.steps.deploy_repo(prior, prior.selected, context).withdraw
+                    observed = self.steps.deploy_repo(prior, prior.selected, context)
+                    reason = observed.withdraw
+                    if (observed.result or {}).get("reason") == "PublicationIdentityUnproved":
+                        reason = "unproved deployment identity; verify the installation and reset the plan"
             if reason:
                 self.store.withdraw_ready(prior, reason)
 
@@ -482,6 +495,7 @@ class Planner:
         invalid = "the recorded deployment selection is incomplete; verify the installation and reset the plan"
         components = prior.selected.get("components")
         if (not isinstance(prior.base.get("deployment"), dict)
+                or not recorded_revision(prior.base["deployment"], prior.base["deployment"].get("repository"))
                 or not recorded_revision(deployment, prior.base["deployment"].get("repository"))
                 or not isinstance(prior.base.get("components"), dict)
                 or not isinstance(components, dict)
