@@ -78,6 +78,23 @@ class Decisions(Fixture):
         self.assertEqual(deploys.get(self.db, id=number)["state"], "queued")
         self.assertEqual(self.rows("SELECT disposition FROM deploy_decisions"), [("stale",)])
 
+    def test_legacy_pointer_does_not_veto_or_authorise_a_choice(self):
+        number, _, _ = deploys.submit(self.db, self.plan, digest(selected()), retry=True, config=CONFIG)
+        with self.assertRaises(ValueError):
+            deploys.transition(self.db, number, deploys.S.FAILED, decision="legacy")
+        with self.db:
+            self.db.execute("UPDATE deploys SET decision=?", ('"legacy"',))
+        fresh = choices.Choice(number, 2, self.choice.target, self.choice.key)
+        choices.settle(self.db, fresh, self.options, expected="queued", state="failed")
+        self.assertEqual(self.rows("SELECT legacy_pointer FROM deploy_decisions WHERE attempt=2"), [('"legacy"',)])
+        self.assertIsNone(choices.current_answer(self.db, fresh))
+        self.assertEqual(self.send(attempt=2)["answer"], "restore")
+
+    def test_pre_upgrade_reader(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        self.assertIsNone(choices.current_answer(db, self.choice))
+
     def test_cli_deploy_and_plan(self):
         with patch.object(intake.updates, "UPDATE_ENABLED", True):
             parser = intake.parser()

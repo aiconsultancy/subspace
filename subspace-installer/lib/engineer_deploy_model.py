@@ -101,7 +101,7 @@ DEPLOY_SCHEMA = ("""CREATE TABLE IF NOT EXISTS deploys (
     deploy INTEGER PRIMARY KEY REFERENCES deploys(id), control TEXT NOT NULL
 )""", """CREATE TABLE IF NOT EXISTS deploy_decisions (
     deploy INTEGER NOT NULL REFERENCES deploys(id), attempt INTEGER NOT NULL, target_digest TEXT NOT NULL,
-    key TEXT NOT NULL, options TEXT NOT NULL, decision_id TEXT, identifier TEXT,
+    key TEXT NOT NULL, options TEXT NOT NULL, decision_id TEXT, identifier TEXT, legacy_pointer TEXT,
     disposition TEXT NOT NULL CHECK(disposition IN ('open','answered','stale')),
     answer TEXT, source TEXT, answerer TEXT, answered INTEGER,
     PRIMARY KEY (deploy, attempt, target_digest)

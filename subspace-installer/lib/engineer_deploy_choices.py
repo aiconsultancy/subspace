@@ -68,15 +68,11 @@ def offer_locked(journal, choice, options):
         return False
     previous = db.execute("SELECT key, options, disposition FROM deploy_decisions "
                           "WHERE deploy=? AND attempt=? AND target_digest=?", choice.identity()[:3]).fetchone()
-    pending = row["decision"]
     if previous:
-        if not isinstance(pending, dict) or pending.get("key") != choice.key:
-            return False
         return tuple(previous) == (choice.key, encoded(options), "open")
-    if row["decision"] is not None:
-        return False
-    db.execute("INSERT INTO deploy_decisions (deploy, attempt, target_digest, key, options, disposition) "
-               "VALUES (?,?,?,?,?,'open')", (*choice.identity(), encoded(options)))
+    # Keep any pre-ledger value for diagnosis. It is not an offer or an answer.
+    db.execute("INSERT INTO deploy_decisions (deploy, attempt, target_digest, key, options, disposition, legacy_pointer) "
+               "VALUES (?,?,?,?,?,'open',?)", (*choice.identity(), encoded(options), encoded(row["decision"])))
     pointer(journal, choice, {"key": choice.key, "identifier": None})
     journal.write_observation("deploy decision", "requested", "recovery choice",
                               lambda run: printable(f"Engineer #{run}: {choice.report(options)}", deploys.REPORT_LIMIT))
@@ -94,6 +90,8 @@ class NotOffered(ValueError):
 
 def current_answer(db, choice):
     """Only the answer to this terminal attempt, even if a later attempt repeats the question."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deploy_decisions'").fetchone():
+        return None
     found = db.execute("SELECT c.answer, d.target FROM deploy_decisions c JOIN deploys d ON c.deploy=d.id "
                        "WHERE c.deploy=? AND c.attempt=? AND c.target_digest=? AND c.key=? "
                        "AND c.disposition='answered' AND d.attempts=c.attempt AND d.state IN ('failed','restored')",
@@ -124,9 +122,6 @@ def answer_local(db, choice, option, by, *, clock=time.time):
                                           lambda run: f"Engineer #{run}: conflicting answer for deploy "
                                           f"{choice.deploy} attempt {choice.attempt}, kept {found[2]}")
             return found[2]
-        if not isinstance(row["decision"], dict) or row["decision"].get("key") != choice.key:
-            record(journal, choice, option, by, "stale")
-            return None
         db.execute("UPDATE deploy_decisions SET disposition='answered', answer=?, source='local', "
                    "answerer=?, answered=? WHERE deploy=? AND attempt=? AND target_digest=? AND key=?",
                    (option, by, journal.now(), *choice.identity()))

@@ -184,6 +184,9 @@ def decode_decision(peer, frame):
     return (*attribution(peer, frame), plan, key)
 
 
+PlanChoice = namedtuple("PlanChoice", "plan key")
+
+
 def decode_answer(peer, frame):
     import engineer_decisions
 
@@ -192,14 +195,14 @@ def decode_answer(peer, frame):
         if not frame.keys() <= {"op", "deploy", "attempt", "targetDigest", "key", "option", "sudoUser"}:
             raise ValueError("Mixed decision selectors")
         choice = Choice(frame["deploy"], frame["attempt"], frame["targetDigest"], frame["key"])
-        decision = (*attribution(peer, frame), None, choice.key)
+        channel, admin = attribution(peer, frame)
     else:
-        choice = None
-        decision = decode_decision(peer, frame)
+        channel, admin, plan, key = decode_decision(peer, frame)
+        choice = PlanChoice(plan, key)
     option = frame.get("option")
     if not isinstance(option, str) or not engineer_decisions.OPTION_ID.fullmatch(option):
         raise ValueError("Invalid option")
-    return (*decision, option, choice)
+    return channel, admin, choice, option
 
 
 def decode_reask(peer, frame):
@@ -227,10 +230,10 @@ def answer_decision(journal, query):
     import engineer_decisions
     from engineer_plans import PlanStore
 
-    channel, admitted, plan, key, option, choice = query
+    channel, admitted, choice, option = query
     if not admitted:
         return Reply.NOT_AUTHORISED, {}
-    if choice is not None:
+    if not isinstance(choice, PlanChoice):
         from engineer_deploy_choices import NotOffered, answer_local
         try:
             answer = answer_local(journal.db, choice, option, channel)
@@ -239,6 +242,7 @@ def answer_decision(journal, query):
         except ValueError:
             return Reply.UNAVAILABLE, {}
         return (Reply.ANSWERED, {"answer": answer}) if answer is not None else (Reply.NOT_FOUND, {})
+    plan, key = choice
     plans = PlanStore(journal.db)
     step = next((step for step in plans.steps(plan) if step.name == engineer_decisions.decide_step(key)), None)
     if plans.decision(plan, key) is None or step is None:

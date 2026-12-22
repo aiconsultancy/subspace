@@ -83,7 +83,7 @@ EVIDENCE_LIMIT = 4096  # bytes of a step's evidence JSON
 REPORT_LIMIT = 400  # bytes of a report line
 REASON_LIMIT, RECEIPT_LIMIT = 200, 1024  # bytes of a hold's or failure's reason, and of a step's receipt path
 JSON_COLUMNS = ("target", "previous", "observed", "phase", "phase_inputs", "recovery", "verification", "decision")
-FIELDS = frozenset({"previous", "observed", "recovery", "verification", "decision", "failure", "phase_inputs", "due"})
+FIELDS = frozenset({"previous", "observed", "recovery", "verification", "failure", "phase_inputs", "due"})
 FRESH = dict.fromkeys(("previous", "observed", "recovery", "phase_inputs", "verification", "failure", "decision"))
 
 
