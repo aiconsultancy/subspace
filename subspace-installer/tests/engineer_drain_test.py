@@ -56,6 +56,20 @@ class FleetDrainTests(unittest.TestCase):
         self.port.apply(ENTRY)
         self.assertNotEqual(self.port.observe(ENTRY), first)
 
+    def test_missing_officer_does_not_strand_gateway(self):
+        self.port.apply(ENTRY)
+        fc = drain.fleet_checkout
+
+        def missing(user, action, phase="draining"):
+            if user == "officer":
+                return fc.drain_request("/bin/bun", "source", user, action, None)
+            return self.request(user, action, phase)
+
+        self.port.pause.request.side_effect = missing
+        with patch.object(fc.pwd, "getpwnam", side_effect=KeyError), self.assertRaises(fc.Invalid):
+            self.port.undo(ENTRY)
+        self.assertEqual(list(self.markers), ["officer"])
+
     def test_lost_claim_reply_releases_every_confirmed_marker(self):
         self.fail_after_claim = "officer"
         with self.assertRaises(subprocess.TimeoutExpired):

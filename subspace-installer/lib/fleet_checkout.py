@@ -189,6 +189,7 @@ _DRAIN = """
 const [source, action] = Bun.argv.slice(1);
 const api = await import(source);
 if (action === "read") {
+    // Stargate #74 introduced drainState alongside claim and write.
     if (typeof api.drainState !== "function") process.exit(78);
     const { state, record } = api.drainState();
     if (state === "unknown") throw new Error("Unreadable maintenance marker");
@@ -206,12 +207,16 @@ def drain_request(bun, source, user, action, record):
     """Run Bun directly so timeout kills and reaps the actual marker writer before rollback."""
     if not os.path.isabs(bun):
         raise Invalid("Maintenance requires the installed Bun path.")
-    account = pwd.getpwnam(user)
+    try:
+        account = pwd.getpwnam(user)
+        groups = os.getgrouplist(user, account.pw_gid)
+    except KeyError as error:
+        raise Invalid("Maintenance participant unavailable") from error
     if not account.pw_uid or not account.pw_gid:
         raise Invalid("A maintenance participant must be a service account.")
     result = subprocess.run(
         [str(bun), "-e", _DRAIN, str(source), action], user=account.pw_uid, group=account.pw_gid,
-        extra_groups=os.getgrouplist(user, account.pw_gid), cwd="/",
+        extra_groups=groups, cwd="/",
         env={"HOME": account.pw_dir, "USER": user, "LOGNAME": user, "PATH": "/usr/bin:/bin"},
         input=json.dumps(record), text=True, timeout=15, capture_output=True)
     if result.returncode == 78:
