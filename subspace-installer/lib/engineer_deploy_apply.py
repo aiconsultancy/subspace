@@ -61,7 +61,10 @@ The rules:
   observation moves nothing (BLOCKED). A write the guard refuses writes nothing: DENIED if the lease changed, else
   BLOCKED, leaving any durable intent for the current owner.
 - This step never fails a deploy terminally and never releases the pause: that is recovery's.
-- A target that selects the deployment repository or settings is not applied here (UNSUPPORTED).
+- A deployment revision selects the local materialisation of the already merged deployment commit. It never
+  authorises a remote write. The adapter verifies its configured origin and installed revision (not the moving
+  survey mirror) with the components at both observations and at its first write. It must include the local
+  deployment change in the same receipt. Explicit settings and deployment-only targets remain unsupported.
 - Records hold component names, commits, digests and IDs only: never paths, commands, port text or secrets.
 - captured_handoff supplies the guard's pre-apply proof from the executor's live ports and durable journal.
   Runtime gates: a real lease and guarded journal transaction, a pause generation the adapter checks atomically, and
@@ -83,6 +86,7 @@ import engineer_retirement as retirement
 from engineer_deploy_model import DeployState, Failure, StepState
 from engineer_plans import digest
 from fleet_validate import COMMIT_SHA
+from git_source import remote_key
 
 S = DeployState
 ENTRY = re.compile(r"[0-9a-f]{16}")
@@ -108,6 +112,12 @@ Prior = retirement.Prior
 
 
 @dataclass(frozen=True)
+class DeploymentRevision:
+    repository: str  # canonical remote_key, never a transport URL for fetching
+    commit: str | Prior
+
+
+@dataclass(frozen=True)
 class Handoff:
     entry: str
     generation: str
@@ -116,6 +126,7 @@ class Handoff:
     recovery: str  # the recovery point's recovery-store ID, as the record's recovery handle
     components: tuple
     previous: Mapping  # {component: commit | Prior.ABSENT}
+    deployment: DeploymentRevision | None = None
 
 
 @dataclass(frozen=True)
@@ -125,12 +136,15 @@ class Intent:
     generation: str  # the pause generation the effect must still find owning the pause
     baseline: Mapping  # {component: commit | Prior.ABSENT}: what the effect must still find installed
     pins: Mapping  # {component: commit}: what to apply
+    previous_deployment: DeploymentRevision | None = None
+    deployment: DeploymentRevision | None = None
 
 
 @dataclass(frozen=True)
 class Installed:
     revisions: Mapping  # {component: commit | Prior.ABSENT}
     receipt: str | None  # the intent ID of the last apply completed
+    deployment: DeploymentRevision | None = None
 
 
 class Guard(Protocol):
@@ -162,6 +176,19 @@ def revision(value):
     return value if value is Prior.ABSENT or plain(value, COMMIT_SHA) else None
 
 
+def deployment_revision(value):
+    return (type(value) is DeploymentRevision and type(value.repository) is str
+            and revision(value.commit) is not None)
+
+
+def deployment_matches(value, target, recovery):
+    if "deployment" not in target:
+        return value is None and "deployment" not in recovery
+    pin = target["deployment"]
+    return (deploys.pinned(pin) and deployment_revision(value) and value.repository == remote_key(pin["repository"])
+            and "deployment" in recovery and recorded(value.commit) == recovery["deployment"])
+
+
 def checked(handoff, deploy):
     """A frozen copy of handoff if it is a typed Handoff matching the deploy record exactly, else None."""
     if type(handoff) is not Handoff:
@@ -186,11 +213,12 @@ def checked(handoff, deploy):
                  and all(recorded[name] == (None if previous[name] is Prior.ABSENT else previous[name])
                          for name in components)
                  and plain(handoff.recovery, STORE_ID) and isinstance(deploy["recovery"], dict)
-                 and deploy["recovery"].get("handle") == handoff.recovery)
+                 and deploy["recovery"].get("handle") == handoff.recovery
+                 and deployment_matches(handoff.deployment, target, deploy["recovery"]))
         if not valid:
             return None
         return Handoff(str(handoff.entry), str(handoff.generation), str(handoff.scope), str(handoff.target),
-                       str(handoff.recovery), tuple(str(name) for name in components), MappingProxyType(previous))
+                       str(handoff.recovery), tuple(str(name) for name in components), MappingProxyType(previous), handoff.deployment)
     except Exception:  # noqa: BLE001 - port objects: a handoff that cannot be read is stale
         return None
 
@@ -204,12 +232,16 @@ def captured_handoff(db, deploy, ports, *, admit=True, config=None, clock=time.t
     proof = executor.verified_capture(db, deploy, ports, admit=admit, config=config, clock=clock)
     if isinstance(proof, executor.Refusal):
         return proof
+    baseline = None
+    if proof.writes.deployment:
+        baseline = DeploymentRevision(remote_key(deploy["target"]["deployment"]["repository"]), proof.deployment)
     return Handoff(proof.entry, proof.generation, deploy["scope"], digest(deploy["target"]),
-                   proof.recovery, proof.writes.components, proof.previous)
+                   proof.recovery, proof.writes.components, proof.previous, baseline)
 
 
-def installed(seen, components):
-    """seen as {component: revision} and its receipt, if it is a typed Installed for exactly components; else None."""
+def installed(seen, handoff):
+    """Return component revisions, receipt and selected local deployment, or None for unknown evidence."""
+    components = handoff.components
     if type(seen) is not Installed or not isinstance(seen.revisions, Mapping):
         return None
     try:
@@ -221,7 +253,9 @@ def installed(seen, components):
     receipt = seen.receipt
     if None in revisions.values() or not (receipt is None or plain(receipt, RECEIPT)):
         return None
-    return revisions, receipt
+    if handoff.deployment is not None and not deployment_revision(seen.deployment):
+        return None
+    return revisions, receipt, seen.deployment if handoff.deployment is not None else None
 
 
 def recorded(value):
@@ -303,7 +337,7 @@ class Driver:
         if kind == "foreign":
             return self.recover(entry, attempts, Failure.APPLY)
         target = deploy["target"]
-        if "deployment" in target or target.get("settings"):
+        if target.get("settings") or ("deployment" in target and deploy["previous"] == {}):
             return Outcome.UNSUPPORTED
         # Outside the lock only establish the recovery evidence. Check permission for new
         # effects inside the guarded section, after all external reads.
@@ -315,8 +349,13 @@ class Driver:
         pins = MappingProxyType({name: target["components"][name]["commit"] for name in handoff.components})
         bound = {"scope": handoff.scope, "generation": handoff.generation, "recovery": handoff.recovery,
                  "components": list(handoff.components), "target": handoff.target}
+        deployment = None
+        if handoff.deployment is not None:
+            deployment = DeploymentRevision(handoff.deployment.repository, target["deployment"]["commit"])
+            bound["previousDeployment"] = recorded(handoff.deployment.commit)
         intent = Intent(digest({**bound, "key": deploy["key"], "attempt": attempts, "entry": handoff.entry,
-                                "pins": dict(pins)})[:32], lease, handoff.generation, handoff.previous, pins)
+                                "pins": dict(pins)})[:32], lease, handoff.generation, handoff.previous, pins,
+                        handoff.deployment, deployment)
         record = {"intent": intent.id, **bound}
         if kind != "none" and evidence != record:
             return self.recover(entry, attempts, Failure.APPLY)  # Recorded for another handoff.
@@ -376,21 +415,22 @@ class Driver:
         if kind == "none" and executor.ready_digest(self.db, deploys.get(self.db, id=self.id, clock=self.clock)) is None:
             failure = Failure.APPLY if retirement.began(self.db, self.id, entry) else Failure.OUTSIDE
             return self.recovering(entry, attempts, failure)
-        seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff.components)
+        seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff)
         if seen is None:
             return Outcome.BLOCKED
-        revisions, receipt = seen
-        if kind == "none" and (receipt == intent.id or revisions != dict(handoff.previous)):
+        revisions, receipt, deployment = seen
+        if kind == "none" and (receipt == intent.id or revisions != dict(handoff.previous)
+                               or deployment != handoff.deployment):
             failure = Failure.APPLY if retirement.began(self.db, self.id, entry) else Failure.OUTSIDE
             return self.recovering(entry, attempts, failure)
-        if kind != "none" and (seen != (dict(intent.pins), intent.id) or kind == "done" and saved != intent.id):
+        if kind != "none" and (seen != (dict(intent.pins), intent.id, intent.deployment) or kind == "done" and saved != intent.id):
             return self.recovering(entry, attempts, Failure.APPLY)
 
         def admitted():
             status = self.recheck(handoff)
             if status is not retirement.Result.READY:
                 return status
-            current = installed(self.ask(self.ports.apply.observe, handoff.components), handoff.components)
+            current = installed(self.ask(self.ports.apply.observe, handoff.components), handoff)
             if current is None:
                 return retirement.Result.UNKNOWN
             if current != seen:
@@ -433,10 +473,10 @@ class Driver:
                              clock=self.clock) is not True or self.intent(entry) != ("running", record, None):
             return False  # Not proved committed: no effect.
         self.ask(self.ports.apply.apply, intent)
-        seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff.components)
+        seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff)
         if seen is None:
             return Outcome.BLOCKED
-        if seen != (dict(intent.pins), intent.id):
+        if seen != (dict(intent.pins), intent.id, intent.deployment):
             return self.recovering(entry, attempts, Failure.APPLY)  # Refused, partial or not ours.
         return self.settle(handoff, attempts, record, intent, seen[0])
 

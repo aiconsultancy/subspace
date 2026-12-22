@@ -70,6 +70,7 @@ from engineer_deploy_model import ENDING, REQUESTABLE, DeployState, Failure, Pri
 from engineer_plan_model import PlanState
 from engineer_plans import digest
 from fleet_validate import COMMIT_SHA, Invalid
+from git_source import remote_key
 
 S = DeployState
 PASSES = 12  # store reads in one advance; each pass moves the deploy or returns
@@ -139,6 +140,7 @@ class Captured:
     writes: WriteSet
     previous: Mapping
     recovery: str
+    deployment: str | Prior | None
 
 
 class Quiesce(Protocol):
@@ -607,10 +609,16 @@ class Driver:
             return Refusal.LOST
         if not owned(pause):
             raise Unknown("pause-unknown")
-        if admit and admitted(self.db, fresh, self.settings()) != writes:
-            return Refusal.REVOKED
+        if admit:
+            config = self.settings()
+            if admitted(self.db, fresh, config) != writes:
+                return Refusal.REVOKED
+            if writes.deployment and remote_key(config.get("deploymentRepositoryUrl")) != remote_key(
+                    fresh["target"]["deployment"]["repository"]):
+                return Refusal.REVOKED
         previous = {key: Prior.ABSENT if value is None else value for key, value in seen["revisions"].items()}
-        return Captured(entry, generation, writes, MappingProxyType(previous), seen["handle"])
+        deployment = (seen["deployment"] or Prior.ABSENT) if writes.deployment else None
+        return Captured(entry, generation, writes, MappingProxyType(previous), seen["handle"], deployment)
 
     def revalidate(self):
         """Boolean check for callers that do not need the captured write set."""

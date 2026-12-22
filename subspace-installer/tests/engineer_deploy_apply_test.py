@@ -82,6 +82,7 @@ class FakeGuard:
 class FakeApply:
     def __init__(self, guard):
         self.guard, self.revisions, self.receipt = guard, dict(PREVIOUS), None
+        self.deployment = None
         self.applied, self.observed, self.crash, self.only, self.reply = [], 0, None, None, NOREPLY
         self.before = self.after = None
 
@@ -89,7 +90,7 @@ class FakeApply:
         self.observed += 1
         if self.reply is not NOREPLY:
             return self.reply
-        return Installed({name: self.revisions[name] for name in components}, self.receipt)
+        return Installed({name: self.revisions[name] for name in components}, self.receipt, self.deployment)
 
     def apply(self, intent):
         if self.before:
@@ -97,13 +98,14 @@ class FakeApply:
         if self.crash == "before":
             raise Crash
         if (self.guard.token != intent.lease or self.guard.generation != intent.generation
-                or self.revisions != dict(intent.baseline)):
+                or self.revisions != dict(intent.baseline) or self.deployment != intent.previous_deployment):
             return  # Checked together, atomically with the first effect: something changed, so nothing is applied.
         self.applied.append(intent)
         for name in self.only or intent.pins:
             self.revisions[name] = intent.pins[name]
         if self.crash == "partial":
             raise Crash
+        self.deployment = intent.deployment
         self.receipt = intent.id
         if self.after:
             self.after()
