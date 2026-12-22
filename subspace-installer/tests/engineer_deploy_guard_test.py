@@ -519,6 +519,50 @@ class Guarded(unittest.TestCase):
             closing.__exit__()
         self.assertEqual((list(closing.descriptors), closing.acquisition, self.contend(1)), ([], None, True))
 
+    def slots(self):
+        """Two descriptor numbers the fixture owns, each holding a private placeholder file until a lease's
+        description is moved onto it (onto), so a test can rely on the numbers without relying on the allocator."""
+        placeholder = self.root / "slot.placeholder"
+        placeholder.touch()
+        found = os.stat(placeholder)
+        self.placeholder, self.mark = placeholder, (found.st_dev, found.st_ino)
+        slots = tuple(os.open(placeholder, os.O_RDONLY | os.O_CLOEXEC) for _ in range(2))
+        self.addCleanup(lambda: [os.close(slot) for slot in slots if self.slot(slot) == "placeholder"])
+        return slots
+
+    def slot(self, descriptor):
+        try:
+            found = os.fstat(descriptor)
+        except OSError:
+            return "closed"
+        return "placeholder" if (found.st_dev, found.st_ino) == self.mark else "other"
+
+    def reserve(self, slots):
+        """Hold each slot again with the placeholder once a lease has closed it, before any other descriptor can be
+        given its number. A slot that is anyone else's is never touched."""
+        for slot in slots:
+            state = self.slot(slot)
+            self.assertIn(state, ("closed", "placeholder"), "the slot is not the fixture's to reuse")
+            if state == "closed":
+                opened = os.open(self.placeholder, os.O_RDONLY | os.O_CLOEXEC)
+                if opened != slot:
+                    os.dup2(opened, slot, inheritable=False)  # Onto a closed number only.
+                    os.close(opened)
+
+    def onto(self, lease, slots):
+        """Move a just-granted lease's two locked descriptions, as the broker sent them, onto the fixture's slots
+        before any guard reads it: dup2 shares the open file description and so its lock, and the received
+        number is then closed, so no other alias holds the lock."""
+        with lease._lifecycle:
+            received = tuple(lease.descriptors)
+            self.assertEqual([self.slot(slot) for slot in slots], ["placeholder", "placeholder"])
+            self.assertFalse(set(received) & set(slots))
+            for index, (descriptor, slot) in enumerate(zip(received, slots)):
+                os.dup2(descriptor, slot, inheritable=False)
+                os.close(descriptor)
+                lease.descriptors[index] = slot
+        self.assertEqual((self.contend(0), self.contend(1)), (False, False), "the moved descriptions still lock")
+
     def guard_over(self, lease):
         return guards.InstallationGuard(lease, self.locks, pause=self.pause, store=self.store, handoff=self.handoff,
                                         db=self.db)
@@ -632,14 +676,22 @@ class Guarded(unittest.TestCase):
                 self.assertIsNone(late.lease(), "the acquisition stays claimed after its guard ends")
         with self.held() as fresh:
             self.assertIsNotNone(fresh.lease(), "a genuinely new acquisition can be claimed")
-        grants = []
+        slots, grants = self.slots(), []
         for _ in range(2):  # Two leases in turn, each leaving its guard unclosed, as if leaked.
             with reapplier.Lease(self.spawn) as lease:
-                grants.append((tuple(lease.descriptors), self.guard_over(lease)))
-                self.assertIsNotNone(grants[-1][1].lease())
+                self.onto(lease, slots)
+                grants.append((lease.acquisition, self.guard_over(lease)))
+                self.assertIsNotNone(grants[-1][1].lease(), "live on its own lease")
+            self.assertEqual((self.contend(0), self.contend(1)), (True, True), "no alias kept a lock")
+            self.reserve(slots)
         with reapplier.Lease(self.spawn) as lease:
+            self.onto(lease, slots)
             guard = self.guard_over(lease)
-            self.assertEqual(grants[0][0], tuple(lease.descriptors), "the same descriptor numbers and files")
+            self.assertEqual(tuple(lease.descriptors), slots, "the same descriptor numbers")
+            self.assertEqual([guards.identity(slot) for slot in slots],
+                             [(found.st_dev, found.st_ino) for found in map(os.stat, self.locks)], "and files")
+            self.assertEqual(len({id(acquisition) for acquisition in (lease.acquisition, *dict(grants))}), 3,
+                             "three distinct grants")
             self.assertEqual([earlier.lease() for _, earlier in grants], [None, None],
                              "an earlier lease's guard never serves a later one")
             self.assertIsNotNone(guard.lease())
