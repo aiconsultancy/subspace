@@ -72,6 +72,12 @@ class Reply(str, Enum):
     NOT_FOUND = "not-found"
     ANSWERED = "answered"
     REASKED = "reask-recorded"
+    DEPLOY = "deploy-admitted"
+    DEPLOY_STATUS = "deploy-status"
+    CHECK = "check-admitted"
+    REPAIR = "repair-admitted"
+    DEFER = "deferred"
+    RESUME = "resumed"
     UPDATE_QUEUED = "update-queued"
     UPDATE_UNCONFIRMED = "update-unconfirmed"
 
@@ -242,7 +248,51 @@ ANSWER = Operation("answer", False, decode_answer, answer_decision,
 
 REASK = Operation("reask", False, decode_reask, request_reask,
                   {Reply.REASKED: bare, Reply.NOT_FOUND: bare, Reply.NOT_AUTHORISED: bare})
+
+
+def deploy_operations():
+    import engineer_deploy_requests as controls
+
+    def operation(name, action, success, parse_body):
+        def handle_control(journal, args):
+            try:
+                result = action(journal.db, **args)
+            except controls.deploys.DeployWaiting:
+                return Reply.RETRY, {}
+            except LookupError:
+                return Reply.NOT_FOUND, {}
+            except controls.deploys.DeployRefused:
+                return Reply.INVALID, {}
+            except (OSError, ValueError):
+                return Reply.UNAVAILABLE, {}
+            if name == "deploy-status":
+                if not result and "rollout" not in args:
+                    return Reply.NOT_FOUND, {}
+                result = {"runs": result}
+                if len(encode_frame({"reply": success, **result})) > MAX_FRAME:
+                    return Reply.UNAVAILABLE, {}
+            if result is False:
+                return Reply.INVALID, {}
+            return success, {} if result is True else result
+
+        return Operation(name, False, controls.decode, handle_control, {success: parse_body, Reply.NOT_FOUND: bare})
+
+    def repair(journal, request):
+        kind, body = submit_request(journal, request)
+        return (Reply.REPAIR if kind == Reply.ADMITTED else kind), body
+
+    return {op.name: op for op in (
+        operation("deploy", controls.submit, Reply.DEPLOY, controls.deployed),
+        operation("deploy-status", controls.lookup, Reply.DEPLOY_STATUS, controls.records),
+        operation("check-now", controls.check, Reply.CHECK, controls.checked),
+        Operation("repair", True, controls.decode, repair, {Reply.REPAIR: admitted, Reply.REUSED: bare}),
+        operation("defer", controls.deploys.hold, Reply.DEFER, bare),
+        operation("resume", controls.deploys.release, Reply.RESUME, bare),
+    )}
+
+
 if updates.UPDATE_ENABLED:
+    OPERATIONS.update(deploy_operations())
     OPERATIONS.update(answer=ANSWER, reask=REASK)
 
 
@@ -496,6 +546,8 @@ def parser():
     update = verbs.add_parser("update-check", help="ask the Engineer to prepare an update")
     update.set_defaults(handler=update_check)
     if updates.UPDATE_ENABLED:
+        import engineer_deploy_requests
+        engineer_deploy_requests.verbs(verbs, deploy_control, request_number, request_id)
         answer_verb(verbs)
         retry = verbs.add_parser("reask", help="permit one more proposal after checking the earlier send")
         retry.add_argument("plan", type=request_number)
@@ -510,6 +562,22 @@ def exchange_or_retry(request):
         return exchange(request)
     except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
         return Reply.RETRY, None
+
+
+def deploy_control(args):
+    request = {k: v for k, v in vars(args).items() if k not in ("handler", "verb") and v is not None}
+    request["op"] = args.verb
+    if args.verb == "repair":
+        request.setdefault("requestID", str(uuid.uuid4()))
+    kind, body = exchange_or_retry(request)
+    if kind in REFUSALS:
+        sys.exit(REFUSALS[kind])
+    if kind is Reply.RETRY:
+        hint = " Retry with --request-id " + request["requestID"] if args.verb == "repair" else ""
+        sys.exit("Engineer control unconfirmed." + hint)
+    if kind is Reply.REPAIR:
+        body = {"id": body}
+    print(json.dumps({"reply": kind.value, **(body or {})}))
 
 
 def update_check(_args):

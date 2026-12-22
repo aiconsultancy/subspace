@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Exercise the gated deployment verbs through the normal peer and journal path."""
+
+from contextlib import closing
+import sqlite3
+import unittest
+from unittest.mock import patch
+import uuid
+
+import engineer_requests_test as socket_tests
+from engineer_deploys_test import CONFIG, selected
+import engineer_deploy_requests as controls
+from engineer_plans import digest, PlanState, PlanStore
+import engineer_requests as intake
+
+
+class Controls(socket_tests.Fixture):
+    def setUp(self):
+        super().setUp()
+        for change in (patch.dict(intake.OPERATIONS, intake.deploy_operations()),
+                       patch.object(controls.deploys, "read_inventory_config", return_value=CONFIG)):
+            change.start()
+            self.addCleanup(change.stop)
+        with closing(sqlite3.connect(self.database)) as db:
+            plans = PlanStore(db)
+            plan = plans.create("scope", selected(), {})
+            self.assertTrue(plans.transition(plans.get(plan.id), PlanState.READY, selected=selected()))
+            self.args = dict(plan=plan.id, targetDigest=digest(selected()), rollout="wave")
+
+    def send(self, op, **args):
+        frame = {"op": op, **args}
+        messages = self.handle(frame)[1]
+        self.assertEqual(messages[0], {"reply": "ready"})
+        reply = messages[1]
+        intake.parse(intake.replies(intake.OPERATIONS[op]), reply)
+        return reply
+
+    def test_submit_replay_status_hold_release(self):
+        first = self.send("deploy", **self.args, now=True)
+        self.assertFalse(first["reused"])
+        self.assertEqual(self.send("deploy", **self.args), {**first, "reused": True})
+        key = first["key"]
+        self.assertEqual(self.send("defer", key=key, reason="maintenance"), {"reply": "deferred"})
+        held = self.send("deploy-status", key=key)
+        self.assertEqual(held, self.send("deploy-status", id=first["id"]))
+        self.assertEqual(held, self.send("deploy-status", rollout="wave"))
+        self.assertEqual(held["runs"][0]["state"], "held")
+        self.assertNotIn("target", held["runs"][0])
+        self.assertEqual(self.send("resume", key=key), {"reply": "resumed"})
+        self.assertEqual(self.send("deploy-status", key=key)["runs"][0]["state"], "queued")
+        self.assertEqual(self.send("deploy-status", id=999), {"reply": "not-found"})
+
+    def test_repair_and_check_are_idempotent_during_fleet_hold(self):
+        self.send("defer", reason="maintenance")
+        first = self.send("check-now")
+        self.assertEqual(first["reply"], "check-admitted")
+        self.assertEqual(first, self.send("check-now"))
+        key = str(uuid.uuid4())
+        repair = self.send("repair", requestID=key, target="example.service")
+        self.assertEqual(repair["reply"], "repair-admitted")
+        self.assertEqual(repair, self.send("repair", requestID=key, target="example.service"))
+        self.assertEqual(self.send("repair", requestID=key), {"reply": "reused"})
+        self.assertEqual(self.rows("SELECT target FROM model_jobs"), [("example.service",)])
+        self.assertEqual(self.send("resume"), {"reply": "resumed"})
+
+    def test_malformed_controls_and_outsiders_cannot_release_a_hold(self):
+        self.send("defer", reason="window")
+        for op, args in (("deploy", {**self.args, "now": 1}), ("deploy", {**self.args, "components": []}),
+                         ("deploy", {**self.args, "plan": True}), ("deploy-status", dict(id=1, rollout="wave")),
+                         ("check-now", dict(uid=0)), ("repair", dict(target="../x")), ("defer", dict(reason="")),
+                         ("resume", dict(key=None)), ("resume", dict(key="")), ("resume", dict(keys="abc"))):
+            self.assertEqual(self.send(op, **args), {"reply": "invalid"})
+        self.assertEqual(self.handle({"op": "resume"}, socket_tests.OUTSIDER)[1], [{"reply": "not-authorised"}])
+        run = self.send("deploy", **self.args, now=True)
+        self.assertEqual(self.send("deploy-status", id=run["id"])["runs"][0]["state"], "held")
+
+    def test_cli_and_response_bound(self):
+        with patch.object(intake.updates, "UPDATE_ENABLED", True):
+            parser = intake.parser()
+        args = parser.parse_args(["deploy", "1", self.args["targetDigest"], "--now", "--rollout", "wave"])
+        with patch.object(intake, "exchange_or_retry", return_value=(intake.Reply.INVALID, None)) as exchange:
+            with self.assertRaises(SystemExit):
+                args.handler(args)
+            exchange.assert_called_once_with({"op": "deploy", **self.args, "now": True, "retry": False})
+        self.send("deploy", **self.args)
+        with patch.object(intake, "MAX_FRAME", 160):
+            self.assertEqual(self.send("deploy-status", rollout="wave"), {"reply": "unavailable"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,126 @@
+"""Local deployment controls. Admission uses the socket's existing grant and never runs a job inline."""
+
+import re
+import uuid
+
+import engineer_deploy_status as status
+import engineer_deploys as deploys
+from engineer_model import Request, valid_request_number, valid_text
+from engineer_plans import checked_name, digest
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("Invalid deployment control")
+
+
+def fingerprint(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+
+
+def decode(peer, frame):
+    op = frame["op"]
+    args = {k: v for k, v in frame.items() if k != "op"}
+    if "key" in args:
+        require(fingerprint(args["key"]))
+    if "rollout" in args:
+        checked_name(args["rollout"])
+    if op == "deploy":
+        require(args.keys() <= {"plan", "targetDigest", "components", "rollout", "retry", "now"})
+        require(valid_request_number(args["plan"]) and fingerprint(args["targetDigest"]))
+        for flag in ("now", "retry"):
+            require(type(args.get(flag, False)) is bool)
+        if "components" in args:
+            names = args["components"]
+            require(isinstance(names, list) and names and all(isinstance(n, str) for n in names))
+        args["target_digest"] = args.pop("targetDigest")
+    elif op == "deploy-status":
+        require(len(args) == 1 and args.keys() <= {"id", "rollout", "key"})
+        if "id" in args:
+            require(valid_request_number(args["id"]))
+    elif op == "check-now":
+        require(not args)
+    elif op == "repair":
+        require(args.keys() <= {"target", "requestID"})
+        key = args.get("requestID", str(uuid.uuid4()))
+        require(isinstance(key, str))
+        target = args.get("target")
+        return Request(peer.channel, str(uuid.UUID(key)), "Check health and repair faults.", target)
+    elif op == "defer":
+        require(args.keys() <= {"key", "until", "reason"})
+        require(valid_text(args["reason"], deploys.REASON_LIMIT))
+        if "until" in args:
+            require(valid_request_number(args["until"]))
+    else:
+        require(op == "resume" and args.keys() <= {"key"})
+    return args
+
+
+def record(row):
+    """Keep installer inputs, free text, recovery data and evidence off the socket."""
+    return status.run(row, plan=row["plan"], scope=row["scope"], attempt=row["attempts"],
+                      targetDigest=digest(row["target"]), due=row["due"], updated=row["updated"])
+
+
+def lookup(db, **args):
+    if "rollout" in args:
+        return [record(row) for row in deploys.runs_for_rollout(db, **args)]
+    row = deploys.get(db, **args)
+    return [record(row)] if row else []
+
+
+def submit(db, **args):
+    number, key, reused = deploys.submit(db, **args)
+    return {"id": number, "key": key, "reused": reused}
+
+
+def check(db):
+    run, result = status.check_now(db)
+    return {"id": run, "check": result}
+
+
+def deployed(body):
+    require(body.keys() == {"id", "key", "reused"} and valid_request_number(body["id"])
+            and fingerprint(body["key"]) and type(body["reused"]) is bool)
+    return body
+
+
+def checked(body):
+    require(body.keys() == {"id", "check"} and all(valid_request_number(v) for v in body.values()))
+    return body
+
+
+def records(body):
+    require(body.keys() == {"runs"} and isinstance(body["runs"], list))
+    for row in body["runs"]:
+        require(isinstance(row, dict) and valid_request_number(row.get("id")) and fingerprint(row.get("key"))
+                and fingerprint(row.get("targetDigest")) and isinstance(row.get("state"), str))
+    return body
+
+
+def verbs(parsers, handler, number, request_id):
+    def verb(name):
+        parser = parsers.add_parser(name, allow_abbrev=False)
+        parser.set_defaults(handler=handler)
+        return parser
+
+    deploy = verb("deploy")
+    deploy.add_argument("plan", type=number)
+    deploy.add_argument("targetDigest")
+    deploy.add_argument("--components", nargs="+")
+    deploy.add_argument("--rollout")
+    deploy.add_argument("--retry", action="store_true")
+    deploy.add_argument("--now", action="store_true")
+    selector = verb("deploy-status").add_mutually_exclusive_group(required=True)
+    selector.add_argument("--id", type=number)
+    selector.add_argument("--key")
+    selector.add_argument("--rollout")
+    verb("check-now")
+    repair = verb("repair")
+    repair.add_argument("--target")
+    repair.add_argument("--request-id", dest="requestID", type=request_id)
+    defer = verb("defer")
+    defer.add_argument("--key")
+    defer.add_argument("--reason", required=True)
+    defer.add_argument("--until", type=number, help="Unix time in seconds")
+    verb("resume").add_argument("--key")
