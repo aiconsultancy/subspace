@@ -39,7 +39,7 @@ class FakeGuard:
     def lease(self):
         return self.tokens.pop(0) if self.tokens else self.token
 
-    def handoff(self, deploy):
+    def handoff(self, deploy, admit=True):
         self.handoffs.append(deploy["id"])
         if self.lost:
             return None if self.lost is True else self.lost()

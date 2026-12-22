@@ -14,7 +14,8 @@ The ports (Ports) are injected; their production adapters are not defined yet:
   through it: recording the intent, the effect, its observation and the durable receipt with the move to migrating
   are one section, so no new owner can take over before the receipt. An earlier lease check is not a fence.
   Recovery needs the lease only, never the pause, so a lost pause cannot block it.
-- guard.handoff(deploy) gives the Handoff the pre-apply step left: the quiesce entry, the pause generation it holds,
+- guard.handoff(deploy, admit) checks admission for new effects only. A confirmed executor refusal goes to
+  recovery even before an intent, so recovery can unwind the pause. Otherwise it gives the Handoff the pre-apply step left: the quiesce entry, the pause generation it holds,
   the scope, the target digest, the recovery-store ID of the recovery point, the components it captured and their
   previous revisions (a commit, or ABSENT for confirmed not installed); None when there is none. It must match the
   deploy record exactly (entry, scope, target, previous, and the recovery handle the record holds); anything else is
@@ -125,7 +126,7 @@ class Installed:
 class Guard(Protocol):
     def lease(self) -> str | None: ...
     def guarded(self, lease: str, generation: str | None, write) -> Outcome | bool: ...
-    def handoff(self, deploy: Mapping) -> Handoff | None: ...
+    def handoff(self, deploy: Mapping, admit: bool) -> Handoff | executor.Refusal | None: ...
     def fenced(self, handoff: Handoff) -> bool: ...
 
 
@@ -183,18 +184,17 @@ def checked(handoff, deploy):
         return None
 
 
-def captured_handoff(db, deploy, ports, *, config=None, clock=time.time):
+def captured_handoff(db, deploy, ports, *, admit=True, config=None, clock=time.time):
     """Implement Guard.handoff under the caller's lease with the executor's quiesce and capture ports.
 
     An observation failure propagates to the driver's unknown path. Rechecking the live pause and
     holding it across effects remain the guard's responsibility.
     """
-    proof = executor.verified_capture(db, deploy, ports, config=config, clock=clock)
-    if proof is None:
-        return None
-    previous = {name: Prior.ABSENT if value is None else value for name, value in proof.record["revisions"].items()}
-    return checked(Handoff(proof.entry, proof.generation, deploy["scope"], digest(deploy["target"]),
-                           proof.record["handle"], proof.writes.components, previous), deploy)
+    proof = executor.verified_capture(db, deploy, ports, admit=admit, config=config, clock=clock)
+    if isinstance(proof, executor.Refusal):
+        return proof
+    return Handoff(proof.entry, proof.generation, deploy["scope"], digest(deploy["target"]),
+                   proof.recovery, proof.writes.components, proof.previous)
 
 
 def installed(seen, components):
@@ -283,15 +283,19 @@ class Driver:
             return Outcome.DENIED
         self.lease, entry, attempts = lease, entry_of(deploy), deploy["attempts"]
         kind, evidence, saved = self.intent(entry) if entry else ("none", None, None)
-        raw = self.ask(self.ports.guard.handoff, deploy)
-        handoff = None if raw is UNKNOWN else checked(raw, deploy)
+        raw = self.ask(self.ports.guard.handoff, deploy, kind == "none")
+        if isinstance(raw, executor.Refusal):
+            return self.recover(entry, attempts, Failure.APPLY)
+        if raw is UNKNOWN and kind != "foreign":
+            return Outcome.BLOCKED
+        handoff = checked(raw, deploy)
         fence = self.ask(self.ports.guard.fenced, handoff) if handoff else UNKNOWN
         if kind == "none" and not retirement.began(self.db, self.id, entry):
             if handoff is None or fence is not True:
                 return Outcome.STALE
         elif kind == "foreign":
             return self.recover(entry, attempts, Failure.APPLY)  # Another intent's record, or an unreadable one.
-        elif raw is UNKNOWN or handoff is not None and fence is not True and fence is not False:
+        elif handoff is not None and fence is not True and fence is not False:
             return Outcome.BLOCKED
         elif handoff is None or fence is False:
             return self.recover(entry, attempts, Failure.APPLY)  # Began, and its pause or handoff is gone.
@@ -309,6 +313,16 @@ class Driver:
         return self.section(lambda: self.reconcile(handoff, attempts, record, intent, kind, saved),
                             handoff.generation)
 
+    def recheck(self, handoff, attempts, *, admit):
+        """Inside the guarded section, defer on outage and unwind confirmed loss through recovery."""
+        deploy = deploys.get(self.db, id=self.id, clock=self.clock)
+        current = self.ask(self.ports.guard.handoff, deploy, admit)
+        if current is UNKNOWN:
+            return Outcome.BLOCKED
+        if checked(current, deploy) != handoff:
+            return self.recovering(handoff.entry, attempts, Failure.APPLY)
+        return None
+
     def reconcile(self, handoff, attempts, record, intent, kind, saved):
         """Observe and use the evidence under the same lease and pause generation."""
         entry = handoff.entry
@@ -323,15 +337,9 @@ class Driver:
             return self.recovering(entry, attempts, failure)
         if kind != "none" and (seen != (dict(intent.pins), intent.id) or kind == "done" and saved != intent.id):
             return self.recovering(entry, attempts, Failure.APPLY)
-        # Recheck admission after entering the guarded section and observing the baseline.
-        deploy = deploys.get(self.db, id=self.id, clock=self.clock)
-        current = self.ask(self.ports.guard.handoff, deploy)
-        if current is UNKNOWN:
-            return Outcome.BLOCKED
-        if checked(current, deploy) != handoff:
-            if kind == "none" and not retirement.began(self.db, self.id, entry):
-                return Outcome.STALE
-            return self.recovering(entry, attempts, Failure.APPLY)
+        refused = self.recheck(handoff, attempts, admit=kind == "none")
+        if refused is not None:
+            return refused
         status = retirement.retire_once(self.db, self.id, self.ports.identities, handoff, intent.id, intent.pins,
                                         self.lease, self.clock, started=kind != "none")
         if status is retirement.Result.UNKNOWN:
@@ -353,6 +361,10 @@ class Driver:
         if deploys.mark_step(self.db, self.id, f"apply:{entry}", StepState.RUNNING, evidence=record,
                              clock=self.clock) is not True or self.intent(entry) != ("running", record, None):
             return False  # Not proved committed: no effect.
+        # Retirement can run external work. Recheck after its receipt and the durable apply intent.
+        refused = self.recheck(handoff, attempts, admit=True)
+        if refused is not None:
+            return refused
         self.ask(self.ports.apply.apply, intent)
         seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff.components)
         if seen is None:

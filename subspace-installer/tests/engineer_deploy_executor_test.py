@@ -232,7 +232,8 @@ class Driver(unittest.TestCase):
             handoff.previous["subspace"] = "c" * 40
         self.assertEqual(self.snapshot(), before)
         self.quiesce.interrupt(entry)
-        self.assertIsNone(apply.captured_handoff(self.db, deploy, self.ports, config=self.config, clock=self.clock))
+        self.assertIs(apply.captured_handoff(self.db, deploy, self.ports, config=self.config, clock=self.clock),
+                      executor.Refusal.LOST)
 
     def through_apply(self):
         from engineer_deploy_apply_test import FakeApply, FakeGuard, Identities
@@ -240,7 +241,7 @@ class Driver(unittest.TestCase):
         deploy_id, _ = self.submit(self.ready(selected(deployment=False, settings=False)))
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
         guard = FakeGuard()
-        guard.handoff = lambda deploy: apply.captured_handoff(self.db, deploy, self.ports,
+        guard.handoff = lambda deploy, admit: apply.captured_handoff(self.db, deploy, self.ports, admit=admit,
                                                               config=self.config, clock=self.clock)
         effect = FakeApply(guard)
         effect.revisions = self.get(deploy_id)["previous"]
@@ -262,6 +263,7 @@ class Driver(unittest.TestCase):
                 elif change == "retaken":
                     self.quiesce.interrupt(self.entry(deploy_id))
                 elif change == "withdrawn":
+                    expected = apply.Outcome.MIGRATING  # The effect already has its matching receipt.
                     plan = self.plans.get(self.get(deploy_id)["plan"])
                     self.plans.invalidate_ready(plan.scope, {"moved": True})
                 elif change == "unverified":
@@ -279,8 +281,27 @@ class Driver(unittest.TestCase):
         ports.identities.required = True
         plan = self.plans.get(self.get(deploy_id)["plan"])
         ports.guard.before_write = lambda: self.plans.invalidate_ready(plan.scope, {"moved": True})
-        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.STALE)
+        self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.RECOVERING)
         self.assertEqual((ports.identities.calls, ports.apply.applied), ([], []))
+
+    def test_withdrawal_before_or_during_retirement_unwinds_without_replacing_components(self):
+        for during in (True, False):
+            with self.subTest(during=during):
+                self.setUp()
+                deploy_id, ports = self.through_apply()
+                ports.identities.required = True
+                plan = self.plans.get(self.get(deploy_id)["plan"])
+
+                def withdraw():
+                    self.plans.invalidate_ready(plan.scope, {"moved": True})
+
+                if during:
+                    ports.identities.after = withdraw
+                else:
+                    withdraw()
+                self.assertIs(apply.tick(self.db, deploy_id, ports, clock=self.clock), apply.Outcome.RECOVERING)
+                self.assertEqual(len(ports.identities.calls), int(during))
+                self.assertFalse(ports.apply.applied)
 
     def test_revalidate_rechecks_both_steps_and_the_capture_receipt_after_observation(self):
         for step, column, value in (("capture", "receipt", "rp-elsewhere-0001"),

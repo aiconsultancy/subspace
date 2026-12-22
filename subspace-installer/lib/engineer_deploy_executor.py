@@ -4,7 +4,8 @@ verifying, resuming and recovery are a later change. It decides; engineer_deploy
 journal another way.
 
     advance(db, deploy_id, ports, *, config, clock) -> Outcome
-    revalidate(db, deploy_id, ports, *, config, clock) -> bool   the apply consumer's check before its first effect
+    revalidate(db, deploy_id, ports, *, config, clock) -> bool   the boolean pre-effect check
+    verified_capture(db, deploy, ports, *, admit, config, clock) -> Captured | Refusal   the guard's live proof
     write_set(deploy, config, target_digest) -> WriteSet | None   the admission rules without the plan row (pure)
 
 Admission. A deploy starts only from a plan that is still ready with the same selection, a target that the planner's
@@ -60,11 +61,12 @@ import json
 import re
 import secrets
 import time
+from types import MappingProxyType
 from typing import Protocol
 
 from engineer_config import CONFIG_PATH, check_inventory, read_inventory_config
 import engineer_deploys as deploys
-from engineer_deploy_model import ENDING, REQUESTABLE, DeployState, Failure, StepState
+from engineer_deploy_model import ENDING, REQUESTABLE, DeployState, Failure, Prior, StepState
 from engineer_plan_model import PlanState
 from engineer_plans import digest
 from fleet_validate import COMMIT_SHA, Invalid
@@ -108,8 +110,9 @@ class Absent(Enum):
     NONE = "none"  # no recovery point was taken under this entry
 
 
-class Prior(Enum):
-    ABSENT = "absent"  # confirmed not installed before: unlike an unknown revision, which is no proof
+class Refusal(Enum):
+    LOST = "lost"
+    REVOKED = "revoked"
 
 
 WriteSet = deploys.WriteSet
@@ -134,7 +137,8 @@ class Captured:
     entry: str
     generation: str
     writes: WriteSet
-    record: dict
+    previous: Mapping
+    recovery: str
 
 
 class Quiesce(Protocol):
@@ -156,6 +160,10 @@ class Ports:
 
 class Unknown(Exception):
     """The step cannot be shown safe: unwind, then fail. Its argument is a fixed reason code."""
+
+
+class Contradiction(Unknown):
+    """The port returned readable evidence inconsistent with the frozen capture."""
 
 
 class Unreadable(Exception):
@@ -231,23 +239,23 @@ def projected(seen, entry, generation, writes):
             or not all(type(item) is str for item in (*footprint.components, *footprint.settings))
             or tuple(footprint) != tuple(writes) or not isinstance(seen.revisions, Mapping)
             or not all(type(name) is str for name in seen.revisions) or set(seen.revisions) != set(writes.components)):
-        raise Unknown("capture-unproved")
+        raise Contradiction("capture-unproved")
     revisions = {name: prior(seen.revisions[name]) for name in writes.components}
     if writes.deployment:
         deployment = {"deployment": prior(seen.deployment)}
     elif seen.deployment is None:
         deployment = {}
     else:
-        raise Unknown("capture-unproved")
+        raise Contradiction("capture-unproved")
     artefacts = list(seen.artefacts) if type(seen.artefacts) in (tuple, list) else []
     if (not plain(seen.handle, STORE_ID) or not plain(seen.data_point, STORE_ID)
             or not plain(seen.config_digest, DIGEST) or not 0 < len(artefacts) <= ARTEFACTS
             or not all(plain(item, STORE_ID) for item in artefacts)):
-        raise Unknown("capture-unproved")
+        raise Contradiction("capture-unproved")
     record = {"handle": seen.handle, "revisions": revisions, **deployment, "artefacts": artefacts,
               "configDigest": seen.config_digest, "dataPoint": seen.data_point}
     if len(json.dumps(record).encode()) > deploys.EVIDENCE_LIMIT:
-        raise Unknown("capture-unproved")  # A deterministic refusal, never a truncated proof.
+        raise Contradiction("capture-unproved")  # A deterministic refusal, never a truncated proof.
     return record
 
 
@@ -257,7 +265,7 @@ def prior(value):
         return None
     if plain(value, COMMIT_SHA):
         return value
-    raise Unknown("capture-unproved")
+    raise Contradiction("capture-unproved")
 
 
 def handover(record):
@@ -561,47 +569,47 @@ class Driver:
             self.unwind(entry, str(error), FAILED)
         return None
 
-    def verified_capture(self, deploy):
-        """Under the caller's lease, return Captured, None for confirmed loss, or raise on an unreadable observation."""
+    def verified_capture(self, deploy, *, admit):
+        """Under the caller's lease. Only new effects need live admission. A receipt needs its original proof."""
         entry, writes = frozen(deploy["phase_inputs"])
-        if (deploy["state"] != S.APPLYING.value or entry is None or writes is None
-                or admitted(self.db, deploy, self.settings()) != writes):
-            return None
+        if deploy["state"] != S.APPLYING.value or entry is None or writes is None:
+            return Refusal.LOST
         generation = self.generation(entry)
         if generation is None:
-            return None
+            return Refusal.LOST
         capture = observe(self.ports.capture, entry)
         pause = observe(self.ports.quiesce, entry)
         if (pause is Pause.NONE or pause is Pause.PARTIAL or owned(pause) and pause.generation != generation
                 or capture is Absent.NONE):
-            return None
+            return Refusal.LOST
         if not owned(pause) or type(capture) is not Recovery:
             raise Unknown("capture-unknown")
-        if (capture.verified is False or plain(capture.entry, ENTRY) and capture.entry != entry
-                or plain(capture.pause, GENERATION) and capture.pause != generation):
-            return None
-        seen = proof(capture, entry, generation, writes)
-        # Re-read the plan, frozen inputs and both step records after the last port call.
+        try:
+            seen = proof(capture, entry, generation, writes)
+        except Contradiction:
+            return Refusal.LOST
         fresh = self.read()
         if (any(fresh[key] != deploy[key] for key in ("plan", "key", "scope", "target", "previous", "recovery",
                                                      "state", "attempts", "phase_inputs"))
-                or admitted(self.db, fresh, self.settings()) != writes
                 or handover(seen) != (fresh["previous"], fresh["recovery"])
                 or not self.recorded_capture(entry, generation, seen)):
-            return None
-        return Captured(entry, generation, writes, seen)
+            return Refusal.LOST
+        if admit and admitted(self.db, fresh, self.settings()) != writes:
+            return Refusal.REVOKED
+        previous = {key: Prior.ABSENT if value is None else value for key, value in seen["revisions"].items()}
+        return Captured(entry, generation, writes, MappingProxyType(previous), seen["handle"])
 
     def revalidate(self):
         """Boolean check for callers that do not need the captured write set."""
         try:
-            return self.verified_capture(self.read()) is not None
+            return isinstance(self.verified_capture(self.read(), admit=True), Captured)
         except (Unknown, Unreadable):
             return False
 
 
-def verified_capture(db, deploy, ports, *, config=None, clock=time.time):
+def verified_capture(db, deploy, ports, *, admit, config=None, clock=time.time):
     """The apply guard's read-only check, with the caller holding the driver lease."""
-    return Driver(db, deploy["id"], ports, config, clock).verified_capture(deploy)
+    return Driver(db, deploy["id"], ports, config, clock).verified_capture(deploy, admit=admit)
 
 
 def advance(db, deploy_id, ports, *, config=None, clock=time.time):

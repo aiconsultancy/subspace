@@ -13,12 +13,8 @@ from types import MappingProxyType
 from typing import Protocol
 
 import engineer_deploys as deploys
-from engineer_deploy_model import StepState
+from engineer_deploy_model import Prior, StepState
 from engineer_plans import digest
-
-
-class Prior(Enum):
-    ABSENT = "absent"
 
 
 @dataclass(frozen=True)
