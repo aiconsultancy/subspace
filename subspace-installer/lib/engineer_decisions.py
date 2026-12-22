@@ -326,14 +326,24 @@ class Closed:
 
 def verified_proposal(decision, expected, recorder):
     """Check the detailed response, not the summary returned by the tag search."""
-    keys = ("projectId", "title", "decision", "context", "implications", "choices", "tags",
-            "madeByType", "madeByAgentRank", "madeByAgentModel")
-    name = decision.get("madeByAgentName")
-    if (not isinstance(name, str) or name.lower() != expected["madeByAgentName"].lower()
-            or any(decision.get(key) != expected[key] for key in keys)):
-        raise InvalidDecision("The proposal or tested options no longer match the question")
     if recorder is not None and decision.get("recordedByUserId") != recorder:
         raise InvalidDecision("The proposal does not belong to the enrolled recorder")
+    keys = ("projectId", "title", "decision", "context", "implications", "choices", "tags")
+    if any(decision.get(key) != expected[key] for key in keys):
+        raise InvalidDecision("The proposal or tested options no longer match the question")
+    # Answering a choice transfers maker attribution to the person. The recorder stays the Engineer.
+    if decision.get("madeByType") == "human":
+        person = decision.get("madeByUserId")
+        if (recorder and decision.get("status") == "accepted" and decision.get("selectedOptionId")
+                and isinstance(person, str) and person and person != recorder
+                and person == decision.get("acceptedByUserId")
+                and all(decision.get(key) is None for key in ("madeByAgentRank", "madeByAgentName", "madeByAgentModel"))):
+            return
+        raise InvalidDecision("The decision does not identify a human acceptance of this proposal")
+    name = decision.get("madeByAgentName")
+    if (not isinstance(name, str) or name.lower() != expected["madeByAgentName"].lower()
+            or any(decision.get(key) != expected[key] for key in ("madeByType", "madeByAgentRank", "madeByAgentModel"))):
+        raise InvalidDecision("The proposal maker no longer matches the Engineer")
 
 
 def poll(client, decision_id, options, seen_version, *, observe=None):
