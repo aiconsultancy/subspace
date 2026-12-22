@@ -423,7 +423,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.start(patch.object(runtime.installer_io, "ROOT_UID", os.getuid()))
         # A non-enrolled render removes stale launchers and agent socket rules.
         # Redirect both APP and the paths computed from it at import time.
-        self.installed_app = runtime.APP
+        self.installed_app = Path("/opt/subspace-fleet")  # Canonical path in the golden rendering only.
         self.start(patch.object(runtime, "APP", root / "app"))
         self.start(patch.object(runtime, "SUBSPACE_REQUEST", runtime.APP / "bin/subspace-request"))
         self.start(patch.object(runtime, "AGENT_TMPFILES", root / "tmpfiles.d" / runtime.AGENT_TMPFILES.name))

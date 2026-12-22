@@ -55,7 +55,8 @@ def staged_files(runtime, files=()):
 
 
 def installed_source(cfg, **_):
-    if runtime.APP.resolve() == Path("/opt/subspace-fleet"):
+    installed = Path("/opt/subspace-fleet")
+    if runtime.APP.is_relative_to(installed) or runtime.APP.resolve().is_relative_to(installed.resolve()):
         raise AssertionError("A staged checkout needs a fixture application directory")
     source = cfg["stargate"]
     repo, ref = source["repo"], source["ref"]

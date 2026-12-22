@@ -3037,7 +3037,7 @@ class TrackerOwnershipTests(unittest.TestCase):
                 said.clear()
                 with patch.object(fleet_setup.subprocess, "run", side_effect=run):
                     fleet_setup.ownership_check(hosted, members, config)
-            self.assertEqual(commands[0], [fleet_setup.FLEET_APP / "bin/bun", source / "src/main.ts", "subspace",
+            self.assertEqual(commands[0], [runtime.APP / "bin/bun", source / "src/main.ts", "subspace",
                                            "request", "--socket", sockets / "atlas/api.sock", "/api/v1/me"])
             self.assertEqual(said, ["no tracker project lists this fleet's GitHub repositories, so setup cannot tell "
                                     "which fleet owns its work"])
