@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_deploy_check import Collected, Outcome, expected_checks, settle  # noqa: E402
 from engineer_deploy_model import DeployState  # noqa: E402
 from engineer_deploy_proof_reader import Refusal, read  # noqa: E402
+import engineer_deploy_recheck as recheck  # noqa: E402
 import engineer_deploy_scope_verify as scope_verify  # noqa: E402
 from engineer_deploy_scope_verify import Gathered, Held, Proof, Reason, Request, prove  # noqa: E402
 from engineer_deploy_status import check_now  # noqa: E402
@@ -134,14 +135,16 @@ class Prove(unittest.TestCase):
         self.store("UPDATE deploy_checks SET verification=NULL, at=NULL")
         repo = target["deployment"]["repository"]
         self.config["deploymentRepositoryUrl"] = repo
-        return scope_verify.installed.LocalPins(repo, A, {"subspace": (pin("subspace")["repository"], A)})
+        return recheck.installed.LocalPins(repo, A, {"subspace": (pin("subspace")["repository"], A)})
 
     def recheck(self, receipt, collect=None):
         def batch():
             return Collected(self.verification(), {"checks": dict.fromkeys(EXPECTED, AT), "pins": {"subspace": AT}})
 
-        with mock.patch.object(scope_verify.installed, "capture", return_value=receipt):
-            return scope_verify.settle_and_prove(
+        with mock.patch.object(recheck.installed, "capture", return_value=receipt) as capture:
+            if receipt is False:
+                self.addCleanup(capture.assert_not_called)
+            return recheck.settle_and_prove(
                 self.db, deploy=3, held=self.held, config=self.config, request=ADMITTED, expected=EXPECTED,
                 collect=collect or batch, drift=DRIFT, max_age=300, clock=lambda: AT)
 
@@ -159,6 +162,35 @@ class Prove(unittest.TestCase):
                               (receipt._replace(components={}), Reason.PIN_MISMATCH)]:
             self.pending_batch()
             self.assertEqual(self.recheck(local), (Outcome.SETTLED, reason))
+
+    def test_bad_config_does_not_consume_a_pending_check(self):
+        receipt = self.pending_batch()
+        self.config.clear()
+        with self.assertRaises(ValueError):
+            self.recheck(receipt)
+        self.assertIsNone(self.snapshot().check.verification)
+
+    def test_changed_request_never_probed_or_consumed(self):
+        for field in ("run", "requested"):
+            receipt = self.pending_batch()
+            self.store(f"UPDATE deploy_checks SET {field}={field}-1")
+            probe = mock.Mock()
+            self.assertEqual(self.recheck(receipt, probe), (Outcome.INVALID, None))
+            probe.assert_not_called()
+            self.assertIsNone(self.snapshot().check.verification)
+
+    def test_shared_component_is_outside_the_local_receipt_scope(self):
+        receipt = self.pending_batch()
+        self.use({**selection("subspace", "api", deployment=True), "upgrade": True},
+                 shared={"api": "fleet-b"}, deployment=True)
+        self.store("UPDATE deploy_checks SET verification=NULL, at=NULL")
+        self.config["deploymentRepositoryUrl"] = receipt.repository
+        self.assertIsInstance(self.recheck(receipt)[1], Proof)
+
+    def test_component_only_target_does_not_read_an_unrelated_receipt(self):
+        self.store("UPDATE deploy_checks SET verification=NULL, at=NULL")
+        self.config["deploymentRepositoryUrl"] = pin("deployment")["repository"]
+        self.assertIsInstance(self.recheck(False)[1], Proof)
 
     def test_identical_competitor_result_cannot_prove_the_deployment(self):
         receipt = self.pending_batch()

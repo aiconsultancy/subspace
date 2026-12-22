@@ -24,7 +24,7 @@ SCAN = SimpleNamespace(endpoints={API_CHECK: True, GATEWAY_CHECK: True})
 DEPLOY_TABLES = ("deploys", "deploy_steps", "deploy_controls", "release_failures", "status")
 
 
-class Settle(unittest.TestCase):
+class CheckFixture(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -57,6 +57,8 @@ class Settle(unittest.TestCase):
     def report(self):
         return self.db.execute("SELECT message, state FROM reports WHERE run=?", (self.run,)).fetchone()
 
+
+class Settle(CheckFixture):
     def test_a_healthy_result_is_saved_once_on_the_checks_own_run(self):
         before = self.tables(*DEPLOY_TABLES, "runs")
         self.assertIs(self.settle(), Outcome.SETTLED)
@@ -429,7 +431,6 @@ class Settle(unittest.TestCase):
         self.assertEqual(self.tables(*DEPLOY_TABLES), before)
 
 
-
 class LockedCommit(sqlite3.Connection):
     """A connection whose COMMIT finds the journal locked, as a busy writer would leave it."""
 
@@ -439,12 +440,7 @@ class LockedCommit(sqlite3.Connection):
         return super().execute(sql, *args)
 
 
-class CollectedSamples(unittest.TestCase):
-    """The private, fixture-only seam: one trusted collection handed back only by the settlement it committed."""
-
-    setUp, clock, verify, settle, tables, report = (Settle.setUp, Settle.clock, Settle.verify, Settle.settle,
-                                                    Settle.tables, Settle.report)
-
+class CollectedSamples(CheckFixture):
     def collection(self, gathered=1050, verification=None):
         """A synthetic collector's batch: its result and when each sample was gathered (after the request at 1000)."""
         verification = self.verify() if verification is None else verification
@@ -453,7 +449,7 @@ class CollectedSamples(unittest.TestCase):
             "pins": dict.fromkeys(verification["revisions"], gathered)})
 
     def collect(self, batch=None, db=None, expected=None):
-        return check._settle_collected(db or self.db, self.check, lambda: batch or self.collection(), clock=self.clock,
+        return check.settle_collected(db or self.db, self.check, lambda: batch or self.collection(), clock=self.clock,
                                        expected=check.expected_checks(sites=()) if expected is None else expected)
 
     def stored(self):
@@ -484,10 +480,10 @@ class CollectedSamples(unittest.TestCase):
 
         def racing():
             found = self.collection(gathered=1070)  # The same values, collected separately.
-            handed.append(check._settle_collected(other, self.check, lambda: winning, clock=self.clock,
+            handed.append(check.settle_collected(other, self.check, lambda: winning, clock=self.clock,
                                                   expected=check.expected_checks(sites=())))
             return found
-        outcome = check._settle_collected(self.db, self.check, racing, clock=self.clock,
+        outcome = check.settle_collected(self.db, self.check, racing, clock=self.clock,
                                           expected=check.expected_checks(sites=()))
         self.assertEqual(outcome, (Outcome.ALREADY, None))
         self.assertIs(handed[0][0], Outcome.SETTLED)
@@ -514,7 +510,7 @@ class CollectedSamples(unittest.TestCase):
                 self.assertEqual(self.stored(), before)
         for raising in (lambda: (_ for _ in ()).throw(OSError("collector down")), lambda: good.verification):
             with self.subTest(collect=raising):
-                outcome = check._settle_collected(self.db, self.check, raising, clock=self.clock,
+                outcome = check.settle_collected(self.db, self.check, raising, clock=self.clock,
                                                   expected=check.expected_checks(sites=()))
                 self.assertEqual(outcome, (Outcome.UNAVAILABLE, None), "no batch, or not a Collected one")
         locked = sqlite3.connect(self.path, factory=LockedCommit)
@@ -522,11 +518,6 @@ class CollectedSamples(unittest.TestCase):
         self.assertEqual(self.collect(good, db=locked), (Outcome.LOCKED, None), "a commit that fails")
         self.assertEqual(self.stored(), before)
         self.assertIs(self.collect(good)[0], Outcome.SETTLED, "the same batch, committed")
-
-    def test_settle_keeps_its_contract(self):
-        self.assertIs(self.settle(), Outcome.SETTLED)
-        self.assertIs(self.settle(), Outcome.ALREADY)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@ unwired, and the verification is injected (engineer_verify.verify with this atte
 
     expected_checks(sites=None, active_work=False) -> frozenset   the check names a complete result holds
     settle(db, check_id, verify, *, expected, clock) -> Outcome
-    _settle_collected(db, check_id, collect, *, expected, clock) -> (Outcome, HandBack | None)   in-process handoff
+    settle_collected(db, check_id, collect, *, expected, clock) -> (Outcome, HandBack | None)   in-process handoff
 
 The rules:
 - The trusted caller says which checks a complete result holds (expected): BASELINE, the §3 checks
@@ -36,7 +36,7 @@ The rules:
   is LOCKED, to retry; any other database error propagates. The check keeps the run check_now gave it.
 - Reports: check_now queued the run's one report ("requested"). In the same transaction its message becomes the
   result while it is still queued, by Journal.write_update's rule; once sent, it stays as it went.
-- _settle_collected is the in-process handoff to the scope verifier.
+- settle_collected is the in-process handoff to the scope verifier.
   collect() is a trusted collector's single batch, Collected(verification, samples): the §3 result and, from the
   same collection, when each sample behind it was gathered ({"checks": {name: time}, "pins": {component: time}}).
   The result is judged as settle judges it, and the samples with it before anything is written: every kept check
@@ -204,19 +204,13 @@ def settle(db, check_id, verify, *, expected, clock=time.time):
     return settled(db, check_id, verify, expected, clock)[0]
 
 
-def _settle_collected(db, check_id, collect, *, expected, clock=time.time):
-    """(Outcome, HandBack or None) for one trusted collection (the module docstring); a private, in-process handoff."""
-    batch = []
+def settle_collected(db, check_id, collect, *, expected, clock=time.time, identity=None):
+    """A non-Collected batch is unavailable. Only hand back the batch committed here. Optionally require the caller's run and request time."""
+    return settled(db, check_id, collect, expected, clock, collected=True, identity=identity)
 
-    def verify():
-        found = collect()
-        if type(found) is not Collected:
-            raise TypeError("collect() gives one Collected batch")
-        batch.append(found)
-        return found.verification
-    outcome, settlement = settled(db, check_id, verify, expected, clock,
-                                  accept=lambda record, requested: sampled(batch[0].samples, record, requested))
-    return outcome, settlement and HandBack(check_id, *settlement)
+
+def sample_time(value, requested, limit):
+    return stamp(value) is not None and limit is not None and requested < value <= limit
 
 
 def sampled(samples, record, requested):
@@ -227,16 +221,15 @@ def sampled(samples, record, requested):
     checks, pins = samples["checks"], samples["pins"]
     if not keys(checks, set(used)) or not keys(pins, tuple(record["revisions"])):
         return None  # Every kept check exactly once; pins only for the result's revisions.
-    times = [(time, used[name]) for name, time in checks.items()]
-    times += [(time, used.get("revisions")) for time in pins.values()]
-    if not all(stamp(time) is not None and limit is not None and requested < time <= limit for time, limit in times):
+    times = [(when, used[name]) for name, when in checks.items()]
+    times += [(when, used.get("revisions")) for when in pins.values()]
+    if not all(sample_time(when, requested, limit) for when, limit in times):
         return None  # Gathered after the request, and before the check entry that used it.
     return {"checks": dict(checks), "pins": dict(pins)}
 
 
-def settled(db, check_id, verify, expected, clock, accept=None):
-    """(Outcome, (run, requested, record, accepted) or None): settle's steps, and what it saved when it committed.
-    accept(record, requested), when given, must take the judged record before anything is written (else INVALID)."""
+def settled(db, check_id, verify, expected, clock, *, collected=False, identity=None):
+    """Validate the request before probing. save repeats that comparison inside the write transaction."""
     require_expected(expected)
     if db.in_transaction:
         return Outcome.BUSY, None  # The caller's own transaction: never probed under it, written into or rolled back.
@@ -249,22 +242,29 @@ def settled(db, check_id, verify, expected, clock, accept=None):
     if found is None:
         return Outcome.MISSING, None
     run, requested, saved = found
+    if identity is not None and identity != (run, requested):
+        return Outcome.INVALID, None
     if saved is not None:
         return Outcome.ALREADY, None
     try:
-        result = verify()
+        batch = verify()
+        if collected and type(batch) is not Collected:
+            return Outcome.UNAVAILABLE, None
+        result = batch.verification if collected else batch
     except Exception:  # noqa: BLE001 - an injected verification: one that raised has no result
         return Outcome.UNAVAILABLE, None
     record = checked(result, requested, int(clock()), expected)
     if isinstance(record, Outcome):
         return record, None
-    accepted = None if accept is None else accept(record, requested)
-    if accept is not None and accepted is None:
+    accepted = sampled(batch.samples, record, requested) if collected else None
+    if collected and accepted is None:
         return Outcome.INVALID, None
     if db.in_transaction:
         return Outcome.BUSY, None  # verify() left a transaction open on this connection: it stays the caller's.
     outcome = save(db, check_id, run, requested, record)
-    return outcome, (run, requested, record, accepted) if outcome is Outcome.SETTLED else None
+    if collected and outcome is Outcome.SETTLED:
+        return outcome, HandBack(check_id, run, requested, record, accepted)
+    return outcome, None
 
 
 def save(db, check_id, run, requested, record):

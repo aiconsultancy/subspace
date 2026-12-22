@@ -43,6 +43,7 @@ lib/engineer_deploy_apply.py lib/engineer_deploy_apply.py 0644
 lib/engineer_deploy_check.py lib/engineer_deploy_check.py 0644
 lib/engineer_deploy_proof_reader.py lib/engineer_deploy_proof_reader.py 0644
 lib/engineer_deploy_scope_verify.py lib/engineer_deploy_scope_verify.py 0644
+lib/engineer_deploy_recheck.py lib/engineer_deploy_recheck.py 0644
 lib/engineer_verify.py lib/engineer_verify.py 0644
 lib/engineer_rollout_model.py lib/engineer_rollout_model.py 0644
 lib/engineer_probes.py lib/engineer_probes.py 0644
