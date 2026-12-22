@@ -317,10 +317,10 @@ class Run:
         pending = self.checkpoint.pending
         if pending is not None and pending.refused is not None:
             # A planner refresh can reopen polling, but it does not prove a POST failed.
-            renewed_push = not (pending.delivered or pending.create_attempted or self.checkpoint.pull)
+            renewed_window = not (pending.create_attempted or self.checkpoint.pull)
             self.update_pending(refused=None, attempted=False, observations=0, redeliveries=0,
                                 create_polls=0, visibility_polls=0,
-                                **({"reconcile_started": None, "reconcile_passes": 0} if renewed_push else {}))
+                                **({"reconcile_started": None, "reconcile_passes": 0} if renewed_window else {}))
 
     def start_reconciliation(self):
         pending = self.checkpoint.pending
@@ -530,7 +530,7 @@ class Run:
 
                 if self.plans is None:
                     raise CreateRejected("Publication requires a persistent plan store")
-                creation = CreateReservation(self.plans, pending.create_attempted, record_create)
+                creation = CreateReservation(self.plans, pending.create_attempted, record_create, self.within_budget)
                 pull = publication.bind(pending.intended, lambda: self.create_message(pending.intended, store),
                                         delivered=pending.delivered, remember=self.remember_pull, creation=creation)
             else:
@@ -576,6 +576,9 @@ class Run:
         pending = checkpoint.pending
         if pending.refused is not None:
             return Outcome.blocked({"action": pending.refused}, operator=False)
+        if not (pending.attempted or pending.delivered or pending.create_attempted or checkpoint.pull):
+            self.suspend_reconciliation()
+            pending = self.checkpoint.pending
         if recovery_due(pending.reconcile_started, int(self.clock())):
             pull = self.publication().recover(checkpoint.pull, pending.intended)
             self.confirm(pull)

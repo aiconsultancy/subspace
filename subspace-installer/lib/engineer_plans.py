@@ -220,6 +220,7 @@ class CreateReservation:
     store: "PlanStore"
     attempted: bool
     checkpoint: Callable[[bool], None]
+    before_send: Callable[[], None] = lambda: None
 
     def reserve(self, repository_id, branch):
         return self.store.change_create(repository_id, branch, True, self.checkpoint)

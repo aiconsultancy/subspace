@@ -268,6 +268,8 @@ def push_failure(result, authorization):
         return PushUnavailable("Git could not connect to publish the Engineer branch")
     ambiguous = ("connection closed", "connection reset", "unexpected disconnect", "remote end hung up",
                  "failed to report status", "timed out", "early eof")
+    if not definite and re.search(r"(?:returned error:|HTTP)\s*(?:408|429|5[0-9]{2})\b", output, re.I):
+        return PushUnconfirmed("Git reported a temporary HTTP failure during publication")
     if not definite and (result.returncode == 124 or any(word in output.lower() for word in ambiguous)):
         return PushUnconfirmed(f"Git did not confirm publication (exit {result.returncode})")
     detail = definite or next((line for line in reversed(lines) if line.strip()), f"exit {result.returncode}")
@@ -702,6 +704,7 @@ class Publication:
                     raise BranchMissing("The Engineer branch is not visible; it may be missing or the ref read may lag")
                 if visible != commit:
                     raise BranchMoved("The Engineer branch does not yet report the tested commit")
+                creation.before_send()
             except Exception:
                 creation.refused(identity, self.branch)
                 raise

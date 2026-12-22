@@ -125,6 +125,16 @@ class ForkPublicationTests(ProductionFixture):
         self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
         self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], merged)
 
+    def test_outage_before_any_write_does_not_exhaust_the_delivery_budget(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        with patch.object(fx.transport, "reply", side_effect=URLError("fixture timeout")):
+            self.assertEqual(fx.run(101)["state"], "waiting")
+        self.assertFalse(fx.pushes)
+        self.assertEqual(fx.run(201 + RECONCILIATION_SECONDS), {"plan": plan, "state": "waiting"})
+        self.assertEqual((len(fx.pushes), len(fx.local.pulls())), (1, 1))
+
     def test_legacy_handoff_can_adopt_an_operator_pull_on_the_same_plan(self):
         self.fixture.clean_release()
         fx = self.fork_publication()

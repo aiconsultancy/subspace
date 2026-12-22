@@ -607,6 +607,16 @@ class ForgeCheckTests(DeployStepTestCase):
             with patch.object(DeploymentStore, "prepare", side_effect=self.fail):
                 self.assertEqual(self.plan()["state"], "waiting")
 
+    def test_pre_write_outage_does_not_consume_the_delivery_window(self):
+        self.fx.clean_release()
+        self.deployment_remote()
+        with patch.object(self.github, "open", side_effect=URLError("fixture timeout")):
+            plan = self.plan()["plan"]
+        self.assertEqual(self.push_count, 0)
+        self.clock.now += RECONCILIATION_SECONDS + 100
+        self.assertEqual(self.plan()["state"], "waiting")
+        self.assertEqual((self.push_count, self.github.posts, self.deploy(plan).external["pull"]), (1, 1, 1))
+
     def test_first_push_ref_404_does_not_repeat_preparation_or_charge_a_failure(self):
         self.fx.clean_release()
         self.deployment_remote()

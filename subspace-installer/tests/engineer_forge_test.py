@@ -20,7 +20,7 @@ from urllib.response import addinfourl
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from engineer_forge import (CREDENTIAL, CreateLag, CreateRejected, Forge, ForgeError, HTTPFailure, NoAnswer, Publication, Pull, RateLimited, StaleHead, Unconfirmed,  # noqa: E402
-                            HeadNotVisible, PushUnavailable, ReconciliationUnavailable, merge_record, push_failure)
+                            HeadNotVisible, PushUnavailable, PushUnconfirmed, ReconciliationUnavailable, merge_record, push_failure)
 from engineer_git import ISOLATED, ORIGINAL_OBJECTS, Result, git as hardened_git, run  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git  # noqa: E402
 from engineer_plans import CreateReservation, PlanStore, StepState, digest  # noqa: E402
@@ -174,6 +174,22 @@ class ForgeTests(unittest.TestCase):
     def test_failed_connection_does_not_count_as_a_refusal(self):
         for message in ("Could not resolve host: example.com", "Failed to connect to example.com"):
             self.assertIsInstance(push_failure(Result(128, "", message), ""), PushUnavailable)
+
+    def test_http_outage_is_reconciled_and_expired_last_read_does_not_post(self):
+        for diagnostic in ("fatal: The requested URL returned error: 503", "RPC failed; HTTP 502"):
+            self.assertIsInstance(push_failure(Result(128, "", diagnostic), ""), PushUnconfirmed)
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        store = PlanStore(db)
+
+        def expired():
+            raise ReconciliationUnavailable()
+
+        reservation = CreateReservation(store, False, lambda _: None, expired)
+        with self.assertRaises(ReconciliationUnavailable):
+            self.forge.publication(BRANCH, "main").bind(SHA, lambda: ("title", "body"), creation=reservation)
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM publication_creates").fetchone()[0], 0)
 
     def test_read_only_recovery_requires_a_matching_pull(self):
         publication = self.forge.publication(BRANCH, "main")

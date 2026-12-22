@@ -303,7 +303,7 @@ class ForgePublication:
                     guard()
                 record(create_attempted=attempted)
 
-            creation = CreateReservation(self.plans, checkpoint.create_attempted, record_create)
+            creation = CreateReservation(self.plans, checkpoint.create_attempted, record_create, guard)
             return self.pull.bind(commit, lambda: (title, body), delivered=True, remember=remember, creation=creation)
         except (BranchMissing, BranchMoved):
             polls = checkpoint.ref_polls + 1
@@ -776,11 +776,17 @@ class Integrator:
                 if checkpoint.phase is Phase.PUBLISH:
                     if checkpoint.refused is not None and context.previous.attempts == 0:
                         # Attempts can reset on unrelated inputs. An attempted POST is still reserved.
-                        renewed_push = not (checkpoint.delivered or checkpoint.create_attempted or checkpoint.number)
+                        renewed_window = not (checkpoint.create_attempted or checkpoint.number)
                         record(refused=None, push_attempts=0, create_polls=0, ref_polls=0, number_polls=0,
-                               **({"reconcile_started": None, "reconcile_passes": 0} if renewed_push else {}))
+                               **({"reconcile_started": None, "reconcile_passes": 0} if renewed_window else {}))
                     if checkpoint.refused is not None:
                         raise PushRejected(checkpoint.refused)
+
+                    # Before the first write there is no delivery to reconcile.
+                    if not (checkpoint.push_attempts or checkpoint.delivered or checkpoint.create_attempted
+                            or checkpoint.number):
+                        checkpoint = replace(checkpoint, reconcile_started=None, reconcile_passes=0)
+
                     def within_budget():
                         if reconciliation_left(checkpoint.reconcile_started, context.store.now()) <= 0:
                             raise ReconciliationUnavailable()
