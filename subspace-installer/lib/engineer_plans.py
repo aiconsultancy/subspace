@@ -329,6 +329,13 @@ class PlanStore:
         return {PlanState(state).value: count for state, count in
                 self.db.execute("SELECT state, COUNT(*) FROM update_plans GROUP BY state")}
 
+    def decision_counts(self):
+        """Counts for unfinished plans only. Never fetch the question, answer or actor for status."""
+        total, answered = self.db.execute(
+            f"SELECT count(*), count(answered) FROM plan_decisions WHERE plan IN ({UNFINISHED_PLANS})"
+        ).fetchone()
+        return {"unanswered": total - answered, "answered": answered}
+
     def report(self, plan_id, scope, state, report):
         """In the caller's transaction: the observation of a plan's change of state, if report is given."""
         self._require_writer()

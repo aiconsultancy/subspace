@@ -436,7 +436,10 @@ the runner but leaves the release gate off, so the request reports unavailable.
 A queued reply, when enabled, means systemd
 accepted a start, not that any update or plan completed.
 `engineer.py status` reports the activation gate, installed planner and plan-state counts
-under `update`, without printing configuration or plan inputs. Local decision
+under `update`. Its `decisions` object counts answered and unanswered
+questions on unfinished plans. These are journal counts. An unanswered
+question may still be waiting for publication or require a local answer.
+Status omits question text, answers, configuration and plan inputs. Local decision
 answers are not available through this command.
 
 Before enabling an update runner, the installer operator stages a separate,

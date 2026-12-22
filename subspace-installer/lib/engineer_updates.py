@@ -927,8 +927,9 @@ def status(db):
     """The plans not yet final, and the latest ready plan of each scope: the `updates` part of status."""
     store = PlanStore.reader(db)
     if store is None:
-        return {"plans": {}, "updates": []}
-    return {"plans": store.counts(), "updates": [{"plan": plan.id, "scope": plan.scope, "state": plan.state.value}
+        return {"plans": {}, "updates": [], "decisions": {"unanswered": 0, "answered": 0}}
+    return {"plans": store.counts(), "decisions": store.decision_counts(),
+            "updates": [{"plan": plan.id, "scope": plan.scope, "state": plan.state.value}
                         for plan in (*store.unfinished(), *store.latest_ready())]}
 
 
