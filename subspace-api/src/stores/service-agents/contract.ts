@@ -1,3 +1,5 @@
+import type { ParsedCertificate } from "../../agent-keys";
+import type { CredentialRow } from "../credential-management/contract";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
@@ -29,7 +31,36 @@ export interface ServiceAgentEdits {
   readonly setAssignee: (organisationId: string, userId: string, assigneeId: string) => Query<void>;
 }
 
+export interface EnrolmentEdits extends ServiceAgentEdits {
+  readonly confineAndIssue: (
+    row: {
+      readonly organisationId: string;
+      readonly userId: string;
+      readonly projectId: string;
+      readonly assigneeId: string;
+      readonly createdById: string;
+    },
+    certificate: ParsedCertificate,
+    label: string | null,
+  ) => Effect.Effect<
+    CredentialRow,
+    | EffectDrizzleQueryError
+    | ReturnType<typeof import("../service-switch/refusal").serviceIdentitiesDisabled>
+  >;
+}
+
 export interface ServiceAgentStore {
+  readonly enrol: <A, E>(
+    member: Member,
+    work: (tx: EnrolmentEdits) => Effect.Effect<A, E>,
+  ) => Effect.Effect<
+    A,
+    | E
+    | SqlError
+    | EffectDrizzleQueryError
+    | ReturnType<typeof import("../service-switch/refusal").serviceIdentitiesDisabled>
+  >;
+
   /**
    * Runs a change to an existing service identity that neither activates it nor gives it a key,
    * such as its assignee's replacement, under the organisation's lock alone, as agent

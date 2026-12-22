@@ -1,3 +1,8 @@
+import { eq } from "drizzle-orm";
+import { signedInAs } from "../src/identity";
+import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
+import { users } from "../src/schema";
+import { serviceAgentStorePostgres } from "../src/stores/service-agents/postgres";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { connect } from "node:net";
 import { Effect, Exit } from "effect";
@@ -139,8 +144,33 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     );
 
   test("a service identity uses its project's decisions and nothing else", async () => {
-    const identity = await enrolled("Engineer");
-    const { key } = identity;
+    const key = agentKey();
+    const identity = await withDb((db) =>
+      Effect.gen(function* () {
+        const [person] = yield* db.select().from(users).where(eq(users.id, adminId));
+        const caller = {
+          ...signedInAs(person!, "token", "admin"),
+          tokenExpiresAt: Date.now() + 60000,
+        };
+        const store = serviceAgentStorePostgres(db);
+        const input = {
+          name: "Engineer",
+          model: "example-model",
+          fleet: "alpha",
+          projectId: own,
+          certificate: key.certificate,
+        };
+        const agent = yield* enrolServiceAgentWith(store, caller, input);
+        const duplicate = yield* Effect.flip(
+          enrolServiceAgentWith(store, caller, { ...input, name: "Engineer-copy" }),
+        );
+        expect(duplicate).toMatchObject({ status: 409 });
+        expect(
+          yield* db.select().from(users).where(eq(users.displayName, "Engineer-copy")),
+        ).toHaveLength(0);
+        return agent;
+      }),
+    );
 
     const agent = await (await api.call(`/api/v1/agents/${identity.agentId}`, admin)).json();
     expect(agent).toMatchObject({ rank: "crew", fleet: "alpha", ship: null, ircNick: null });

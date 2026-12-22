@@ -1,3 +1,9 @@
+import { eq } from "drizzle-orm";
+import { signedInAs } from "../src/identity";
+import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
+import { users } from "../src/db/sqlite-schema";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
+import { serviceAgentStoreSqlite } from "../src/stores/service-agents/sqlite";
 import { expect, test } from "bun:test";
 import { Database as SqliteFile } from "bun:sqlite";
 import { Effect } from "effect";
@@ -16,13 +22,34 @@ test("a service identity is confined on SQLite", async () => {
   const { fixture, audience, request, asOwner, owner, own, other, key, env, close } =
     await sqliteServiceStack();
   try {
+    const enrol = () =>
+      Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* openSqlite(fixture.path);
+            const [person] = yield* db.select().from(users).where(eq(users.id, owner.id));
+            const caller = {
+              ...signedInAs(person!, "provisioned"),
+              tokenExpiresAt: Date.now() + 60000,
+            };
+            const store = serviceAgentStoreSqlite(sqliteIssueActivity(db, () => Effect.void));
+            return yield* Effect.result(
+              enrolServiceAgentWith(store, caller, {
+                name: "Engineer",
+                model: "example-model",
+                fleet: "example",
+                projectId: own,
+                certificate: key.certificate,
+              }),
+            );
+          }),
+        ),
+      );
+    expect(await enrol()).toMatchObject({ _tag: "Failure", failure: { status: 409 } });
     await enableServiceIdentitiesForTest(env);
-    await seedServiceIdentityForTest(env, {
-      name: "Engineer",
-      fleet: "example",
-      projectId: own,
-      createdById: owner.id,
-      key,
+    expect(await enrol()).toMatchObject({
+      _tag: "Success",
+      success: { projectId: own, assigneeId: owner.id },
     });
 
     const asService = async (path: string, body?: unknown) =>
