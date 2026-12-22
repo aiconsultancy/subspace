@@ -6,13 +6,7 @@ import { Effect, Exit, Layer, Scope } from "effect";
 import { server } from "../src/api";
 import { config } from "../src/config";
 import { sqliteRuntimeLayer } from "../src/db/sqlite-runtime";
-import { eq } from "drizzle-orm";
-import { Database, databaseLayer } from "../src/db";
-import { keyOnlySubject, signedInAs } from "../src/identity";
-import type { Caller } from "../src/people";
-import { users } from "../src/schema";
-import type { Restoration } from "../src/stores/service-agents/contract";
-import { serviceAgentStorePostgres } from "../src/stores/service-agents/postgres";
+import { keyOnlySubject } from "../src/identity";
 import { bootstrapOwner, deviceChoice } from "../src/pairing-owner";
 import { storage } from "../src/storage";
 import { agentKey, deviceToken, type AgentKey } from "./certificates";
@@ -284,28 +278,4 @@ export async function sqliteServiceStack() {
     member,
     close,
   };
-}
-
-/** Simulate an administrator request signed in before the organisation lock is taken. */
-export function restoreAsAdministrator(
-  url: string,
-  application: string,
-  id: string,
-  payload: Restoration,
-) {
-  return Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* Database;
-      const [row] = yield* db.select().from(users).where(eq(users.id, id));
-      if (row?.tokenRole !== "admin")
-        throw new Error("Expected an administrator before restoration");
-      const caller: Caller = {
-        ...signedInAs(row, "token", row.tokenRole),
-        tokenExpiresAt: Date.now() + 60_000,
-      };
-      return yield* Effect.result(
-        serviceAgentStorePostgres(db).restoreServiceAgent(caller, payload),
-      );
-    }).pipe(Effect.provide(databaseLayer(url, 1, application))),
-  );
 }
