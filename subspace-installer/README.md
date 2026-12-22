@@ -4542,11 +4542,25 @@ records it in a job ledger:
   SHA in full. The rear admiral may run only this verb.
 
 A detached supervisor runs each job, so the job finishes if the shell that
-started it ends. When the job ends or is stopped, the supervisor stops the
-job's whole process group and waits for it before it releases its locks; a
-process that left the group with `setsid`, or a job whose supervisor was
-killed with `SIGKILL`, can outlive it. Its output goes to a private log in the officer's home. A job
-can report its current step by appending a step name to the file
+started it ends. Between them a keeper (`lib/fleet_job_keeper.py`) starts the
+job and is its subreaper: every process the job starts, whatever its process
+group or session, becomes the keeper's child once its own parent has gone.
+When the job ends, normally or not, when it is stopped, and when the
+supervisor dies (even killed with `SIGKILL`), the keeper sends each of those
+processes `SIGTERM`, then `SIGKILL` after ten seconds, until none is left. The
+job's, ship's, checkout's and fleet's locks stay held until then, by the
+keeper as well as the supervisor, and the job never inherits them. Each ending
+records what was stopped, as a count and the command names (`swept` in the
+record), and says so in the job's log. Two things it cannot stop: the
+processes left once the keeper itself is killed with `SIGKILL` (the job then
+gets `SIGTERM`, but its other descendants keep running), and work started
+through another service, such as a container engine, `systemd-run`, `at` or
+`ssh`, which is not the job's descendant. The keeper is the supervisor's
+alone: it refuses to start anything unless its parent is the fleet-job
+supervisor that started it, as run on its own it would run outside the ledger
+and the locks, and it is no substitute for `fleet-job run`. The job's output
+goes to a private log in the officer's home. A job can report its current step
+by appending a step name to the file
 `FLEET_JOB_EVENTS` names. Each officer writes its own directory under
 `/var/lib/subspace-fleet/jobs/`, owned by it in the `ss-fleet-jobs` group
 that every officer's engine, or Claude Agent SDK gateway, joins: directories

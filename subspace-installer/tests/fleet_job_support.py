@@ -13,6 +13,7 @@ import sys
 import time
 
 SCRIPT = Path(__file__).resolve().parents[1] / "lib" / "fleet_job.py"
+KEEPER = SCRIPT.with_name("fleet_job_keeper.py")
 sys.path.insert(0, str(SCRIPT.parent))
 import fleet_job  # noqa: E402,F401 (for the test modules)
 OFFICERS = ("alpha", "beta")
@@ -38,9 +39,9 @@ def flock_holder(path):
 
 
 def fleet_processes(root=None):
-    """The PIDs of this suite's fleet-job processes, launchers, supervisors and their jobs: every process whose
-    environment names a test ledger (FLEET_JOB_STATE, under root if given) and that runs this checkout's script,
-    or whose parent chain does."""
+    """The PIDs of this suite's fleet-job processes, launchers, supervisors, keepers and their jobs: every process
+    whose environment names a test ledger (FLEET_JOB_STATE, under root if given) and that runs this checkout's
+    fleet_job.py or fleet_job_keeper.py; under root, every such process whatever it runs."""
     found = []
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit() or int(entry.name) == os.getpid():
@@ -54,7 +55,7 @@ def fleet_processes(root=None):
                      None)
         if state is None or (root is not None and state != os.fsencode(str(root))):
             continue
-        if root is not None or os.fsencode(str(SCRIPT)) in cmdline:
+        if root is not None or any(os.fsencode(str(script)) in cmdline for script in (SCRIPT, KEEPER)):
             found.append(int(entry.name))
     return found
 
@@ -74,13 +75,13 @@ def stop_fleet_processes(root):
             return
 
 
-def no_leftover_processes():
-    """Each test module's tearDownModule: no fleet_job.py process of the suite outlives it."""
-    deadline = time.monotonic() + 15
+def no_leftover_processes(timeout=15):
+    """Each test module's tearDownModule: no fleet_job.py or fleet_job_keeper.py process of the suite outlives it."""
+    deadline = time.monotonic() + timeout
     while (left := fleet_processes()) and time.monotonic() < deadline:
         time.sleep(0.1)
     if left:
-        raise AssertionError(f"fleet_job.py processes outlived the tests: {left}")
+        raise AssertionError(f"fleet_job.py or fleet_job_keeper.py processes outlived the tests: {left}")
 
 
 class Fleet:
