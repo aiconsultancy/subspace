@@ -3941,6 +3941,8 @@ class PeerMergeAuthorsTests(unittest.TestCase):
             ([{**self.author, "app": "Remote-Captain"}], "lowercase GitHub App slug"),
             ([{**self.author, "app": "ouzel-app"}], "local officer"),
             ([{**self.author, "app": "atlas-app"}], "local officer"),
+            ([{**self.author, "botUserId": 21}], "local officer"),
+            ([{**self.author, "botUserId": 22}], "local officer"),
             ([{**self.author, "extra": True}], "unknown field"),
             ([{"app": "remote-captain"}], "missing a required field"),
             ([{"app": f"remote-{i}", "botUserId": i + 1} for i in range(21)], "at most 20"),
