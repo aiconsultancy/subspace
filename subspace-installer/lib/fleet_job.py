@@ -782,7 +782,7 @@ def follow(supervisor, record_path, log):
 
 def status(config, since_hours):
     at = datetime.now(timezone.utc)
-    running, waiting, ended = [], [], []
+    running, waiting, ended, now_stamp = [], [], [], at.strftime("%Y-%m-%dT%H:%M:%SZ")
     for record, _ in read_records(config["root"]):
         entry = {key: record.get(key) for key in ("job", "officer", "crew", "label", "repository", "branch", "head",
                                                     "state", "step", "waitingOn", "reason", "exitStatus",
@@ -794,11 +794,14 @@ def status(config, since_hours):
             entry["waitedSeconds"] = seconds_since(record["queuedAt"], at) if record.get("queuedAt") else 0
             waiting.append(entry)
         elif record["state"] in ENDED:
-            last = record.get("endedAt") or record.get("startedAt") or record.get("queuedAt")
-            if last is None or seconds_since(last, at) <= since_hours * 3600:
-                ended.append(entry)
+            # One end time for both the window and the order. An ending derived now (its supervisor gone) has none
+            # recorded, so it ended now.
+            end = now_stamp if record.get("derived") else (
+                record.get("endedAt") or record.get("startedAt") or record.get("queuedAt"))
+            if end is None or seconds_since(end, at) <= since_hours * 3600:
+                ended.append((end or "", entry))
     waiting.sort(key=lambda entry: entry.get("queuedAt") or "")
-    ended.sort(key=lambda entry: entry.get("endedAt") or entry.get("queuedAt") or "")
+    ended = [entry for _, entry in sorted(ended, key=lambda pair: pair[0])]
     held = fleet_lock_held(config["fleetLock"])
     return {"running": running, "waiting": waiting, "ended": ended, "fleetLockHeld": held,
             "unrecordedHolder": bool(held) and not running}
@@ -834,13 +837,14 @@ def status_text(report):
 
 def ended_line(e):
     """One ended job: its state and reason, its exit status, the step an interrupted job was at, the job that held
-    a refused one's lock, and the remote's SHA a push read back."""
+    a refused one's lock, and the remote's SHA as a push recorded it (its prefix), each when known and well formed."""
+    code, sha = e.get("exitStatus"), e.get("remoteSha")
     return (f"  {e['job']}  {who(e)}  {e['label']}  {e['state']}" + (f" ({e['reason']})" if e.get("reason") else "")
-            + (f"  exit {e['exitStatus']}" if e.get("exitStatus") is not None else "")
+            + (f"  exit {code}" if isinstance(code, int) and not isinstance(code, bool) else "")
             + (f"  at step {e['step']}" if e["state"] == "interrupted" and e.get("step") else "")
             + (f"  held by {e['holder']['job']}" if e["state"] == "refused" and (e.get("holder") or {}).get("job")
                else "")
-            + (f"  remote {e['remoteSha'][:12]}" if e.get("remoteSha") else ""))
+            + (f"  remote {sha[:12]}" if isinstance(sha, str) and SHA.fullmatch(sha) else ""))
 
 
 # --- Command line --------------------------------------------------------------------------------------------------

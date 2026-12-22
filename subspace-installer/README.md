@@ -4497,9 +4497,10 @@ records it in a job ledger:
   waiting jobs in the order they joined the queue, then the jobs that ended in
   the last 24 hours (or `--since`), however they ended: finished, failed,
   skipped, refused, left the queue or interrupted, each with its reason, exit
-  status and, for a push, the remote's SHA. The text lists the ten most recent
-  and says how many it left out; `--json` lists every one. The rear admiral
-  may run only this verb.
+  status and, for a push, the remote's SHA as the push recorded it, when they
+  are known. The text lists the ten most recent, with the SHA's first twelve
+  characters, and says how many it left out; `--json` lists every one, with the
+  SHA in full. The rear admiral may run only this verb.
 
 A detached supervisor runs each job, so the job finishes if the shell that
 started it ends. When the job ends or is stopped, the supervisor stops the

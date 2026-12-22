@@ -799,8 +799,8 @@ sys.exit(status)
         self.assertEqual((record["state"], record["reason"], record["remoteSha"]), ("skipped", "already-landed", head))
         self.assertNotIn("startedAt", record)
         status = self.fleet.run("alpha", "status")
-        self.assertIn(f"{record['job']}  alpha  push:demo  skipped (already-landed)  exit 0  remote {head[:12]}",
-                      status.stdout)
+        self.assertIn(f"\n  {record['job']}  alpha  push:demo  skipped (already-landed)  exit 0  remote {head[:12]}\n",
+                      status.stdout)  # The whole line.
         [ended] = self.fleet.status("alpha")["ended"]
         self.assertEqual((ended["state"], ended["reason"], ended["remoteSha"]), ("skipped", "already-landed", head))
 
