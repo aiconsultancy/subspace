@@ -64,7 +64,7 @@ PLAN_SCHEMA = ("""CREATE TABLE IF NOT EXISTS update_plans (
     PRIMARY KEY (plan, step), FOREIGN KEY (plan, step) REFERENCES plan_steps(plan, step)
 )""", """CREATE TABLE IF NOT EXISTS publication_creates (
     repository_id INTEGER NOT NULL, branch TEXT NOT NULL, PRIMARY KEY (repository_id, branch)
-) WITHOUT ROWID""")
+)""")
 EXPECTED_OBJECTS = (("table", "update_plans"), ("index", "plan_target"), ("index", "active_plan"),
                     ("table", "plan_steps"), ("table", "plan_decisions"), ("table", "plan_step_claims"),
                     ("table", "plan_step_outcomes"), ("table", "plan_answer_order"), ("table", "publication_creates"))
