@@ -37,6 +37,7 @@ from engineer_compare import bounded_record, compare
 from engineer_decisions import (Answer, Closed, DecisionMissing, DecisionsUnavailable, InvalidDecision, Option, Pending,
                                 ProposalRefused, Question, attached, decide_step, decision_body, ensure, poll,
                                 question_record, verified_proposal)
+from engineer_deployment_evidence import history_key, recorded_revision, selected_revision
 from engineer_forge import (RECONCILIATION_SECONDS, CreateRejected, CredentialUnavailable, HTTPFailure,
                             PublicationPrerequisite, PublicationScopeError, PushRejected, ReconciliationUnavailable,
                             RetryableForgeError)
@@ -243,20 +244,6 @@ def question_json(question):
     return result
 
 
-def selected_revision(entry, repository):
-    return (isinstance(entry, dict) and isinstance(repository, str) and bool(repository)
-            and entry.get("repository") == repository and isinstance(entry.get("commit"), str)
-            and COMMIT_SHA.fullmatch(entry["commit"]))
-
-
-def recorded_revision(entry, repository):
-    """Existing receipts can spell the installed repository with a different supported transport."""
-    if not isinstance(entry, dict) or not selected_revision(entry, entry.get("repository")):
-        return False
-    expected = remote_key(repository)
-    return entry["repository"] == repository or (expected is not None and remote_key(entry["repository"]) == expected)
-
-
 class UnprovedRevision(ValueError):
     """The planner cannot use this step's revision as a checked candidate."""
 
@@ -403,25 +390,10 @@ class Planner:
         prior = self.store.get(old) if type(old) is int and old < plan.id else None
         return prior if prior and prior.scope == plan.scope and (prior.selected or {}).get("deployment") else None
 
-    @staticmethod
-    def history_key(prior):
-        deployment = prior.selected.get("deployment")
-        components = prior.selected.get("components")
-        if (not isinstance(prior.base.get("deployment"), dict)
-                or not recorded_revision(prior.base["deployment"], prior.base["deployment"].get("repository"))
-                or not recorded_revision(deployment, prior.base["deployment"].get("repository"))
-                or not isinstance(prior.base.get("components"), dict)
-                or not isinstance(components, dict)
-                or any(not isinstance(entry, dict) or not recorded_revision(entry, entry.get("repository"))
-                       or not recorded_revision(components.get(name), entry.get("repository"))
-                       for name, entry in prior.base["components"].items())):
-            return None
-        return remote_key(prior.base["deployment"]["repository"])
-
     def deployment_receipt(self, plan):
         """Decode one historical receipt for both the scope sweep and the claimed review."""
         from engineer_update_deploy import Checkpoint, has_publication
-        if self.history_key(plan) is None:
+        if history_key(plan) is None:
             return None
         step = self.store.step(plan.id, "deploy-repo")
         if (not step or (step.result is not None and not isinstance(step.result, dict))
@@ -432,7 +404,8 @@ class Planner:
         except ValueError:
             return None
         if (step.result or {}).get("unchanged") is True:
-            return step if not has_publication(proof) and not proof.pending else None
+            unchanged = plan.selected["deployment"]["commit"] == plan.base["deployment"]["commit"]
+            return step if unchanged and not has_publication(proof) and not proof.pending else None
         if Checkpoint.published(step.external) and isinstance(proof.head, str) and COMMIT_SHA.fullmatch(proof.head):
             return step
         return None
@@ -466,7 +439,7 @@ class Planner:
 
     @staticmethod
     def changed_installation(prior, base):
-        old_key = Planner.history_key(prior) if base else None
+        old_key = history_key(prior) if base else None
         if old_key is None:
             return False
         if base.get("deployment"):

@@ -6,12 +6,46 @@ import os
 from engineer_checks import CheckReceipt
 from engineer_deploy_repo import FLEET_INPUTS, PINS
 from fleet_validate import COMMIT_SHA
+from git_source import remote_key
 
 TAIL = 1000  # characters of a failed check's output kept in the step's result
 PASSED = {"success", "neutral", "skipped"}  # check run conclusions that pass the head
 # Check run conclusions that fail the head and call for a repair. Any other (cancelled, stale) proves nothing.
 FAILURES = {"failure", "timed_out", "action_required", "startup_failure"}
 
+
+def selected_revision(entry, repository):
+    return (isinstance(entry, dict) and isinstance(repository, str) and bool(repository)
+            and entry.get("repository") == repository and isinstance(entry.get("commit"), str)
+            and COMMIT_SHA.fullmatch(entry["commit"]))
+
+
+def recorded_revision(entry, repository):
+    """Existing receipts can spell the installed repository with a different supported transport."""
+    if not isinstance(entry, dict) or not selected_revision(entry, entry.get("repository")):
+        return False
+    expected = remote_key(repository)
+    return expected is not None and remote_key(entry["repository"]) == expected
+
+
+def history_key(prior):
+    """Validate both complete snapshots before using either to authorise another publication."""
+    if not isinstance(prior.selected, dict) or not isinstance(prior.base, dict):
+        return None
+    deployment = prior.selected.get("deployment")
+    components = prior.selected.get("components")
+    if (not isinstance(prior.base.get("deployment"), dict)
+            or not recorded_revision(prior.base["deployment"], prior.base["deployment"].get("repository"))
+            or not recorded_revision(deployment, prior.base["deployment"].get("repository"))
+            or not isinstance(prior.base.get("components"), dict)
+            or not isinstance(components, dict)
+            or prior.base["components"].keys() != {"subspace", "stargate"}
+            or components.keys() != prior.base["components"].keys()
+            or any(not isinstance(entry, dict) or not recorded_revision(entry, entry.get("repository"))
+                   or not recorded_revision(components.get(name), entry.get("repository"))
+                   for name, entry in prior.base["components"].items())):
+        return None
+    return remote_key(prior.base["deployment"]["repository"])
 
 class PublicationState(Enum):
     NO_PRIOR_CREATE = "no-prior-create"
