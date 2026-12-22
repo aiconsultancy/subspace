@@ -124,6 +124,7 @@ class Identities:
 
     def disable(self, retire):
         if (not self.guard.held or self.guard.token != retire.lease or self.state.binding != retire.binding
+                or self.state.receipt != retire.previous
                 or retire.generation is not None and retire.generation != self.guard.generation):
             raise RuntimeError("stale")
         self.calls.append(retire)
@@ -202,6 +203,38 @@ class Tick(unittest.TestCase):
         record = deploys.step(self.db, deploy_id, f"service-identities-off:{ENTRY}")
         self.assertEqual(record["receipt"], self.identities.calls[0].id)
         self.assertEqual(record["state"], "done")
+
+    def test_a_lost_pause_after_retirement_requires_recovery_before_apply(self):
+        deploy_id = self.applying()
+        self.identities.required = True
+
+        def stop():
+            raise Crash
+
+        self.identities.after = stop
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        self.reopen()
+        self.guard.generation = None
+        self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual(self.port.applied, [])
+
+    def test_a_prior_receipt_survives_interruption_before_the_first_write(self):
+        deploy_id = self.applying()
+        self.identities.required = True
+        self.identities.state = replace(self.identities.state, receipt="b" * 32)
+        disable = self.identities.disable
+
+        def stop(retire):
+            raise Crash
+
+        self.identities.disable = stop
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        self.reopen()
+        self.identities.disable = disable
+        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
+        self.assertEqual(self.identities.calls[0].previous, "b" * 32)
 
     def test_a_lost_receipt_is_not_proof_even_when_off(self):
         deploy_id = self.applying()

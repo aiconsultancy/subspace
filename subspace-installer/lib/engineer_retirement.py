@@ -40,6 +40,7 @@ class Retire:
     lease: str
     generation: str | None
     binding: str
+    previous: str | None
 
 
 class Identities(Protocol):
@@ -50,7 +51,7 @@ class Identities(Protocol):
     def observe(self, handoff) -> IdentityState: ...
 
     def disable(self, retire: Retire) -> None:
-        """Check lease, optional pause generation and binding atomically with retirement and its receipt."""
+        """Check lease, pause, binding and prior receipt atomically with retirement and its receipt."""
         ...
 
 
@@ -71,6 +72,20 @@ def observe(port, handoff):
     return None
 
 
+def began(db, deploy, entry):
+    """Retirement can precede the apply intent. After interruption it needs the same lease-only recovery."""
+    row = db.execute("SELECT state, evidence, receipt FROM deploy_steps WHERE deploy=? AND step=?",
+                     (deploy, f"service-identities-off:{entry}")).fetchone()
+    if row is None or tuple(row) == ("pending", None, None):
+        return False
+    if row[0] in ("skipped", "done") and row[2] is None:
+        try:
+            return json.loads(row[1])["retire"] is not None
+        except (KeyError, TypeError, ValueError, RecursionError):
+            return True
+    return True
+
+
 def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, restore=False, started=False):
     """Run inside the caller's guarded section. A recorded effect can only consume existing proof."""
     key = "service-identities-off:" + ("restore:" if restore else "") + handoff.entry
@@ -80,6 +95,8 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, r
             or not all((restore and pin is Prior.ABSENT) or
                        (type(pin) is str and re.fullmatch("[0-9a-f]{40}", pin)) for pin in pins.values())):
         return Result.UNKNOWN
+    if restore and dict(pins) != dict(handoff.previous):
+        return Result.CONTRADICTION
     canonical = {name: None if value is Prior.ABSENT else value for name, value in pins.items()}
 
     def read():
@@ -97,7 +114,6 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, r
         return Result.UNKNOWN
     proof = {"kind": kind, "intent": intent, "revisions": digest(canonical),
              "binding": seen.binding, "needed": needed}
-    retire = Retire(digest(proof)[:32], lease, None if restore else handoff.generation, seen.binding)
     step = read()
     pending = step is None or tuple(step) == ("pending", None, None)
     if started and pending:
@@ -117,7 +133,18 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, r
                 and matches(state, evidence, receipt))
 
     passive = {**proof, "retire": None}
-    active = {**proof, "retire": retire.id}
+    previous = seen.receipt
+    if not pending:
+        try:
+            saved = json.loads(step[1])
+            previous = saved.get("previous")
+        except (AttributeError, TypeError, ValueError, RecursionError):
+            return Result.CONTRADICTION
+        if previous is not None and not (type(previous) is str and re.fullmatch("[0-9a-f]{32}", previous)):
+            return Result.CONTRADICTION
+    operation = {**proof, "previous": previous}
+    retire = Retire(digest(operation)[:32], lease, None if restore else handoff.generation, seen.binding, previous)
+    active = {**operation, "retire": retire.id}
     terminal = StepState.DONE if needed else StepState.SKIPPED
     if pending:
         deploys.step(db, deploy, key, clock=clock)
@@ -141,7 +168,7 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, r
         return Result.CONTRADICTION
     elif started or not needed or not matches(StepState.RUNNING, active, None):
         return Result.CONTRADICTION
-    elif seen.receipt is not None and seen.receipt != retire.id:
+    elif seen.receipt not in (previous, retire.id):
         return Result.CONTRADICTION
 
     if seen.receipt != retire.id:
@@ -153,9 +180,9 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, r
             return Result.UNKNOWN
         if seen is None:
             return Result.UNKNOWN
-    if seen.binding != retire.binding or seen.receipt not in (None, retire.id):
+    if seen.binding != retire.binding or seen.receipt not in (previous, retire.id):
         return Result.CONTRADICTION
-    if seen.receipt is None:
+    if seen.receipt != retire.id:
         return Result.UNKNOWN
     if not seen.off:
         return Result.CONTRADICTION
