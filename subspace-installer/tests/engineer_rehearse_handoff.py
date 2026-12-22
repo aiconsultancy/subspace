@@ -110,10 +110,11 @@ def handoff(args, state, *, cache_for, check_runner, check_group, verify_scratch
     fork, head = make_fork(state, args.subspace_repo, args.installed[0])
     local = LocalForge(state / "forge", {fork: state / "private-fork.git"})
     transport = LocalTransport(local, fork)  # a synthetic token; it never reaches a network
-    (state / "sources").mkdir(mode=0o700)
-    cache = cache_for(state / "sources", transport.runner)
     found, reviews, results, summary = [], [], [], {}
     with ExitStack() as stack, closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
+        work = stack.enter_context(verify_scratch.scratch.tempdir("engineer-update-"))  # as check_installation
+        (work / "sources").mkdir(mode=0o700)
+        cache = cache_for(work / "sources", transport.runner)
         # The forge names the fork as GitHub would (example-org/subspace); the integrator proves it is the plan's.
         stack.enter_context(patch("engineer_integrate.remote_key",
                                   side_effect=lambda url: remote_key(fork if url == transport.push_url else url)))

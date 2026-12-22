@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The planner rehearsal harness, with fake steps only: the real run needs a disposable guest with bubblewrap."""
 
-from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -190,7 +190,7 @@ class EntryTests(unittest.TestCase):
         output, errors = StringIO(), StringIO()
         with redirect_stdout(output), redirect_stderr(errors):
             code = rehearsal.rehearse(self.args, run=run, clock=lambda: 0,
-                                      make_steps=lambda args, _inputs, _state, _found: fake_steps(args)[0],
+                                      make_steps=lambda args, _inputs, _state, _found: nullcontext(fake_steps(args)[0]),
                                       **patches)
         return code, output.getvalue(), errors.getvalue()
 
@@ -218,6 +218,31 @@ class EntryTests(unittest.TestCase):
         self.assertEqual(json.loads((run / "inputs.json").read_text())["candidate"]["subspace"], CANDIDATE[0])
         self.assertEqual(json.loads((run / "versions.json").read_text())["git"], "git 1.0")
         self.assertEqual((run / "outcome.txt").read_text(), "passed\n")
+
+
+class RealStepsTests(unittest.TestCase):
+    def test_the_source_cache_is_temporary_and_under_the_scratch_for_the_whole_run(self):
+        from engineer_scratch import Scratch
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "scratch").mkdir(mode=0o700)
+        (root / "state").mkdir(mode=0o700)
+        scratch = Scratch(root / "scratch", (root / "scratch").stat().st_dev, Path.stat)
+        seen = {}
+
+        def production_steps(_args, _inputs, cache, given, _state, _found):
+            seen.update(cache=cache, scratch=given)
+            return "steps"
+
+        with patch("engineer_scratch.bounded_scratch", return_value=scratch), \
+                patch.object(rehearsal, "production_steps", production_steps):
+            with rehearsal.real_steps(arguments(scratch=root / "scratch", ca=None), None, root / "state", []) as steps:
+                self.assertEqual(steps, "steps")
+                self.assertTrue(seen["cache"].root.is_relative_to(scratch.path), seen["cache"].root)
+                self.assertTrue(seen["cache"].root.is_dir())
+                self.assertTrue(seen["cache"].temporary)
+                self.assertIs(seen["scratch"], scratch)
+        self.assertFalse(seen["cache"].root.exists())  # gone with the run's scratch directory
 
 
 if __name__ == "__main__":

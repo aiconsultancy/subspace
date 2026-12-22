@@ -22,6 +22,7 @@ Shareable evidence goes to /root/engineer-acceptance/: the plan, its selection a
 receipts, the inputs and the tool versions. A rehearsal READY is not a production READY.
 """
 
+from contextlib import contextmanager
 import os
 import stat
 import sys
@@ -259,8 +260,9 @@ def rehearse(args, *, run, clock, make_steps, wall=None, mkdtemp=None):
             state = mkdtemp(args.state)
             refuse_used_state(state)
             found = []
-            steps, base = make_steps(args, inputs, state, found), base_for(args, inputs, digest)
-            with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
+            base = base_for(args, inputs, digest)
+            with make_steps(args, inputs, state, found) as steps, \
+                    closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
                 results = drive(db, steps, base=base, state=state, option=args.answer,
                                 clock=wall or time.time)
                 last = results[-1] if results else {}
@@ -281,8 +283,10 @@ def rehearse(args, *, run, clock, make_steps, wall=None, mkdtemp=None):
         return 1
 
 
+@contextmanager
 def real_steps(args, inputs, state, found):
-    """The source cache, scratch and runner a guest provides, around production_steps."""
+    """The source cache, scratch and runner a guest provides, around production_steps. As in check_installation, the
+    cache is a temporary one under the scratch, where effective settings require its mirror."""
     import time
 
     from engineer_scratch import bounded_scratch
@@ -292,10 +296,12 @@ def real_steps(args, inputs, state, found):
     scratch = bounded_scratch(args.scratch, state)
     credentials = (("http.sslCAInfo", str(args.ca)),) if args.ca else ()
     runner = transfer_runner(time.monotonic() + 6 * 3600)
-    cache, why = source_cache(state / "sources", runner, schemes=("https", "file"), credentials=credentials)
-    if cache is None:
-        raise ValueError(why)
-    return production_steps(args, inputs, cache, scratch, state, found)
+    with scratch.tempdir("engineer-update-") as work:
+        cache, why = source_cache(work / "sources", runner, schemes=("https", "file"), credentials=credentials,
+                                  temporary=True)
+        if cache is None:
+            raise ValueError(why)
+        yield production_steps(args, inputs, cache, scratch, state, found)
 
 
 def parser_commit(value):
