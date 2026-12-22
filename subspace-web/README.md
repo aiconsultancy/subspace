@@ -7,6 +7,15 @@ same origin, so a deployment needs no separate web server.
 Built with React 19, TanStack Router and Query, Tailwind CSS 4 and
 shadcn/ui, bundled by Vite.
 
+## Documents
+
+In the main menu, choose **Documents** to search a project's project
+documents and issue documents. Open a result to read it, then use Back to
+return to the same project, tab, search and page. Issue document links open
+the revision listed in the result. Under **Project documents**, use **Files**
+to preview the project's files or add them if you can edit the project.
+See the [document catalogue change record](docs/changes/document-catalogue/README.md).
+
 ## Inbox
 
 **Inbox** in the main menu shows the total unread count. **Unread** is the

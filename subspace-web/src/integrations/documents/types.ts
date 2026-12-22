@@ -14,11 +14,19 @@ type Json<Operation extends keyof operations> = operations[Operation] extends {
 /** `GET /projects/{project}/documents`. */
 export type ProjectDocumentPage = Json<"projectDocuments.list">;
 
+export type CataloguePageQuery = NonNullable<
+  operations["projectDocuments.list"]["parameters"]["query"]
+>;
+
 /** One project document in the list (no content). */
 export type ProjectDocumentSummary = ProjectDocumentPage["items"][number];
 
 /** `GET /projects/{project}/documents/{documentId}`, with its Markdown. */
 export type ProjectDocument = Json<"projectDocuments.read">;
+
+/** One issue document in a project catalogue page. */
+export type ProjectIssueDocumentSummary =
+  Json<"documents.projectIssues">["items"][number];
 
 /** `GET /documents/{reference}`: an issue document at its latest revision. */
 export type IssueDocument = Json<"documents.document">;

@@ -63,6 +63,7 @@ describe("the shell", () => {
       "Trackers",
       "Decisions",
       "Projects",
+      "Documents",
       "Project evidence",
     ]);
     expect(work.getAllByRole("link")[0]).toBe(inbox);

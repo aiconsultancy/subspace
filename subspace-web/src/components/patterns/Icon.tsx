@@ -17,6 +17,7 @@ const glyphs = {
       <path d="M3 9h18" />
     </>
   ),
+  documents: <path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6" />,
   projectEvidence: (
     <>
       <rect x="3" y="5" width="18" height="14" rx="2" />
