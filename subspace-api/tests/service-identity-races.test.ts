@@ -8,6 +8,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import pg from "pg";
+import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { Database, databaseLayer } from "../src/db";
+import { signedInAs } from "../src/identity";
+import { users } from "../src/schema";
+import { serviceAgentStorePostgres } from "../src/stores/service-agents/postgres";
 import { agentKey, agentToken, type AgentKey } from "./certificates";
 import {
   entraTenant,
@@ -423,6 +429,48 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     ).rows;
     expect(row).toEqual({ version: version + 2, active: false, assignee_id: next });
   });
+
+  test("restoring a retired identity rechecks the administrator after acquiring the lock", async () => {
+    const { agentId } = await enrolled("Engineer-restore");
+    const local = await signedInPerson(tenant, api, "Kerra", [adminRole]);
+    await finished(spawnDisable());
+    await enableServiceIdentitiesForTest(env());
+    const [{ version }] = (await sql("SELECT version FROM users WHERE id = $1", [agentId])).rows;
+    const certificate = agentKey().certificate;
+    const restore = (id: string) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* Database;
+          const [person] = yield* db.select().from(users).where(eq(users.id, id));
+          const caller = {
+            ...signedInAs(person!, "token", "admin"),
+            tokenExpiresAt: Date.now() + 60000,
+          };
+          return yield* Effect.result(
+            serviceAgentStorePostgres(db).restoreServiceAgent(caller, {
+              agentId,
+              projectId: own,
+              version,
+              certificate,
+            }),
+          );
+        }).pipe(Effect.provide(databaseLayer(database.url, 2))),
+      );
+
+    await hold("update");
+    const pending = restore(local.id);
+    try {
+      await waitingOnLocks(1, 0);
+      await holder.query("UPDATE users SET token_role = 'member' WHERE id = $1", [local.id]);
+    } finally {
+      await release();
+    }
+    expect(await pending).toMatchObject({ _tag: "Failure", failure: { status: 403 } });
+    expect(await retired(agentId)).toEqual({ active: false, activeKeys: 0 });
+    // The identical version and certificate still work for an administrator.
+    expect(await restore(adminId)).toMatchObject({ _tag: "Success", success: { agentId } });
+    expect(await retired(agentId)).toEqual({ active: true, activeKeys: 1 });
+  }, 30000);
 
   test("while off, an administrator can reassign but loses that right on demotion under lock", async () => {
     const { agentId } = await enrolled("Engineer-demotion");
