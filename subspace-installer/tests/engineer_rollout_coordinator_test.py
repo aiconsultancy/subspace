@@ -2,6 +2,8 @@
 """Exercise the rollout coordinator end to end: fake fleets, each with its own journal and stream A, sharing one
 in-memory exchange and pins pull request store (acceptance check 3 of SUB-175)."""
 
+import copy
+from dataclasses import replace
 from pathlib import Path
 import sqlite3
 import sys
@@ -9,8 +11,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from engineer_deploys import DeployRefused  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
-from engineer_rollout_coordinator import Rollouts, Settings, accepted, gate  # noqa: E402
+from engineer_rollout_coordinator import Rollouts, Settings, Verdict, accepted, gate  # noqa: E402
 from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakeDeploy, FakePins, MemoryExchange  # noqa: E402
 from engineer_rollout_exchange import INVALID, Read  # noqa: E402
 from engineer_rollout_model import Role, RolloutState, TargetState  # noqa: E402
@@ -20,6 +23,8 @@ S = RolloutState
 SELECTED = {"components": {"subspace": {"repository": "example-oss/subspace", "commit": "a" * 40},
                            "stargate": {"repository": "example-oss/stargate", "commit": "b" * 40}}}
 DIGEST = digest(SELECTED)
+# A plan that also selects the shared vm component irc, as A requires before any fleet deploys it (derive_scope).
+WITH_IRC = {"components": {**SELECTED["components"], "irc": {"repository": "example-oss/irc", "commit": "c" * 40}}}
 WAVES = (("fleet-a",), ("fleet-b",), ("fleet-c",))
 API = ({"component": "api", "kind": "pipeline"},)
 LEASE, STALE = 600, 300
@@ -29,16 +34,16 @@ class Fleet:
     """One fake fleet: its journal with a ready plan, its stream A and its Rollouts."""
 
     def __init__(self, case, name, waves, shared, coordinator, standby, outcomes=(), owned=(), running=PREVIOUS,
-                 check_delay=0):
+                 check_delay=0, selected=SELECTED):
         self.name = name
         self.db = sqlite3.connect(Path(case.folder.name) / f"{name}.sqlite3")
         case.addCleanup(self.db.close)
         plans = PlanStore(self.db, case.clock)
-        plan = plans.create(SCOPE, SELECTED, {"subspace": {"commit": "0" * 40}})
-        plans.transition(plan, PlanState.READY, selected=SELECTED)
+        plan = plans.create(SCOPE, selected, {"subspace": {"commit": "0" * 40}})
+        plans.transition(plan, PlanState.READY, selected=selected)
         self.plan = plans.get(plan.id)
         self.deploy = FakeDeploy(name, outcomes, owned=owned, running=running, clock=case.clock,
-                                 check_delay=check_delay)
+                                 check_delay=check_delay, selected=selected)
         settings = Settings(name, SCOPE, waves, shared, coordinator, standby, "#fixture-engineer", LEASE, STALE)
         self.rollouts = Rollouts(self.db, settings, self.deploy, case.exchange, case.pins, case.clock)
         self.store = self.rollouts.store
@@ -62,10 +67,11 @@ class Rollout(unittest.TestCase):
         return self.time
 
     def fleets(self, waves=WAVES, shared=API, coordinator="fleet-a", standby="fleet-b", outcomes=None, owned=None,
-               running=None, check_delay=0):
+               running=None, check_delay=0, selected=SELECTED):
         names = [name for wave in waves for name in wave]
         self.fleet = {name: Fleet(self, name, waves, shared, coordinator, standby, (outcomes or {}).get(name, ()),
-                                  (owned or {}).get(name, ()), (running or {}).get(name, PREVIOUS), check_delay)
+                                  (owned or {}).get(name, ()), (running or {}).get(name, PREVIOUS), check_delay,
+                                  selected)
                       for name in names}
         return self.fleet
 
@@ -136,16 +142,94 @@ class AcceptanceTest(Rollout):
 
     def test_a_canary_hosting_a_vm_component_deploys_it_under_its_own_key_once(self):
         irc = ({"component": "irc", "kind": "vm", "host": "fleet-a"},)
-        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=irc, owned={"fleet-a": ("irc",)})
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=irc, owned={"fleet-a": ("irc",)},
+                            selected=WITH_IRC)
         self.run_until(lambda: self.state() == S.DONE.value)
         a = fleet["fleet-a"].deploy
         self.assertEqual(a.components, [None, ["irc"]])
         self.assertEqual(sorted(row["scope"] for row in a.deploys()), ["fleet", "shared:irc"])
         self.assertEqual(len({row["key"] for row in a.deploys()}), 2)
         self.assertEqual(self.submits("fleet-b"), [("submit", False)])
-        with self.assertRaises(ValueError):
-            fleet["fleet-b"].deploy.submit(None, 1, DIGEST, components=["irc"])
+        self.assertIsNone(fleet["fleet-b"].deploy.submit(None, 1, digest(WITH_IRC), components=["irc"]))
+        self.assertEqual(self.submits("fleet-b"), [("submit", False)])
         self.quiet()
+
+    def test_only_the_selected_and_hosted_components_leave_a_fleet(self):
+        # Two fleets: a canary hosting irc, then a fleet still behind that checks compatibility after the pins pull.
+        # Each also observes a component no plan selects and no rollout shares; it never reaches the exchange.
+        irc = {"component": "irc", "kind": "vm", "host": "fleet-a"}
+        unselected = {"cache": "e" * 40}
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(*API, irc), owned={"fleet-a": ("irc",)},
+                            selected=WITH_IRC,
+                            running={name: {**PREVIOUS, **unselected} for name in ("fleet-a", "fleet-b")})
+        for f in fleet.values():
+            f.deploy.target.update(unselected)  # still observed after each fleet's own deploy
+        written, write = [], self.exchange.write_status
+
+        def record(name, status, version):
+            written.append(copy.deepcopy(status))
+            return write(name, status, version)
+
+        self.exchange.write_status = record
+        self.round()  # the coordinator takes part before any rollout document: no trusted plan, so no component
+        self.assertEqual((written[0]["fleet"], written[0]["components"]), ("fleet-a", {}))
+        self.assertNotIn("rollout", written[0])
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.DONE.value)
+
+        selected = set(WITH_IRC["components"])
+        for status in written:
+            mine = selected | ({"irc"} if status["fleet"] == "fleet-a" else set())
+            self.assertLessEqual(set(status["components"]), mine)
+            for name, entry in (status.get("targets") or {}).items():
+                revisions = ((entry["run"] or {}).get("verification") or {}).get("revisions", {})
+                self.assertLessEqual(set(revisions), {"irc"} if name == "shared:irc" else selected - {"irc"}, name)
+            self.assertLessEqual(set((status.get("checkNow") or {}).get("revisions", {})), selected - {"irc"})
+        relayed = [status for status in written if status.get("checkNow")]
+        self.assertTrue(relayed and all(status["checkNow"]["revisions"] for status in relayed))
+        hosted = [status["targets"]["shared:irc"]["run"]["verification"]["revisions"] for status in written
+                  if ((status.get("targets") or {}).get("shared:irc") or {}).get("run")]
+        self.assertEqual(hosted[-1], {"irc": WITH_IRC["components"]["irc"]["commit"]})
+        last = [status for status in written if status["fleet"] == "fleet-a"][-1]
+        self.assertEqual(set(last["components"]), selected | {"irc"})
+        self.assertEqual(fleet["fleet-b"].deploy.calls.count(("check-now", False)), 1)
+        for f in fleet.values():  # stream A still observes it; only publication drops it
+            self.assertIn("cache", f.deploy.snapshot(None)["components"])
+
+    def test_a_shared_component_this_fleet_was_not_given_to_host_is_not_published(self):
+        # The rollout document names fleet-b as irc's host, but fleet-b's own settings share nothing.
+        irc = {"component": "irc", "kind": "vm", "host": "fleet-b"}
+        b = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(irc,), owned={"fleet-b": ("irc",)},
+                        running={"fleet-b": {**PREVIOUS, "irc": "c" * 40}})["fleet-b"]
+        from dataclasses import replace
+        self.run_until(lambda: self.document() is not None)
+        b.rollouts.settings = replace(b.rollouts.settings, shared=())
+        b.rollouts.take_part()
+        status = self.exchange.read_status("fleet-b").document
+        self.assertEqual(status["rollout"], self.document()["key"])
+        self.assertEqual(set(status["components"]), set(SELECTED["components"]))
+
+    def test_a_shared_deploy_is_refused_unless_owned_and_selected_without_a_write(self):
+        # A's derive_scope: refused before authorised is asked, and nothing recorded.
+        cases = {"owned but not selected": (SELECTED, ("irc",)),
+                 "selected but not owned": (WITH_IRC, ())}
+        for case, (selected, owned) in cases.items():
+            with self.subTest(case):
+                b = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(), owned={"fleet-b": owned},
+                                selected=selected)["fleet-b"]
+                asked = []
+                for db in (b.db, None):  # the journal's ready plan, then its explicit equivalent
+                    self.assertIsNone(b.deploy.submit(db, b.plan.id, digest(selected), components=["irc"],
+                                                      authorised=lambda: asked.append(True) or True))
+                    with self.assertRaises(DeployRefused):  # the reason, as A gives it
+                        b.deploy.admitted(db, b.plan.id, ["irc"])
+                self.assertEqual((asked, b.deploy.calls, b.deploy.components, b.deploy.rows), ([], [], [], {}))
+                self.assertNotIn("irc", b.deploy.running)
+        admitted = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(), owned={"fleet-b": ("irc",)},
+                               selected=WITH_IRC)["fleet-b"].deploy
+        admitted.submit(None, 1, digest(WITH_IRC), components=["irc"])
+        self.assertEqual(admitted.running["irc"], WITH_IRC["components"]["irc"]["commit"])
 
     def test_a_fleet_already_running_the_target_is_never_submitted(self):
         self.fleets(shared=(), running={"fleet-c": TARGET})
@@ -256,6 +340,38 @@ class LeaseTest(Rollout):
         a.deploy.running = dict(TARGET)
         self.run_until(lambda: self.pins.opened)
 
+    def test_withdrawal_during_pins_lookup_preserves_rollout_and_canary_receipt(self):
+        a = self.fleets()["fleet-a"]
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        before = self.exchange.read_rollout(SCOPE)
+        receipt = a.store.target(a.local().id, "fleet-a")
+        original = self.pins.open_or_find
+
+        def delayed(*args):
+            self.assertTrue(a.rollouts.plans.withdraw_ready(a.plan, "deployment reverted"))
+            return original(*args)
+
+        self.pins.open_or_find = delayed
+        a.rollouts.coordinate()
+        self.round()
+        self.assertEqual(self.pins.opened, 0)
+        self.assertEqual(self.exchange.read_rollout(SCOPE), before)
+        self.assertEqual(a.store.target(a.local().id, "fleet-a"), receipt)
+        self.assertFalse(self.submits("fleet-b"))
+
+    def test_withdrawal_before_turn_blocks_even_an_identical_reselection(self):
+        a = self.fleets()["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY.value)
+        before = self.exchange.read_rollout(SCOPE)
+        plans = a.rollouts.plans
+        self.assertTrue(plans.withdraw_ready(a.plan, "deployment reverted"))
+        replacement = plans.create(SCOPE, {"revision": "new"}, a.plan.base)
+        plans.transition(replacement, PlanState.READY, selected=a.plan.selected)
+        self.round()
+        self.assertFalse(self.submits("fleet-a"))
+        self.assertEqual(self.exchange.read_rollout(SCOPE), before)
+        self.assertEqual(a.local().plan, a.plan.id)
+
     def test_lease_expiring_during_pins_lookup_cannot_authorise_a_write(self):
         a = self.fleets()["fleet-a"]
         self.run_until(lambda: self.state() == S.SHARED.value)
@@ -322,7 +438,7 @@ class LeaseTest(Rollout):
 
     def test_returning_holder_obtains_shared_vm_attempt_from_host(self):
         irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
-        fleet = self.fleets(shared=irc, owned={"fleet-b": ("irc",)})
+        fleet = self.fleets(shared=irc, owned={"fleet-b": ("irc",)}, selected=WITH_IRC)
         self.run_until(lambda: self.state() == S.SHARED.value)
         a, b = fleet["fleet-a"], fleet["fleet-b"]
         b.rollouts.take_part()
@@ -338,7 +454,9 @@ class LeaseTest(Rollout):
     def test_repaired_shared_drift_releases_an_unstarted_host(self):
         shared = ({"component": "irc", "kind": "vm", "host": "fleet-b"},
                   {"component": "api", "kind": "vm", "host": "fleet-c"})
-        fleet = self.fleets(shared=shared, owned={"fleet-b": ("irc",), "fleet-c": ("api",)})
+        selected = {"components": {**WITH_IRC["components"],
+                                   "api": {"repository": "example-oss/api", "commit": "f" * 40}}}
+        fleet = self.fleets(shared=shared, owned={"fleet-b": ("irc",), "fleet-c": ("api",)}, selected=selected)
         self.offline.add("fleet-c")
         self.run_until(lambda: self.document() and self.document()["targets"]["shared:irc"] == "healthy")
         host = fleet["fleet-b"].deploy
@@ -352,7 +470,8 @@ class LeaseTest(Rollout):
 
     def test_a_failed_host_blocks_the_pipeline_even_when_the_pipeline_is_listed_first(self):
         irc = {"component": "irc", "kind": "vm", "host": "fleet-b"}
-        self.fleets(shared=(*API, irc), owned={"fleet-b": ("irc",)}, outcomes={"fleet-b": ["failed"]})
+        self.fleets(shared=(*API, irc), owned={"fleet-b": ("irc",)}, outcomes={"fleet-b": ["failed"]},
+                    selected=WITH_IRC)
         self.run_until(lambda: self.state() == S.HALTED.value)
         self.assertEqual(self.pins.opened, 0)
 
@@ -667,10 +786,224 @@ class TrustTest(Rollout):
         self.assertEqual(self.submits("fleet-b"), [("submit", False)])
 
 
+class PhaseGateTest(Rollout):
+    """Fleet-local canary and rolling gates, the exact owner pin of a shared vm component and the bound designation."""
+
+    IRC_B = {"component": "irc", "kind": "vm", "host": "fleet-b"}
+
+    def test_old_absent_and_null_shared_revisions_on_other_fleets_pass_and_a_failed_canary_is_recovered_once(self):
+        # irc is selected and hosted by fleet-b, not the canary. The canary runs an old irc, fleet-c none.
+        fleet = self.fleets(shared=(*API, self.IRC_B), owned={"fleet-b": ("irc",)}, selected=WITH_IRC,
+                            outcomes={"fleet-a": ["restored", "done"]},
+                            running={"fleet-a": {**PREVIOUS, "irc": "2" * 40}, "fleet-b": {**PREVIOUS, "irc": None}})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.assertEqual(self.document()["haltedIn"], S.CANARY.value)
+        self.assertEqual((fleet["fleet-b"].deploy.calls, fleet["fleet-c"].deploy.calls, self.pins.opened), ([], [], 0))
+        a = fleet["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, digest(WITH_IRC), retry=True)
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.submits("fleet-a"), [("submit", False), ("submit", True)])
+        self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")),
+                         ([("submit", False), ("submit", False)], [("submit", False)]))
+        self.assertEqual(fleet["fleet-b"].deploy.components, [["irc"], None])
+        self.assertEqual(a.deploy.running["irc"], "2" * 40, "never given the shared component")
+        self.assertNotIn("irc", fleet["fleet-c"].deploy.running)
+        self.assertEqual(fleet["fleet-b"].deploy.running["irc"], WITH_IRC["components"]["irc"]["commit"])
+        self.quiet()
+
+    def test_a_canary_hosting_the_shared_component_passes_with_it_old_then_deploys_the_selected_commit(self):
+        irc = {"component": "irc", "kind": "vm", "host": "fleet-a"}
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(irc,), owned={"fleet-a": ("irc",)},
+                            selected=WITH_IRC, running={"fleet-a": {**PREVIOUS, "irc": "2" * 40}})
+        a = fleet["fleet-a"].deploy
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        self.assertEqual((a.running["irc"], a.components), ("2" * 40, [None]), "the canary passed with irc old")
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual((a.running["irc"], a.components), (WITH_IRC["components"]["irc"]["commit"], [None, ["irc"]]))
+        self.assertNotIn("irc", fleet["fleet-b"].deploy.running)
+
+    def test_an_owner_run_and_snapshot_that_agree_on_another_commit_fail_the_shared_step(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(self.IRC_B,), owned={"fleet-b": ("irc",)},
+                            selected=WITH_IRC)
+        host = fleet["fleet-b"].deploy
+        host.admitted = lambda db, plan, components: {"irc": "9" * 40}  # A deployed and observes another commit
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.assertEqual(self.document()["haltedIn"], S.SHARED.value)
+        self.assertEqual(host.running["irc"], "9" * 40)
+        self.quiet(5)  # A's healthy receipt for the wrong commit never releases the step
+        self.assertEqual((self.submits("fleet-b"), host.calls.count(("check-now", False))), ([("submit", False)], 0))
+
+    def test_a_shared_component_the_documents_alone_declares_is_neither_hosted_nor_left_out(self):
+        # fleet-b's own designation has fleet-a host irc; the document says fleet-b. fleet-b never deploys it as its
+        # hosted target, so the shared step cannot pass.
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(self.IRC_B,), owned={"fleet-b": ("irc",)},
+                            selected=WITH_IRC)
+        b = fleet["fleet-b"]
+        b.rollouts.settings = replace(b.rollouts.settings, shared=({"component": "irc", "kind": "vm",
+                                                                    "host": "fleet-a"},))
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        self.quiet(5)
+        self.assertEqual((b.deploy.components, self.state()), ([], S.SHARED.value))
+        self.assertEqual(self.document()["targets"]["shared:irc"], TargetState.PENDING.value)
+        # Left out of no gate either: a canary whose own designation does not share irc must run the selected one.
+        bound = self.fleets(waves=(("fleet-b",), ("fleet-a",)), shared=(self.IRC_B,), owned={"fleet-b": ("irc",)},
+                            selected=WITH_IRC, coordinator="fleet-a", standby=None)["fleet-b"]
+        bound.rollouts.settings = replace(bound.rollouts.settings, shared=())
+        self.assertEqual(bound.rollouts.bound((self.IRC_B,)), ())
+        self.assertEqual(bound.rollouts.bound(({**self.IRC_B, "host": "fleet-a"},)), ())
+
+    def test_compatibility_passes_only_on_its_own_fresh_healthy_check_with_matching_revisions(self):
+        # fleet-b does not host irc; its compatibility evidence is its own check, never the owner's revision.
+        irc = {"component": "irc", "kind": "vm", "host": "fleet-a"}
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(irc,), owned={"fleet-a": ("irc",)},
+                            selected=WITH_IRC, check_delay=1000, running={"fleet-b": {**PREVIOUS, "irc": None}})
+        self.run_until(lambda: self.state() == S.COMPAT.value)
+        a = fleet["fleet-a"]
+        rollout = a.store.get(a.local().id)
+        own = {"subspace": PREVIOUS["subspace"], "stargate": PREVIOUS["stargate"]}
+
+        def verdict(check):
+            read = self.exchange.read_status("fleet-b")
+            status = {**read.document, "at": self.time, "health": {"at": self.time, "ok": True},
+                      "components": {name: {"running": commit} for name, commit in own.items()}, "checkNow": check}
+            self.exchange.write_status("fleet-b", status, read.version)
+            return a.rollouts.compat_verdict(rollout, "fleet-b")
+
+        check = {"at": self.time, "healthy": True, "revisions": own}
+        self.assertEqual(verdict(check), Verdict.PASSED)
+        owner = WITH_IRC["components"]["irc"]["commit"]
+        for case, bad in {"healthy false, no failing labels": {**check, "healthy": False, "checks": []},
+                          "healthy unknown": {**check, "healthy": None},
+                          "no revisions": {**check, "revisions": {}},
+                          "the owner's revision": {**check, "revisions": {**own, "irc": owner}},
+                          "a commit it does not run": {**check, "revisions": {**own, "subspace": "a" * 40}}}.items():
+            with self.subTest(case):
+                self.assertEqual(verdict(bad), Verdict.FAILED)
+        for case, early in {"made before the shared step": {**check, "at": rollout.shared_at},
+                            "made in the future": {**check, "at": self.time + 1000}, "none": None}.items():
+            with self.subTest(case):
+                self.assertEqual(verdict(early), Verdict.WAITING)
+
+    def test_the_canary_is_deployed_even_when_it_already_runs_the_target(self):
+        self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(), running={"fleet-a": TARGET, "fleet-b": TARGET})
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual((self.submits("fleet-a"), self.submits("fleet-b")), ([("submit", False)], []))
+
+    def test_the_canary_waits_for_a_receipt_verified_in_the_past_and_observed_since(self):
+        cases = {
+            "verified in the future": lambda row, now: row["verification"].update(at=now + 1000),
+            "no verification time": lambda row, now: row["verification"].pop("at"),
+            "verified too long ago, observed fresh since": lambda row, now: row["verification"].update(
+                at=now - STALE - 1),
+            "no receipt revisions": lambda row, now: row["verification"].pop("revisions"),
+            "a wrong receipt pin": lambda row, now: row["verification"]["revisions"].update(subspace="9" * 40),
+            "a null receipt pin": lambda row, now: row["verification"]["revisions"].update(stargate=None),
+            "a receipt pin missing": lambda row, now: row["verification"]["revisions"].pop("stargate"),
+            "verified after the observation": None,
+        }
+        for case, change in cases.items():
+            with self.subTest(case):
+                self.setUp()
+                a = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())["fleet-a"]
+                if change is None:  # a sample taken before the deploy, still fresh, cannot stand in for it
+                    sample = self.time
+                    snapshot = a.deploy.snapshot
+                    a.deploy.snapshot = lambda db: {**snapshot(db), "health": {"at": sample, "ok": True, "failing": []}}
+                    a.deploy.clock = lambda: self.time + 1
+                else:
+                    get = a.deploy.get
+
+                    def changed(db, key=None, id=None, get=get, change=change):
+                        row = get(db, key=key, id=id)
+                        if row is not None and row.get("kind") == "deploy" and row.get("verification"):
+                            change(row, self.time)
+                        return row
+                    a.deploy.get = changed
+                for _ in range(15):
+                    self.round()
+                self.assertEqual(self.state(), S.CANARY_VERIFY.value)
+                self.assertEqual(self.submits("fleet-b"), [])
+                self.assertEqual(a.deploy.running, TARGET, "the snapshot is fresh and correct throughout")
+
+    def test_a_fresh_failing_observation_after_the_receipt_halts_the_canary_with_the_peer_untouched(self):
+        for ok in (False, None):
+            with self.subTest(ok=ok):
+                self.setUp()
+                a = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())["fleet-a"]
+                snapshot = a.deploy.snapshot
+
+                def failing(db, snapshot=snapshot, ok=ok):
+                    status = snapshot(db)
+                    if a.deploy.deploys():
+                        status["health"] = {"at": self.time, "ok": ok, "failing": []}
+                    return status
+                a.deploy.snapshot = failing
+                self.run_until(lambda: self.state() == S.HALTED.value)
+                self.assertEqual(self.document()["haltedIn"], S.CANARY_VERIFY.value)
+                self.assertEqual((self.submits("fleet-b"), self.submits("fleet-a")), ([], [("submit", False)]))
+
+    def unbound_standby(self, shared, designation):
+        """The coordinator stops once the rollout reaches its shared step; its standby, whose own designation is
+        designation, takes over the lease. Every pins call from then on is recorded."""
+        fleet = self.fleets(shared=shared, selected=WITH_IRC, owned={"fleet-c": ("irc",)})
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        self.assertEqual(self.pins.opened, 0)
+        self.offline.add("fleet-a")
+        b = fleet["fleet-b"]
+        b.rollouts.settings = replace(b.rollouts.settings, shared=designation)
+        calls = []
+        for method in ("open_or_find", "merged", "deployed"):
+            original = getattr(self.pins, method)
+
+            def record(*args, method=method, original=original, **kwargs):
+                calls.append(method)
+                return original(*args, **kwargs)
+            setattr(self.pins, method, record)
+        self.time += LEASE
+        for _ in range(8):
+            self.round()
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
+        return fleet, calls
+
+    def test_an_unbound_pipeline_item_keeps_every_pins_call_back_until_the_designation_binds_it(self):
+        other = {"component": "irc", "kind": "pipeline"}
+        for case, (shared, designation) in {"one unbound item": ((other,), ()),
+                                            "a mixed list": ((*API, other), API)}.items():
+            with self.subTest(case):
+                self.setUp()
+                fleet, calls = self.unbound_standby(shared, designation)
+                self.assertEqual((calls, self.pins.opened, self.state()), ([], 0, S.SHARED.value))
+                b = fleet["fleet-b"]
+                b.rollouts.settings = replace(b.rollouts.settings, shared=shared)  # bound again: recovery proceeds
+                self.run_until(lambda: self.pins.opened)
+                self.assertEqual(self.pins.opened, 1)
+
+    def test_an_unbound_vm_receipt_is_never_consumed(self):
+        irc = {"component": "irc", "kind": "vm", "host": "fleet-c"}
+        fleet, calls = self.unbound_standby((irc,), ())
+        host = fleet["fleet-c"]
+        self.assertEqual(host.deploy.components, [["irc"]], "the host deployed under its own designation")
+        b = fleet["fleet-b"]
+        self.assertEqual(b.store.target(b.local().id, "shared:irc").state, TargetState.PENDING)
+        self.assertEqual(self.state(), S.SHARED.value)
+
+    def test_a_designated_vm_component_the_plan_does_not_select_stays_pending(self):
+        irc = {"component": "irc", "kind": "vm", "host": "fleet-b"}
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(irc,), owned={"fleet-b": ("irc",)})
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        self.quiet(5)
+        a = fleet["fleet-a"]
+        self.assertEqual((self.state(), a.store.target(a.local().id, "shared:irc").state),
+                         (S.SHARED.value, TargetState.PENDING))
+        self.assertEqual(fleet["fleet-b"].deploy.components, [])
+
+
 class FinalTest(Rollout):
     def test_local_abandonment_stops_a_pending_shared_vm_deployment(self):
         irc = ({"component": "irc", "kind": "vm", "host": "fleet-a"},)
-        a = self.fleets(shared=irc, owned={"fleet-a": ("irc",)})["fleet-a"]
+        a = self.fleets(shared=irc, owned={"fleet-a": ("irc",)}, selected=WITH_IRC)["fleet-a"]
         self.run_until(lambda: self.state() == S.SHARED.value)
         self.assertTrue(a.store.transition(a.local(), S.ABANDONED))
         self.round()

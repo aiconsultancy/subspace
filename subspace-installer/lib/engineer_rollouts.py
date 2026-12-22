@@ -378,9 +378,10 @@ class RolloutStore:
                     self.write_report(row[0], state.value, f"{target} {expected.value} to {state.value}", report))
         return True
 
-    def resume_from_observed(self, rollout_id, target, published, report=None):
+    def resume_from_observed(self, rollout_id, target, published, report=None, shared=()):
         """Only before a fleet's first submit, on a non-final rollout: if what the fleet publishes (SUB-DOC-10 §4: components.<name>.running
-        and health.ok) shows every component of the plan's selected inputs running and its last check healthy, mark
+        and health.ok) shows every fleet-local component of the plan's selected inputs running (fleet_local, leaving
+        out shared, the shared components the caller has proven; none by default) and its last check healthy, mark
         the target healthy without a submit. Otherwise a submit is needed, which stream A's own key for the target
         makes idempotent."""
         with self.write() as db:
@@ -394,14 +395,27 @@ class RolloutStore:
                 return Resume.SETTLED
             if state is TargetState.HELD:
                 return Resume.HELD
+            local = fleet_local(loaded(row[1]), shared)
             if (state is not TargetState.PENDING or not isinstance(published, dict)
-                    or published.get("fleet") != target or not running_target(loaded(row[1]), published)):
+                    or published.get("fleet") != target or not running_target(local, published)):
                 return Resume.SUBMIT
             verification = {"at": published["health"].get("at"), "healthy": True,
                             "revisions": {name: published["components"][name]["running"]
-                                          for name in loaded(row[1])["components"]}}
+                                          for name in local["components"]}}
             changed = self.write_target(db, rollout_id, target, TargetState.HEALTHY, state, None, verification, report)
         return Resume.HEALTHY if changed else Resume.SUBMIT
+
+
+def fleet_local(selected, shared):
+    """What a fleet's own deploy and observation answer for: selected with the rollout's shared components left out,
+    as a new dict. A shared component's running revision on a fleet that does not host it may be absent, null or old;
+    only its host's deploy (a vm) or the pins pull request (a pipeline) verifies it. selected, its digest and the
+    request built from it are never changed. With no component left it is empty, which running_target never passes."""
+    names = {item.get("component") for item in shared if isinstance(item, dict)}
+    components = selected.get("components") if isinstance(selected, dict) else None
+    if not isinstance(components, dict):
+        return {"components": {}}
+    return {"components": {name: entry for name, entry in components.items() if name not in names}}
 
 
 def running_target(selected, published):

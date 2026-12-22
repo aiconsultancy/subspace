@@ -4,6 +4,7 @@ its own journal holding the plan store, deploy and rollout tables, sharing one i
 simulated by engineer_deploys.transition."""
 
 import copy
+import json
 from pathlib import Path
 import re
 import sqlite3
@@ -38,7 +39,7 @@ class RealFleet:
     """A fleet with its own journal, a ready plan and stream A's real deploy record behind DeployRecord. check-now
     and snapshot use fixtures for simulated fleets; execute() plays A's executor on the queued deploy."""
 
-    def __init__(self, case, name, waves, shared, outcomes=(), standby="fleet-b"):
+    def __init__(self, case, name, waves, shared, outcomes=(), standby="fleet-b", running=None):
         self.case, self.name, self.outcomes = case, name, list(outcomes)
         self.db = sqlite3.connect(Path(case.folder.name) / f"{name}.sqlite3")
         case.addCleanup(self.db.close)
@@ -46,7 +47,9 @@ class RealFleet:
         plan = plans.create(SCOPE, SELECTED, {"subspace": {"commit": "0" * 40}})
         plans.transition(plan, PlanState.READY, selected=SELECTED)
         self.plan = plans.get(plan.id)
-        self.running, self.checks = dict(PREVIOUS), {}
+        # A fleet runs a shared component it does not host only as the fixture says: absent, null or old.
+        self.running, self.checks = dict(PREVIOUS if running is None else running), {}
+        self.shared = {item["component"] for item in shared}
         self.config = {"fleet": name, "shared": {item["component"]: item["host"] for item in shared
                                                  if item["kind"] == "vm"}}
         self.record = DeployRecord(self.config, check_now=self.check_now, check_result=self.check_result,
@@ -83,7 +86,9 @@ class RealFleet:
         outcome = self.outcomes.pop(0) if self.outcomes else "done"
         scope = deploy["scope"]
         if outcome == "done":
-            names = SELECTED["components"] if scope == "fleet" else scope.split(":", 1)[1].split(",")
+            # A fleet deploy changes its fleet-local components; a shared one only its host's shared deploy changes.
+            names = ([name for name in SELECTED["components"] if name not in self.shared] if scope == "fleet"
+                     else scope.split(":", 1)[1].split(","))
             self.running.update({name: SELECTED["components"][name]["commit"] for name in names})
         for state in FINISH[outcome][:-1]:
             deploys.transition(self.db, deploy["id"], state, clock=self.case.clock)
@@ -119,8 +124,9 @@ class Harness(unittest.TestCase):
     def clock(self):
         return self.time
 
-    def fleets(self, waves=WAVES, shared=API, outcomes=None, standby="fleet-b"):
-        self.fleet = {name: RealFleet(self, name, waves, shared, (outcomes or {}).get(name, ()), standby)
+    def fleets(self, waves=WAVES, shared=API, outcomes=None, standby="fleet-b", running=None):
+        self.fleet = {name: RealFleet(self, name, waves, shared, (outcomes or {}).get(name, ()), standby,
+                                      (running or {}).get(name))
                       for wave in waves for name in wave}
         return self.fleet
 
@@ -171,6 +177,27 @@ class KeyTest(Harness):
         self.assertEqual(self.all_rows("fleet-b"),
                          [(deploys.deploy_key("fleet-b", "fleet", DIGEST), "fleet", 1, "done")])
         self.quiet()
+
+
+class SharedTest(Harness):
+    def test_non_hosts_never_run_the_shared_component_and_the_host_runs_the_selected_commit(self):
+        # irc is selected, as A requires, and hosted by fleet-b, which is not the canary. The canary runs an old irc,
+        # fleet-c none: absent, null or old. Neither is ever given one; both pass on their fleet-local commits.
+        irc = {"component": "irc", "kind": "vm", "host": "fleet-b"}
+        old = {name: commit for name, commit in PREVIOUS.items() if name != "irc"}
+        for case, other in {"absent": old, "null": {**old, "irc": None}, "old": {**old, "irc": "9" * 40}}.items():
+            with self.subTest(case):
+                self.setUp()
+                fleet = self.fleets(shared=(*API, irc), running={"fleet-a": PREVIOUS, "fleet-c": other})
+                self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+                self.pins.merge(1)
+                self.run_until(lambda: self.state() == S.DONE.value)
+                self.assertEqual(fleet["fleet-a"].running["irc"], PREVIOUS["irc"])
+                self.assertEqual(fleet["fleet-c"].running.get("irc", "absent"), other.get("irc", "absent"))
+                self.assertEqual(fleet["fleet-b"].running["irc"], SELECTED["components"]["irc"]["commit"])
+                self.assertEqual([[row[1] for row in self.all_rows(name)] for name in fleet],
+                                 [["fleet"], ["shared:irc", "fleet"], ["fleet"]])
+                self.quiet()
 
 
 class AcceptanceTest(Harness):
@@ -402,9 +429,29 @@ class WiringTest(Harness):
         self.assertIsNone(record.get(db, id=run+100))
         db.execute("""UPDATE deploy_checks SET verification='{"healthy":true}' WHERE id=?""", (check,))
         db.commit()
-        self.assertEqual(record.get(db, id=run), {"state": "done", "verification": {"healthy": True}})
+        self.assertEqual(record.get(db, id=run), {"state": "done", "verification": {"healthy": True},
+                                                  "requested": self.time})
         self.assertEqual(record.get(db, id=first)["verification"], {})
         self.assertEqual(record.snapshot(db)["fleet"], "fleet-a")
+
+    def test_a_check_keeps_the_time_a_admitted_it_through_coalescing_and_settlement(self):
+        fleet = self.fleets()["fleet-a"]
+        record = DeployRecord(fleet.config, clock=self.clock)
+        db = fleet.db
+        admitted = self.time
+        run, check = record.check_now(db)
+        self.time += 120
+        self.assertEqual(record.check_now(db), (run, check), "a pending check is coalesced, not admitted again")
+        self.assertEqual(record.get(db, id=run), {"state": "queued", "verification": None, "requested": admitted})
+        self.time += 60
+        verification = {"at": self.time, "healthy": True, "revisions": {}, "checks": []}
+        db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=?",
+                   (self.time, json.dumps(verification), check))
+        db.commit()
+        done = record.get(db, id=run)
+        self.assertEqual(done, {"state": "done", "verification": verification, "requested": admitted})
+        self.assertNotEqual(done["requested"], done["verification"]["at"])
+        self.assertIsNone(record.get(db, id=run + 100))
 
     def test_nothing_installs_or_renders_the_rollout_modules(self):
         listed = (LIB / "payload.list").read_text()

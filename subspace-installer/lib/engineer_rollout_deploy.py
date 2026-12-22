@@ -12,11 +12,15 @@ from engineer_rollout_coordinator import RUN_FIELDS
 
 
 def by_run(db, run_id):
+    """The check run's state, its verification once A has one, and requested: when A admitted the request, as A
+    recorded it. requested is admission time, never when the verified inputs were collected; it is kept for local
+    reading only and is not published."""
     row = db.execute("SELECT id FROM deploy_checks WHERE run=?", (run_id,)).fetchone()
     if not row:
         return None
     check = status.check_result(db, row[0])
-    return {"state": "queued" if check["verification"] is None else "done", "verification": check["verification"]}
+    return {"state": "queued" if check["verification"] is None else "done", "verification": check["verification"],
+            "requested": check["requested"]}
 
 
 class DeployRecord:
