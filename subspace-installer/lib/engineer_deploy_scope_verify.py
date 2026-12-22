@@ -23,19 +23,20 @@ nor None):
 - expected: the check names a complete result holds (engineer_deploy_check.expected_checks), each a valid check name.
 - drift: when the drift this proof answers was seen, or None when there is none; max_age: the caller's own bound in
   seconds (there is no default); now: one clock reading.
-- gathered: Gathered(request, checks, pins), or None: the Request a trusted collector gathered for, and
+- gathered: Gathered(request, checks, pins, deployment), or None: the Request a trusted collector gathered for, and
   {check name: time} and {component: time}, when it actually gathered the evidence behind each expected check and
   each pinned revision. Times gathered for another request are no evidence for this one. The verifier's own at, or
   any time it reports, never stands in for them. It is trusted as given: the collector, and that the verifier used
-  the same samples, are the caller's to ensure; nothing here attests either.
+  the same samples, are the caller's to ensure. For a deployment target the collector also samples the
+  installed materialisation (never the remote or survey mirror) for this same request. Its repository and
+  commit must match the admitted selection, and its timestamp follows the same rules as component pins.
 
 It proves (Proof) only when all of these hold, else it names the first failure as a Reason, failing closed:
 - UNREADABLE: the reader refused the whole read (an unavailable journal, or contention).
 - RECEIPT: the deploy row was read, is DONE in the fleet scope, of held's plan, its target with held's digest, and
   its phase has a valid done time.
 - PLAN: the plan row was read, is held's plan by its own id, is PlanState.READY, and its selection has held's digest.
-- UNCOVERED: the target selects the deployment repository or any settings, which a §3 result has no evidence for (a
-  gap, not a pass); decided from the target's keys before the admission's classification (write_set) reads them.
+- UNCOVERED: the target selects settings or lacks the extra sample needed for a deployment target.
 - SCOPE: the admission rules give the deploy a write set under config (an unclassified component gives none), and
   the one frozen in its phase_inputs, with its entry, is exactly that. Shared classification is the admission's own
   (engineer_deploys.settings, write_set): a shared component is never in the fleet scope, even on the fleet that
@@ -72,7 +73,7 @@ Not delivered here, for wiring, each needing an agreed source before this can be
   time, and the plan it deployed), not copies from the rows read;
 - where the caller keeps the Engineer settings the deploy was admitted under (config), which nothing records today;
 - the scope of the verifier's inputs to the deploy's own configuration;
-- proof for the deployment repository and settings (UNCOVERED).
+- a trusted collector of installed deployment revisions and proof for settings (UNCOVERED).
 """
 
 from dataclasses import dataclass
@@ -119,10 +120,18 @@ class Request(NamedTuple):
     requested: int
 
 
+class InstalledDeployment(NamedTuple):
+    request: Request
+    repository: str
+    commit: str
+    at: int
+
+
 class Gathered(NamedTuple):
     request: Request  # the request the collector gathered for
     checks: dict  # {check name: when its evidence was gathered}
     pins: dict  # {component: when its running revision was gathered}
+    deployment: InstalledDeployment | None = None
 
 
 @dataclass(frozen=True)
@@ -136,6 +145,7 @@ class Proof:
     requested: int
     at: int
     pins: tuple  # ((component, commit), ...), sorted
+    deployment_commit: str | None = None
 
 
 def canonical_digest(value):
@@ -179,8 +189,13 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
     if (type(plan) is not PlanRow or plan.id != held.plan or plan.state is not PlanState.READY
             or plan.selected is None or canonical_digest(plan.selected) != held.digest):
         return Reason.PLAN
-    if "deployment" in deploy.target or deploy.target.get("settings", {}) != {}:
-        return Reason.UNCOVERED  # Refused unread: write_set is never handed values this proof cannot cover.
+    if deploy.target.get("settings", {}) != {}:
+        return Reason.UNCOVERED
+    sample = None
+    if "deployment" in deploy.target:
+        if gathered is None or type(gathered.deployment) is not InstalledDeployment:
+            return Reason.UNCOVERED
+        sample = gathered.deployment
     admitted = write_set(deploy._asdict(), config, target_digest)  # The same target, matched to held and the plan.
     entry, writes = frozen(deploy.phase_inputs)
     if admitted is None or entry is None or writes != admitted:
@@ -211,8 +226,19 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
     if gathered is None or not identity(gathered.request) or gathered.request != request:
         return Reason.EVIDENCE_MISSING
     used = {entry["name"]: entry["at"] for entry in record["checks"]}  # Complete: every expected check is there.
-    for times, limits in ((gathered.checks, {name: used[name] for name in expected}),
-                          (gathered.pins, dict.fromkeys(pins, used["revisions"]))):
+    evidence = [(gathered.checks, {name: used[name] for name in expected}),
+                (gathered.pins, dict.fromkeys(pins, used["revisions"]))]
+    if sample is not None:
+        pin = deploy.target["deployment"]
+        if not identity(sample.request) or sample.request != request:
+            return Reason.EVIDENCE_MISSING
+        if not writes.deployment or config.get("deploymentRepositoryUrl") != pin["repository"]:
+            return Reason.SCOPE
+        if (type(sample.repository) is not str or type(sample.commit) is not str
+                or sample.repository != pin["repository"] or sample.commit != pin["commit"]):
+            return Reason.PIN_MISMATCH
+        evidence.append(({"deployment": sample.at}, {"deployment": used["revisions"]}))
+    for times, limits in evidence:
         if type(times) is not dict or any(name not in times for name in limits):
             return Reason.EVIDENCE_MISSING
         for name, limit in limits.items():
@@ -221,4 +247,5 @@ def prove(*, snapshot, held, config, request, expected, gathered, drift, max_age
                 # After requested is after done and drift too: REUSED refused a request not after both.
                 return Reason.EVIDENCE_STALE
     return Proof(deploy=deploy.id, key=deploy.key, plan=held.plan, digest=held.digest, check=request.check,
-                 run=request.run, requested=request.requested, at=record["at"], pins=tuple(sorted(pins.items())))
+                 run=request.run, requested=request.requested, at=record["at"], pins=tuple(sorted(pins.items())),
+                 deployment_commit=sample.commit if sample else None)

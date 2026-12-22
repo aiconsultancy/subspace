@@ -128,6 +128,27 @@ class Prove(unittest.TestCase):
                      "drift": DRIFT, "max_age": 300, "now": NOW, **changes}
         return prove(**arguments)
 
+    def test_merged_deployment_requires_a_fresh_local_sample_on_this_request(self):
+        target = {**selection("subspace", deployment=True), "upgrade": True}
+        self.use(target, deployment=True)
+        repo = target["deployment"]["repository"]
+        sample = scope_verify.InstalledDeployment(request=ADMITTED, repository=repo, commit=A, at=GATHERED)
+        gathered = self.gathered()._replace(deployment=sample)
+        self.assertIs(self.prove(gathered=gathered), Reason.SCOPE)
+        self.config["deploymentRepositoryUrl"] = repo
+        self.assertIs(self.prove(), Reason.UNCOVERED)
+        self.assertEqual(self.prove(gathered=gathered).deployment_commit, A)
+        for changes, reason in (({"request": ADMITTED._replace(run=8)}, Reason.EVIDENCE_MISSING),
+                                ({"commit": B}, Reason.PIN_MISMATCH),
+                                ({"repository": repo + "-other"}, Reason.PIN_MISMATCH),
+                                ({"at": REQUESTED}, Reason.EVIDENCE_STALE),
+                                ({"at": AT + 1}, Reason.EVIDENCE_STALE)):
+            with self.subTest(changes):
+                observed = gathered._replace(deployment=sample._replace(**changes))
+                self.assertIs(self.prove(gathered=observed), reason)
+        replay = gathered._replace(request=ADMITTED._replace(run=8))
+        self.assertIs(self.prove(gathered=replay), Reason.EVIDENCE_MISSING)
+
     def test_a_new_good_proof_is_read_from_the_journal_and_names_its_identity(self):
         proof = self.prove()
         self.assertEqual(proof, Proof(deploy=3, key=deploy_key("fleet-a", "fleet", self.held.digest), plan=7,
