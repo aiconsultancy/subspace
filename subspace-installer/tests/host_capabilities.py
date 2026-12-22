@@ -59,6 +59,16 @@ def _once(probe):
 def setgid_directories():
     """Whether this account may set the setgid bit on its own fresh directory (RestrictSUIDSGID refuses it)."""
     required = os.environ.get(REQUIRED) == "1"
+    try:
+        return _setgid_probe(required)
+    except OSError as error:
+        # Anything else (no temporary directory, a failed stat or a chmod error other than EPERM) is not the
+        # refusal probed for: the test runs and shows it, rather than erroring in the probe.
+        return _granted(not required, f"setgid directories (the probe failed: {type(error).__name__} "
+                                      f"{errno.errorcode.get(error.errno, error.errno)})")
+
+
+def _setgid_probe(required):
     with tempfile.TemporaryDirectory() as work:
         probe = Path(work)
         try:

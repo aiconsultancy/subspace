@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -84,6 +85,17 @@ class Probes(unittest.TestCase):
             self.required("1")
             with self.assertRaisesRegex(h.HostCapabilityRefused, "the setgid bit was cleared"):
                 h.setgid_directories()
+
+    def test_an_unrelated_os_error_runs_the_test_and_raises_only_under_required(self):
+        failures = ({"target": tempfile, "attribute": "TemporaryDirectory", "side_effect": OSError(errno.ENOSPC, "full")},
+                    {"target": Path, "attribute": "chmod", "side_effect": OSError(errno.EROFS, "read-only")})
+        for failure in failures:
+            with self.subTest(failure=failure["attribute"]), patch.object(**failure):
+                self.required(None)
+                self.assertTrue(h.setgid_directories())
+                self.required("1")
+                with self.assertRaisesRegex(h.HostCapabilityRefused, "the probe failed: OSError"):
+                    h.setgid_directories()
 
     def test_only_the_value_1_requires(self):
         self.required("0")
