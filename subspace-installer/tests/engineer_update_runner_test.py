@@ -440,9 +440,9 @@ class InputTests(unittest.TestCase):
     def deploy_failure(self, error):
         forge = Forge("example-org/fork", "fixture")
         pin = {"commit": "1" * 40}
-        plan = SimpleNamespace(base={"deployment": {**pin, "repository": forge.repository}}, target={})
+        plan = SimpleNamespace(id=1, base={"deployment": {**pin, "repository": forge.repository}}, target={})
         step = DeployRepoStep(forge, self.fail, Path("/fixture"))
-        context = DeploymentContext("fixture", save=self.fail)
+        context = DeploymentContext(save=self.fail)
         with patch.object(Run, "advance", side_effect=error):
             return step(plan, {"components": dict.fromkeys(("subspace", "stargate"), pin)}, context)
 

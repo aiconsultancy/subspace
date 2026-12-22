@@ -1,8 +1,10 @@
 """Resume a published deployment over real inventory, local repositories and a fixture forge."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from io import BytesIO
 import json
+from pathlib import Path
 import subprocess
 from types import SimpleNamespace
 import unittest
@@ -16,13 +18,13 @@ from engineer_inventory_fixture import GitTagCatalogue, Runner, installed_paths,
 from engineer_observe import Observation, Observed
 from engineer_plan_model import StepState
 from engineer_plans import digest
-from engineer_source_cache import UPDATE_STORE, SourceCache
+from engineer_source_cache import UPDATE_STORE, SourceCache, StoreUnavailable
 import engineer_update_deploy as deploy
 from engineer_update_deploy import Checkpoint, Pending
 from engineer_forge import RECONCILIATION_SECONDS
 from engineer_update_fixture import TAG_PATTERN, git, tag
 from engineer_update_runner import NAMES, UpdateInputs, collect_snapshot, host_for
-from engineer_updates import HELD, Outcome, PlanState, done, show
+from engineer_updates import CONFIRM_DEPLOYMENT, HELD, Outcome, PlanState, done, show
 
 REPO = fixtures.REPO
 
@@ -80,11 +82,12 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         plan = first["plan"]
         return plan, self.deploy(plan).external
 
-    def assert_replaced_publication(self, plan, old):
-        checkpoint = self.deploy(plan).external
-        self.assertNotEqual(checkpoint["pull"], old["pull"])
-        self.assertEqual(checkpoint["superseded"], [{"branch": old["branch"], "pull": old["pull"]}])
-        self.assertEqual(len(self.forge.pulls(REPO)), 2)
+    def assert_held(self, plan, reason, action, step="deploy-repo"):
+        row = fixtures.PlanStore(self.db).step(plan, step)
+        self.assertEqual((row.state, row.due, row.result["reason"]), (StepState.BLOCKED, HELD, reason))
+        self.assertIn(action, row.result["action"])
+        self.assertRegex(row.result["action"], r"reset the plan|reconcile the pull request")
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
         self.assertIsNone(show(self.db, plan)["selected"])
 
     def revert_merge(self, merged):
@@ -93,22 +96,11 @@ class ResumeTests(fixtures.ProductionDeployFixture):
             git("push", "--quiet", "origin", "HEAD:main", cwd=work)
             return git("rev-parse", "HEAD", cwd=work)
 
-    def assert_replacement_advances(self, plan, old, target, tip):
-        result = self.run_production()
-        if result["plan"] == plan:
-            result = self.run_production()  # A separate check may advance B after recording withdrawal of A.
-        self.assertNotEqual(result["plan"], plan, "the published plan must give way to the replacement")
-        self.assertEqual(result["state"], "waiting")
+    def assert_queued(self, target):
         store = fixtures.PlanStore(self.db)
-        self.assertIs(store.get(plan).state, PlanState.SUPERSEDED)
-        self.assertIsNone(store.get(plan).selected)
-        self.assertEqual(self.deploy(plan).external, old)
-        replacement = store.get(result["plan"])
-        self.assertEqual(replacement.target["subspace"]["commit"], target)
-        self.assertEqual(replacement.base["deployment"]["commit"], tip)
-        new = self.deploy(replacement.id).external
-        self.assertEqual(git("rev-parse", f"{new['head']}^", cwd=self.deployment), tip)
-        self.assertEqual(len(self.forge.pulls(REPO)), 2, "only the newer release was published")
+        [queued] = store.queued("fleet")
+        self.assertEqual(queued.target["subspace"]["commit"], target)
+        self.assertIsNone(store.step(queued.id, "deploy-repo"))
 
     def legacy_publication(self):
         """Publish with the former digest writer, but exercise the real preparation and journal."""
@@ -169,7 +161,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertEqual(self.deploy(plan).external, checkpoint)
         self.assertIsNone(show(self.db, plan)["selected"])
 
-    def test_changed_settings_fall_back_to_a_fresh_base_and_new_publication(self):
+    def test_changed_settings_leave_the_open_publication_observation_only(self):
         plan, old = self.published()
         before = fixtures.PlanStore(self.db).get(plan).base
         changed = self.observed_production()
@@ -177,56 +169,49 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         changed.effective = lambda *_: done(selected={"settings": {"stargate.exampleTimeout": 45}})
 
         self.assertEqual(self.run_production(changed), {"plan": plan, "state": "waiting"})
-        self.assertNotEqual(fixtures.PlanStore(self.db).get(plan).base["settingsDigest"], before["settingsDigest"])
-        self.assert_replaced_publication(plan, old)
+        self.assertEqual(fixtures.PlanStore(self.db).get(plan).base, before)
+        self.assertEqual(self.deploy(plan).external["pull"], old["pull"])
+        self.clock.now += RECONCILIATION_SECONDS
+        self.run_production(changed)
+        self.assert_held(plan, "ReconciliationUnavailable", "no proved selection authority")
 
-    def test_a_hand_deployed_pair_refreshes_the_base_and_replaces_the_publication(self):
+    def test_a_hand_deployed_pair_does_not_replace_an_open_publication(self):
         plan, old = self.published()
         installed = self.fx.releases["1.0.1"]
         pins = json.loads(self.shown("main", "pins.json"))
         pins["subspace"].update(commit=installed, release=tag("1.0.1"))
-        new_base = self.fx.commit_files(self.deployment, {"pins.json": json.dumps(pins)}, "fixture: hand-deployed pair")
+        self.fx.commit_files(self.deployment, {"pins.json": json.dumps(pins)}, "fixture: hand-deployed pair")
 
         self.assertEqual(self.run_production(self.observed_production((installed, self.fx.st1))),
                          {"plan": plan, "state": "waiting"})
         base = fixtures.PlanStore(self.db).get(plan).base
-        self.assertEqual((base["components"]["subspace"]["commit"], base["deployment"]["commit"]), (installed, new_base))
-        self.assert_replaced_publication(plan, old)
+        self.assertEqual(base["components"]["subspace"]["commit"], self.fx.base)
+        self.assertEqual(self.deploy(plan).external["pull"], old["pull"])
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
 
-    def test_a_refresh_interrupted_before_deploy_retires_the_old_publication_authority(self):
+    def test_an_interruption_keeps_the_old_publication_without_rebinding(self):
         plan, old = self.published()
         installed = self.fx.releases["1.0.1"]
         pins = json.loads(self.shown("main", "pins.json"))
         pins["subspace"].update(commit=installed, release=tag("1.0.1"))
-        new_base = self.fx.commit_files(self.deployment, {"pins.json": json.dumps(pins)}, "fixture: hand-deployed pair")
+        self.fx.commit_files(self.deployment, {"pins.json": json.dumps(pins)}, "fixture: hand-deployed pair")
         self.running = (installed, self.fx.st1)
         interrupted = self.observed_production()
+        recorded = fixtures.PlanStore(self.db).get(plan).base
 
         with patch.object(interrupted, "deploy", side_effect=SystemExit("stop before deployment preparation")):
             with self.assertRaisesRegex(SystemExit, "stop before deployment preparation"):
                 self.run_production(interrupted)
-        self.assertEqual(fixtures.PlanStore(self.db).get(plan).base["deployment"]["commit"], new_base)
+        self.assertEqual(fixtures.PlanStore(self.db).get(plan).base, recorded)
         self.assertIs(self.deploy(plan).state, StepState.RUNNING)
         self.assertEqual(self.deploy(plan).external, old, "the former PR still exists as journal history")
         self.assertEqual(len(self.forge.pulls(REPO)), 1)
 
         self.assertEqual(self.run_production(), {"plan": plan, "state": "waiting"})
-        self.assert_replaced_publication(plan, old)
-        new = self.deploy(plan).external
-        self.assertEqual(git("rev-parse", f"{new['head']}^", cwd=self.deployment), new_base)
+        self.assertEqual(self.deploy(plan).external["pull"], old["pull"])
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
 
-    def assert_new_release_supersedes(self, plan, old):
-        candidate = self.fx.newer_release()
-        new = self.run_production()
-        self.assertNotEqual(new["plan"], plan)
-        self.assertEqual(new["state"], "waiting")
-        store = fixtures.PlanStore(self.db)
-        self.assertIs(store.get(plan).state, PlanState.SUPERSEDED)
-        self.assertIsNone(store.get(plan).selected)
-        self.assertEqual(self.deploy(plan).external, old)
-        self.assertEqual(store.get(new["plan"]).target["subspace"]["commit"], candidate)
-
-    def test_a_held_published_plan_is_superseded_by_a_newer_release(self):
+    def test_an_already_held_publication_has_a_way_out_without_takeover(self):
         plan, old = self.published()
         self.forge.run_ci(REPO, old["pull"])
         self.github.verdicts[old["head"]] = "failure"
@@ -234,15 +219,25 @@ class ResumeTests(fixtures.ProductionDeployFixture):
             self.clock.now += advance
             self.assertEqual(self.run_production(), {"plan": plan, "state": "failed"})
         self.assertEqual(self.deploy(plan).due, HELD)
-        self.assert_new_release_supersedes(plan, old)
+        self.revert_merge(self.forge.merge(REPO, old["pull"], "squash"))
+        target = self.fx.newer_release()
+        changed = self.observed_production()
+        changed.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "stargate": {"exampleTimeout": 45}})
+        result = self.run_production(changed)
+        self.assertEqual((result["plan"], result["state"], result["reason"]), (plan, "blocked", "PublicationHeld"))
+        self.assertIn("could not be verified; reconcile the pull request or reset the plan", result["action"])
+        self.assertTrue(any("PublicationHeld" in message and "reset the plan" in message
+                            for message, in self.db.execute("SELECT message FROM reports")))
+        self.assert_queued(target)
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
 
-    def test_a_closed_unmerged_publication_is_superseded_when_a_newer_release_arrives(self):
+    def test_a_closed_unmerged_publication_holds_without_takeover(self):
         plan, old = self.published()
         self.forge.update(REPO, old["pull"], state="closed")
-        self.assertEqual(self.run_production(), {"plan": plan, "state": "blocked"})
-        self.assertEqual(self.deploy(plan).due, self.clock.now + 3600, "the operator block remains recheckable")
-        self.assertIsNone(show(self.db, plan)["selected"])
-        self.assert_new_release_supersedes(plan, old)
+        target = self.fx.newer_release()
+        self.assertEqual(self.run_production()["plan"], plan)
+        self.assert_held(plan, "PublicationClosed", "closed without merging")
+        self.assert_queued(target)
 
     def test_missing_and_unclean_evidence_cannot_select_the_bound_merge(self):
         plan, checkpoint = self.published()
@@ -272,24 +267,18 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         [queued] = store.queued("fleet")
         self.assertEqual(queued.target["subspace"]["commit"], candidate)
         self.forge.run_ci(REPO, old["pull"])
-        merged = self.forge.merge(REPO, old["pull"], "squash")
+        self.forge.merge(REPO, old["pull"], "squash")
 
         self.pair = Outcome(StepState.FAILED)
         for advance in (0, 3600, 6 * 3600):
             self.clock.now += advance
             self.assertEqual(self.run_production(), {"plan": plan, "state": "failed"})
         self.assertEqual(store.step(plan, "pair-test").due, HELD)
-        self.assertEqual(self.run_production(), {"plan": plan, "state": "superseded"})
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "failed"})
         self.assertIs(store.get(queued.id).state, PlanState.QUEUED)
         self.assertIsNone(store.step(queued.id, "deploy-repo"))
         self.assertEqual(len(self.forge.pulls(REPO)), 1)
 
-        self.pair = done()
-        after = self.observed_production((self.candidate, self.fx.st2))
-        self.assertEqual(self.run_production(after), {"plan": queued.id, "state": "waiting"})
-        self.assertEqual(store.get(queued.id).base["deployment"]["commit"], merged)
-        new = self.deploy(queued.id).external
-        self.assertEqual(git("rev-parse", f"{new['head']}^", cwd=self.deployment), merged)
 
     def test_a_reverted_merge_cannot_be_selected_after_the_pair_test_waited(self):
         plan, old = self.published()
@@ -299,10 +288,7 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertEqual(self.run_production(), {"plan": plan, "state": "waiting"})
         self.assertIs(self.deploy(plan).state, StepState.DONE)
         stale = self.observed_production()
-        with self.forge.worktree(REPO, "main") as work:
-            git("revert", "--no-edit", merged, cwd=work)
-            git("push", "--quiet", "origin", "HEAD:main", cwd=work)
-            reverted = git("rev-parse", "HEAD", cwd=work)
+        self.revert_merge(merged)
 
         self.pair = done()
         deferred = self.run_production(stale)
@@ -317,23 +303,14 @@ class ResumeTests(fixtures.ProductionDeployFixture):
             return resolve(base)
 
         fresh.resolve = capture_base
-        self.assertEqual(self.run_production(fresh), {"plan": plan, "state": "blocked"})
-        self.assertEqual(discovery, [fresh.snapshot.deployment_head])
-        self.assertIn("no longer has the tested pins", self.deploy(plan).result["action"])
-        self.assertIsNone(show(self.db, plan)["selected"])
-
-        candidate = self.fx.newer_release()
-        replacement = self.run_production()
-        self.assertNotEqual(replacement["plan"], plan)
-        self.assertEqual(replacement["state"], "waiting")
         store = fixtures.PlanStore(self.db)
-        self.assertIs(store.get(plan).state, PlanState.SUPERSEDED)
-        self.assertIsNone(store.get(plan).selected)
-        self.assertEqual(self.deploy(plan).external, old)
-        newer = store.get(replacement["plan"])
-        self.assertEqual(newer.target["subspace"]["commit"], candidate)
-        self.assertEqual(newer.base["deployment"]["commit"], reverted)
-        self.assertEqual(len(self.forge.pulls(REPO)), 2, "only the newer release was published")
+        self.clock.now = store.step(plan, CONFIRM_DEPLOYMENT).due
+        self.assertEqual(self.run_production(fresh)["state"], "blocked")
+        self.assertEqual(discovery, [fresh.snapshot.deployment_head])
+        self.assert_held(plan, "PublicationWithdrawn", "no longer has the tested pins", CONFIRM_DEPLOYMENT)
+        candidate = self.fx.newer_release()
+        self.assertEqual(self.run_production()["plan"], plan)
+        self.assert_queued(candidate)
 
     def test_removing_the_tested_helper_cannot_select_the_merge_even_with_its_pins(self):
         plan, old = self.published()
@@ -343,7 +320,8 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.fx.commit_files(self.deployment, {fixtures.HELPER: None}, "fixture: withdraw the added helper")
         self.assertEqual(self.shown("main", "pins.json"), pins)
 
-        self.assertEqual(self.run_production(), {"plan": plan, "state": "blocked"})
+        self.assertEqual(self.run_production()["state"], "blocked")
+        self.assert_held(plan, "PublicationWithdrawn", "no longer has the tested pins")
         self.assertTrue(self.deploy(plan).result["publicationObsolete"])
         self.assertIsNone(show(self.db, plan)["selected"])
 
@@ -364,19 +342,22 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         base = fixtures.PlanStore(self.db).get(plan).base["deployment"]["commit"]
         git("update-ref", "refs/heads/main", base, cwd=self.deployment)
 
-        self.assertEqual(self.run_production(), {"plan": plan, "state": "blocked"})
+        self.assertEqual(self.run_production()["state"], "blocked")
+        self.assert_held(plan, "PublicationWithdrawn", "no longer on the default branch")
         self.assertIn("no longer on the default branch", self.deploy(plan).result["action"])
         self.assertIsNone(show(self.db, plan)["selected"])
 
-    def test_a_reverted_merge_without_passing_ci_yields_to_the_newer_release(self):
+    def test_a_reverted_merge_without_passing_ci_holds_without_takeover(self):
         plan, old = self.published()
         merged = self.forge.merge(REPO, old["pull"], "squash")
         self.assertEqual(self.forge.find_number(REPO, old["pull"])["ci"], [])
-        reverted = self.revert_merge(merged)
+        self.revert_merge(merged)
+        target = self.fx.newer_release()
+        self.assertEqual(self.run_production()["plan"], plan)
+        self.assert_held(plan, "PublicationWithdrawn", "no longer has the tested pins")
+        self.assert_queued(target)
 
-        self.assert_replacement_advances(plan, old, self.fx.newer_release(), reverted)
-
-    def test_a_removed_merge_never_fetched_into_the_update_store_yields_to_the_newer_release(self):
+    def test_a_removed_merge_never_fetched_into_the_update_store_holds(self):
         plan, old = self.published()
         self.forge.run_ci(REPO, old["pull"])
         merged = self.forge.merge(REPO, old["pull"], "merge")
@@ -387,7 +368,10 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertNotEqual(subprocess.run(["git", "cat-file", "-e", f"{merged}^{{commit}}"], cwd=local,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode, 0)
 
-        self.assert_replacement_advances(plan, old, self.fx.newer_release(), base)
+        target = self.fx.newer_release()
+        self.assertEqual(self.run_production()["plan"], plan)
+        self.assert_held(plan, "PublicationWithdrawn", "no longer on the default branch")
+        self.assert_queued(target)
 
     def test_a_compatibility_change_before_the_first_post_revert_check_does_not_republish(self):
         plan, old = self.published()
@@ -401,18 +385,24 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertNotEqual(changed.fresh_base(self.repository), before)
 
         self.run_production(changed)
+        self.assert_held(plan, "PublicationWithdrawn", "no longer has the tested pins")
         self.assertEqual(self.github.calls.count(("POST", "/pulls")), 1, "fresh fallback must not republish reverted A")
         self.assertEqual(self.deploy(plan).external, old)
         self.assertIsNone(show(self.db, plan)["selected"])
 
     def test_an_identified_legacy_publication_is_upgraded_only_after_reconciliation(self):
         plan, old, current = self.legacy_publication()
+        self.assertEqual(self.run_production()["state"], "waiting")
+        observed = self.deploy(plan)
+        self.assertEqual((observed.external["pull"], observed.external["inputs"]), (old["pull"], old["inputs"]))
+        self.assertEqual(observed.external["pending"]["reconcile_passes"], 1)
         self.forge.run_ci(REPO, old["pull"])
         merged = self.forge.merge(REPO, old["pull"], "squash")
         calls = len(self.github.calls)
+        self.clock.now = observed.due
 
         self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
-        self.assertIn(("GET", f"/pulls/{old['pull']}"), self.github.calls[calls:])
+        self.assertEqual(self.github.calls[calls:].count(("GET", f"/pulls/{old['pull']}")), 1)
         self.assertEqual(self.deploy(plan).external, {**old, "inputs": current})
         self.assertEqual(show(self.db, plan)["selected"]["deployment"]["commit"], merged)
         self.assertEqual(self.github.calls.count(("POST", "/pulls")), 1)
@@ -434,6 +424,9 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertIsNone(show(self.db, plan)["selected"])
         self.assertNotIn("pair-test", [name for name, _ in self.calls])
         self.assertEqual(self.github.calls.count(("POST", "/pulls")), 1)
+        self.clock.now += RECONCILIATION_SECONDS
+        self.assertEqual(self.run_production()["state"], "blocked")
+        self.assert_held(plan, "ReconciliationUnavailable", "deployment pull request")
 
     def test_a_delayed_create_stays_unverified_when_the_head_lookup_is_empty(self):
         self.forge.lose_next_create = True
@@ -465,10 +458,10 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         self.assertEqual(result["plan"], plan)
         self.assertNotIn("pair-test", [name for name, _ in self.calls])
 
-    def test_a_persistently_unverified_publication_is_held_and_yields_to_fresh_work(self):
+    def test_a_persistently_unverified_publication_holds_without_takeover(self):
         plan, old = self.published()
         target = self.fx.newer_release()
-        tip = self.fx.commit_files(self.deployment, {"README.md": "Fixture documentation\n"}, "fixture: new tip")
+        self.fx.commit_files(self.deployment, {"README.md": "Fixture documentation\n"}, "fixture: new tip")
         real_open = self.github.open
         reads = []
 
@@ -488,7 +481,181 @@ class ResumeTests(fixtures.ProductionDeployFixture):
             self.assertEqual(failed.due, HELD, "the durable reconciliation budget must hold unreadable publications")
             self.assertRegex(str(failed.result), r"(?i)pull request|publication")
             self.assertEqual({**failed.external, "pending": None}, old)
-            self.assert_replacement_advances(plan, failed.external, target, tip)
+            self.assert_held(plan, "ReconciliationUnavailable", "deployment pull request")
+            self.assertEqual(self.run_production()["plan"], plan)
+            self.assert_queued(target)
+
+    def test_final_confirmation_exhausts_the_saved_budget_without_retesting_the_pair(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        self.forge.merge(REPO, old["pull"], "squash")
+        real_open = self.github.open
+        pair_started = False
+        production = self.observed_production()
+
+        def pair(selected):
+            nonlocal pair_started
+            pair_started = True
+            return self.pair_test(selected)
+
+        def unavailable(request, *, timeout):
+            if pair_started and urlsplit(request.full_url).path.endswith("/git/ref/heads/main"):
+                raise URLError("fixture: cannot read the deployment default ref")
+            return real_open(request, timeout=timeout)
+
+        production.pair = pair
+        store = fixtures.PlanStore(self.db)
+        with patch.object(self.github, "open", side_effect=unavailable):
+            self.assertEqual(self.run_production(production)["state"], "waiting")
+            pair_receipt = store.step(plan, "pair-test")
+            self.assertIs(pair_receipt.state, StepState.DONE)
+            self.clock.now += 60
+            self.assertEqual(self.run_production()["state"], "waiting")
+            confirmation = store.step(plan, CONFIRM_DEPLOYMENT)
+            self.assertEqual(confirmation.external["pending"]["reconcile_passes"], 2)
+            self.clock.now = confirmation.external["pending"]["reconcile_started"] + RECONCILIATION_SECONDS
+            self.assertEqual(self.run_production()["state"], "blocked")
+        self.assert_held(plan, "ReconciliationUnavailable", "deployment pull request", CONFIRM_DEPLOYMENT)
+        self.assertEqual(store.step(plan, "pair-test"), pair_receipt)
+        self.assertEqual(sum(name == "pair-test" for name, _ in self.calls), 1)
+
+    def test_a_new_pair_receipt_resets_its_confirmation(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        self.forge.merge(REPO, old["pull"], "squash")
+        production = self.observed_production()
+        store = fixtures.PlanStore(self.db)
+        real_open = self.github.open
+        reached_pair = False
+
+        def pair(selected):
+            nonlocal reached_pair
+            reached_pair = True
+            return self.pair_test(selected)
+
+        def unavailable(request, *, timeout):
+            if reached_pair and urlsplit(request.full_url).path.endswith("/git/ref/heads/main"):
+                raise URLError("fixture: final check delayed")
+            return real_open(request, timeout=timeout)
+
+        production.pair = pair
+        self.pair = done({"receipt": "original"})
+        with patch.object(self.github, "open", side_effect=unavailable):
+            self.assertEqual(self.run_production(production)["state"], "waiting")
+        previous = store.step(plan, CONFIRM_DEPLOYMENT)
+        with store.write() as db:
+            db.execute("UPDATE plan_steps SET state='pending' WHERE plan=? AND step='pair-test'", (plan,))
+        self.pair = done({"receipt": "replacement"})
+        self.clock.now += RECONCILIATION_SECONDS
+        with patch.object(self.github, "open", side_effect=unavailable):
+            self.assertEqual(self.run_production()["state"], "waiting")
+        confirmation = store.step(plan, CONFIRM_DEPLOYMENT)
+        self.assertNotEqual(confirmation.input_digest, previous.input_digest)
+        self.assertEqual(confirmation.external["pending"]["reconcile_started"], self.clock.now)
+        self.assertEqual(confirmation.external["pending"]["reconcile_passes"], 1)
+        self.assertEqual(store.step(plan, "pair-test").result, {"receipt": "replacement"})
+        self.clock.now = confirmation.due
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
+        self.assertEqual(sum(name == "pair-test" for name, _ in self.calls), 2)
+
+    def ready_then_reset_default(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "squash")
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
+        first = fixtures.PlanStore(self.db).get(plan)
+        git("update-ref", "refs/heads/main", first.base["deployment"]["commit"], cwd=self.deployment)
+        return first, merged
+
+    def test_ready_withdrawal_to_the_exact_original_base_holds_the_same_target(self):
+        previous, merged = self.ready_then_reset_default()
+        store = fixtures.PlanStore(self.db)
+        self.assertFalse(store.withdraw_ready(replace(previous, version=previous.version - 1), "fixture stale version"))
+        result = self.run_production()
+        self.assertNotEqual(result["plan"], previous.id)
+        self.assert_held(result["plan"], "PublicationWithdrawn", "no longer on the default branch", CONFIRM_DEPLOYMENT)
+        self.assertIs(store.get(previous.id).state, PlanState.SUPERSEDED)
+        self.assertEqual(store.get(previous.id).selected["deployment"]["commit"], merged)
+        self.assertTrue(any("withdrawn" in message and "no longer on the default branch" in message
+                            for message, in self.db.execute("SELECT message FROM reports")))
+        self.assertEqual(self.run_production()["plan"], result["plan"])
+
+    def test_an_unreadable_ready_tip_holds_the_successor_but_does_not_withdraw_ready(self):
+        previous, _ = self.ready_then_reset_default()
+        real_open = self.github.open
+
+        def unavailable(request, *, timeout):
+            if urlsplit(request.full_url).path.endswith("/git/ref/heads/main"):
+                raise URLError("fixture: cannot read the deployment default ref")
+            return real_open(request, timeout=timeout)
+
+        with patch.object(self.github, "open", side_effect=unavailable):
+            attempt = self.run_production()
+            self.assertEqual(attempt["state"], "waiting")
+            self.clock.now += RECONCILIATION_SECONDS
+            self.assertEqual(self.run_production()["state"], "blocked")
+        self.assert_held(attempt["plan"], "ReconciliationUnavailable", "deployment pull request", CONFIRM_DEPLOYMENT)
+        self.assertEqual(fixtures.PlanStore(self.db).get(previous.id), previous)
+
+    def test_a_newer_fetched_default_ref_does_not_prove_withdrawal(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "squash")
+        base = fixtures.PlanStore(self.db).get(plan).base["deployment"]["commit"]
+        git("update-ref", "refs/heads/main", base, cwd=self.deployment)
+        production = self.observed_production()
+        history = production.deployment_history
+
+        @contextmanager
+        def restored_during_fetch(repository, branch):
+            git("update-ref", "refs/heads/main", merged, cwd=self.deployment)
+            try:
+                with history(repository, branch) as witnessed:
+                    yield witnessed
+            finally:
+                git("update-ref", "refs/heads/main", base, cwd=self.deployment)
+
+        production.deployment_history = restored_during_fetch
+        self.assertEqual(self.run_production(production)["state"], "waiting")
+        self.assertIn("fetched deployment default ref does not match", self.deploy(plan).result["action"])
+        self.clock.now += RECONCILIATION_SECONDS
+        self.assertEqual(self.run_production(production)["state"], "blocked")
+        self.assert_held(plan, "ReconciliationUnavailable", "fetched deployment default ref does not match")
+
+    def test_a_transient_update_store_copy_failure_is_retried_without_charging_failure(self):
+        plan, old = self.published()
+        self.forge.run_ci(REPO, old["pull"])
+        self.forge.merge(REPO, old["pull"], "squash")
+        production = self.observed_production()
+        with patch.object(production, "deployment_history", side_effect=StoreUnavailable("fixture mirror copy failed")):
+            self.assertEqual(self.run_production(production)["state"], "waiting")
+        step = self.deploy(plan)
+        self.assertIn("fixture mirror copy failed", step.result["action"])
+        self.assertEqual((step.failures, step.due), (0, self.clock.now + 60))
+        self.clock.now = step.due
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
+
+    def test_exact_merge_tree_allows_independent_hunks_in_the_same_non_pin_path(self):
+        original = [f"fixture line {i}\n" for i in range(20)]
+        self.fx.commit_files(self.deployment, {"README.md": "".join(original)}, "fixture: shared file base")
+        plan, old = self.published()
+        with self.forge.worktree(REPO, old["branch"]) as work:
+            (Path(work) / "README.md").write_text("Tested edit\n" + "".join(original[1:]))
+            git("add", "README.md", cwd=work)
+            git("commit", "-m", "fixture: tested first hunk", cwd=work)
+            git("push", "--quiet", "origin", f"HEAD:{old['branch']}", cwd=work)
+            tested = git("rev-parse", "HEAD", cwd=work)
+        store = fixtures.PlanStore(self.db, self.clock)
+        inputs = self.deploy(plan).input_digest
+        claim = store.start_step(plan, "deploy-repo", inputs)
+        self.assertTrue(store.finish_step(plan, "deploy-repo", inputs, StepState.WAITING,
+                                          external={**old, "head": tested}, claim=claim.token, charged=False))
+        self.fx.commit_files(self.deployment, {"README.md": "".join(original[:-1]) + "Default-only edit\n"},
+                             "fixture: independent last hunk")
+        self.forge.run_ci(REPO, old["pull"])
+        merged = self.forge.merge(REPO, old["pull"], "squash")
+        self.assertNotEqual(self.shown(merged, "README.md"), self.shown(tested, "README.md"))
+        self.assertEqual(self.run_production(), {"plan": plan, "state": "ready"})
 
     def test_a_lost_create_is_reconciled_without_republishing_after_the_merge(self):
         self.forge.lose_next_create = True
@@ -521,9 +688,11 @@ class ResumeTests(fixtures.ProductionDeployFixture):
         calls = len(self.github.calls)
 
         self.clock.now += 60
-        with self.assertRaisesRegex(ValueError, "An installed component revision is not proved"):
-            self.run_production()
-        self.assertEqual(self.github.calls[calls:], [("GET", "/pulls")])
+        self.assertEqual(self.run_production()["state"], "blocked")
+        self.assertEqual(self.github.calls[calls:], [])
+        self.assertEqual(self.deploy(plan).due, HELD)
+        self.assertEqual(self.deploy(plan).result["reason"], "DeploymentBaselineUnproved")
+        self.assertIn("verify it or reset the plan", self.deploy(plan).result["action"])
         saved = self.deploy(plan).external
         self.assertEqual((saved["pending"]["intended"], saved["pull"]), (old["pending"]["intended"], None))
         self.assertEqual(self.forge.pulls(REPO), [])
@@ -583,8 +752,6 @@ class EvidenceTests(unittest.TestCase):
     def test_an_intent_needs_its_input_digest_engineer_branch_base_and_exact_head(self):
         valid = Checkpoint("b" * 64, branch="engineer/pins-fixture", base="main", pending=Pending("a" * 40)).wire()
         self.assertIsNotNone(Checkpoint.intent(valid))
-        self.assertIsNotNone(Checkpoint.for_generation(valid, "b" * 64))
-        self.assertIsNone(Checkpoint.for_generation(valid, "c" * 64))
         for bad in ({"branch": "main"}, {"pending": {"intended": "HEAD"}}, {"base": None}, {"pull": False}, {"inputs": "legacy"}):
             with self.subTest(bad=bad):
                 self.assertIsNone(Checkpoint.intent({**valid, **bad}))
