@@ -380,6 +380,40 @@ test.describe("the issue page by keyboard", () => {
     await expect(panel).toContainText("4 Apr 2029");
   });
 
+  test("saves only the last date from non-keyboard input", async ({ page }) => {
+    await openIssue(page);
+    const panel = properties(page);
+    const edit = panel.getByRole("button", { name: "Edit due date" });
+    await edit.click();
+    const date = panel.getByLabel("Due date", { exact: true });
+    await date.fill("2027-04-04");
+    await date.fill("2028-05-05");
+    await expect(date).toBeFocused();
+    await date.blur();
+    await expect(panel).toContainText("5 May 2028");
+  });
+
+  test("previews dates in the native picker and saves the accepted date without blur", async ({
+    page,
+  }) => {
+    await openIssue(page);
+    const panel = properties(page);
+    const edit = panel.getByRole("button", { name: "Edit due date" });
+    await edit.click();
+    const date = panel.getByLabel("Due date", { exact: true });
+    await expect(date).toBeFocused();
+    await date.evaluate((input: { showPicker: () => void }) => {
+      input.showPicker();
+    });
+    await page.keyboard.press("ArrowDown");
+    await expect(date).toHaveValue("2026-12-19");
+    await page.keyboard.press("ArrowDown");
+    await expect(date).toHaveValue("2026-12-26");
+    await page.keyboard.press("Enter");
+    await expect(edit).toBeFocused();
+    await expect(panel).toContainText("26 Dec 2026");
+  });
+
   test("opens the Edit drawer on the title and closes it with Escape", async ({
     page,
   }) => {

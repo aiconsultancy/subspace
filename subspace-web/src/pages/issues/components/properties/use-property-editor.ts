@@ -13,6 +13,8 @@ import type {
   IssueDetail,
 } from "@/integrations/issues/types.ts";
 
+/** Each submission creates a fresh object. Draft edits retain its identity
+ * so a reply can only advance the edit that sent it. */
 interface Pending {
   readonly draft: Draft;
   readonly body: EditIssueBody;
@@ -64,21 +66,16 @@ function saved(panel: Panel, sent: Pending, issue: IssueDetail): Panel {
   if (!sameDraft(edit.draft, sent.draft) && !sameDraft(edit.draft, start))
     return submit(next, issue);
 
-  return edit.field === "labels"
+  return properties[edit.field].control === "labels"
     ? { editing: { ...next, draft: start } }
     : close(edit.field);
 }
 
-/** Keep destructive tracker conversions explicit. */
-export function confirmTypeChange(
-  field: PropertyField,
-  draft: Draft,
-  issue: IssueDetail,
-) {
+function shouldAutosave(edit: Editing, issue: IssueDetail) {
   return (
-    field === "type" &&
-    draft === "tracker" &&
-    (issue.parentId !== null || issue.estimate !== null)
+    edit.pending === null &&
+    edit.error === null &&
+    !properties[edit.field].confirm?.(edit.draft, issue)
   );
 }
 
@@ -176,7 +173,9 @@ export function usePropertyEditor(
     lost: lost !== undefined && !editable.has(lost) ? lost : null,
     returnTo,
     handleReturned: () => {
-      setState({ editing: null });
+      setState((panel) =>
+        panel.returnTo === undefined ? panel : { editing: null },
+      );
     },
     dirty:
       editing !== null &&
@@ -197,19 +196,23 @@ export function usePropertyEditor(
         },
       });
     },
-    handleDraftChange: (draft: Draft, defer = false) => {
+    handleDateDraft: (draft: string) => {
+      setState((panel) =>
+        panel.editing && !panel.editing.pending
+          ? { editing: { ...panel.editing, draft } }
+          : panel,
+      );
+    },
+    handleChange: (draft: Draft) => {
       setState((panel) => {
         const edit = panel.editing;
 
         if (!edit) return panel;
         const next = { ...edit, draft };
 
-        return defer ||
-          edit.pending ||
-          edit.error !== null ||
-          confirmTypeChange(edit.field, draft, issue)
-          ? { editing: next }
-          : submit(next, issue);
+        return shouldAutosave(next, issue)
+          ? submit(next, issue)
+          : { editing: next };
       });
     },
     handleDiscard: () => {

@@ -17,7 +17,8 @@ export interface PropertyControlProps {
   /** The error's id, for `aria-describedby`. */
   readonly errorId: string;
   readonly choices: PropertyChoices;
-  readonly onChange: (draft: Draft, defer?: boolean) => void;
+  readonly onChange: (draft: Draft) => void;
+  readonly onDateDraft: (draft: string) => void;
 }
 
 /** The control a property is edited with: a select, labels, a date or a switch. */
@@ -28,8 +29,9 @@ export function PropertyControl({
   errorId,
   choices,
   onChange,
+  onDateDraft,
 }: PropertyControlProps) {
-  const { label, control } = properties[field];
+  const { label, control, confirm } = properties[field];
   const { draft, pending, attempt } = editing;
   const describedBy = editing.error === null ? undefined : errorId;
 
@@ -51,10 +53,11 @@ export function PropertyControl({
       return (
         <DateControl
           value={typeof draft === "string" ? draft : ""}
-          disabled={pending !== null}
+          saving={pending !== null}
           focusKey={attempt}
           describedBy={describedBy}
-          onChange={onChange}
+          onDraft={onDateDraft}
+          onCommit={onChange}
         />
       );
     }
@@ -77,7 +80,7 @@ export function PropertyControl({
           label={label}
           value={typeof draft === "string" ? draft : ""}
           choices={choices.choices(field)}
-          disabled={field === "type" && pending !== null}
+          disabled={confirm !== undefined && pending !== null}
           focusKey={attempt}
           describedBy={describedBy}
           onChange={onChange}

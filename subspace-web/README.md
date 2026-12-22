@@ -41,8 +41,10 @@ Selections save automatically. Choose **No owner** to remove the owner
 and keep the assignee. **Labels** stays open while you tick or untick
 labels. Choose **Close** or press Escape when you finish.
 
-Pick a due date or choose **Clear** to save immediately. If you type a date,
-press Enter or leave the field to save it. Escape cancels an unsaved edit.
+After typing a due date, press Enter or leave the field to save.
+Choosing a day in the calendar saves it when the browser reports a
+confirmed choice. Otherwise press Enter or leave the field.
+**Clear** removes the date immediately. Escape cancels an unsaved edit.
 Changing an issue to a tracker asks you to save if it would remove the
 parent or estimate.
 

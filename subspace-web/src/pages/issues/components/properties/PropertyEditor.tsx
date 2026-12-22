@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button.tsx";
 import { properties, sameDraft } from "@/pages/issues/properties.ts";
 
 import { PropertyControl } from "./PropertyControl.tsx";
-import { confirmTypeChange } from "./use-property-editor.ts";
 
 import type { PropertyChoices } from "./use-property-choices.ts";
 import type { PropertyEditorState } from "./use-property-editor.ts";
@@ -28,19 +27,28 @@ export function PropertyEditor({
   choices,
 }: PropertyEditorProps) {
   const errorId = useId();
-  const lower = properties[field].label.toLocaleLowerCase("en-GB");
-  const confirm = confirmTypeChange(field, editing.draft, issue);
+  const property = properties[field];
+  const lower = property.label.toLocaleLowerCase("en-GB");
+  const confirm = property.confirm?.(editing.draft, issue) === true;
   const manual = confirm || editing.error !== null;
   const saving = editing.pending !== null;
-  const hint = field === "labels" && !manual ? "Autosave on" : null;
+  const date = property.control === "date";
+  const discard = manual || date;
+  const showHelp = !manual && !saving;
   const changed = !sameDraft(editing.draft, editing.start);
 
   return (
-    // Keys bubble here from the control and buttons inside; the buttons are the accessible way.
-    // oxlint-disable-next-line jsx-a11y/no-static-element-interactions
-    <div
+    // Escape and Enter bubble from the controls inside this form.
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+    <form
       className="grid gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        editor.handleSave();
+      }}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
@@ -55,7 +63,7 @@ export function PropertyEditor({
           (!(event.target instanceof HTMLSelectElement) || (manual && changed))
         ) {
           event.preventDefault();
-          editor.handleSave();
+          event.currentTarget.requestSubmit();
         }
       }}
     >
@@ -65,7 +73,8 @@ export function PropertyEditor({
         editing={editing}
         errorId={errorId}
         choices={choices}
-        onChange={editor.handleDraftChange}
+        onChange={editor.handleChange}
+        onDateDraft={editor.handleDateDraft}
       />
       {confirm && issue.parent ? (
         <p className="text-xs text-muted-foreground">
@@ -88,7 +97,7 @@ export function PropertyEditor({
             size="sm"
             aria-label={`Save ${lower}`}
             disabled={saving || editing.conflict !== null || !changed}
-            onClick={editor.handleSave}
+            type="submit"
           >
             Save
           </Button>
@@ -96,21 +105,28 @@ export function PropertyEditor({
         <Button
           variant="ghost"
           size="sm"
-          aria-label={
-            changed && !saving ? `Discard ${lower} change` : `Close ${lower}`
-          }
+          type="button"
+          aria-label={discard ? `Discard ${lower} change` : `Close ${lower}`}
           disabled={saving}
           onMouseDown={(event) => {
-            if (field === "dueDate") event.preventDefault();
+            if (date) event.preventDefault();
           }}
           onClick={editor.handleDiscard}
         >
-          {changed && !saving ? "Discard" : "Close"}
+          {discard ? "Discard" : "Close"}
         </Button>
-        <output className="text-xs text-muted-foreground">
-          {saving ? "Saving…" : hint}
-        </output>
+        {saving ? (
+          <output className="text-xs text-muted-foreground">Saving…</output>
+        ) : null}
+        {showHelp && property.control === "labels" ? (
+          <span className="text-xs text-muted-foreground">Autosave on</span>
+        ) : null}
       </div>
-    </div>
+      {showHelp && date ? (
+        <p className="text-xs text-muted-foreground">
+          Press Enter or leave the field to save.
+        </p>
+      ) : null}
+    </form>
   );
 }

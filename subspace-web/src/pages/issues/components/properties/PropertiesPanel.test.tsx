@@ -25,11 +25,11 @@ async function properties(key = "PLAT-31") {
   return { user, panel, ...rendered };
 }
 
-function holdEdits() {
+function holdEdits(key = "PLAT-31") {
   const { promise, resolve } = Promise.withResolvers<void>();
   const writes: unknown[] = [];
   server.use(
-    http.patch("*/api/v1/issues/PLAT-31", async ({ request }) => {
+    http.patch(`*/api/v1/issues/${key}`, async ({ request }) => {
       writes.push(await request.clone().json());
       await promise;
     }),
@@ -210,25 +210,51 @@ describe("the Properties panel", () => {
     expect(panel).toHaveTextContent("Urgent");
   });
 
-  it("clears a typed draft without first saving it", async () => {
+  it("keeps focus while Clear replaces a draft with a single write", async () => {
     const { user, panel } = await properties();
     const { writes, release } = holdEdits();
-    release();
     await user.click(
       within(panel).getByRole("button", { name: "Edit due date" }),
     );
     const date = within(panel).getByLabelText("Due date");
-    fireEvent.keyDown(date, { key: "1" });
     fireEvent.change(date, { target: { value: "2026-11-12" } });
     await user.click(
       within(panel).getByRole("button", { name: "Clear due date" }),
     );
-    await within(panel).findByRole("button", { name: "Edit due date" });
+    expect(date).toHaveFocus();
+    expect(date).toHaveAttribute("readonly");
+    release();
+
+    const pencil = await within(panel).findByRole("button", {
+      name: "Edit due date",
+    });
+
+    expect(pencil).toHaveFocus();
     expect(writes).toStrictEqual([{ version: 1, dueDate: null }]);
   });
 
-  it("saves a picked date immediately and clears it independently", async () => {
-    const { user, panel, services } = await properties();
+  it("keeps intermediate dates without key events and ignores Enter during composition", async () => {
+    const { user, panel } = await properties();
+    const { writes, release } = holdEdits();
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit due date" }),
+    );
+    const date = within(panel).getByLabelText("Due date");
+    fireEvent.input(date, { target: { value: "0002-01-03" } });
+    fireEvent.keyDown(date, { key: "Enter", isComposing: true });
+    fireEvent.input(date, { target: { value: "2027-01-03" } });
+    expect(date).toHaveValue("2027-01-03");
+    expect(writes).toHaveLength(0);
+    release();
+    await user.tab();
+    await within(panel).findByRole("button", { name: "Edit due date" });
+    expect(writes).toStrictEqual([{ version: 1, dueDate: "2027-01-03" }]);
+  });
+
+  it("discards a picked date without saving it on blur", async () => {
+    const { user, panel } = await properties();
+    const { writes, release } = holdEdits();
+    release();
     await user.click(
       within(panel).getByRole("button", { name: "Edit due date" }),
     );
@@ -236,17 +262,11 @@ describe("the Properties panel", () => {
       target: { value: "2027-01-03" },
     });
     await user.click(
-      await within(panel).findByRole("button", { name: "Edit due date" }),
-    );
-    expect(within(panel).getByLabelText("Due date")).toHaveValue("2027-01-03");
-    await user.click(
-      within(panel).getByRole("button", { name: "Clear due date" }),
+      within(panel).getByRole("button", { name: "Discard due date change" }),
     );
     await within(panel).findByRole("button", { name: "Edit due date" });
-    await expect(fetchIssue(services.api, "PLAT-31")).resolves.toMatchObject({
-      version: 3,
-      dueDate: null,
-    });
+    expect(panel).toHaveTextContent("12 Dec 2026");
+    expect(writes).toHaveLength(0);
   });
 
   it("passes an accessibility check while editing", async () => {
@@ -307,12 +327,16 @@ describe("the Properties panel", () => {
     );
 
     const panel = screen.getByRole("complementary", { name: "Properties" });
+    const { writes, release } = holdEdits("PLAT-9");
 
     await user.click(within(panel).getByRole("button", { name: "Edit type" }));
     await user.selectOptions(
       within(panel).getByRole("combobox", { name: "Type" }),
       "Tracker",
     );
+    expect(panel).toHaveTextContent("Saving removes the estimate.");
+    expect(writes).toHaveLength(0);
+    release();
     await user.click(within(panel).getByRole("button", { name: "Save type" }));
 
     await waitFor(() => {
@@ -321,7 +345,9 @@ describe("the Properties panel", () => {
       ).toBeNull();
     });
     expect(within(panel).getByText("Tracker")).toBeVisible();
-    expect(within(panel).queryByRole("alert")).toBeNull();
+    expect(writes).toStrictEqual([
+      { version: 1, type: "tracker", estimate: null, parentId: null },
+    ]);
   });
 
   it("keeps the draft on top of their change after a conflict", async () => {
