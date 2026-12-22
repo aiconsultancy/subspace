@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer_rehearse_handoff as handoff  # noqa: E402
 from engineer_inventory_fixture import url  # noqa: E402
+from engineer_model import UPDATE_SCRATCH  # noqa: E402
 from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_update_fixture import UpdateFixture, run_check_locally  # noqa: E402
@@ -33,7 +34,7 @@ class HandoffTests(unittest.TestCase):
         self.args = SimpleNamespace(
             yes=True, subspace_repo=url(self.fx.subspace_oss), stargate_repo=url(self.fx.stargate_oss),
             installed=(self.fx.base, self.fx.st1), candidate=(self.candidate, self.fx.st2), stargate_release="v0.1.0",
-            synthetic_release_tag="subspace-desktop-v1.1.0",
+            synthetic_release_tag="subspace-desktop-v1.1.0", scratch=UPDATE_SCRATCH,
             marker=self.root / "marker", lock=self.root / "lock", out=self.root / "evidence", state=self.root / "state")
         self.enterContext(patch("engineer_integrate.installer_checks", return_value=()))
 
@@ -71,6 +72,15 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("disposable VM marker", errors.getvalue())
         self.assertFalse(self.args.state.exists())
+
+    def test_a_foreign_scratch_is_refused_before_anything_changes(self):
+        self.args.scratch = self.root / "scratch"
+        with patch("engineer_acceptance_update.require_disposable") as disposable, \
+                self.assertRaises(SystemExit) as refused:
+            handoff.rehearse(self.args, run=None, clock=lambda: 0, prepare=self.prepare)
+        self.assertIn(f"must be the Engineer's update scratch, {UPDATE_SCRATCH}", str(refused.exception))
+        self.assertEqual(disposable.call_count, 0)
+        self.assertFalse(self.args.state.exists() or self.args.out.exists())
 
     def test_a_handoff_rehearsal_writes_its_evidence(self):
         def run(*argv, timeout, capture):

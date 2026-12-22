@@ -4,7 +4,7 @@
 Run as root, as the script itself, from a trusted, root-owned clean source archive, on a VM marked disposable
 (/etc/subspace-disposable):
 
-  engineer_rehearse_handoff.py --yes --scratch TMPFS --subspace-repo file:///MIRROR --stargate-repo file:///MIRROR \\
+  engineer_rehearse_handoff.py --yes --subspace-repo file:///MIRROR --stargate-repo file:///MIRROR \\
       --installed SUBSPACE STARGATE --candidate SUBSPACE STARGATE --synthetic-release-tag TAG
 
 It makes a disposable private fork: a bare Git repository in a fresh state directory, holding the installed
@@ -15,6 +15,10 @@ fork's checks, and pushed to the fork. The pull request lifecycle is a stand-in:
 through the real Forge client, LocalTransport) behind Production's forge_resolver seam, with a synthetic token, which
 the rehearsal reviews by running the fork's checks and merging. The rehearsal ends once integrate has selected the
 merged fork commit; effective and the pair test are the main rehearsal's (engineer_rehearse_update.py).
+
+Scratch is the Engineer's own update scratch, engineer_model.UPDATE_SCRATCH (/var/lib/subspace-fleet/engineer/pairs,
+its dedicated tmpfs): --scratch defaults to it and any other path is refused before anything changes, because the
+Engineer shares a check export with its check group (share_check_export) only under that scratch.
 
 The candidate is rarely a tagged release, so name a synthetic release tag for it (--synthetic-release-tag, matching
 the stable pattern subspace-desktop-vX.Y.Z and newer than every other such tag in the mirror). Create that tag only in
@@ -168,10 +172,11 @@ def rehearse(args, *, run, clock, prepare):
     from engineer_acceptance import acceptance_lock
     from engineer_acceptance_update import require_disposable
     from engineer_evidence import Evidence, Failure, interrupt_on_termination
-    from engineer_rehearse_update import refuse_used_state, synthetic_tag, versions
+    from engineer_rehearse_update import refuse_used_state, require_engineer_scratch, synthetic_tag, versions
 
     if not args.yes:
         sys.exit("engineer-rehearse-handoff: the rehearsal changes the VM: pass --yes")
+    require_engineer_scratch(args.scratch, "engineer-rehearse-handoff")
     try:
         require_disposable(args.marker)
         with interrupt_on_termination(), acceptance_lock(args.lock), \
@@ -202,7 +207,7 @@ def rehearse(args, *, run, clock, prepare):
 
 
 def guest(args, state):
-    """What a guest supplies: its tmpfs scratch, the Engineer's check runner and group, and a mirror-only cache."""
+    """What a guest supplies: the Engineer's update scratch, the Engineer's check runner and group, and a mirror-only cache."""
     import time
 
     from engineer_model import check_group_id

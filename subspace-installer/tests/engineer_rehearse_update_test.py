@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer_rehearse_update as rehearsal  # noqa: E402
 from engineer_decisions import Option, Question  # noqa: E402
+from engineer_model import UPDATE_SCRATCH  # noqa: E402
 from engineer_plans import digest  # noqa: E402
 from engineer_update_policy import Reason  # noqa: E402
 from engineer_updates import Steps, done  # noqa: E402
@@ -35,7 +36,7 @@ def arguments(**overrides):
     values = {"yes": True, "subspace_repo": "https://10.50.60.11:8443/oss/subspace.git",
               "stargate_repo": "https://10.50.60.11:8443/oss/stargate.git", "installed": INSTALLED,
               "candidate": CANDIDATE, "stargate_release": "v0.2.0", "synthetic_release_tag": "subspace-desktop-v1.1.0",
-              "deployment": None, "answer": "prepare"}
+              "deployment": None, "answer": "prepare", "scratch": UPDATE_SCRATCH}
     return SimpleNamespace(**{**values, **overrides})
 
 
@@ -206,6 +207,18 @@ class EntryTests(unittest.TestCase):
         self.assertIn("disposable VM marker", errors)
         self.assertFalse(self.args.out.exists() or self.args.state.exists())
 
+    def test_a_foreign_scratch_is_refused_before_anything_changes(self):
+        for scratch in (self.root / "scratch", Path("/var/lib/subspace-fleet/engineer"), UPDATE_SCRATCH / "sub"):
+            with self.subTest(scratch=scratch), \
+                    patch("engineer_acceptance_update.require_disposable") as disposable, \
+                    patch("engineer_acceptance.acceptance_lock") as lock:
+                self.args.scratch = scratch
+                with self.assertRaises(SystemExit) as refused:
+                    self.rehearse()
+                self.assertIn(f"must be the Engineer's update scratch, {UPDATE_SCRATCH}", str(refused.exception))
+                self.assertEqual((disposable.call_count, lock.call_count), (0, 0))
+                self.assertFalse(self.args.out.exists() or self.args.state.exists())
+
     def test_without_yes_it_refuses(self):
         self.args.yes = False
         with self.assertRaises(SystemExit):
@@ -257,14 +270,15 @@ class RealStepsTests(unittest.TestCase):
 
 
 class ParserTests(unittest.TestCase):
-    REQUIRED = ["--yes", "--fixtures", "f", "--bun", "b", "--bun-cache", "c", "--scratch", "s",
+    REQUIRED = ["--yes", "--fixtures", "f", "--bun", "b", "--bun-cache", "c",
                 "--subspace-repo", "file:///m", "--stargate-repo", "file:///n", "--installed", *INSTALLED,
                 "--candidate", *CANDIDATE]
 
     def test_a_synthetic_release_tag_is_required_and_must_be_a_stable_subspace_tag(self):
         parse = rehearsal.parser()
         args = parse.parse_args([*self.REQUIRED, "--synthetic-release-tag", "subspace-desktop-v0.20.2"])
-        self.assertEqual(args.synthetic_release_tag, "subspace-desktop-v0.20.2")
+        self.assertEqual((args.synthetic_release_tag, args.scratch), ("subspace-desktop-v0.20.2", UPDATE_SCRATCH))
+        self.assertEqual(rehearsal.parser(handoff=True).get_default("scratch"), UPDATE_SCRATCH)
         for extra in ([], ["--synthetic-release-tag", "subspace-desktop-v0.20.2-rc1"],
                       ["--synthetic-release-tag", "v0.20.2"]):
             with self.subTest(extra=extra), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
