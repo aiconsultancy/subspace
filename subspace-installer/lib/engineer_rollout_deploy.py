@@ -93,7 +93,8 @@ class WinningProofs:
         """Whether the proof is current and the done fleet deploy row, the READY plan, the committed check and this
         fleet's rollout target for its key still say what it does. A fresh proof needs that target still failed."""
         now = int(self.clock())
-        if proof.at > now or now - context.request.requested > self.max_age or not self.answers(db, context, proof, fresh):
+        if (proof.at > now or now - context.request.requested > self.max_age
+                or not self.answers(db, context, proof, fresh)):
             return False
         record = engineer_deploys.get(db, id=context.receipt, clock=self.clock)
         if (not isinstance(record, dict) or record.get("key") != context.key or record.get("scope") != "fleet"
