@@ -3695,7 +3695,7 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         setting = fleet_setup.MIGRATION_RETRY_SETTING
         with patch.dict(os.environ), patch.object(fleet_setup, "compose", side_effect=AssertionError):
             os.environ.pop(setting, None)
-            for raw in ("0", "1801", "invalid", "12.5", "'42\n0'", "'unterminated"):
+            for raw in ("0", "1801", "invalid", "12.5", "'420 # seconds'", "'42\n0'", "'unterminated"):
                 before = f"{setting}={raw}\n"
                 self.private("api.env", before)
                 with self.subTest(raw=raw), self.assertRaises(fleet_setup.SetupError):
@@ -3771,6 +3771,14 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         marker = fleet_setup.SIGNED_LOCAL_API
         self.assertTrue(fleet_setup.signed_api_header(f"# heading\n{marker}\n"))
         self.assertFalse(fleet_setup.signed_api_header(f"TEXT='first\n{marker}\nlast'\n"))
+
+    def test_setup_connection_precedes_operator_interpolation(self):
+        answers, _ = self.answers()
+        expression = "IRC_HQ_SERVER=${DEV_IRC_HOST:?IRC host required}"
+        self.private("api.env", expression + "\n")
+        self.up(answers)
+        written = (fleet_setup.INPUTS / "api.env").read_text()
+        self.assertLess(written.index("DEV_IRC_HOST="), written.index(expression))
 
     def test_external_postgres_uses_short_health_grace(self):
         answers, _ = self.answers("--database-url-file", self.url_file)

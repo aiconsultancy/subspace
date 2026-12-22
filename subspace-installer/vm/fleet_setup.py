@@ -3328,21 +3328,25 @@ def api_settings(assignments):
     return settings
 
 
-def render_api_env(environment, *, signed, original, owned):
+def render_api_env(environment, *, signed, original, owned, connection=()):
     """Preserve operator assignment order, including duplicates referenced by later interpolation."""
     previous = api_settings(original)
     # Replace managed settings at their last occurrence. Adding a setting
     # before an existing expression can change its interpolation fallback.
     last = {key: index for index, (key, _) in enumerate(original)}
-    pairs = []
+    # Connection values have always been supplied before operator expressions.
+    # Supply missing setup defaults there too, but leave existing operator
+    # assignments in their original order.
+    leading = set(connection) | ((DEV_AUTH.keys() | {"AGENT_PORT"}) - last.keys())
+    pairs = [(key, str(value)) for key, value in environment.items() if key in leading]
     for index, (key, raw) in enumerate(original):
-        if key not in environment:
+        if key in leading or key not in environment:
             continue
         if key not in owned and previous[key] == environment[key]:
             pairs.append((key, raw))
         elif index == last[key]:
             pairs.append((key, str(environment[key])))
-    pairs.extend((key, str(value)) for key, value in environment.items() if key not in last)
+    pairs.extend((key, str(value)) for key, value in environment.items() if key not in last and key not in leading)
     rendered = (SIGNED_LOCAL_API + "\n" if signed else "") + "".join(
         f"{key}\n" if value is None else f"{key}={value}\n" for key, value in pairs)
     require(list(api_env_assignments(rendered)) == pairs, "Could not render api.env as complete assignments.")
@@ -3506,10 +3510,9 @@ def api_migration_retry_seconds(environment):
         if raw.startswith(("'", '"')):
             end = api_quote_end(raw[0]).match(raw, 1)
             require(end is not None, f"Unterminated {MIGRATION_RETRY_SETTING} in api.env.")
-            raw = raw[1:end.end() - 1]
-        # Literal decimal seconds, optionally followed by a comment.
-        match = re.fullmatch(r"([0-9]*)(?:[ \t]+#.*)?[ \t]*", raw)
-        value = match[1] if match else raw
+            value = raw[1:end.end() - 1]
+        else:
+            value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].strip()
     value = value or str(DEFAULT_MIGRATION_RETRY_SECONDS)
     require(re.fullmatch(r"[1-9][0-9]{0,3}", value) and int(value) <= 1800,
             f"Invalid PostgreSQL migration configuration: {MIGRATION_RETRY_SETTING} must be an integer from 1 to 1800. The API was not stopped.")
@@ -3550,8 +3553,9 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
     merged.update(hook)
     irc_volumes = irc_hook_files(hook, secret_store)
     # Unchanged operator hooks can reference earlier values in the file.
-    owned = set(connection) | {MIGRATION_RETRY_SETTING, "AGENT_PORT"}
-    write_private(INPUTS / "api.env", render_api_env(merged, signed=mode.signed, original=mode.original, owned=owned))
+    write_private(INPUTS / "api.env", render_api_env(
+        merged, signed=mode.signed, original=mode.original, connection=connection,
+        owned={MIGRATION_RETRY_SETTING, "AGENT_PORT"}))
     if external:
         ca = ""
         if answers.get("databaseCaFile"):
