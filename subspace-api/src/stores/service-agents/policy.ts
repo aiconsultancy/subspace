@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { isUuid } from "../../validation";
-import { addAgentCredential, readCertificate } from "../credential-management/policy";
+import { readCertificate } from "../credential-management/policy";
 import { Effect } from "effect";
 import { isAdministrator, keyOnlySubject } from "../../identity";
 import { type Caller, confirmCallerWith } from "../../people";
-import { problem, staleVersion } from "../../problems";
+import { problem, staleVersion, validationProblem } from "../../problems";
 import {
   updateRegistration,
   assignmentFields,
@@ -104,6 +104,10 @@ export function enrolServiceAgentWith(
 ) {
   return Effect.gen(function* () {
     if (!isAdministrator(member)) return yield* Effect.fail(enrolAdminOnly());
+    if (!isUuid(payload.projectId))
+      return yield* Effect.fail(validationProblem("projectId", "Expected a UUID."));
+    if (payload.assigneeId != null && !isUuid(payload.assigneeId))
+      return yield* Effect.fail(validationProblem("assigneeId", "Expected a UUID."));
     const certificate = yield* readCertificate(payload.certificate);
     const organisationId = member.organisationId;
     return yield* store.enrol(member, (tx) =>
@@ -134,13 +138,17 @@ export function enrolServiceAgentWith(
           organisationId,
           registeredById: caller.id,
         });
-        yield* tx.confine({
-          organisationId,
-          userId: agent.id,
-          projectId: project.id,
-          assigneeId,
-          createdById: caller.id,
-        });
+        const credential = yield* tx.confineAndIssue(
+          {
+            organisationId,
+            userId: agent.id,
+            projectId: project.id,
+            assigneeId,
+            createdById: caller.id,
+          },
+          certificate,
+          payload.label ?? null,
+        );
         yield* tx.agents.audit(caller, {
           action: "serviceAgentEnrolled",
           entityType: "Agent",
@@ -149,19 +157,6 @@ export function enrolServiceAgentWith(
           summary: "Enrolled a service identity confined to one project's decisions.",
           changes: { fleetId: fleet.id, projectId: project.id, assigneeId, rank: "crew" },
         });
-        const credential = yield* addAgentCredential(
-          tx.credentials,
-          caller,
-          {
-            organisationId,
-            userId: agent.id,
-            certificate,
-            scopes: ["decisions"],
-            label: payload.label ?? null,
-            createdById: caller.id,
-          },
-          "Added a key credential to a service identity.",
-        );
         const enrolled: ServiceEnrolled = {
           agentId: agent.id,
           credentialId: credential.id,

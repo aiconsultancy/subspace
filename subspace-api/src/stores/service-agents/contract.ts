@@ -1,4 +1,5 @@
-import type { CredentialEdits } from "../credential-management/contract";
+import type { ParsedCertificate } from "../../agent-keys";
+import type { CredentialRow } from "../credential-management/contract";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
@@ -31,15 +32,18 @@ export interface ServiceAgentEdits {
 }
 
 export interface EnrolmentEdits extends ServiceAgentEdits {
-  readonly credentials: CredentialEdits;
-  readonly confine: (row: {
-    readonly organisationId: string;
-    readonly userId: string;
-    readonly projectId: string;
-    readonly assigneeId: string;
-    readonly createdById: string;
-  }) => Effect.Effect<
-    void,
+  readonly confineAndIssue: (
+    row: {
+      readonly organisationId: string;
+      readonly userId: string;
+      readonly projectId: string;
+      readonly assigneeId: string;
+      readonly createdById: string;
+    },
+    certificate: ParsedCertificate,
+    label: string | null,
+  ) => Effect.Effect<
+    CredentialRow,
     | EffectDrizzleQueryError
     | ReturnType<typeof import("../service-switch/refusal").serviceIdentitiesDisabled>
   >;

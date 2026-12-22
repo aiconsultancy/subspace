@@ -1,3 +1,4 @@
+import { addServiceCredential } from "../credential-management/policy";
 import { guardedServiceWriteSqlite, requireServiceWrite } from "../service-switch/guard";
 import { credentialEditsSqlite } from "../credential-management/sqlite";
 import { and, eq } from "drizzle-orm";
@@ -74,23 +75,25 @@ export function serviceAgentStoreSqlite(activity: SqliteIssueActivity): ServiceA
       guardedServiceWriteSqlite(activity.db, member.organisationId, (tx, lease) =>
         work({
           ...serviceAgentEditsSqlite(tx, activity.publishAccessChanged, member),
-          credentials: {
-            ...credentialEditsSqlite(tx),
-            requireServiceWrite: (organisationId) => requireServiceWrite(tx, organisationId, lease),
-          },
-          confine: (row) =>
-            Effect.andThen(
-              requireServiceWrite(tx, row.organisationId, lease),
-              Effect.asVoid(
-                tx.insert(sqlite.serviceAgents).values({
-                  organisationId: canonical(row.organisationId),
-                  userId: canonical(row.userId),
-                  projectId: canonical(row.projectId),
-                  assigneeId: canonical(row.assigneeId),
-                  createdById: canonical(row.createdById),
-                }),
-              ),
-            ),
+          confineAndIssue: (row, certificate, label) =>
+            Effect.gen(function* () {
+              yield* requireServiceWrite(tx, row.organisationId, lease);
+              yield* tx.insert(sqlite.serviceAgents).values({
+                organisationId: canonical(row.organisationId),
+                userId: canonical(row.userId),
+                projectId: canonical(row.projectId),
+                assigneeId: canonical(row.assigneeId),
+                createdById: canonical(row.createdById),
+              });
+              return yield* addServiceCredential(
+                credentialEditsSqlite(tx),
+                { tx, lease },
+                member,
+                row.userId,
+                certificate,
+                label,
+              );
+            }),
         }),
       ),
     transaction: (member, work) =>

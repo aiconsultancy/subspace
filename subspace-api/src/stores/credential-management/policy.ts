@@ -1,3 +1,4 @@
+import { requireServiceWrite, type ServiceWrite } from "../service-switch/guard";
 import { Effect } from "effect";
 import {
   certificateProblemDetail,
@@ -64,18 +65,21 @@ const activeConflict = () => problem(409, "This certificate is already registere
  * key stays revoked. Only guarded service writes can register a decisions-only key.
  */
 export function registerCertificate(edits: CredentialEdits, values: CertificateRegistration) {
+  return register(edits, values);
+}
+
+type Authority = { tx: Parameters<typeof requireServiceWrite>[0]; lease: ServiceWrite };
+
+function register(edits: CredentialEdits, values: CertificateRegistration, authority?: Authority) {
   return Effect.gen(function* () {
     const { certificate } = values;
     const scopes = [...new Set(values.scopes)].sort();
     const service = yield* edits.isServiceAgent(values.organisationId, values.userId);
     if (service) {
-      if (!edits.requireServiceWrite) return yield* Effect.fail(serviceIdentitiesDisabled());
-      yield* edits.requireServiceWrite(values.organisationId);
-      if (scopes.length !== 1 || scopes[0] !== "decisions")
-        return yield* Effect.fail(
-          problem(409, "A service identity's key has the scope decisions only."),
-        );
-    } else if (scopes.includes("decisions")) {
+      if (!authority || scopes.length !== 1 || scopes[0] !== "decisions")
+        return yield* Effect.fail(serviceIdentitiesDisabled());
+      yield* requireServiceWrite(authority.tx, values.organisationId, authority.lease);
+    } else if (authority || scopes.includes("decisions")) {
       return yield* Effect.fail(
         problem(409, "Only a service identity's key has the scope decisions."),
       );
@@ -104,19 +108,44 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
   });
 }
 
-export function addAgentCredential(
+export function addServiceCredential(
+  edits: CredentialEdits,
+  authority: Authority,
+  actor: Member,
+  userId: string,
+  certificate: ParsedCertificate,
+  label: string | null,
+) {
+  return addAgentCredential(
+    edits,
+    actor,
+    {
+      organisationId: actor.organisationId,
+      userId,
+      certificate,
+      label,
+      scopes: ["decisions"],
+      createdById: actor.id,
+    },
+    authority,
+  );
+}
+
+function addAgentCredential(
   edits: CredentialEdits,
   actor: Member,
   values: CertificateRegistration,
-  summary = "Added a key credential to an agent.",
+  authority?: Authority,
 ) {
   return Effect.gen(function* () {
-    const row = yield* registerCertificate(edits, values);
+    const row = yield* register(edits, values, authority);
     yield* edits.audit(actor, {
       action: "agentCredentialAdded",
       entityType: "AgentCredential",
       entityId: row.id,
-      summary,
+      summary: authority
+        ? "Added a key credential to a service identity."
+        : "Added a key credential to an agent.",
       changes: { agentId: values.userId, fingerprint: row.fingerprint, scopes: row.scopes },
     });
     return row;

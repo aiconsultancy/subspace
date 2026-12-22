@@ -41,13 +41,6 @@ export interface CredentialReads {
 
 /** The operations of a mutation, each run in the transaction its store opened. */
 export interface CredentialEdits extends CredentialReads {
-  /** Only present during a guarded enrolment. Checks the live transaction again before insertion. */
-  readonly requireServiceWrite?: (
-    organisationId: string,
-  ) => Effect.Effect<
-    void,
-    ReturnType<typeof import("../service-switch/refusal").serviceIdentitiesDisabled>
-  >;
   /**
    * Undefined when an active credential already has the fingerprint, in any organisation. A
    * PostgreSQL transaction is aborted at that point, so the caller must fail and roll it back.
