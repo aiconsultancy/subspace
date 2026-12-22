@@ -10,7 +10,9 @@ The ports (Ports) are injected; their production adapters are not defined yet:
   it, nothing happens.
 - guard.guarded(lease, generation, work) runs work() and returns its result only while that exact lease is held,
   and, when generation is given, while that generation owns the pause; it holds both for the whole of work, refusing
-  any other owner meanwhile. It serialises plan withdrawal and inventory edits with the admission check and first
+  any other owner meanwhile. Its exclusive installation lock excludes other writers of component revisions,
+  deployment files and installation receipts throughout work, including identity retirement and settlement.
+  It serialises plan withdrawal and inventory edits with the admission check and first
   mutation of each effect. The same lock excludes identity changes, including re-enrolment and changes
   of database binding, from the final identity check through replacement. If unavailable, run nothing and return False. Every journal write and the effect go
   through it: recording the intent, the effect, its observation and the durable receipt with the move to migrating
@@ -369,7 +371,16 @@ class Driver:
             return self.recovering(entry, attempts, Failure.APPLY)
 
         def admitted():
-            return self.recheck(handoff)
+            status = self.recheck(handoff)
+            if status is not retirement.Result.READY:
+                return status
+            current = installed(self.ask(self.ports.apply.observe, handoff.components), handoff.components)
+            if current is None:
+                return retirement.Result.UNKNOWN
+            if current != seen:
+                return (retirement.Result.CONTRADICTION if retirement.began(self.db, self.id, entry)
+                        else retirement.Result.OUTSIDE)
+            return retirement.Result.READY
 
         status = retirement.retire_once(self.db, self.id, self.ports.identities, handoff, intent.id, intent.pins,
                                         self.lease, self.clock, started=kind != "none", check=admitted)

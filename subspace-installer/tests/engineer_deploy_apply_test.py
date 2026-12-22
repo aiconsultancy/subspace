@@ -213,6 +213,21 @@ class Tick(unittest.TestCase):
         self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
         self.assertEqual(self.port.applied, [])
 
+    def test_changed_installation_during_admission_prevents_disable(self):
+        deploy_id = self.applying()
+        self.identities.required = True
+        read = self.guard.handoff
+
+        def drift(deploy, admit):
+            if admit:
+                self.port.revisions["subspace"] = "d" * 40
+            return read(deploy, admit)
+
+        self.guard.handoff = drift
+        self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual((self.identities.calls, self.port.applied), ([], []))
+        self.assertFalse(retirement.began(self.db, deploy_id, ENTRY))
+
     def test_a_lost_pause_after_retirement_requires_recovery_before_apply(self):
         deploy_id = self.applying()
         self.identities.required = True

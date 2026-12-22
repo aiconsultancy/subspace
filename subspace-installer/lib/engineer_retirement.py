@@ -1,6 +1,6 @@
 """Retire service identities before an incompatible apply or restore.
 
-The caller holds the deployment lease and (for apply) the pause throughout, including
+The caller holds the exclusive installation lock, deployment lease and (for apply) the pause throughout, including
 the operation that starts the selected images. The adapter binds the observation to
 the handoff's database and recovery point and checks ownership at its first write.
 """
