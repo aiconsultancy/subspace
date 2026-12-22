@@ -3328,9 +3328,14 @@ def api_settings(assignments):
     return settings
 
 
-def render_api_env(environment, *, signed, original, owned, connection=()):
+def render_api_env(environment, *, signed, original, connection=()):
     """Preserve operator assignment order, including duplicates referenced by later interpolation."""
     previous = api_settings(original)
+    owned = {MIGRATION_RETRY_SETTING}
+    # Pin a managed listener or an explicit off state. Replaying a custom
+    # port expression at a later bare key can change its interpolation.
+    if str(environment.get("AGENT_PORT", "")) in ("", str(AGENT_API_PORT)):
+        owned.add("AGENT_PORT")
     # Replace managed settings at their last occurrence. Adding a setting
     # before an existing expression can change its interpolation fallback.
     last = {key: index for index, (key, _) in enumerate(original)}
@@ -3397,7 +3402,7 @@ def api_environment(answers, environment, external=False, *, original=None):
         # an operator who turns development sign-in off turns it off too.
         merged["AGENT_PORT"] = ""
         merged.pop("AGENT_ORGANISATION", None)
-    if merged.get("AGENT_PORT"):
+    if str(merged.get("AGENT_PORT")) == str(AGENT_API_PORT):
         require(not any(c in merged.get("NODE_ENV", "") for c in ("$", "\\", "\n")),
                 "Use a literal NODE_ENV for the agent listener so setup can check production mode.")
     if merged.get("NODE_ENV") == "production":
@@ -3464,7 +3469,7 @@ def api_mode(answers):
     retry_seconds = api_migration_retry_seconds(environment)
     environment[MIGRATION_RETRY_SETTING] = str(retry_seconds)
     signed = signed_local_access(answers, environment, listener)
-    render_api_env(environment, signed=signed, original=original, owned={MIGRATION_RETRY_SETTING})
+    render_api_env(environment, signed=signed, original=original)
     return ApiMode(dev_sign_in(environment), listener, signed, environment, original, retry_seconds)
 
 
@@ -3555,8 +3560,7 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
     irc_volumes = irc_hook_files(hook, secret_store)
     # Unchanged operator hooks can reference earlier values in the file.
     write_private(INPUTS / "api.env", render_api_env(
-        merged, signed=mode.signed, original=mode.original, connection=connection,
-        owned={MIGRATION_RETRY_SETTING, "AGENT_PORT"}))
+        merged, signed=mode.signed, original=mode.original, connection=connection))
     if external:
         ca = ""
         if answers.get("databaseCaFile"):

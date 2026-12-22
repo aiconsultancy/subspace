@@ -3754,6 +3754,15 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         with self.assertRaisesRegex(fleet_setup.SetupError, "literal NODE_ENV"):
             fleet_setup.api_mode({**answers, "agentListener": True})
 
+    def test_custom_port_expression_is_not_replayed_at_a_bare_key(self):
+        answers, _ = self.answers()
+        original = "NODE_ENV=${FLEET_ENV}\nPORT_HINT=99\nAGENT_PORT=${PORT_HINT:?required}\nPORT_HINT=\nAGENT_PORT\n"
+        self.private("api.env", original)
+        with patch.dict(os.environ):
+            os.environ.pop("AGENT_PORT", None)
+            self.up(answers)
+        self.assertIn(original, (fleet_setup.INPUTS / "api.env").read_text())
+
     def test_retry_replacement_stays_after_fallback_and_listener_off_is_explicit(self):
         answers, _ = self.answers()
         setting = fleet_setup.MIGRATION_RETRY_SETTING
