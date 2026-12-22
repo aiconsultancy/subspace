@@ -2452,6 +2452,7 @@ def peer_merge_authors(github_policy, repositories, merge_keys, applications):
     require(len(by_name) == len(authors), f"{label} must name each repository once.")
     require(names.keys() <= merge_keys, f"{label} may only name repositories enabled for captain merges.")
     local_apps = {app["botLogin"].removesuffix("[bot]").lower() for app in applications}
+    local_ids = {app["botId"] for app in applications}
     for entries in by_name.values():
         require(isinstance(entries, list) and len(entries) <= 20, f"{label} must list at most 20 authors per repository.")
         slugs, ids = set(), set()
@@ -2463,6 +2464,7 @@ def peer_merge_authors(github_policy, repositories, merge_keys, applications):
             require(type(bot_id) is int and 0 < bot_id <= 2**53 - 1,
                     f"{label} botUserId must be a positive safe integer.")
             require(slug not in local_apps, f"{label} app must not name a local officer's GitHub App.")
+            require(bot_id not in local_ids, f"{label} botUserId must not name a local officer's GitHub App.")
             require(slug not in slugs and bot_id not in ids, f"{label} app and botUserId must each be unique per repository.")
             slugs.add(slug)
             ids.add(bot_id)
