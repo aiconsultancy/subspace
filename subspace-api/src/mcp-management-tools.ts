@@ -29,12 +29,18 @@ import { assignProject, ProjectAssignment } from "./projects";
 import { Ref, Uuid } from "./validation";
 import { deleteState, DeleteState } from "./workflow";
 
-const initiative = { initiativeId: Uuid };
-const project = { project: Ref };
-const initiativeVersion = Schema.Struct({ ...initiative, version: Version });
-const projectRepository = Schema.Struct({ ...project, repository: Repo, version: Version });
+const initiativeField = { initiativeId: Uuid };
+const projectField = { project: Ref };
+const initiativeVersion = Schema.Struct({ ...initiativeField, version: Version });
+const projectRepository = Schema.Struct({ ...projectField, repository: Repo, version: Version });
 const initiativeSettings =
   "Requires a human organisation administrator in scoped mode. In organisation mode the initiative owner can also make this change.";
+
+function projectRepositoryTool(mode: "add" | "remove", description: string) {
+  return tool(description, false, projectRepository, (member, { project, ...input }) =>
+    setRepos(member, project, { ...input, mode }),
+  );
+}
 
 export const managementTools = {
   subspace_list_initiative_catalogue: tool(
@@ -46,13 +52,13 @@ export const managementTools = {
   subspace_get_initiative: tool(
     "Read an initiative's details, including its channels and current version, by UUID.",
     true,
-    Schema.Struct(initiative),
+    Schema.Struct(initiativeField),
     (member, { initiativeId }) => getInitiative(member, initiativeId),
   ),
   subspace_list_initiative_projects: tool(
     "List visible projects in an initiative and its sub-initiatives. Use scope direct for its own projects only.",
     true,
-    Schema.Struct({ ...initiative, ...InitiativeProjectsQuery.fields }),
+    Schema.Struct({ ...initiativeField, ...InitiativeProjectsQuery.fields }),
     (member, { initiativeId, ...query }) => listInitiativeProjects(member, initiativeId, query),
   ),
   subspace_create_initiative: tool(
@@ -64,7 +70,7 @@ export const managementTools = {
   subspace_update_initiative: tool(
     `Update an initiative's details or parent at its current version. ${initiativeSettings}`,
     false,
-    Schema.Struct({ ...initiative, ...UpdateInitiative.fields }),
+    Schema.Struct({ ...initiativeField, ...UpdateInitiative.fields }),
     (member, { initiativeId, ...input }) => updateInitiative(member, initiativeId, input),
   ),
   subspace_archive_initiative: tool(
@@ -84,38 +90,38 @@ export const managementTools = {
   subspace_update_initiative_channel_configuration: tool(
     "Set channel text or change direct membership at the current initiative version. Requires a human organisation administrator.",
     false,
-    Schema.Struct({ ...initiative, ...ChannelChanges.fields }),
+    Schema.Struct({ ...initiativeField, ...ChannelChanges.fields }),
     (member, { initiativeId, ...input }) => updateChannels(member, initiativeId, input),
   ),
   subspace_set_initiative_fleets: tool(
     "Replace an initiative's assigned fleets at its current version, with the primary fleet first. An empty list clears direct assignments. Requires a human organisation administrator.",
     false,
-    Schema.Struct({ ...initiative, ...InitiativeFleetAssignments.fields }),
+    Schema.Struct({ ...initiativeField, ...InitiativeFleetAssignments.fields }),
     (member, { initiativeId, ...input }) => assignFleet(member, initiativeId, input),
   ),
   subspace_set_project_initiative: tool(
     "Place a project in an initiative at its current version. A null initiativeId clears the placement where permitted. Requires a human organisation administrator in scoped mode, or the project lead or an administrator in organisation mode.",
     false,
-    Schema.Struct({ ...project, ...ProjectAssignment.fields }),
+    Schema.Struct({ ...projectField, ...ProjectAssignment.fields }),
     (member, { project, ...input }) => assignProject(member, project, input),
   ),
   subspace_list_initiative_repositories: tool(
     "Read a visible initiative's repository catalogue and checkout policy.",
     true,
-    Schema.Struct(initiative),
+    Schema.Struct(initiativeField),
     (member, { initiativeId }) => listInitiativeRepositories(member, initiativeId),
   ),
   subspace_set_initiative_repository: tool(
     "Add a repository or set its fleet checkout policy at the initiative's current version. Requires a human organisation administrator.",
     false,
-    Schema.Struct({ ...initiative, repository: Repo, ...UpdateInitiativeRepository.fields }),
+    Schema.Struct({ ...initiativeField, repository: Repo, ...UpdateInitiativeRepository.fields }),
     (member, { initiativeId, repository, ...input }) =>
       changeInitiativeRepository(member, initiativeId, repository, input),
   ),
   subspace_remove_initiative_repository: tool(
     "Remove a repository from an initiative at its current version. Unlink it from projects first. Requires a human organisation administrator.",
     false,
-    Schema.Struct({ ...initiative, repository: Repo, version: Version }),
+    Schema.Struct({ ...initiativeField, repository: Repo, version: Version }),
     (member, { initiativeId, repository, version }) =>
       changeInitiativeRepository(member, initiativeId, repository, { version, remove: true }),
   ),
@@ -125,28 +131,24 @@ export const managementTools = {
     RepositoryQuery,
     repositoryProjects,
   ),
-  subspace_add_project_repository: tool(
+  subspace_add_project_repository: projectRepositoryTool(
+    "add",
     "Link one repository to a project at its current version while keeping its other mappings.",
-    false,
-    projectRepository,
-    (member, { project, ...input }) => setRepos(member, project, { ...input, mode: "add" }),
   ),
-  subspace_remove_project_repository: tool(
+  subspace_remove_project_repository: projectRepositoryTool(
+    "remove",
     "Unlink one repository from a project at its current version while keeping its other mappings.",
-    false,
-    projectRepository,
-    (member, { project, ...input }) => setRepos(member, project, { ...input, mode: "remove" }),
   ),
   subspace_set_project_fleet_checkout: tool(
     "Set the list of repositories enabled for fleet checkout from a project at its current version. Where the project belongs to an initiative, this changes checkout policy for the linked repositories in its catalogue. Requires a human organisation administrator.",
     false,
-    Schema.Struct({ ...project, ...SetRepos.fields }),
+    Schema.Struct({ ...projectField, ...SetRepos.fields }),
     (member, { project, ...input }) => setProjectFleetCheckout(member, project, input),
   ),
   subspace_delete_issue_status: tool(
     "Delete a workflow state at the project's current version. Keep the default and at least one state of each type. If issues use the state, pass a replacement state ID from the same project. Requires the human project lead or an administrator with write access.",
     false,
-    Schema.Struct({ ...project, stateId: Uuid, ...DeleteState.fields }),
+    Schema.Struct({ ...projectField, stateId: Uuid, ...DeleteState.fields }),
     (member, { project, stateId, ...input }) => deleteState(member, project, stateId, input),
   ),
 };

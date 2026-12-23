@@ -1507,12 +1507,16 @@ lists its projects and accepts `scope: "direct"` to omit sub-initiatives.
   same project. Keep the default and at least one state of each type.
   `subspace_replace_issue_statuses` continues to require every existing state.
 
-All management tools use the REST scope and permission checks. Administrator
-tools are hidden on the agent listener. Give the current initiative or project
-`version` when changing an existing record, including single repository mapping changes. After
-a version conflict, read the current record and review the change before trying
-again. The existing initiative and project membership list, set and remove tools
-continue to manage direct grants for human organisation administrators.
+The management tools use the same permission checks as REST. The agent
+listener hides tools reserved for human administrators. Other tools, such
+as changing an initiative, placing a project or deleting a workflow state,
+check the caller’s permissions on each call.
+
+Supply the current initiative or project `version` when changing an existing
+record, including a single repository mapping. After a version conflict,
+read the current record and review the change before trying again. Human
+organisation administrators can continue to manage direct grants with the
+existing initiative and project membership list, set and remove tools.
 
 ### Issue comments and progress
 
