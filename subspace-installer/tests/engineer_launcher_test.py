@@ -53,7 +53,7 @@ if "run" in args:
     assert json.loads(diagnostics.read_text())["operatorRequest"] == "Check the fixture service"
     assert key.encode() not in subprocess.check_output([config["shell"], "-c", "env"])
     if mode == "oversize":
-        print("x" * (1024 * 1024))
+        print("x" * (4 * 1024 * 1024))
         sys.exit(0)
     if mode == "home-result":
         (home / "result.json").write_text("not a launcher receipt")

@@ -23,8 +23,8 @@ from fleet_proxy import PROXY_KEY_ENV
 from fleet_validate import absolute, mapping, require
 
 INSTALL_ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_LIMIT, RECEIPT_LIMIT = 512 * 1024, ATTEMPT_RECEIPT_BYTES
-EXPORT_LIMIT = (MODEL_STEPS + 1) * OUTPUT_LIMIT  # Run stream plus the stored native steps and metadata.
+OUTPUT_LIMIT, RECEIPT_LIMIT = MODEL_STEPS * 128 * 1024, ATTEMPT_RECEIPT_BYTES
+EXPORT_LIMIT = (MODEL_STEPS + 1) * 512 * 1024  # Run stream plus the stored native steps and metadata.
 RUNTIME_SECONDS = 1200
 ATTEMPT_STARTED = "started"
 PROJECT_FILES = (".git", ".opencode", ".claude", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md")
@@ -63,7 +63,9 @@ def bounded(argv, directory, env, limit):
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
         data = child.stdout.read(limit + 1)
         if len(data) > limit:
-            child.kill()
+            # Drain without interrupting an active repair. Keep only the bounded prefix.
+            while child.stdout.read(65536):
+                pass
             raise ValueError("Oversized OpenCode output")
         return child.wait(), data
 
