@@ -11211,9 +11211,9 @@ export interface operations {
             query?: {
                 limit?: string;
                 cursor?: string;
+                q?: string;
                 includeArchived?: "true" | "false";
                 state?: "active" | "archived";
-                q?: string;
             };
             header?: never;
             path?: never;

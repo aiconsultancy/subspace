@@ -230,11 +230,11 @@ export const Label = Schema.Struct({
   color: Schema.String,
   state: Schema.Literals(["active", "archived"]),
 }).annotate({ identifier: "Label" });
+export const DirectorySearch = Schema.Struct({ ...PageQuery, q: Schema.optional(Paragraph(200)) });
 export const LabelList = Schema.Struct({
-  ...PageQuery,
+  ...DirectorySearch.fields,
   includeArchived: Schema.optional(Schema.Boolean),
   state: Schema.optional(Label.fields.state),
-  q: Schema.optional(Paragraph(200)),
 });
 export const LabelInput = Schema.Struct({
   name: Name,
@@ -633,6 +633,17 @@ export function milestoneComplete(progress?: typeof Milestone.fields.issueProgre
   return Boolean(progress && progress.done > 0 && progress.done === progress.total);
 }
 
+export function milestoneStatus(
+  row: Pick<typeof milestones.$inferSelect, "completedAt" | "targetDate">,
+  complete: boolean,
+  day: string,
+  next: boolean,
+) {
+  if (row.completedAt || complete) return "done" as const;
+  if (row.targetDate && row.targetDate < day) return "overdue" as const;
+  return next ? ("next" as const) : ("unstarted" as const);
+}
+
 export function milestoneDto(
   row: typeof milestones.$inferSelect,
   author?: Member,
@@ -651,14 +662,7 @@ export function milestoneDto(
     contentIncluded: includeContent,
     description: includeContent ? row.description : null,
     issueProgress: progress,
-    status:
-      row.completedAt || complete
-        ? ("done" as const)
-        : row.targetDate && row.targetDate < day
-          ? ("overdue" as const)
-          : next
-            ? ("next" as const)
-            : ("unstarted" as const),
+    status: milestoneStatus(row, complete, day, next),
     completionSource: row.completedAt
       ? complete
         ? ("manualAndIssues" as const)

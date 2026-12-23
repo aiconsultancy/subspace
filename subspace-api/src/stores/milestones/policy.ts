@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import type { Member } from "../../identity";
 import { planningAnchor, planningPage } from "../planning-page";
 import { problem } from "../../problems";
-import { milestoneComplete, milestoneDto } from "../../projects";
+import { milestoneComplete, milestoneDto, milestoneStatus } from "../../projects";
 import { isUuid, today } from "../../validation";
 import type { ProjectReads } from "../project-access/contract";
 import { readProjectForWriteWith, readProjectWith } from "../project-access/policy";
@@ -123,8 +123,14 @@ export function listMilestonesWith(
     let doneCount = 0;
     let next: string | undefined;
     for (const row of statuses) {
-      if (row.completedAt || milestoneComplete(progress.get(row.id))) doneCount++;
-      else if (!row.targetDate || row.targetDate >= day) next ??= row.id;
+      const status = milestoneStatus(
+        row,
+        milestoneComplete(progress.get(row.id)),
+        day,
+        next === undefined,
+      );
+      if (status === "done") doneCount++;
+      if (status === "next") next = row.id;
     }
     const people = new Map((yield* store.people(organisationId)).map((entry) => [entry.id, entry]));
     return {

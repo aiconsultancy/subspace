@@ -10919,6 +10919,15 @@
             "required": false
           },
           {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "required": false
+          },
+          {
             "name": "includeArchived",
             "in": "query",
             "schema": {
@@ -10939,15 +10948,6 @@
                 "active",
                 "archived"
               ]
-            },
-            "required": false
-          },
-          {
-            "name": "q",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "maxLength": 200
             },
             "required": false
           }

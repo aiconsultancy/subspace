@@ -37,7 +37,6 @@ export type MilestoneUpdate = {
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
-/** The reads a milestone list and every write's preconditions make. */
 export type MilestoneFilter = {
   milestoneId: string | undefined;
   from: string | undefined;
@@ -47,6 +46,7 @@ export type MilestoneFilter = {
   limit: number;
 };
 
+/** The reads a milestone list and every write's preconditions make. */
 export type MilestoneReads = ProjectReads & {
   /** Project-wide status and manual order must not depend on the selected page. */
   readonly statusRows: (

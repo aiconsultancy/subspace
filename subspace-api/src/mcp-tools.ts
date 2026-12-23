@@ -133,6 +133,7 @@ import {
   createMilestone,
   LabelInput,
   LabelList,
+  DirectorySearch,
   CycleQuery,
   listCycles,
   listLabels,
@@ -146,7 +147,7 @@ import {
   readSelectedProject,
 } from "./projects";
 import { Add, Edit, Reorder, add, edit, list, reorder } from "./todos";
-import { Line, PageQuery, Paragraph, Ref, Uuid } from "./validation";
+import { Line, PageQuery, Ref, Uuid } from "./validation";
 import { listPullRequests, repoList, SetRepos, setRepos } from "./github";
 import { fleetRepositories } from "./fleet-repositories";
 import { changeView, EditView, getView, listViews, NewView } from "./views";
@@ -757,12 +758,7 @@ export const mcpTools = {
     (member, { projectId, userId, version }) =>
       changeProjectMember(member, projectId, userId, version, null),
   ),
-  subspace_list_users: tool(
-    "List active people and agents.",
-    true,
-    Schema.Struct({ ...PageQuery, q: Schema.optional(Paragraph(200)) }),
-    listUsers,
-  ),
+  subspace_list_users: tool("List active people and agents.", true, DirectorySearch, listUsers),
   subspace_list_projects: tool(
     "List projects with cursor paging.",
     true,

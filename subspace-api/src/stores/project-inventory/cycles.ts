@@ -28,8 +28,8 @@ export function cycleQuery(
       projectId ? eq(cycles.projectId, projectId) : undefined,
       state ? eq(cycles.state, state) : undefined,
       number !== undefined ? eq(cycles.number, number) : undefined,
-      after
-        ? or(beyond(column, after.value!), and(eq(column, after.value!), gt(cycles.id, after.id)))
+      after && after.value !== null
+        ? or(beyond(column, after.value), and(eq(column, after.value), gt(cycles.id, after.id)))
         : undefined,
     ),
     order: descending ? desc(column) : asc(column),
