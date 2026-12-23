@@ -1,8 +1,18 @@
 import { sql, type SQLWrapper } from "drizzle-orm";
-import { sqliteComparisonGlob, sqliteComparisonKey } from "./sqlite-lowercase";
+import { nonAsciiVariants, sqliteComparisonGlob, sqliteComparisonKey } from "./sqlite-lowercase";
 
-export const postgresLiteralSearch = (q: string) => (column: SQLWrapper) =>
-  sql`strpos(lower(${column}), lower(${q})) > 0`;
+export const postgresLiteralSearch = (q: string) => {
+  const needle = sqliteComparisonKey(q);
+  // Fold ASCII in the C locale. Limit translate() to variants that can match
+  // this needle, including non-ASCII variants of ASCII letters such as İ.
+  const variants = nonAsciiVariants(needle);
+  const replacements = sqliteComparisonKey(variants);
+  return (column: SQLWrapper) => {
+    const ascii = sql`lower(${column} collate "C")`;
+    const key = variants ? sql`translate(${ascii}, ${variants}, ${replacements})` : ascii;
+    return sql`strpos(${key}, ${needle}) > 0`;
+  };
+};
 
 /** Search a stored comparison key, or an ASCII identifier folded with lower(). */
 export const sqliteLiteralSearch = (q: string) => {
