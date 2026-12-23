@@ -912,7 +912,7 @@ class FleetPolicyTests(unittest.TestCase):
 
         config["irc"].pop("allowedAccounts")
         config["irc"]["permissionSource"] = "subspace"
-        with self.assertRaisesRegex(Invalid, "external API with signed fleet IRC permissions"):
+        with self.assertRaisesRegex(Invalid, "bundled API on loopback port 3000"):
             validate(config, officer_secrets(), check_files=False)
 
         config["api"]["url"] = "https://subspace.example.com"

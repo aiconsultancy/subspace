@@ -2365,11 +2365,16 @@ file, and put the token in the secrets directory as
 `subspace-enrolment-token`. The gateway user must reach the API's port (the
 lockdown limits only this VM's loopback ports).
 
+What is verified: the rendered files and refusals in the installer's tests,
+and the token check against the merged API in a throwaway PostgreSQL. No
+hosted API was available, so enrolment, the signing proxy and a harness
+calling the tools through the bridge have not run against one.
+
 ### Managed IRC permissions
 
 Signed enrolment authenticates officers. It does not grant anyone permission
 to send them IRC requests. The bundled API has no signed fleet IRC permissions
-endpoint and Stargate v0.57.0 requires account lists. The installer refuses
+endpoint and the default Stargate pin requires account lists. The installer refuses
 `irc.permissionSource: "subspace"` with the local API on loopback port 3000
 or a gateway checkout without `fleetPolicy.permissionSource`. It never switches
 a managed fleet to a local list on failure.
@@ -2401,11 +2406,6 @@ Guided rebuilds preserve the installed IRC permission source. Use the fleet
 installer with an explicit configuration to change that source. To remove an
 installed signed Teams registration through guided setup, set `stakeholders.teams`
 to `null` in the saved inputs.
-
-What is verified: the rendered files and refusals in the installer's tests,
-and the token check against the merged API in a throwaway PostgreSQL. No
-hosted API was available, so enrolment, the signing proxy and a harness
-calling the tools through the bridge have not run against one.
 
 ## Usage guard
 

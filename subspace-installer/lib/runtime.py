@@ -1709,8 +1709,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require_api_skill(api)
     irc = irc_config(cfg["irc"], context, check_files)
     require(irc.get("permissionSource") != "subspace" or not loopback_api(api),
-            "irc.permissionSource requires an external API with signed fleet IRC permissions. "
-            "The bundled API does not provide these grants.")
+            f"The bundled API on loopback port {SUBSPACE_API_PORT} cannot supply irc.permissionSource. "
+            "Select an API with signed fleet IRC permissions.")
     captain_ids = [person["id"] for person in officers[1:]]
     trouble = standard_channels.problem(slug, captain_ids, plain)
     require(trouble is None, trouble)
