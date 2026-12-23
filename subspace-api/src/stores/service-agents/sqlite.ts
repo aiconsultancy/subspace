@@ -1,6 +1,6 @@
-import { enrolLocked, restoreLocked } from "./policy";
+import { enrolLocked, prepareEnrolment, restoreLocked } from "./policy";
 import { initialServiceCredential } from "../credential-management/policy";
-import { guardedServiceWriteSqlite } from "../service-switch/guard";
+import { requireServiceWrite, guardedServiceWriteSqlite } from "../service-switch/guard";
 import { credentialEditsSqlite, serviceReissueSqlite } from "../credential-management/sqlite";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
@@ -83,23 +83,33 @@ export function serviceAgentStoreSqlite(activity: SqliteIssueActivity): ServiceA
           payload,
         ),
       ),
-    enrolServiceAgent: (member, payload) =>
-      guardedServiceWriteSqlite(activity.db, member.organisationId, (tx, lease) =>
-        enrolLocked(
-          {
-            ...serviceAgentEditsSqlite(tx, activity.publishAccessChanged, member),
-            confine: (row) =>
-              tx.insert(sqlite.serviceAgents).values({
-                organisationId: canonical(row.organisationId),
-                userId: canonical(row.userId),
-                projectId: canonical(row.projectId),
-                assigneeId: canonical(row.assigneeId),
-                createdById: canonical(row.createdById),
-              }),
-            issue: initialServiceCredential(tx, lease, credentialEditsSqlite(tx)),
-          },
-          member,
-          payload,
+    enrolServiceAgent: (member, input) =>
+      Effect.flatMap(prepareEnrolment(member, input), (payload) =>
+        guardedServiceWriteSqlite(activity.db, member.organisationId, (tx, lease) =>
+          enrolLocked(
+            {
+              ...serviceAgentEditsSqlite(tx, activity.publishAccessChanged, member),
+              confineAndIssue: (row, certificate, label, actor) =>
+                Effect.gen(function* () {
+                  yield* requireServiceWrite(tx, row.organisationId, lease);
+                  yield* tx.insert(sqlite.serviceAgents).values({
+                    organisationId: canonical(row.organisationId),
+                    userId: canonical(row.userId),
+                    projectId: canonical(row.projectId),
+                    assigneeId: canonical(row.assigneeId),
+                    createdById: canonical(row.createdById),
+                  });
+                  return yield* initialServiceCredential(tx, lease, credentialEditsSqlite)(
+                    row.userId,
+                    certificate,
+                    label,
+                    actor,
+                  );
+                }),
+            },
+            member,
+            payload,
+          ),
         ),
       ),
     transaction: (member, work) =>

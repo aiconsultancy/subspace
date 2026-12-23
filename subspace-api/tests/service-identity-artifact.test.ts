@@ -221,7 +221,7 @@ describe("service activation remains inaccessible to routes (a tripwire)", () =>
     ).toEqual({
       "src/stores/service-agents/postgres.ts": [
         ".update(serviceAgents) .set({ assigneeId }) .where( and(eq(serviceAgents.organisationId, organisationId), eq(serviceAgents.userId, userId)), ), ),",
-        ".insert(serviceAgents).values(row),",
+        ".insert(serviceAgents).values(row); return yield* initialServiceCredential(tx, lease, credentialEditsPostgres)( row.userId, certificate, label, actor, );",
       ],
       "src/stores/service-agents/sqlite.ts": [
         ".update(sqlite.serviceAgents) .set({ assigneeId: canonical(assigneeId) }) .where( and( eq(sqlite.serviceAgents.organisationId, canonical(organisationId)), eq(sqlite.serviceAgents.userId, canonical(userId)), ), ), ),",

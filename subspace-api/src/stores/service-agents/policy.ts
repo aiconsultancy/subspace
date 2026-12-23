@@ -103,6 +103,18 @@ export interface ServiceEnrolled {
   readonly assigneeId: string;
 }
 
+export function prepareEnrolment(member: Caller, payload: ServiceEnrolment) {
+  return Effect.gen(function* () {
+    if (!isAdministrator(member)) return yield* Effect.fail(enrolAdminOnly());
+    if (!isUuid(payload.projectId))
+      return yield* Effect.fail(validationProblem("projectId", "Expected a UUID."));
+    if (payload.assigneeId != null && !isUuid(payload.assigneeId))
+      return yield* Effect.fail(validationProblem("assigneeId", "Expected a UUID."));
+    const certificate = yield* readCertificate(payload.certificate);
+    return { ...payload, certificate };
+  });
+}
+
 /**
  * Registers a service identity under the organisation's lock: a new key-only agent of the rank
  * `crew` in the named fleet, with no ship and no IRC nick, confined to one project, with one key
@@ -111,14 +123,12 @@ export interface ServiceEnrolled {
  * as decision creation requires. The agent, its confinement, its credential and the audit rows
  * commit together or not at all.
  */
-export function enrolLocked(tx: EnrolmentEdits, member: Caller, payload: ServiceEnrolment) {
+export function enrolLocked(
+  tx: EnrolmentEdits,
+  member: Caller,
+  payload: Effect.Success<ReturnType<typeof prepareEnrolment>>,
+) {
   return Effect.gen(function* () {
-    if (!isAdministrator(member)) return yield* Effect.fail(enrolAdminOnly());
-    if (!isUuid(payload.projectId))
-      return yield* Effect.fail(validationProblem("projectId", "Expected a UUID."));
-    if (payload.assigneeId != null && !isUuid(payload.assigneeId))
-      return yield* Effect.fail(validationProblem("assigneeId", "Expected a UUID."));
-    const certificate = yield* readCertificate(payload.certificate);
     const organisationId = member.organisationId;
     const caller = yield* confirmCallerWith(tx.recheck, member);
     if (!isAdministrator(caller)) return yield* Effect.fail(enrolAdminOnly());
@@ -146,14 +156,18 @@ export function enrolLocked(tx: EnrolmentEdits, member: Caller, payload: Service
       organisationId,
       registeredById: caller.id,
     });
-    yield* tx.confine({
-      organisationId,
-      userId: agent.id,
-      projectId: project.id,
-      assigneeId,
-      createdById: caller.id,
-    });
-    const credential = yield* tx.issue(agent.id, certificate, payload.label ?? null, caller);
+    const credential = yield* tx.confineAndIssue(
+      {
+        organisationId,
+        userId: agent.id,
+        projectId: project.id,
+        assigneeId,
+        createdById: caller.id,
+      },
+      payload.certificate,
+      payload.label ?? null,
+      caller,
+    );
     yield* tx.agents.audit(caller, {
       action: "serviceAgentEnrolled",
       entityType: "Agent",

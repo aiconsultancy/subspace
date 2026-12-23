@@ -39,8 +39,8 @@ export interface Confinement {
   readonly createdById: string;
 }
 
-type IssueServiceKey = (
-  userId: string,
+export type IssueServiceKey<T> = (
+  subject: T,
   certificate: ParsedCertificate,
   label: string | null,
   actor: Member,
@@ -51,12 +51,11 @@ type IssueServiceKey = (
 >;
 
 export interface RestorationEdits extends ServiceAgentEdits {
-  readonly reissue: IssueServiceKey;
+  readonly reissue: IssueServiceKey<string>;
 }
 
 export interface EnrolmentEdits extends ServiceAgentEdits {
-  readonly confine: (row: Confinement) => Query<unknown>;
-  readonly issue: IssueServiceKey;
+  readonly confineAndIssue: IssueServiceKey<Confinement>;
 }
 
 export interface Restoration {

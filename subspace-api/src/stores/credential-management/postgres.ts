@@ -82,7 +82,7 @@ export function credentialEditsPostgres(tx: EffectPgDatabase): CredentialEdits {
 }
 
 export function serviceReissuePostgres(tx: EffectPgDatabase, lease: ServiceWrite) {
-  return reissueServiceCredential(tx, lease, edits(tx, true));
+  return reissueServiceCredential(tx, lease, (locked) => edits(locked, true));
 }
 
 function edits(tx: EffectPgDatabase, restoreService: boolean): CredentialEdits {

@@ -74,7 +74,7 @@ export function credentialEditsSqlite(tx: SqliteTransaction): CredentialEdits {
 }
 
 export function serviceReissueSqlite(tx: SqliteTransaction, lease: ServiceWrite) {
-  return reissueServiceCredential(tx, lease, edits(tx, true));
+  return reissueServiceCredential(tx, lease, (locked) => edits(locked, true));
 }
 
 function edits(tx: SqliteTransaction, restoreService: boolean): CredentialEdits {

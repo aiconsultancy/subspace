@@ -1,6 +1,6 @@
-import { enrolLocked, restoreLocked } from "./policy";
+import { enrolLocked, prepareEnrolment, restoreLocked } from "./policy";
 import { initialServiceCredential } from "../credential-management/policy";
-import { guardedServiceWrite } from "../service-switch/guard";
+import { requireServiceWrite, guardedServiceWrite } from "../service-switch/guard";
 import { credentialEditsPostgres, serviceReissuePostgres } from "../credential-management/postgres";
 import { and, eq } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
@@ -61,16 +61,27 @@ export function serviceAgentStorePostgres(db: EffectPgDatabase): ServiceAgentSto
           payload,
         ),
       ),
-    enrolServiceAgent: (member, payload) =>
-      guardedServiceWrite(db, member.organisationId, (tx, lease) =>
-        enrolLocked(
-          {
-            ...serviceAgentEditsPostgres(tx, member),
-            confine: (row) => tx.insert(serviceAgents).values(row),
-            issue: initialServiceCredential(tx, lease, credentialEditsPostgres(tx)),
-          },
-          member,
-          payload,
+    enrolServiceAgent: (member, input) =>
+      Effect.flatMap(prepareEnrolment(member, input), (payload) =>
+        guardedServiceWrite(db, member.organisationId, (tx, lease) =>
+          enrolLocked(
+            {
+              ...serviceAgentEditsPostgres(tx, member),
+              confineAndIssue: (row, certificate, label, actor) =>
+                Effect.gen(function* () {
+                  yield* requireServiceWrite(tx, row.organisationId, lease);
+                  yield* tx.insert(serviceAgents).values(row);
+                  return yield* initialServiceCredential(tx, lease, credentialEditsPostgres)(
+                    row.userId,
+                    certificate,
+                    label,
+                    actor,
+                  );
+                }),
+            },
+            member,
+            payload,
+          ),
         ),
       ),
     transaction: (member, work) =>

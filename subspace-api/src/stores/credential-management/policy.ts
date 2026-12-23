@@ -1,4 +1,4 @@
-import type { EnrolmentEdits, RestorationEdits } from "../service-agents/contract";
+import type { IssueServiceKey } from "../service-agents/contract";
 import { requireServiceWrite, type ServiceWrite } from "../service-switch/guard";
 import { Effect } from "effect";
 import {
@@ -142,14 +142,15 @@ function issueServiceKey(
   });
 }
 
-export function initialServiceCredential(
-  tx: Parameters<typeof requireServiceWrite>[0],
+export function initialServiceCredential<T extends Parameters<typeof requireServiceWrite>[0]>(
+  tx: T,
   lease: ServiceWrite,
-  edits: CredentialEdits,
-): EnrolmentEdits["issue"] {
+  credentials: (transaction: T) => CredentialEdits,
+): IssueServiceKey<string> {
   return (userId, certificate, label, actor) =>
     Effect.gen(function* () {
       yield* requireServiceWrite(tx, actor.organisationId, lease);
+      const edits = credentials(tx);
       if (!(yield* edits.isServiceAgent(actor.organisationId, userId)))
         return yield* Effect.fail(serviceIdentitiesDisabled());
       return yield* issueServiceKey(
@@ -163,15 +164,16 @@ export function initialServiceCredential(
     });
 }
 
-export function reissueServiceCredential(
-  tx: Parameters<typeof requireServiceWrite>[0],
+export function reissueServiceCredential<T extends Parameters<typeof requireServiceWrite>[0]>(
+  tx: T,
   lease: ServiceWrite,
-  edits: CredentialEdits,
-): RestorationEdits["reissue"] {
+  credentials: (transaction: T) => CredentialEdits,
+): IssueServiceKey<string> {
   return (userId, certificate, label, actor) =>
     Effect.gen(function* () {
       const organisationId = actor.organisationId;
       yield* requireServiceWrite(tx, organisationId, lease);
+      const edits = credentials(tx);
       if (!(yield* edits.isServiceAgent(organisationId, userId)))
         return yield* Effect.fail(serviceIdentitiesDisabled());
       const previous = yield* edits.listCredentials(organisationId, userId);
