@@ -26,8 +26,9 @@ export const TeamsAttachment = Schema.Struct({
   routeId: Uuid,
   ...Envelope.fields,
 });
+const sha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
 const decodeIntent = Schema.decodeUnknownEffect(
-  Schema.Struct({ issue: Ref, fileName, contentType, sha256: Schema.String }),
+  Schema.Struct({ issue: Ref, fileName, contentType, sha256 }),
   { onExcessProperty: "error" },
 );
 const hash = (value: unknown) => digest(Buffer.from(JSON.stringify(value)));
@@ -35,7 +36,7 @@ const deny = () => Effect.fail(chatDenied());
 const conflict = () =>
   Effect.fail(problem(409, "This Teams attachment has already been processed."));
 
-export const importTeamsAttachment = Effect.fnUntraced(function* (
+const verifyImport = Effect.fnUntraced(function* (
   member: Member,
   input: typeof TeamsAttachment.Type,
 ) {
@@ -70,6 +71,14 @@ export const importTeamsAttachment = Effect.fnUntraced(function* (
     input.contentType !== intent.contentType
   )
     return yield* deny();
+  return { key, claim, route, target, source, ops, intent };
+});
+
+export const importTeamsAttachment = Effect.fnUntraced(function* (
+  member: Member,
+  input: typeof TeamsAttachment.Type,
+) {
+  const { key, claim, route, target, source, ops, intent } = yield* verifyImport(member, input);
   const bytes = yield* canonicalBase64(input.base64);
   if (bytes.length > maxIssueBytes)
     return yield* Effect.fail(problem(400, "This file is too large."));

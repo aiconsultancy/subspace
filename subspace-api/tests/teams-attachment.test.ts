@@ -216,6 +216,21 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await refused(signed(await createIssue()), 403, await agentToken(captain, audience));
       });
 
+      test("concurrent deliveries publish a single attachment", async () => {
+        const proof = signed(await createIssue());
+        const results = await Promise.all([tool(proof), tool(proof)]);
+        const retry = await tool(proof);
+        expect(retry.isError).toBe(false);
+        const { mediaId } = retry.structuredContent;
+        expect(results.some((result) => !result.isError)).toBe(true);
+        for (const result of results) {
+          expect(result.structuredContent).toMatchObject(
+            result.isError ? { status: 409 } : { mediaId },
+          );
+        }
+        expect(await audit(mediaId)).toHaveLength(1);
+      });
+
       test("rejects a second destination for the same Teams request", async () => {
         const event = { requestId: randomUUID(), sourceAt: Date.now() };
         const issue = await createIssue();
@@ -232,6 +247,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await refused(signed(issue, notes, { generation: randomUUID() }));
         await refused({ ...signed(issue), signature: signed(issue).signature });
         await refused(signed(issue, notes, { sourceAt: 0 }));
+        const { fileName, contentType } = notes;
+        await refused(
+          signed(issue, notes, { input: { issue, fileName, contentType, sha256: "bad" } }),
+        );
         await refused(signed(issue, notes, { actorId: "U1" }, f.routes[0]));
         await refused({ ...signed(issue), fileName: "changed.md" });
         await refused({ ...signed(issue), base64: Buffer.from("changed").toString("base64") });

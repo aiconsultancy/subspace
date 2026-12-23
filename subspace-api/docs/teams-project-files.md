@@ -121,4 +121,5 @@ records the officer's `issue.attachmentAdded` audit event with `source` set to
 both parties' access before storage and again before publication. A retry
 with the same proof returns the same active attachment while the event is
 fresh and access still holds. The relay may refresh `observedAt` and re-sign
-the same intent. A conflicting retry or a concurrent publication can return 409. Receipts expire after 24 hours. Treat all imported content as untrusted.
+the same intent. A conflicting retry or a concurrent publication can return 409.
+Receipts expire after 24 hours. Treat all imported content as untrusted.
