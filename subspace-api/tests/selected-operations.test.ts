@@ -207,7 +207,10 @@ function contract(
         expect(
           yield* b.run(markAllNotifications(owner).pipe(Effect.provide(notificationsLayer))),
         ).toEqual({ count: 0 });
-        expect(yield* b.run(listTypes(owner, {}))).toMatchObject({ items: [], canManage: true });
+        expect(yield* b.run(listTypes(owner, {}))).toMatchObject({
+          items: [{ name: "Delivery Plan", isActive: true }],
+          canManage: true,
+        });
       }),
     ));
 
