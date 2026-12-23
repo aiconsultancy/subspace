@@ -5,8 +5,9 @@ import { decodePull, recordPullRequestEvent } from "../src/github";
 import { githubConfig } from "../src/github-app";
 import { githubPollState, pollGitHubPass } from "../src/github-poll";
 import { recordReview } from "../src/stores/pull-reviews";
-import type { Publication } from "../src/stores/channel-maintenance";
+import type { Maintenance, Publication, RequestLedger } from "../src/stores/channel-maintenance";
 import { channelStatus, channelStatuses, reconcileChannelStatus } from "../src/channel-status";
+import { digest } from "../src/channel-status-sources";
 import { Database, databaseLayer } from "../src/db";
 import { postgresRows, sqliteRows } from "../src/stores/fleet-reads/queries";
 import { SelectedDatabase, onBackend } from "../src/db/selected";
@@ -189,10 +190,10 @@ function fence(view: {
   if (!audienceVersion || !workVersion) throw new Error("Missing officer write tokens");
   return { baseRevision, audienceVersion, workVersion };
 }
-function alter(statement: SQL) {
+function alter<Row extends Record<string, unknown> = Record<string, unknown>>(statement: SQL) {
   return onBackend({
-    postgres: (db) => postgresRows(db)(statement),
-    sqlite: ({ db }) => sqliteRows(db)(statement),
+    postgres: (db) => postgresRows(db)<Row>(statement),
+    sqlite: ({ db }) => sqliteRows(db)<Row>(statement),
   });
 }
 function verifyBatch(owner: Member, admiral: Member) {
@@ -731,6 +732,30 @@ function verifyPullBindings(owner: Member, admiral: Member, captain: Member) {
       });
     yield* observe(20, "open");
     yield* observe(21, "open");
+    const [pull] = yield* alter<{ id: string }>(
+      sql`select id from github_pull_requests where number=20`,
+    );
+    const legacy = {
+      authored: true,
+      request: "",
+      confirmedAt: null,
+      issueReferences: ["WEB-1"],
+      observed: "",
+      dependencies: [digest([pull!.id, "WEB-1", "example/app#20"])],
+    } satisfies Maintenance;
+    const legacyHeadline = "Review the update.";
+    yield* publish(captain, { headline: legacyHeadline });
+    yield* alter(sql`update channel_statuses set maintenance=${JSON.stringify(legacy)}
+      where channel_key=${shipId} returning revision`);
+    expect((yield* read()).current?.headline).toBe(legacyHeadline);
+    const unlink = (pullId: string) =>
+      alter(sql`update issue_pull_request_links set active=false
+        where pull_request_id=${pullId} returning issue_id`);
+    yield* unlink(pull!.id);
+    expect(yield* read()).toMatchObject({ current: null, history: [] });
+    yield* observe(20, "open", 1);
+    expect((yield* read()).current?.headline).toBe(legacyHeadline);
+
     expect(yield* Effect.flip(publish(captain, { issueReferences: [] }))).toMatchObject({
       status: 400,
     });
@@ -759,8 +784,7 @@ function verifyPullBindings(owner: Member, admiral: Member, captain: Member) {
     expect((yield* starbase()).history.some((b) => b.body.includes(base.headline))).toBe(false);
 
     yield* publish(admiral, { headline: "Watching example/app#20." });
-    yield* alter(sql`update issue_pull_request_links set active=false
-      where pull_request_id in (select id from github_pull_requests where number=20) returning issue_id`);
+    yield* unlink(pull!.id);
     expect(yield* starbase()).toMatchObject({ current: null, history: [] });
     yield* observe(20, "open", 20, "b");
     yield* observe(21, "open", 20);
@@ -789,8 +813,18 @@ function verifyPullBindings(owner: Member, admiral: Member, captain: Member) {
         resolve,
       });
     yield* changeRequests([merge, ...questions]);
+    const [stored] = yield* alter<{ requests: string }>(
+      sql`select requests from channel_requests where channel_key=${shipId}`,
+    );
+    const ledger = JSON.parse(stored!.requests) as RequestLedger;
+    const legacyActions = ledger.actions.map(({ pullId: _pullId, ...action }) => action);
+    yield* alter(sql`update channel_requests set requests=${JSON.stringify(legacyActions)}
+      where channel_key=${shipId} returning channel_key`);
+    const readerId = `request:${shipId}:${merge.id}`;
+    expect((yield* read()).actions).toContainEqual(expect.objectContaining({ id: readerId }));
     expect(yield* Effect.flip(changeRequests([question()]))).toMatchObject({ status: 400 });
     yield* observe(21, "closed", 30);
+    expect((yield* read()).actions.some((a) => a.id === readerId)).toBe(false);
     // A close frees capacity even after the linked issue leaves this ship.
     yield* alter(sql`update issues set assignee_id=${admiral.id} returning id`);
     const extra = question();
@@ -798,6 +832,7 @@ function verifyPullBindings(owner: Member, admiral: Member, captain: Member) {
     yield* observe(21, "open", 40);
     const reopened = (yield* read()).actions.filter((a) => a.kind !== "decision");
     expect(reopened).toHaveLength(33);
+    expect(reopened).toContainEqual(expect.objectContaining({ id: readerId }));
     expect((yield* starbase()).actions.filter((a) => a.kind !== "decision")).toEqual(reopened);
     expect((yield* channelStatus(signed(admiral), fleet, {})).actions).toHaveLength(0);
     expect(yield* Effect.flip(changeRequests([question()]))).toMatchObject({ status: 400 });

@@ -12,12 +12,7 @@ import {
   type Maintenance,
   type Publication,
 } from "./channel-maintenance";
-import {
-  digest,
-  pullBinding,
-  channelStatusSources,
-  type SourceTx,
-} from "../channel-status-sources";
+import { digest, channelStatusSources, type SourceTx } from "../channel-status-sources";
 import { onBackend } from "../db/selected";
 import type { Reconciliation } from "../channel-status";
 import type { Member } from "../identity";
@@ -561,12 +556,7 @@ export function reconcile(
     let actions = ledger?.actions ?? [];
     let next: Maintenance | null = null;
     if (write) {
-      const {
-        actions: updated,
-        citedDecisions,
-        citedPulls,
-        ...prepared
-      } = yield* prepare(
+      const { actions: updated, maintenance } = yield* prepare(
         tx,
         {
           org,
@@ -575,22 +565,20 @@ export function reconcile(
           origin: sources.requestOwner(member.id),
           decisions: source.decisions,
           work: source.work,
+          authoredPulls: source.pulls,
+          capacityPulls: sources.linked,
+          citationVersions: source.versioned,
         },
         write,
         actions,
-        source.pulls,
-        sources.linked,
         previous + 1,
         now,
       );
       actions = updated;
-      const cited = new Set([...citedDecisions, ...citedPulls.map(pullBinding)]);
-      const citations = [...source.versioned].filter(([key]) => cited.has(key));
       next = {
-        ...prepared,
+        ...maintenance,
         observed: observed(source),
         dependencies: source.authoredDependencies(write.issueReferences),
-        citations,
       };
     }
     if (privateWrite) {

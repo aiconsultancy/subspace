@@ -26,6 +26,8 @@ export function isSuperseded(
   );
 }
 
+// Keep writing this timestamp for older API replicas and rollback. Current
+// channel reads use the stored PR state until an observed reopen.
 // Receiving the same closure again says nothing about whether it is still
 // closed. A newer event is evidence only as of its GitHub timestamp. An
 // authoritative poll rechecks the state even when that timestamp is unchanged.

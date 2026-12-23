@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
-import { digest, type SourceTx } from "../channel-status-sources";
+import { digest, pullBinding, type SourceTx } from "../channel-status-sources";
 import { problem } from "../problems";
 import { Line, Paragraph, Uuid } from "../validation";
 import { postgresRows, sqliteRows } from "./fleet-reads/queries";
@@ -82,6 +82,8 @@ const isClosed = (p: Pull, a: Ask) =>
     !p.approvalExpired &&
     p.verdict === "approved");
 const key = (a: Ask) => a.reference.toLowerCase();
+// Older requests store the issue ID, issue key and repository reference only.
+// Keep that binding usable. Editing the request records the matching PR ID.
 const matchesPull = (a: SavedAsk, p: Pull) =>
   p.issueId === a.issueId &&
   p.issue === a.issue &&
@@ -181,6 +183,9 @@ export function prepare(
     origin,
     decisions,
     work,
+    authoredPulls,
+    capacityPulls,
+    citationVersions,
   }: {
     org: string;
     fleet: string;
@@ -188,11 +193,12 @@ export function prepare(
     decisions: readonly { identifier: string }[];
     readers: Map<string, Set<string>> | null;
     work: readonly Task[];
+    authoredPulls: readonly Pull[];
+    capacityPulls: readonly Pull[];
+    citationVersions: ReadonlyMap<string, string>;
   },
   input: Publication,
   saved: readonly SavedAsk[],
-  pulls: readonly Pull[],
-  savedPulls: readonly Pull[],
   revision: number,
   now: number,
 ) {
@@ -202,7 +208,7 @@ export function prepare(
     const text = [input.headline, input.body, input.nextStep].join(" ");
     const pullReferences = new Set((text.match(pullCitation) ?? []).map((r) => r.toLowerCase()));
     const prose = text.replace(pullCitation, "");
-    const citedPulls = pulls.filter(
+    const citedPulls = authoredPulls.filter(
       (p) => references.has(p.issue) && pullReferences.has(p.reference),
     );
     const decisionKeys = prose.match(/\bD-\d+-[A-Z][A-Z0-9]*\b/gu) ?? [];
@@ -226,6 +232,8 @@ export function prepare(
       input.issueReferences.some((ref) => !work.some((i) => i.reference === ref))
     )
       return yield* invalid();
+    // A PR can be cited through several issues. Deduplicate by the full binding.
+    const citationKeys = new Set([...decisionKeys, ...citedPulls.map(pullBinding)]);
     const updates = input.actions ?? [];
     const resolve = (input.resolve ?? []).map((id) => id.toLowerCase());
     const ids = [...updates.map((a) => a.id.toLowerCase()), ...resolve];
@@ -269,7 +277,8 @@ export function prepare(
     const actions = new Map(
       saved
         .filter(
-          (a) => !isPull(a) || !savedPulls.some((p) => matchesPull(a, p) && p.state === "merged"),
+          (a) =>
+            !isPull(a) || !capacityPulls.some((p) => matchesPull(a, p) && p.state === "merged"),
         )
         .map((a) => [a.id, a]),
     );
@@ -298,12 +307,14 @@ export function prepare(
       let issue: string | null = action.reference === "channel" ? null : action.reference;
       let pullId: string | undefined;
       if (isPull(action)) {
-        const links = pulls.filter((p) => p.reference === key(action) && references.has(p.issue));
+        const links = authoredPulls.filter(
+          (p) => p.reference === key(action) && references.has(p.issue),
+        );
         const link = links.find((p) => !previous || matchesPull(previous, p));
         if (!link || links.some((p) => p.failure || isClosed(p, action))) return yield* invalid();
         issue = link.issue;
         pullId = link.id;
-        citedPulls.push(link);
+        citationKeys.add(pullBinding(link));
       } else if (issue !== null && !references.has(issue)) return yield* invalid();
       const allowed = restricted.get(assigneeId);
       if (issue && allowed && !work.some((t) => t.reference === issue && allowed.has(t.projectId)))
@@ -322,17 +333,18 @@ export function prepare(
     if (
       admitsRequest &&
       [...actions.values()].filter(
-        (a) => a.origin === origin && disposition(a, savedPulls) !== "satisfied",
+        (a) => a.origin === origin && disposition(a, capacityPulls) !== "satisfied",
       ).length > 32
     )
       return yield* invalid();
     return {
-      request: digest(input),
-      authored: true,
-      confirmedAt: input.confirmed ? revision : null,
-      issueReferences: input.issueReferences,
-      citedDecisions: decisionKeys,
-      citedPulls,
+      maintenance: {
+        request: digest(input),
+        authored: true,
+        confirmedAt: input.confirmed ? revision : null,
+        issueReferences: input.issueReferences,
+        citations: [...citationVersions].filter(([key]) => citationKeys.has(key)),
+      },
       actions: [...actions.values()],
     };
   });
