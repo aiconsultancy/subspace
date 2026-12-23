@@ -17,6 +17,38 @@ Their organisation role gives them no access to the fleet services. A manager
 cannot grant themselves a higher role or additional opt-ins, including granting
 all-members observer access when they would gain observer access themselves.
 
+## Managed IRC
+
+A compatible gateway can use fleet grants instead of a standalone account
+list. Use the main listener over a trusted connection and a fresh
+[agent token](../README.md#agent-tokens) with the `api` scope. The caller must
+be the active rear admiral for this fleet or a captain on one of its ships.
+The API checks the officer’s assignment and signing credential again in the
+same database snapshot as the grants.
+
+`GET /api/v1/fleets/{fleetId}/irc-grants?nonce={uuid}` takes the fleet UUID
+and a fresh random UUID for each read. A successful response contains
+`fleetId`, `officerId`, `shipId` (null for the rear admiral), `nonce`,
+`server` (host, port and TLS flag) and `accounts`. Each entry contains an
+IRC account name, a stable Subspace subject ID, authority and role.
+
+- A `human` needs a personal `admiral` or `fleetAdmin` grant for that fleet.
+  Neither observer access nor organisation administration admits a sender.
+- An `agent` must hold an unambiguous `captain` or `rearAdmiral` placement
+  and a live API key. Officers cannot give human approval.
+- Inactive users, unassigned officers and accounts without a usable username
+  are excluded. The response includes the calling officer.
+
+Read for each admission and repeat the check before acting on queued work.
+Verify the nonce, fleet, officer, ship and registered IRC server against
+local configuration. Match the server-authenticated account tag using ASCII
+case folding. Reject missing, stale or mismatched results and never fall
+back to a local list. A roster permits fleet contact only. Project access,
+action permissions, channel wake rules and officer capabilities still apply.
+
+The [installer](../../subspace-installer/README.md#managed-irc-permissions)
+continues to require compatible external services for managed IRC.
+
 ## Upgrade and register services
 
 1. Back up the configured database and save the current API and gateway configuration. Apply the API migrations with `bun run db:migrate` using the API's configured

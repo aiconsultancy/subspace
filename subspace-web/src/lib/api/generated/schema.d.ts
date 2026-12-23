@@ -3022,6 +3022,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fleets/{fleetId}/irc-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A signed officer reads the current fleet IRC roster for one request. Verify the nonce, officer, placement and server before use. */
+        get: operations["fleetAccess.getFleetIrcGrants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/fleets/{fleetId}/access": {
         parameters: {
             query?: never;
@@ -32076,6 +32093,132 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LinkedIdentity"];
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "fleetAccess.getFleetIrcGrants": {
+        parameters: {
+            query: {
+                nonce: string;
+            };
+            header?: never;
+            path: {
+                fleetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        fleetId: string;
+                        /** Format: uuid */
+                        officerId: string;
+                        shipId: string | null;
+                        /** Format: uuid */
+                        nonce: string;
+                        server: {
+                            host: string;
+                            port: number;
+                            tls: boolean;
+                        };
+                        accounts: ({
+                            account: string;
+                            /** Format: uuid */
+                            subjectId: string;
+                            /** @enum {string} */
+                            authority: "human";
+                            /** @enum {string} */
+                            role: "admiral" | "fleetAdmin";
+                        } | {
+                            account: string;
+                            /** Format: uuid */
+                            subjectId: string;
+                            /** @enum {string} */
+                            authority: "agent";
+                            /** @enum {string} */
+                            role: "rearAdmiral" | "captain";
+                        })[];
+                    };
                 };
             };
             /** @description Problem400 */
