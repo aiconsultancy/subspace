@@ -369,20 +369,43 @@ dry_plan() {
     fi
 }
 
+# safe_lock PATH [FD]: whether PATH may be a cooperating writer's lock: absolute and no symbolic link, under real
+# directories owned by root (or this account, which installed runs require to be root) that nobody else may write
+# unless sticky, as /run/lock is. With FD, also that FD holds PATH's own file now: a regular file of this account's
+# that nobody else may write. Ask it before opening, and with FD once locked or adopted, before any work.
+safe_lock() {
+    local dir=${1%/*} info
+    [[ $1 == /* && ! -L $1 ]] || return 1
+    while :; do
+        dir=${dir:-/}
+        [[ -d $dir && ! -L $dir ]] && info=$(stat -c '%u %a' -- "$dir") || return 1
+        [[ ${info% *} == 0 || ${info% *} == "$EUID" ]] || return 1
+        (( ! (8#${info#* } & 8#022) || 8#${info#* } & 8#1000 )) || return 1
+        [[ $dir == / ]] && break
+        dir=${dir%/*}
+    done
+    [[ -n ${2:-} ]] || return 0
+    [[ -f $1 && /proc/self/fd/$2 -ef $1 ]] && info=$(stat -L -c '%u %a' -- "/proc/self/fd/$2") || return 1
+    [[ ${info% *} == "$EUID" ]] && (( ! (8#${info#* } & 8#022) ))
+}
+
 # Take the installer's lock on file descriptor 9, which it holds until it exits: wait for it, or with --no-wait
-# exit 75 when another fleet installer holds it.
+# exit 75 when another fleet installer holds it. Its cooperating writers (engineer_model.INSTALL_LOCK) lock this one
+# root-owned file and never replace or remove it, so once held the path must still name it.
 acquire_install_lock() {
     local code
+    safe_lock "$1" || die "The fleet installer lock $1 is not protected by root."
     if [[ ${action:-} == apply-prepared && -n ${SUBSPACE_INSTALL_LOCK_FD:-} ]]; then
         [[ $SUBSPACE_INSTALL_LOCK_FD =~ ^[0-9]+$ && /proc/self/fd/$SUBSPACE_INSTALL_LOCK_FD -ef $1 ]] ||
             die 'The inherited installer lock is not the fleet installer lock.'
         exec 9>&"$SUBSPACE_INSTALL_LOCK_FD"
         flock -n 9 || die 'Another process holds the fleet installer lock, not the setup run that passed it on.'
+        safe_lock "$1" 9 || die 'The inherited installer lock is not the fleet installer lock.'
         return
     fi
     # The Chief Engineer's reapply already holds this file description on descriptor 9.
     if [[ ! /proc/self/fd/9 -ef $1 ]]; then
-        exec 9>"$1"
+        exec 9>>"$1"  # Created if missing, never truncated.
     fi
     if "$wait_for_install_lock"; then
         flock 9
@@ -396,6 +419,7 @@ acquire_install_lock() {
         fi
         exit "$code"
     fi
+    safe_lock "$1" 9 || die 'The fleet installer lock was replaced or is not protected: refusing it.'
 }
 # apt and dpkg run from /, never from the caller's working directory.
 apt_get() { (cd / && DEBIAN_FRONTEND=noninteractive apt-get "$@"); }

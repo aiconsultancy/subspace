@@ -1045,7 +1045,7 @@ class SettingsTests(unittest.TestCase):
         self.assertLess(script.index("\nresolve_inputs\n"), script.index("\nsnapshot_inputs\n"))
         self.assertLess(script.index("\nsnapshot_inputs\n"), script.index("\ncheck_systemd_mode\n"))
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
-                            for name in ("acquire_install_lock", "resolve_inputs", "staged_input_limit", "snapshot_config", "snapshot_inputs", "systemd_running",
+                            for name in ("safe_lock", "acquire_install_lock", "resolve_inputs", "staged_input_limit", "snapshot_config", "snapshot_inputs", "systemd_running",
                                          "check_systemd_mode"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -1349,9 +1349,20 @@ class InstallLockOwnership(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.lock = Path(folder.name) / "lock" / "subspace-fleet.lock"
         self.lock.parent.mkdir(mode=0o755)
-        patcher = patch.object(runtime, "INSTALL_LOCK", self.lock)
+        self.installed_owner = runtime.INSTALL_LOCK_OWNER
+        patcher = patch.multiple(runtime, INSTALL_LOCK=self.lock, INSTALL_LOCK_OWNER=os.getuid())
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_installed_it_is_root_only(self):
+        self.assertEqual(self.installed_owner, 0)
+        with patch.object(runtime, "INSTALL_LOCK_OWNER", 0), self.assertRaises(runtime.Invalid), runtime.install_lock():
+            self.fail("an account's own folder or lock is not root's")
+        self.lock.touch(mode=0o644)
+        with patch.object(runtime, "engineer_model", SimpleNamespace(protected_parents=lambda *_: True)), \
+                patch.object(runtime, "INSTALL_LOCK_OWNER", 0), self.assertRaises(runtime.Invalid), \
+                runtime.install_lock():
+            self.fail("nor is a lock file of this account's")
 
     def test_the_lock_keeps_its_identity_and_excludes_a_competing_holder(self):
         with runtime.install_lock() as held:

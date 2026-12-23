@@ -215,6 +215,7 @@ PROXY_CUTOVER = "cutover"
 MODEL = r"[a-zA-Z0-9][a-zA-Z0-9._/:#-]{0,127}"
 SESSIONS = ETC / "sessions"
 INSTALL_LOCK = Path("/run/lock/subspace-fleet.lock")
+INSTALL_LOCK_OWNER = 0  # root: the maintenance units run as root, like install.sh (a test seam, not a setting)
 # install.sh's exit once the new Stargate gateway is active and a later step failed: retried, never rolled back.
 POST_ACTIVATION_EXIT = 76
 # install.sh's exit when a failure before the commit point left candidate gateways it could not confirm stopped
@@ -4955,9 +4956,9 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
 
 @contextlib.contextmanager
 def install_lock():
-    """Hold the fleet installer's lock for the block: a protected regular file of the installer account's. Yields
+    """Hold the fleet installer's lock for the block: a protected regular file of root's. Yields
     the open lock, whose descriptor an apply child inherits."""
-    require(engineer_model.protected_parents(INSTALL_LOCK, (0, os.getuid())),
+    require(engineer_model.protected_parents(INSTALL_LOCK, (0, INSTALL_LOCK_OWNER)),
             f"The fleet installer lock's directory {INSTALL_LOCK.parent} must be protected by root.")
     try:
         lock = os.fdopen(os.open(INSTALL_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), "r+")
@@ -4965,8 +4966,8 @@ def install_lock():
         raise Invalid(f"Cannot open the fleet installer lock {INSTALL_LOCK} ({error.strerror}).") from None
     with lock:
         info = os.fstat(lock.fileno())
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022,
-                "The fleet installer lock must be a protected regular file owned by the installer account.")
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == INSTALL_LOCK_OWNER and not info.st_mode & 0o022,
+                "The fleet installer lock must be a protected regular file owned by root.")
         fcntl.flock(lock, fcntl.LOCK_EX)
         named = os.stat(INSTALL_LOCK, follow_symlinks=False)  # After any wait: still the path's own file.
         require((named.st_dev, named.st_ino) == (info.st_dev, info.st_ino),

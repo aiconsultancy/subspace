@@ -79,6 +79,9 @@ SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py S
 # install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work, so
 # it can stay held across several passes.
 INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
+# Both locks' cooperating writers, setup's first where one takes both, create them without truncating, never replace or
+# remove them, and check protected_parents before opening and the path's identity once held (installer README,
+# 'Installer locks'). That cannot stop root replacing a file out of band; a lock lasts for the boot.
 
 
 def protected_parents(path, owners):

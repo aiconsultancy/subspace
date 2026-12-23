@@ -362,7 +362,7 @@ class PreparedInstallTest(SourcePreflightCase):
                 runtime.check_prepared(handoff)
             # Guided setup's gate, under the installer lock and before any live change, refuses it the same way.
             cutover = setup.InstallerCutover(handoff)
-            with patch.object(runtime, "INSTALL_LOCK", self.root / "install.lock"), \
+            with patch.multiple(runtime, INSTALL_LOCK=self.root / "install.lock", INSTALL_LOCK_OWNER=os.getuid()), \
                     patch.object(setup, "run", side_effect=AssertionError("a live change")), \
                     self.assertRaisesRegex(setup.SetupError, "pins cannot be trusted"):
                 cutover.acquire()
@@ -401,7 +401,8 @@ class PreparedInstallTest(SourcePreflightCase):
                     with self.assertRaisesRegex(runtime.Invalid, cause):
                         runtime.check_prepared(handoff)
                     cutover = setup.InstallerCutover(handoff)
-                    with patch.object(runtime, "INSTALL_LOCK", self.root / "install.lock"), \
+                    with patch.multiple(runtime, INSTALL_LOCK=self.root / "install.lock",
+                                            INSTALL_LOCK_OWNER=os.getuid()), \
                             patch.object(setup, "run", side_effect=AssertionError("a live change")), \
                             self.assertRaisesRegex(setup.SetupError, cause):
                         cutover.acquire()
@@ -797,8 +798,10 @@ class PreparedInstallTest(SourcePreflightCase):
 
     def test_apply_child_inherits_the_contended_installer_lock(self):
         script = (setup.INSTALLER / "install.sh").read_text()
-        acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^\}", script).group(0)
-        program = "action=apply-prepared\n" + acquire + '\nacquire_install_lock "$1"\n[[ /proc/self/fd/9 -ef $1 ]]\n'
+        acquire = "\n".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}", script).group(0)
+                            for name in ("safe_lock", "acquire_install_lock"))
+        program = ("action=apply-prepared\ndie() { echo \"$*\" >&2; exit 1; }\n" + acquire
+                   + '\nacquire_install_lock "$1"\n[[ /proc/self/fd/9 -ef $1 ]]\n')
         with (self.root / "installer.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             result = subprocess.run(["bash", "-euc", program, "apply-child", lock.name], timeout=3,

@@ -33,15 +33,35 @@ def area(live):
     return live.with_name(f".{live.name}.setup")
 
 
+def protected_parents(path):
+    """Whether every directory above path is a real directory owned by root (or this account: setup runs as root)
+    that nobody else may write, or is sticky so another account cannot rename or remove its root-owned entry. The
+    setup and installer locks' cooperating writers lock one file at one path for the boot and never replace it; this
+    and is_path_file() catch a lock that is not that file, not a privileged writer replacing it out of band."""
+    parent = Path(os.path.abspath(path)).parent
+    for folder in (parent, *parent.parents):
+        info = os.lstat(folder)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid())
+                or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+            return False
+    return True
+
+
+def is_path_file(descriptor, path):
+    """Whether descriptor holds path's own file now: a regular file of this account's, path no symbolic link."""
+    opened, current = os.fstat(descriptor), os.stat(path, follow_symlinks=False)
+    return stat.S_ISREG(current.st_mode) and os.path.samestat(opened, current) and opened.st_uid == os.getuid()
+
+
 def adopt_inherited_lock(path):
     """Verify the launcher's descriptor once and retain the lock for this process's life."""
     try:
         descriptor = int(os.environ.pop("SUBSPACE_SETUP_LOCK_FD"))
-        opened = os.fstat(descriptor)
-        current = os.stat(path, follow_symlinks=False)
-        if not (stat.S_ISREG(current.st_mode) and os.path.samestat(opened, current) and opened.st_uid == os.getuid()):
+        if not protected_parents(path) or not is_path_file(descriptor, path):
             raise ValueError("the inherited descriptor is not this account's setup lock")
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not is_path_file(descriptor, path):
+            raise ValueError("the setup lock was replaced while it was adopted")
         os.set_inheritable(descriptor, False)
     except (OSError, ValueError, OverflowError) as error:
         raise Refused(f"Could not use the inherited subspace-setup lock {path} ({error}).") from None
@@ -60,6 +80,8 @@ def lock(path, waiting):
         yield
         return
     # The running account's alone (root's, in a folder only root writes): another account could hold it forever.
+    if not protected_parents(path):
+        raise Refused(f"The lock {path} is not in a folder protected by root.")
     try:
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     except OSError as error:
@@ -74,6 +96,8 @@ def lock(path, waiting):
         except BlockingIOError:
             waiting()
             fcntl.flock(descriptor, fcntl.LOCK_EX)
+        if not is_path_file(descriptor, path):  # After any wait, before any work: still the path's own file.
+            raise Refused(f"The lock {path} was replaced while it was being taken; run setup again.")
         HELD.add(path)
         try:
             yield
