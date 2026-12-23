@@ -34,7 +34,7 @@ import stargate_source  # noqa: E402
 REPO = "https://example.test/fixture/stargate.git"
 SUBSPACE = "a" * 40
 STARGATE = "b" * 40
-BWRAP = Path("/usr/bin/bwrap")
+BWRAP = host_capabilities.BWRAP
 
 
 def engineer_fixture():
@@ -437,7 +437,7 @@ class PairTests(unittest.TestCase):
                 runtime.parent.mkdir(parents=True)
                 runtime.write_text(runtime_text)
                 return client(argv, **options)
-            commands.append(command[command.index("--", command.index("/usr/bin/bwrap")) + 1:])
+            commands.append(command[command.index("--", command.index(str(BWRAP))) + 1:])
             marker = command[command.index("-c") + 2]
             report = json.dumps({"settings": {"irc": {}}, "secretLengths": [],
                                  "inputPaths": {"protectedBranches": {"input": ["githubPolicy", "protectedBranches"],
@@ -822,9 +822,8 @@ class PairTests(unittest.TestCase):
         self.assertEqual(list((etc / "sudoers.d").iterdir()), [])
 
     @unittest.skipUnless(BWRAP.is_file(), "needs bubblewrap and user namespaces on a disposable VM")
-    @unittest.skipUnless(host_capabilities.namespace_loopback(),
-                         host_capabilities.refused("loopback in a new network namespace"))
     def test_real_engineer_enabled_plan_in_namespace(self):
+        host_capabilities.require_namespace_loopback(self)
         bootstrap = copy_payload(self.root / "bootstrap")
         app = self.root / "app"
         (app / "plan").mkdir(parents=True, mode=0o700)
