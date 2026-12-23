@@ -310,6 +310,15 @@ export function attachmentOf(id: string) {
   return file === undefined ? [] : [sampleAttachment(file)];
 }
 
+export function threadArchivedAt(comment: CommentRecord) {
+  if (comment.parentCommentId === null) return comment.archivedAt;
+
+  return (
+    issueStore().comments.find((root) => root.id === comment.parentCommentId)
+      ?.archivedAt ?? null
+  );
+}
+
 export function commentOf(comment: CommentRecord) {
   const replies = issueStore().comments.filter(
     (item) => item.parentCommentId === comment.id,
@@ -327,6 +336,7 @@ export function commentOf(comment: CommentRecord) {
     createdAt: comment.createdAt,
     displayCreatedAt: comment.createdAt,
     editedAt: comment.editedAt,
+    archivedAt: threadArchivedAt(comment),
     deletedAt: comment.deletedAt,
     resolved: comment.resolvedById !== null,
     resolvedBy: personById(comment.resolvedById),
@@ -402,7 +412,10 @@ export function activityOf(issue: IssueRecord) {
       actor: actorOf(entry.actorId),
       data: entry.data,
       displayAt: entry.at,
-      comment: commentOfEntry(entry.data),
+      comment:
+        entry.kind === "comment.archived" || entry.kind === "comment.restored"
+          ? null
+          : commentOfEntry(entry.data),
     }));
 
   const decisions = entries.flatMap((entry) => {

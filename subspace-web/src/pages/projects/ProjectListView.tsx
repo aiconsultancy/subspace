@@ -1,12 +1,11 @@
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 
+import { ProjectListHeader } from "./ProjectListHeader.tsx";
 import { ProjectsTable } from "./components/ProjectsTable.tsx";
-import { listDescription } from "./initiative-view.ts";
 import { useProjectList } from "./use-project-list.ts";
 
 interface ProjectListViewProps {
@@ -19,10 +18,9 @@ export function ProjectListView({ tabTitle }: ProjectListViewProps) {
   const { directory } = list;
 
   const header = (
-    <PageHeader
-      title="Projects"
-      description={listDescription(list.scoped)}
-      width="full"
+    <ProjectListHeader
+      scoped={list.scoped}
+      archived={directory.data?.filter((project) => project.archived) ?? []}
     />
   );
 

@@ -1,5 +1,5 @@
 /** Project types, picked from the generated API schema. */
-import type { components } from "@/lib/api/generated/schema.d.ts";
+import type { components, operations } from "@/lib/api/generated/schema.d.ts";
 
 export type Project = components["schemas"]["Project"];
 
@@ -21,3 +21,12 @@ export interface ProjectProgress {
 
 /** A file attached to a project rather than one of its issues. */
 export type ProjectAttachment = components["schemas"]["ProjectAttachment"];
+
+export type ProjectUpdate =
+  operations["projects.updateProject"]["requestBody"]["content"]["application/json"];
+
+export type WorkflowUpdate =
+  operations["workflow.replaceWorkflow"]["requestBody"]["content"]["application/json"];
+
+export type DeleteState =
+  operations["workflow.deleteState"]["parameters"]["query"];

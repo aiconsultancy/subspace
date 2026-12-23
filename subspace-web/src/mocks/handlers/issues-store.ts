@@ -11,13 +11,13 @@ import {
   issueIdFor,
   issueLabels,
   issueSeeds,
-  workflows,
 } from "@/mocks/fixtures/issues.ts";
 import { milestoneNamed } from "@/mocks/fixtures/milestones.ts";
 import { everyone, people, personOf } from "@/mocks/fixtures/people.ts";
-import { projects } from "@/mocks/fixtures/projects.ts";
 import { initiativeAccess, readableProjects } from "@/mocks/scope.ts";
 import { onMockReset } from "@/mocks/state.ts";
+
+import { projects, workflows } from "./project-store.ts";
 
 import type { RelationSeed } from "@/mocks/fixtures/issues-relations.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
@@ -63,6 +63,7 @@ export interface CommentRecord {
   version: number;
   createdAt: string;
   editedAt: string | null;
+  archivedAt: string | null;
   deletedAt: string | null;
   resolvedById: string | null;
   resolvedAt: string | null;
@@ -186,6 +187,7 @@ function seedComments(): CommentRecord[] {
       version: 1,
       createdAt: seed.at,
       editedAt: seed.editedAt ?? null,
+      archivedAt: null,
       deletedAt: seed.deleted === true ? seed.at : null,
       resolvedById: seed.resolvedBy ? people[seed.resolvedBy].id : null,
       resolvedAt: seed.resolvedBy ? seed.at : null,

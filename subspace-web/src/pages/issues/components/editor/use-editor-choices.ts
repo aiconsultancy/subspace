@@ -10,7 +10,7 @@ import {
   useWorkflow,
 } from "@/integrations/issues/queries.ts";
 import { useAssignable } from "@/integrations/people/queries.ts";
-import { defaultState } from "@/pages/issues/workflow.ts";
+import { defaultState, inWorkOrder } from "@/pages/issues/workflow.ts";
 
 import type { EditorValues } from "./editor-model.ts";
 import type { EditorMode } from "./editor-mode.ts";
@@ -33,14 +33,12 @@ function labelChoices(
   return [...catalogue, ...attached.filter((label) => !ids.has(label.id))];
 }
 
-function statesByPosition(
+function stateChoices(
   states: readonly WorkflowState[],
   current: Choice | null,
 ): Choice[] {
   return withCurrent(
-    states
-      .toSorted((a, b) => a.position - b.position)
-      .map(({ id, name }) => ({ id, name })),
+    inWorkOrder(states).map(({ id, name }) => ({ id, name })),
     current,
   );
 }
@@ -87,7 +85,7 @@ export function useEditorChoices(mode: EditorMode, values: EditorValues) {
       issue?.id ?? null,
       issue?.parent ?? null,
     ),
-    states: statesByPosition(
+    states: stateChoices(
       states,
       issue ? { id: issue.state.id, name: issue.state.name } : null,
     ),

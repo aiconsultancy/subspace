@@ -20,6 +20,7 @@ from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LI
 from engineer_scratch import Probe, bounded_scratch, installer_checks, named_checks, offline_path, run_check_group
 from engineer_systemd import AppArmorProfile, command as systemd_command, pair_lifetime, run_transient
 from engineer_update_policy import InputPath, input_paths_from
+from fleet_sections import stargate_repo
 from fleet_validate import HTTPS_GIT_URL, linux_users
 from engineer_paths import UnsafePath, open_existing
 import stargate_source
@@ -88,8 +89,13 @@ class Effective(NamedTuple):
 
 
 def pair_inputs(inputs, selection):
-    return replace(inputs, config={**inputs.config, "stargate": {**inputs.config.get("stargate", {}),
-                                                                "repo": selection.repo, "ref": selection.ref}})
+    # Match the installer's spelling in both effective reports and the staged checkout. Offline fixtures
+    # can use local mirrors for effective-config, but run_pair still requires an HTTPS pin.
+    repo = selection.repo
+    if repo[:8].lower() == "https://":
+        repo = stargate_repo(repo, "Stargate source")
+    gateway = {**inputs.config.get("stargate", {}), "repo": repo, "ref": selection.ref}
+    return replace(inputs, config={**inputs.config, "stargate": gateway})
 
 
 def _write_inputs(app, inputs):
@@ -333,8 +339,10 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
     if check_runner is None:
         check_runner = partial(projection_check, spawn=spawn, run=run)
     selected = sources.stargate
+    plan_inputs = pair_inputs(inputs, selected)
+    repo = plan_inputs.config["stargate"]["repo"]
     if (not stargate_source.COMMIT_SHA.fullmatch(sources.subspace) or not stargate_source.COMMIT_SHA.fullmatch(selected.ref)
-            or not HTTPS_GIT_URL.fullmatch(selected.repo)
+            or not HTTPS_GIT_URL.fullmatch(repo)
             or selected.release and not stargate_source.RELEASE.fullmatch(selected.release)):
         raise ValueError("Pair checks need exact commit pins and a resolved Stargate release.")
     scratch = bounded_scratch(scratch_parent, state_dir, probe)
@@ -350,7 +358,7 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         app.mkdir(mode=0o700)
         helper = (LIB, HELPER_LIB)
         stage_mounts = (helper, (sources.subspace_mirror, SUBSPACE_MIRROR), (sources.stargate_mirror, STARGATE_MIRROR))
-        stage_command = _isolated_helper("stage-pins", sources.subspace, selected.repo, selected.ref, selected.release)
+        stage_command = _isolated_helper("stage-pins", sources.subspace, repo, selected.ref, selected.release)
         staged = _phase("stage-pins", app, stage_mounts, stage_command, STAGING_TIMEOUT, spawn, run)
         if staged.exit_code != 0:
             return [staged]
@@ -359,7 +367,7 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         gateway, gateway_refused = _manifest_checks("stargate", stargate)
         plan_app = root / "plan-app"
         (plan_app / "plan").mkdir(mode=0o700, parents=True)
-        _write_inputs(plan_app, pair_inputs(inputs, selected))
+        _write_inputs(plan_app, plan_inputs)
         shutil.copyfile(app / PAYLOAD_MANIFEST, plan_app / PAYLOAD_MANIFEST)
         declared = interface(subspace)
         offline, upgrade = OFFLINE in declared, inputs.installed is not None

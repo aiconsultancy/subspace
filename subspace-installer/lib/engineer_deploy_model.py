@@ -92,14 +92,38 @@ DEPLOY_SCHEMA = ("""CREATE TABLE IF NOT EXISTS deploys (
     deploy INTEGER NOT NULL REFERENCES deploys(id), step TEXT NOT NULL, state TEXT NOT NULL, evidence TEXT,
     receipt TEXT, started INTEGER, finished INTEGER,
     PRIMARY KEY (deploy, step)
+)""", """CREATE TABLE IF NOT EXISTS deploy_submissions (
+    request_id TEXT PRIMARY KEY, intent TEXT NOT NULL, receipt TEXT NOT NULL
 )""", """CREATE TABLE IF NOT EXISTS release_failures (
     target_digest TEXT PRIMARY KEY, failures INTEGER NOT NULL, last_deploy INTEGER, next_allowed INTEGER NOT NULL,
     reason TEXT
 )""", """CREATE TABLE IF NOT EXISTS deploy_controls (
     deploy INTEGER PRIMARY KEY REFERENCES deploys(id), control TEXT NOT NULL
+)""", """CREATE TABLE IF NOT EXISTS deploy_decisions (
+    deploy INTEGER NOT NULL REFERENCES deploys(id), attempt INTEGER NOT NULL, target_digest TEXT NOT NULL,
+    key TEXT NOT NULL, options TEXT NOT NULL, decision_id TEXT, identifier TEXT, legacy_pointer TEXT,
+    disposition TEXT NOT NULL CHECK(disposition IN ('open','answered','stale')),
+    answer TEXT, source TEXT, answerer TEXT, answered INTEGER,
+    PRIMARY KEY (deploy, attempt, target_digest)
+)""", """CREATE TABLE IF NOT EXISTS deploy_proposals (
+    deploy INTEGER NOT NULL, attempt INTEGER NOT NULL, target_digest TEXT NOT NULL,
+    nonce TEXT NOT NULL, scope TEXT, contract TEXT, candidate TEXT, reserved INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (deploy, attempt, target_digest),
+    FOREIGN KEY (deploy, attempt, target_digest) REFERENCES deploy_decisions (deploy, attempt, target_digest)
+)""", """CREATE TABLE IF NOT EXISTS deploy_candidates (
+    deploy INTEGER NOT NULL, attempt INTEGER NOT NULL, target_digest TEXT NOT NULL,
+    scope TEXT NOT NULL, candidate TEXT NOT NULL, version INTEGER NOT NULL,
+    PRIMARY KEY (deploy, attempt, target_digest, scope, candidate),
+    FOREIGN KEY (deploy, attempt, target_digest) REFERENCES deploy_decisions (deploy, attempt, target_digest)
+)""", """CREATE TABLE IF NOT EXISTS deploy_answers (
+    deploy INTEGER NOT NULL REFERENCES deploys(id), attempt INTEGER NOT NULL, target_digest TEXT NOT NULL,
+    key TEXT NOT NULL, option TEXT NOT NULL, source TEXT NOT NULL, answerer TEXT NOT NULL,
+    disposition TEXT NOT NULL, received INTEGER NOT NULL,
+    PRIMARY KEY (deploy, attempt, target_digest, key, option, source, answerer, disposition)
 )""", """CREATE TABLE IF NOT EXISTS deploy_checks (
     id INTEGER PRIMARY KEY, requested INTEGER NOT NULL, run INTEGER NOT NULL, at INTEGER, verification TEXT
 )""")
 EXPECTED_OBJECTS = (("table", "deploys"), ("index", "deploys_rollout"), ("index", "active_deploy"),
-                    ("table", "deploy_steps"), ("table", "release_failures"), ("table", "deploy_controls"),
-                    ("table", "deploy_checks"))
+                    ("table", "deploy_submissions"), ("table", "deploy_steps"), ("table", "release_failures"), ("table", "deploy_controls"),
+                    ("table", "deploy_checks"), ("table", "deploy_decisions"), ("table", "deploy_answers"),
+                    ("table", "deploy_proposals"), ("table", "deploy_candidates"))

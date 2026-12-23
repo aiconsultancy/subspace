@@ -50,7 +50,9 @@ export function CommentThread({
           ))}
         </ol>
       )}
-      {conversation.replyTo === root.id ? (
+      {canDiscuss &&
+      !conversation.archive.archived &&
+      conversation.replyTo === root.id ? (
         <div className="ml-7">
           <CommentForm
             label="Reply"

@@ -72,11 +72,21 @@ class Reply(str, Enum):
     NOT_FOUND = "not-found"
     ANSWERED = "answered"
     REASKED = "reask-recorded"
+    DEPLOY = "deploy-admitted"
+    DEPLOY_STATUS = "deploy-records"
+    WAITING = "supersede-requested"
+    REFUSED = "control-refused"
+    CHECK = "check-admitted"
+    REPAIR = "repair-admitted"
+    DEFER = "deferred"
+    RESUME = "resumed"
     UPDATE_QUEUED = "update-queued"
     UPDATE_UNCONFIRMED = "update-unconfirmed"
 
 
-REFUSALS = {Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid request or oversized body",
+REFUSALS = {Reply.WAITING: "Supersession requested. Check deployment status before submitting again.",
+            Reply.REFUSED: "Deployment control refused. Check the plan, target and active deployment.",
+            Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid request or oversized body",
             Reply.UNAVAILABLE: "Engineer request unavailable.",
             Reply.REUSED: "That request ID was already used for other text. Send it without --request-id.",
             Reply.NOT_FOUND: "Request not found"}
@@ -157,28 +167,42 @@ def answered(body):
     return body["answer"]
 
 
-def decode_decision(peer, frame):
+def attribution(peer, frame):
     """Only root may act. Attribute a sudo invocation to the user of the root-run client."""
-    import engineer_decisions
-
-    plan, key = frame.get("plan"), frame.get("key")
     sudo = frame.get("sudoUser")
-    if not valid_request_number(plan) or not isinstance(key, str) or not engineer_decisions.KEY.fullmatch(key):
-        raise ValueError("Invalid decision")
     if sudo is not None and (not isinstance(sudo, str) or not LINUX_USER.fullmatch(sudo)):
         raise ValueError("Invalid sudo user")
     channel = f"{peer.channel}:sudo={sudo}" if sudo else peer.channel
-    return channel, peer.uid == ADMINISTRATOR, plan, key
+    return channel, peer.uid == ADMINISTRATOR
+
+
+def decode_decision(peer, frame):
+    import engineer_decisions
+    plan, key = frame.get("plan"), frame.get("key")
+    if not valid_request_number(plan) or not isinstance(key, str) or not engineer_decisions.KEY.fullmatch(key):
+        raise ValueError("Invalid decision")
+    return (*attribution(peer, frame), plan, key)
+
+
+PlanChoice = namedtuple("PlanChoice", "plan key")
 
 
 def decode_answer(peer, frame):
     import engineer_decisions
 
-    decision = decode_decision(peer, frame)
+    if {"deploy", "attempt", "targetDigest"} & frame.keys():
+        from engineer_deploy_choices import Choice
+        if not frame.keys() <= {"op", "deploy", "attempt", "targetDigest", "key", "option", "sudoUser"}:
+            raise ValueError("Mixed decision selectors")
+        choice = Choice(frame["deploy"], frame["attempt"], frame["targetDigest"], frame["key"])
+        channel, admin = attribution(peer, frame)
+    else:
+        channel, admin, plan, key = decode_decision(peer, frame)
+        choice = PlanChoice(plan, key)
     option = frame.get("option")
     if not isinstance(option, str) or not engineer_decisions.OPTION_ID.fullmatch(option):
         raise ValueError("Invalid option")
-    return (*decision, option)
+    return channel, admin, choice, option
 
 
 def decode_reask(peer, frame):
@@ -206,9 +230,19 @@ def answer_decision(journal, query):
     import engineer_decisions
     from engineer_plans import PlanStore
 
-    channel, admitted, plan, key, option = query
+    channel, admitted, choice, option = query
     if not admitted:
         return Reply.NOT_AUTHORISED, {}
+    if not isinstance(choice, PlanChoice):
+        from engineer_deploy_choices import NotOffered, answer_local
+        try:
+            answer = answer_local(journal.db, choice, option, channel)
+        except NotOffered:
+            return Reply.INVALID, {}
+        except ValueError:
+            return Reply.UNAVAILABLE, {}
+        return (Reply.ANSWERED, {"answer": answer}) if answer is not None else (Reply.NOT_FOUND, {})
+    plan, key = choice
     plans = PlanStore(journal.db)
     step = next((step for step in plans.steps(plan) if step.name == engineer_decisions.decide_step(key)), None)
     if plans.decision(plan, key) is None or step is None:
@@ -242,7 +276,63 @@ ANSWER = Operation("answer", False, decode_answer, answer_decision,
 
 REASK = Operation("reask", False, decode_reask, request_reask,
                   {Reply.REASKED: bare, Reply.NOT_FOUND: bare, Reply.NOT_AUTHORISED: bare})
+
+
+def deploy_operations():
+    import engineer_deploy_requests as controls
+
+    def operation(name, decoder, action, success, parse_body, *, admin):
+        def decode(peer, frame):
+            channel = peer.channel
+            if admin and "sudoUser" in frame:
+                sudo = frame.pop("sudoUser")
+                if not isinstance(sudo, str) or not LINUX_USER.fullmatch(sudo):
+                    raise ValueError("Invalid sudo user")
+                channel += f":sudo={sudo}"
+            return peer.uid == ADMINISTRATOR or not admin, channel, decoder(peer, frame)
+
+        def handle_control(journal, query):
+            allowed, channel, args = query
+            if not allowed:
+                return Reply.NOT_AUTHORISED, {}
+            try:
+                body = action(journal.db, **args)
+                result = (Reply.WAITING, {"id": body["waiting"]}) if "waiting" in body else (success, body)
+            except controls.UnknownRun:
+                return Reply.NOT_FOUND, {}
+            except controls.deploys.DeployRefused:
+                return Reply.REFUSED, {}
+            except (OSError, ValueError, LookupError):
+                return Reply.UNAVAILABLE, {}
+            if admin:
+                print(f"Engineer {name} by {channel} {result[0].value} "
+                      f"key={result[1].get('key', args.get('key', 'fleet'))}", file=sys.stderr, flush=True)
+            return result
+
+        allowed = {success: parse_body, Reply.NOT_FOUND: bare, Reply.NOT_AUTHORISED: bare, Reply.REFUSED: bare}
+        if name == "deploy":
+            allowed[Reply.WAITING] = admitted
+        return Operation(name, False, decode, handle_control, allowed)
+
+    def read_runs(db, **args):
+        return controls.lookup(db, MAX_FRAME, **args)
+
+    def repair(journal, request):
+        kind, body = submit_request(journal, request)
+        return (Reply.REPAIR if kind == Reply.ADMITTED else kind), body
+
+    return {op.name: op for op in (
+        operation("deploy", controls.deploy, controls.submit, Reply.DEPLOY, controls.deployed, admin=True),
+        operation("deploy-status", controls.selector, read_runs, Reply.DEPLOY_STATUS, controls.records, admin=False),
+        operation("check-now", controls.no_args, controls.check, Reply.CHECK, controls.checked, admin=False),
+        Operation("repair", True, controls.repair, repair, {Reply.REPAIR: admitted, Reply.REUSED: bare}),
+        operation("defer", controls.defer, controls.hold, Reply.DEFER, bare, admin=True),
+        operation("resume", controls.resume, controls.release, Reply.RESUME, bare, admin=True),
+    )}
+
+
 if updates.UPDATE_ENABLED:
+    OPERATIONS.update(deploy_operations())
     OPERATIONS.update(answer=ANSWER, reask=REASK)
 
 
@@ -496,6 +586,8 @@ def parser():
     update = verbs.add_parser("update-check", help="ask the Engineer to prepare an update")
     update.set_defaults(handler=update_check)
     if updates.UPDATE_ENABLED:
+        import engineer_deploy_requests
+        engineer_deploy_requests.verbs(verbs, deploy_control, request_number, request_id)
         answer_verb(verbs)
         retry = verbs.add_parser("reask", help="permit one more proposal after checking the earlier send")
         retry.add_argument("plan", type=request_number)
@@ -512,6 +604,28 @@ def exchange_or_retry(request):
         return Reply.RETRY, None
 
 
+def deploy_control(args):
+    request = {k: v for k, v in vars(args).items() if k not in ("handler", "verb") and v is not None}
+    request["op"] = args.verb
+    if args.verb in ("deploy", "defer", "resume") and os.environ.get("SUDO_USER"):
+        request["sudoUser"] = os.environ["SUDO_USER"]
+    kind, body = exchange_or_retry(request)
+    if kind is Reply.WAITING:
+        sys.exit(f"Supersession requested. Check deploy-status --id {body} before submitting again.")
+    if kind in REFUSALS:
+        sys.exit(REFUSALS[kind])
+    if kind is not Reply.RETRY:
+        if kind is Reply.REPAIR:
+            body = {"id": body}
+        try:
+            print(json.dumps({"reply": kind.value, **(body or {})}), flush=True)
+            return
+        except (OSError, KeyboardInterrupt):
+            pass
+    hint = " Retry with --request-id " + request["requestID"] if "requestID" in request else ""
+    sys.exit("Engineer control unconfirmed." + hint)
+
+
 def update_check(_args):
     kind, _ = exchange_or_retry({"op": "update-check"})
     if kind is Reply.UPDATE_QUEUED:
@@ -525,8 +639,11 @@ def update_check(_args):
 
 def answer_verb(verbs):
     """The answer verb, for when the Decisions API cannot take the answer."""
-    answer = verbs.add_parser("answer", help="answer an Engineer update decision locally")
-    answer.add_argument("plan", type=request_number)
+    answer = verbs.add_parser("answer", help="answer an update or deployment recovery decision locally")
+    answer.add_argument("plan", nargs="?", type=request_number)
+    answer.add_argument("--deploy", type=request_number)
+    answer.add_argument("--attempt", type=request_number)
+    answer.add_argument("--target-digest")
     answer.add_argument("key", help="the decision key, after engineer- in its tag")
     answer.add_argument("option", help="the option ID to choose")
     answer.set_defaults(handler=send_answer)
@@ -573,16 +690,23 @@ def send_reask(args):
 
 
 def send_answer(args):
-    """Answer plan args.plan's decision args.key with args.option, and say which answer stands."""
+    """Submit a plan or attempt-bound answer and show which answer stands."""
     sudo = os.environ.get("SUDO_USER")
-    kind, answer = exchange_or_retry({"op": "answer", "plan": args.plan, "key": args.key, "option": args.option,
+    selector = {"deploy": getattr(args, "deploy", None), "attempt": getattr(args, "attempt", None),
+                "targetDigest": getattr(args, "target_digest", None)}
+    if args.plan is not None and all(v is None for v in selector.values()):
+        selector = {"plan": args.plan}
+    elif args.plan is not None or any(v is None for v in selector.values()):
+        sys.exit("Supply a plan or all of --deploy, --attempt and --target-digest.")
+    kind, answer = exchange_or_retry({"op": "answer", **selector, "key": args.key, "option": args.option,
                                       **({"sudoUser": sudo} if sudo else {})})
     if kind is Reply.ANSWERED:
         if answer != args.option:
             sys.exit(f"Already answered: {answer}")
         print(answer)
         return
-    messages = {Reply.NOT_FOUND: "That plan has no such decision.", Reply.INVALID: "That decision has no such option."}
+    messages = {Reply.NOT_FOUND: "That plan has no such decision." if args.plan else "No matching current deployment decision.",
+                Reply.INVALID: "That decision has no such option."}
     sys.exit(messages.get(kind) or REFUSALS.get(kind, "Answer not confirmed; try again."))
 
 

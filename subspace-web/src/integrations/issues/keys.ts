@@ -1,4 +1,6 @@
 /** Query keys for issues and the lists issue pages choose from. */
+import { issueReads } from "./read-keys.ts";
+
 import type { IssueQuery } from "./types.ts";
 
 export const issueKeys = {
@@ -10,7 +12,7 @@ export const issueKeys = {
   allTrackers: ["issues", "trackers"] as const,
   trackers: (projectKey: string | null) =>
     ["issues", "trackers", projectKey?.toUpperCase() ?? null] as const,
-  details: ["issues", "detail"] as const,
+  details: issueReads,
   detail: (key: string) => ["issues", "detail", key] as const,
   issueEvidence: (key: string) =>
     [...issueKeys.detail(key), "evidence"] as const,
@@ -30,6 +32,8 @@ export const issueKeys = {
     ["issues", "detail", key, "attachments", "removed"] as const,
   activity: (key: string) => ["issues", "detail", key, "activity"] as const,
   threads: (key: string) => ["issues", "detail", key, "threads"] as const,
+  archivedThreads: (key: string) =>
+    [...issueKeys.threads(key), "archived"] as const,
   workflow: (projectKey: string) => ["issues", "workflow", projectKey] as const,
   labels: ["issues", "labels"] as const,
 };
