@@ -544,6 +544,29 @@ class ProofTest(Harness):
         self.assertEqual(a.store.get(context.rollout).state, S.ROLLING)
         return a, target, context
 
+    def test_lost_status_after_restart_cannot_publish_stale_success(self):
+        a, _, _ = self.interrupt_completion()
+        self.restart(a)
+        with patch.object(self.exchange, "write_status", return_value=False):
+            self.round()
+        self.assertEqual(self.state(), S.ROLLING.value)
+
+    def test_first_canary_drift_during_rolling_survives_restart(self):
+        a = self.fleets(shared=())["fleet-a"]
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        current, a.running = a.running, dict(PREVIOUS)
+        drift = self.time
+        self.round()
+        self.assertEqual(a.target("fleet-a").verification.get("driftAt"), drift)
+        self.restart(a)
+        a.running = current
+        for _ in range(6):
+            self.round()
+        self.assertEqual(self.all_rows("fleet-c"), [])
+        newer, bound = self.request(a, a.target("fleet-a"))
+        self.assertTrue(a.record.accept_proof(a.db, newer, bound))
+        self.run_until(lambda: self.state() == S.DONE.value)
+
     def test_lost_rolling_ack_reconciles_the_published_result(self):
         a, _, context = self.interrupt_completion(accepted=True)
         self.assertEqual(self.state(), S.DONE.value)

@@ -582,6 +582,10 @@ class LeaseTest(Rollout):
             self.round()
         self.assertEqual(self.submits("fleet-b"), [])
         fleet["fleet-a"].deploy.running = dict(TARGET)
+        # Model the fresh verification supplied by the canary after restoring the selected revisions.
+        a = fleet["fleet-a"]
+        receipt = a.deploy.rows[a.store.target(a.local().id, "fleet-a").deploy_key]
+        receipt["verification"] = {**receipt["verification"], "at": self.time}
         self.run_until(lambda: self.state() == S.DONE.value)
 
     def test_rejected_wave_publication_repeats_compatibility_after_rollback(self):

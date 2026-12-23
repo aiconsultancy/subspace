@@ -256,7 +256,8 @@ class Rollouts:
         try:
             if self.invalid():
                 return False
-            self.take_part()
+            if not self.take_part():
+                return False
             if self.settings.fleet in (self.settings.coordinator, self.settings.standby):
                 if self.invalid():
                     return False
@@ -366,7 +367,7 @@ class Rollouts:
                 found = None
             if found is None or not self.still_ready(found[2].id, document["targetDigest"]):
                 status = {"fleet": self.settings.fleet, "at": self.now(), "components": {}, "health": None}
-        self.exchange.write_status(self.settings.fleet, status, own.version)
+        return self.exchange.write_status(self.settings.fleet, status, own.version)
 
     def bound(self, shared):
         """The items of a document's or rollout's shared list that this fleet's own designation names exactly, with the
@@ -436,7 +437,8 @@ class Rollouts:
                 # a failed rollout gate, not a pending deploy. Never rewrite the deploy receipt.
                 observed = (snapshot.get("health") or {}).get("at")
                 verified = run["verification"].get("at")
-                if self.recent(observed) and isinstance(verified, int) and observed > verified:
+                if (self.recent(observed) and isinstance(verified, int) and observed > verified
+                        and off_target(local, snapshot)):
                     drift = self.drift_at(target, name in canary, observed, verified)
                     run = {**run, "verification": {"at": observed, "healthy": False, "driftAt": drift}}
                 elif name not in canary:
@@ -542,13 +544,19 @@ class Rollouts:
         seen, verification = target.verification or {}, (run or {}).get("verification")
         observed = verification.get("at") if gate(run) is TargetState.FAILED and type(verification) is dict else None
         floor = [at for at in (seen.get("driftAt"), seen.get("at"), seen.get("unhealthyAt")) if type(at) is int]
-        if (target.state not in (TargetState.FAILED, TargetState.HEALTHY) or type(seen.get("driftAt")) is not int
-                or type(observed) is not int
-                or verification.get("healthy") is not False or verification.get("driftAt") not in (
-                    seen["driftAt"], observed if target.state is TargetState.HEALTHY else None)
-                or observed <= max(floor) or run.get("key") != target.deploy_key
-                or run.get("attempts") != seen.get("attempt")
-                or not self.store.note_verification(target, rollout.id, {**seen, "unhealthyAt": observed})):
+        if (target.state not in (TargetState.FAILED, TargetState.HEALTHY) or type(observed) is not int
+                or verification.get("healthy") is not False or observed <= max(floor, default=-1)
+                or run.get("key") != target.deploy_key or run.get("attempts") != seen.get("attempt")):
+            return target
+        drift = seen.get("driftAt")
+        if target.state is TargetState.HEALTHY and verification.get("driftAt") == observed:
+            # Even a previously clean canary can drift after the first wave started.
+            if type(drift) is not int:
+                drift = observed
+        elif type(drift) is not int or verification.get("driftAt") != drift:
+            return target
+        updated = {**seen, "driftAt": drift, "unhealthyAt": observed}
+        if not self.store.note_verification(target, rollout.id, updated):
             return target
         return self.store.target(rollout.id, target.name)
 
@@ -574,7 +582,7 @@ class Rollouts:
         floor = max(times + tuple(seen[k] for k in ("at", "unhealthyAt") if type(seen.get(k)) is int)) if all(
             type(at) is int for at in times) else None
         if (not isinstance(receipt, dict) or floor is None or type(seen.get("attempt")) is not int
-                or not self.recent(observed) or running_target(local, snapshot)
+                or not self.recent(observed) or not off_target(local, snapshot)
                 or observed <= floor and not (canary and observed == seen.get("unhealthyAt")
                                               and type(seen.get("proofRequested")) is int
                                               and observed >= seen["proofRequested"]) or (
