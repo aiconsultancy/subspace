@@ -546,6 +546,80 @@ class ProofTest(Harness):
         self.assertNotEqual(self.state(), S.ROLLING.value)
         self.assertFalse(a.record.accept_proof(a.db, settled, context), "a check requested before it answers nothing")
 
+    def test_delayed_surveys_never_lower_the_negative_cutoff_and_an_earlier_request_never_passes(self):
+        a, target = self.drifted()
+        record = deploys.get(a.db, key=target.deploy_key)
+        self.time += 20
+        run, check = status.check_now(a.db, clock=self.clock)  # requested now, settled only at the end
+        requested = status.check_result(a.db, check)["requested"]
+        pins = {name: pin["commit"] for name, pin in SELECTED["components"].items()}
+
+        def surveyed(running, at):
+            a.record._snapshot = lambda db: {
+                "fleet": "fleet-a", "components": {name: {"running": commit} for name, commit in running.items()},
+                "health": {"at": at, "ok": True, "failing": []}}
+            self.round()
+
+        self.time += 10
+        surveyed(PREVIOUS, self.time)  # other pins, after the request: the cutoff
+        cutoff = a.target("fleet-a").verification["unhealthyAt"]
+        self.assertGreater(cutoff, requested)
+        surveyed(pins, requested - 5)  # a delayed healthy survey, then a delayed negative, both older than the cutoff
+        surveyed(PREVIOUS, requested - 3)
+        kept = a.target("fleet-a").verification
+        self.assertEqual((kept["driftAt"], kept["unhealthyAt"]), (target.verification["driftAt"], cutoff))
+        self.assertNotIn("recovered", kept)
+        self.time += 1
+        verification = {"at": self.time, "healthy": True, "revisions": pins, "checks": []}
+        a.db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=?", (self.time, json.dumps(verification),
+                                                                                  check))
+        a.db.commit()
+        proof = Proof(deploy=record["id"], key=record["key"], plan=a.plan.id, digest=DIGEST, check=check, run=run,
+                      requested=requested, at=self.time, pins=tuple(sorted(pins.items())))
+        rollout = a.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+        context = ProofContext(rollout.id, rollout.key, record["id"], record["key"], record["attempts"],
+                               kept["driftAt"], Held(a.plan.id, DIGEST), Request(check, run, requested))
+        self.assertFalse(a.record.accept_proof(a.db, Settled(proof), context), "requested before the cutoff")
+
+    def keyed_upgrade(self, shared, step):
+        """fleet-b has a done fleet deploy of another plan with this plan's selection (the same key). This rollout
+        reaches step; then both fleet-b's and the coordinator's records of fleet-b are as an older journal left
+        them: HEALTHY with that deploy key. (the fleets, fleet-b's done row)"""
+        fleet = self.fleets(shared=shared)
+        b = fleet["fleet-b"]
+        plans = PlanStore(b.db, self.clock)
+        old = plans.create("subspace+old", SELECTED, {"subspace": {"commit": "0" * 40}})
+        plans.transition(old, PlanState.READY, selected=SELECTED)
+        key = deploys.submit(b.db, old.id, DIGEST, config=b.config, clock=self.clock)[1]
+        b.execute()
+        done = self.row(b, key)
+        self.assertEqual(deploys.get(b.db, key=key)["state"], "done")
+        self.run_until(step)
+        for member in (fleet["fleet-a"], b):
+            rollout = member.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+            member.db.execute("UPDATE rollout_targets SET state='healthy', deploy_key=?, verification=? "
+                              "WHERE rollout=? AND target='fleet-b'",
+                              (key, json.dumps({"healthy": True, "at": self.time, "attempt": 1}), rollout.id))
+            member.db.commit()
+        return fleet, done, key
+
+    def test_an_upgraded_keyed_healthy_target_on_another_plans_receipt_never_passes_rolling(self):
+        fleet, done, key = self.keyed_upgrade((), lambda: self.state() == S.ROLLING.value)
+        for _ in range(8):  # healthy surveys of the selected pins on fleet-b
+            self.round()
+            self.assertEqual((self.state(), self.document()["wave"]), (S.ROLLING.value, 1))
+        self.assertEqual(self.all_rows("fleet-c"), [], "the next wave never starts")
+        self.assertEqual(self.row(fleet["fleet-b"], key), done, "the receipt is never rewritten")
+
+    def test_an_upgraded_keyed_healthy_target_on_another_plans_receipt_never_passes_compatibility(self):
+        fleet, done, key = self.keyed_upgrade(API, lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.COMPAT.value)
+        for _ in range(8):
+            self.round()
+            self.assertEqual(self.state(), S.COMPAT.value)
+        self.assertEqual((self.all_rows("fleet-c"), self.row(fleet["fleet-b"], key)), ([], done))
+
     def test_a_reused_done_deploy_of_another_ready_plan_releases_nothing_and_says_why(self):
         fleet = self.fleets(shared=())
         a = fleet["fleet-a"]

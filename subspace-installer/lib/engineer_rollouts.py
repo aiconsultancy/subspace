@@ -340,9 +340,14 @@ class RolloutStore:
                 if (target is not None and target.state not in TARGET_FINAL
                         and target.deploy_key in (None, result["key"])
                         and result["attempt"] >= (target.verification or {}).get("attempt", 0)):
+                    imported = {k: result[k] for k in ("attempt", "driftAt") if k in result}
+                    seen = target.verification or {}
+                    if (target.deploy_key == result["key"] and seen.get("attempt") == result["attempt"]
+                            and type(seen.get("unhealthyAt")) is int):
+                        imported["unhealthyAt"] = seen["unhealthyAt"]  # Same attempt: its local cutoff stays.
                     db.execute("UPDATE rollout_targets SET state=?, deploy_key=?, verification=?, updated=? "
                                "WHERE rollout=? AND target=?",
-                               (TargetState.FAILED.value, result["key"], encoded({k: result[k] for k in ("attempt", "driftAt") if k in result}),
+                               (TargetState.FAILED.value, result["key"], encoded(imported),
                                 self.now(), rollout.id, name))
         return True
 

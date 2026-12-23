@@ -72,7 +72,9 @@ class DeployPort(Protocol):
         The final successful exchange check admits the turn. A later halt cannot retract work already admitted."""
 
     def matches_scope(self, fleet, selected, local, hosts): ...
-    def get(self, db, key=None, id=None): ...
+    def get(self, db, key=None, id=None, consumer=None): ...  # consumer: (rollout id, key) a proof is shown to
+    def receipt_identity(self, db, key): ...  # who the deploy for key is, never its health: for drift detection
+    def proof_request(self, db, key, consumer, attempt): ...  # a held proof's request time, local only
     def check_now(self, db): ...  # (run id, result id): admitted; the run's verification is the result
     def snapshot(self, db): ...
 
@@ -164,6 +166,24 @@ def off_target(selected, published):
         return known and type(ok) is bool and not running_target(selected, published)
     except (KeyError, TypeError):
         return False
+
+
+def owned(target, entry, run):
+    """Whether a fleet's published entry carries its own healthy receipt for the target's recorded deploy key: the
+    member shows none for a deploy it refuses (another plan's, or withheld)."""
+    return (gate(run) is TargetState.HEALTHY and isinstance(entry, dict) and entry.get("key") == target.deploy_key
+            and run.get("key") == target.deploy_key)
+
+
+def kept_cutoff(target, verification):
+    """verification, keeping the target's latest negative observation (unhealthyAt) when it is for the same deploy
+    key and attempt: a replacement on that attempt never lowers it. A new attempt starts without one."""
+    seen = target.verification or {}
+    cutoff, newer = seen.get("unhealthyAt"), (verification or {}).get("unhealthyAt")
+    if (type(cutoff) is not int or not isinstance(verification, dict) or type(seen.get("attempt")) is not int
+            or verification.get("attempt") != seen["attempt"]):
+        return verification
+    return {**verification, "unhealthyAt": max(cutoff, newer) if type(newer) is int else cutoff}
 
 
 def passed(state):
@@ -491,8 +511,10 @@ class Rollouts:
         evidence that a later drift is a new one. Never relayed."""
         seen = target.verification or {}
         drift, observed, since = seen.get("driftAt"), (snapshot.get("health") or {}).get("at"), seen.get("recovered")
+        cutoff = seen.get("unhealthyAt") if type(seen.get("unhealthyAt")) is int else drift
         if (target.state is not TargetState.FAILED or type(drift) is not int or not self.recent(observed)
-                or observed <= drift or type(since) is int and since > drift or not running_target(local, snapshot)
+                or observed <= max(drift, cutoff) or type(since) is int and since > drift
+                or not running_target(local, snapshot)
                 or not self.store.record_failure_retry(target, rollout.id, {**seen, "recovered": observed})):
             return target
         return self.store.target(rollout.id, target.name)
@@ -533,7 +555,7 @@ class Rollouts:
         and attempt), with the drift's time only, never the receipt's success; else None."""
         receipt, seen = self.deploy.receipt_identity(self.db, target.deploy_key), target.verification or {}
         observed, times = (snapshot.get("health") or {}).get("at"), (seen.get("driftAt"), (receipt or {}).get("at"))
-        floor = max(times + ((seen["at"],) if type(seen.get("at")) is int else ())) if all(
+        floor = max(times + tuple(seen[k] for k in ("at", "unhealthyAt") if type(seen.get(k)) is int)) if all(
             type(at) is int for at in times) else None
         if (not isinstance(receipt, dict) or floor is None or type(seen.get("attempt")) is not int
                 or not self.recent(observed) or observed <= floor or running_target(local, snapshot) or (
@@ -883,6 +905,8 @@ class Rollouts:
                 return Verdict.FAILED
             if not self.recent(status["health"].get("at")):
                 return pending
+            if target.deploy_key and not owned(target, entry, run):
+                return pending  # A keyed target passes only on its member's own receipt, never a survey alone.
             if after_shared and not checked_since(status["health"], rollout.shared_at):
                 return Verdict.WAITING
             if receipt and not self.receipted(rollout, target, entry, status):
@@ -957,7 +981,8 @@ class Rollouts:
         run = entry.get("run")
         healed = self.healed(rollout, target, entry, status) if name == fleet else None
         if healed is not None:
-            self.store.set_target(rollout.id, name, TargetState.HEALTHY, target.state, verification=healed)
+            self.store.set_target(rollout.id, name, TargetState.HEALTHY, target.state,
+                                  verification=kept_cutoff(target, healed))
         elif (not self.record_run(rollout, target, run) and target.state is TargetState.PENDING
                 and name == fleet and name not in rollout.waves[0] and self.recent(status["health"].get("at"))):
             self.store.resume_from_observed(rollout.id, name, status, shared=self.bound(rollout.shared))
@@ -996,17 +1021,19 @@ class Rollouts:
             if (target.state is TargetState.FAILED and type(drift) is int and target.deploy_key
                     and target.name in rollout.waves[0]
                     and run.get("key") == target.deploy_key and run.get("attempts") == seen
-                    and (type(previous) is not int or drift > previous)):
+                    and (type(previous) is not int or drift > previous)
+                    and drift > (target.verification or {}).get("unhealthyAt", -1)):
                 # A canary's later drift on the same attempt: keep its time, so any proof of the earlier one lapses.
                 # Its member reports a new time only after healthy evidence, so a persistent drift records nothing.
-                return self.store.record_failure_retry(target, rollout.id, {**verification, "attempt": seen})
+                return self.store.record_failure_retry(target, rollout.id,
+                                                       kept_cutoff(target, {**verification, "attempt": seen}))
             # Observing attempt N in progress proves all prior attempts have ended.
             if (target.state is TargetState.FAILED and isinstance(run, dict) and target.deploy_key
                     and run.get("key") == target.deploy_key and type(run.get("attempts")) is int
                     and run["attempts"] - 1 > (target.verification or {}).get("attempt", 0)):
                 return self.store.record_failure_retry(target, rollout.id, {"attempt": run["attempts"] - 1})
             return False
-        verification = {**(run.get("verification") or {}), "attempt": run["attempts"]}
+        verification = kept_cutoff(target, {**(run.get("verification") or {}), "attempt": run["attempts"]})
         if verdict is target.state is TargetState.FAILED:
             return self.store.record_failure_retry(target, rollout.id, verification)
         return self.store.set_target(rollout.id, target.name, verdict, target.state, verification=verification)

@@ -284,6 +284,21 @@ class FollowTest(Store):
                          "a final rollout is not reopened")
 
 
+class FollowCutoffTest(Store):
+    def test_a_takeover_keeps_the_same_attempts_negative_cutoff_and_drops_another_attempts(self):
+        for attempt, kept in ((1, {"unhealthyAt": 200}), (2, {})):
+            with self.subTest(attempt=attempt):
+                self.setUp()
+                rollout = self.create()
+                self.store.set_target(rollout.id, "fleet-a", TargetState.STARTED, TargetState.PENDING, deploy_key="k")
+                self.store.set_target(rollout.id, "fleet-a", TargetState.FAILED, TargetState.STARTED,
+                                      verification={"attempt": 1, "driftAt": 150, "unhealthyAt": 200})
+                self.assertTrue(self.store.follow(self.store.get(rollout.id), S.HALTED, 0, S.CANARY_VERIFY, None, None,
+                                                  {}, {"fleet-a": {"key": "k", "attempt": attempt, "driftAt": 160}}))
+                self.assertEqual(self.store.target(rollout.id, "fleet-a").verification,
+                                 {"attempt": attempt, "driftAt": 160, **kept})
+
+
 class TransitionTest(Store):
     ALWAYS = {S.SUPERSEDED, S.ABANDONED}
     # (state, wave, halted_in, deferred_from) -> the states it may move to, for waves of three and one shared component.
