@@ -44,7 +44,7 @@ export function IssueMain({
         </p>
       </div>
       <DescriptionPanel issue={issue} />
-      <SubIssuesPanel issue={issue} />
+      <SubIssuesPanel issue={issue} canEdit={canEdit} />
       <RelationsPanel issue={issue} />
       <TodosPanel issue={issue} issueKey={issueKey} canEdit={canEdit} />
       <IssueEvidenceAndAttachments

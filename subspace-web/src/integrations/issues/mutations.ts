@@ -34,7 +34,7 @@ import {
   refreshIssueEvidenceAfterWrite,
   removeCachedEvidenceEntry,
 } from "./evidence-cache.ts";
-import { issueKeys } from "./keys.ts";
+import { issueKeys, issueOrderReads } from "./keys.ts";
 import { refreshAfterIssueWrite, refreshIssueLists } from "./post-write.ts";
 import { useSessionMutation } from "./session-mutation.ts";
 import { issueUploadsFor } from "./uploads.ts";
@@ -474,5 +474,42 @@ export function useMoveIssue() {
           ? refreshIssueLists(queryClient)
           : refreshAfterIssueWrite(queryClient, [saved.projectKey]),
       ]),
+  });
+}
+
+export type IssueOrderScope = "projectPosition" | "subIssuePosition";
+
+interface Reorder {
+  readonly issue: IssueSummary;
+  readonly anchor: IssueSummary;
+  readonly direction: "up" | "down";
+  readonly scope: IssueOrderScope;
+}
+
+/** The server owns the ranks. Read both embedded and paged lists again,
+ * including after a conflict or a write whose response was lost. */
+export function useReorderIssue() {
+  const { api, queryClient, accessResets } = useServices();
+
+  const refresh = async ({ issue }: Reorder) => {
+    await Promise.all([
+      refreshAfterIssueWrite(queryClient, [issue.projectKey]),
+      queryClient.invalidateQueries(issueOrderReads),
+      queryClient.invalidateQueries({ queryKey: issueKeys.activity(issue.id) }),
+    ]);
+  };
+
+  return useSessionMutation(accessResets, {
+    mutationFn: async ({ issue, anchor, direction, scope }: Reorder) => {
+      const position =
+        direction === "up" ? { before: anchor.id } : { after: anchor.id };
+
+      return editIssue(api, issue.identifier, {
+        version: issue.version,
+        [scope]: position,
+      });
+    },
+    onSuccess: async (_saved, move) => refresh(move),
+    onError: async (_error, move) => refresh(move),
   });
 }

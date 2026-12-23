@@ -1,6 +1,9 @@
 import { FoldingGroup } from "@/components/patterns/FoldingGroup.tsx";
 import { RowPreview } from "@/pages/issues/components/preview/RowPreview.tsx";
 
+import { OrderedRows } from "./OrderedRows.tsx";
+
+import type { IssueOrder } from "./use-issue-order.ts";
 import type { IssueGroupModel } from "@/pages/issues/tree.ts";
 
 /**
@@ -10,8 +13,10 @@ import type { IssueGroupModel } from "@/pages/issues/tree.ts";
  */
 export function IssueGroup({
   group,
+  order,
   onToggleTracker,
 }: {
+  readonly order: IssueOrder;
   readonly group: IssueGroupModel;
   readonly onToggleTracker: (id: string, shown: boolean) => void;
 }) {
@@ -30,13 +35,14 @@ export function IssueGroup({
       }
     >
       <div className="overflow-x-auto">
-        {group.rows.map((row) => (
-          <RowPreview
-            key={row.issue.id}
-            row={row}
-            onToggleTracker={hasExpansion ? onToggleTracker : undefined}
-          />
-        ))}
+        <OrderedRows rows={group.rows} order={order}>
+          {(row) => (
+            <RowPreview
+              row={row}
+              onToggleTracker={hasExpansion ? onToggleTracker : undefined}
+            />
+          )}
+        </OrderedRows>
       </div>
     </FoldingGroup>
   );

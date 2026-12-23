@@ -4,7 +4,11 @@ import { describe, expect, it } from "vitest";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
-import { MAX_THREAD_REPLY_CONCURRENCY, fetchThreads } from "./api.ts";
+import {
+  MAX_THREAD_REPLY_CONCURRENCY,
+  fetchChildren,
+  fetchThreads,
+} from "./api.ts";
 
 describe("fetchThreads", () => {
   it("bounds concurrent reply fetches while returning all threads in oldest-first order", async () => {
@@ -204,3 +208,47 @@ function replyPage(cursor: string | null) {
     nextCursor: cursor === null ? "reply-2" : null,
   });
 }
+
+function childrenPage(query: URLSearchParams) {
+  return HttpResponse.json(
+    query.has("cursor")
+      ? { items: [{ identifier: "PLAT-2" }], nextCursor: null }
+      : { items: [{ identifier: "PLAT-31" }], nextCursor: "next" },
+  );
+}
+
+describe("fetchChildren", () => {
+  it("requests manual sibling order on every page and preserves the server order", async () => {
+    const queries: URLSearchParams[] = [];
+
+    server.use(
+      http.get("*/api/v1/issues", ({ request }) => {
+        const query = new URL(request.url).searchParams;
+
+        queries.push(query);
+
+        return childrenPage(query);
+      }),
+    );
+
+    const services = createTestServices();
+
+    await signInAs(services, "admin");
+    const rows = await fetchChildren(services.api, "PLAT-1");
+
+    expect(rows.map((row) => row.identifier)).toStrictEqual([
+      "PLAT-31",
+      "PLAT-2",
+    ]);
+    expect(
+      queries.map((query) => [
+        query.get("parent"),
+        query.get("order"),
+        query.get("cursor"),
+      ]),
+    ).toStrictEqual([
+      ["PLAT-1", "manual", null],
+      ["PLAT-1", "manual", "next"],
+    ]);
+  });
+});

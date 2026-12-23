@@ -20,26 +20,33 @@ import {
 
 import type { CommentRecord, IssueRecord, TodoRecord } from "./issues-store.ts";
 
+/** Like both API snapshot readers, scope progress as well as detail rows. */
 function childrenOf(issue: IssueRecord) {
   return issueStore().issues.filter(
-    (child) => child.parentId === issue.id && child.archivedAt === null,
+    (child) =>
+      child.parentId === issue.id &&
+      child.archivedAt === null &&
+      canRead(child),
   );
 }
 
 function progressOf(issue: IssueRecord) {
   if (issue.type !== "tracker") return null;
 
-  const types = childrenOf(issue).map((child) => stateOf(child).type);
+  const children = childrenOf(issue).filter((child) => child.type === "issue");
+  const types = children.map((child) => stateOf(child).type);
 
   return {
-    total: types.length,
+    total: types.filter((type) => type !== "canceled" && type !== "duplicate")
+      .length,
     done: types.filter((type) => type === "completed").length,
     canceled: types.filter((type) => type === "canceled").length,
     duplicate: types.filter((type) => type === "duplicate").length,
-    sample: childrenOf(issue)
-      .slice(0, 10)
+    sample: children
+      .toSorted((a, b) => a.id.localeCompare(b.id))
+      .slice(0, 40)
       .map((child) => ({ id: child.id, stateType: stateOf(child).type })),
-    hasMore: types.length > 10,
+    hasMore: types.length > 40,
   };
 }
 
@@ -136,8 +143,8 @@ export function summaryOf(issue: IssueRecord) {
     labels: labelsOf(issue),
     milestoneId: issue.milestoneId,
     parentId: issue.parentId,
-    projectRank: issue.number,
-    subIssueRank: issue.parentId === null ? null : issue.number,
+    projectRank: issue.projectRank,
+    subIssueRank: issue.parentId === null ? null : issue.subIssueRank,
     blocked: isBlocked(issue),
     archivedAt: issue.archivedAt,
     createdAt: issue.createdAt,
@@ -266,7 +273,10 @@ const detailRelations = 20;
  * person's subscription.
  */
 export function detailOf(issue: IssueRecord) {
-  const children = childrenOf(issue).filter((child) => canRead(child));
+  const children = childrenOf(issue).toSorted(
+    (a, b) => a.subIssueRank - b.subIssueRank,
+  );
+
   const firstPage = 50;
   const relations = relationsOf(issue);
   const me = signedInPerson().id;

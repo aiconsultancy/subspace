@@ -18,6 +18,7 @@ import {
   labelProblem,
   liveChange,
   liveTrackerEvidenceChange,
+  savePositionedIssue,
 } from "./issues-rules.ts";
 import { entries } from "./issues-evidence-store.ts";
 import { detailOf, relationsOf, summaryOf } from "./issues-shapes.ts";
@@ -36,6 +37,16 @@ import {
 import type { IssueRecord } from "./issues-store.ts";
 
 const priorityRank = [5, 1, 2, 3, 4];
+
+function compareDueDates(a: string | null, b: string | null) {
+  if (a === b) return 0;
+
+  if (a === null) return 1;
+
+  if (b === null) return -1;
+
+  return a.localeCompare(b);
+}
 
 function hasAny(values: readonly string[], value: string) {
   return values.length === 0 || values.includes(value);
@@ -113,10 +124,18 @@ function matching(url: URL): IssueRecord[] | Response {
     return items.toSorted(
       (a, b) =>
         (priorityRank[a.priority] ?? 5) - (priorityRank[b.priority] ?? 5) ||
-        b.updatedAt.localeCompare(a.updatedAt),
+        compareDueDates(a.dueDate, b.dueDate) ||
+        a.createdAt.localeCompare(b.createdAt) ||
+        a.id.localeCompare(b.id),
     );
 
-  if (order === "manual") return items.toSorted((a, b) => a.number - b.number);
+  if (order === "manual") {
+    const rank = parentIssue ? "subIssueRank" : "projectRank";
+
+    return items.toSorted(
+      (a, b) => a[rank] - b[rank] || a.id.localeCompare(b.id),
+    );
+  }
 
   return items.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
@@ -171,6 +190,8 @@ function createIssue(body: Record<string, unknown>) {
   const issue: IssueRecord = {
     id: nextId(),
     number,
+    projectRank: 0,
+    subIssueRank: 0,
     projectKey: project.key,
     type,
     title: String(body["title"]).trim(),
@@ -203,7 +224,9 @@ function createIssue(body: Record<string, unknown>) {
     followChoiceIds: new Set(),
   };
 
-  issueStore().issues.push(issue);
+  const refusal = savePositionedIssue(issue, body);
+
+  if (refusal) return refusal;
   liveChange(issue, "issueCreated");
 
   return HttpResponse.json(detailOf(issue), { status: 201 });
@@ -296,9 +319,16 @@ export const handlers = [
       const previousTitle = issue.title;
       const previousType = issue.type;
 
-      Object.assign(issue, applyChange(issue, change));
-      issue.version += 1;
-      issue.updatedAt = new Date().toISOString();
+      const next = {
+        ...issue,
+        ...applyChange(issue, change),
+        version: issue.version + 1,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const placementProblem = savePositionedIssue(next, change, issue);
+
+      if (placementProblem) return placementProblem;
 
       const data: Record<string, unknown> = { fields };
 

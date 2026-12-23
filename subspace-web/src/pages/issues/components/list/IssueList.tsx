@@ -6,18 +6,16 @@ import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 
 import { HiddenNote } from "./HiddenNote.tsx";
+import { useIssueOrder } from "./use-issue-order.ts";
+import { OrderNotice } from "./OrderNotice.tsx";
 import { IssueGroup } from "./IssueGroup.tsx";
 
-import type { IssueListModel } from "@/pages/issues/tree.ts";
-import type { ApiError } from "@/lib/api/errors.ts";
+import type { useIssueListView } from "@/pages/issues/use-issue-list.ts";
 
-export interface IssueListProps {
-  /** The grouped rows, or undefined before the first answer. */
-  readonly model: IssueListModel | undefined;
-  /** The failure when there are no rows to show. */
-  readonly error: ApiError | null;
-  /** A refresh failed while rows are on screen. */
-  readonly refreshFailed: boolean;
+export interface IssueListProps extends Pick<
+  ReturnType<typeof useIssueListView>,
+  "manualProject" | "model" | "error" | "refreshFailed"
+> {
   /** What failed, for the problem state ("list", "project"). */
   readonly what: string;
   readonly loadingLabel: string;
@@ -34,6 +32,7 @@ export interface IssueListProps {
 
 function IssueListContent({
   model,
+  manualProject,
   error,
   refreshFailed,
   what,
@@ -46,6 +45,8 @@ function IssueListContent({
   trackersOnly,
   onRetry,
 }: IssueListProps) {
+  const order = useIssueOrder(manualProject !== undefined, "projectPosition");
+
   if (model === undefined && error !== null)
     return <ProblemState error={error} what={what} onRetry={onRetry} />;
 
@@ -57,6 +58,14 @@ function IssueListContent({
   return (
     <div className="flex flex-col gap-4">
       <RefreshNotice failed={refreshFailed} />
+      <OrderNotice
+        order={order}
+        findCurrent={(id) =>
+          model.groups
+            .flatMap((group) => group.rows)
+            .find((row) => row.issue.id === id)?.issue
+        }
+      />
       {model.hiddenCount > 0 ? (
         <HiddenNote count={model.hiddenCount} onShow={onShowSubIssues} />
       ) : null}
@@ -77,6 +86,7 @@ function IssueListContent({
           <IssueGroup
             key={group.key}
             group={group}
+            order={order}
             onToggleTracker={onToggleTracker}
           />
         ))

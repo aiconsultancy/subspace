@@ -2,7 +2,11 @@
 import { screen } from "@testing-library/react";
 
 import { issueLabels } from "@/mocks/fixtures/issues.ts";
-import { issueStore, keyOf } from "@/mocks/handlers/issues-store.ts";
+import {
+  issueByKey,
+  issueStore,
+  keyOf,
+} from "@/mocks/handlers/issues-store.ts";
 
 /** How long a first page load may take when the whole suite runs at once. */
 const firstLoadMs = 4000;
@@ -70,4 +74,13 @@ export function addArchivedLabel(key: string) {
   if (!found) throw new Error(`No issue ${key}`);
 
   found.labelIds.push(issueLabels.legacy.id);
+}
+
+/** A mutable issue fixture for setting up changes on the server. */
+export function storedIssue(key: string) {
+  const issue = issueByKey(key);
+
+  if (!issue) throw new Error(`No fixture ${key}`);
+
+  return issue;
 }

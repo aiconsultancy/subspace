@@ -81,7 +81,11 @@ export async function fetchChildren(
   api: ApiClient,
   parentKey: string,
 ): Promise<readonly IssueSummary[]> {
-  return fetchIssues(api, { parent: parentKey, includeArchived: "false" });
+  return fetchIssues(api, {
+    parent: parentKey,
+    includeArchived: "false",
+    order: "manual",
+  });
 }
 
 /** An issue's relations after the first page the detail carries, from its cursor. */

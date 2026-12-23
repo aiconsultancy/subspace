@@ -42,7 +42,7 @@ function changedBy(
 /** The notice after a 409: who changed the issue (when known), and where it is now. */
 export function conflictText(
   key: string,
-  current: IssueDetail | null,
+  current: Pick<IssueDetail, "state" | "lastActivity"> | null,
   myId: string,
 ) {
   const who = changedBy(current?.lastActivity, myId);
