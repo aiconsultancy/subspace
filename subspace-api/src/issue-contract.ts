@@ -3,6 +3,7 @@ import { commentKinds } from "./comment-kinds";
 import { OptionalRelay, RelayedCrew } from "./crew";
 import { HumanApprovalStatus } from "./human-approvals";
 import { Version } from "./initiative-contract";
+import { IssueProvenance, CommentProvenance } from "./issue-provenance";
 import { Attachment } from "./media-contract";
 import { Todo } from "./todo-model";
 import { Label, Person, StateType } from "./projects";
@@ -96,7 +97,14 @@ export const IssueFields = Schema.Struct({
   lastActivityAt: Timestamp,
   lastActivity: Schema.NullOr(ActivityHead),
   relayedCrew: Schema.NullOr(RelayedCrew),
-  provenance: Schema.Null,
+  workedBy: Schema.Array(
+    Schema.Struct({
+      person: Person,
+      addedAt: Timestamp,
+      reason: Schema.Literals(["assigned", "backfilled"]),
+    }),
+  ),
+  provenance: Schema.NullOr(IssueProvenance),
   cycle: Schema.NullOr(CycleSummary),
   cycleId: Schema.NullOr(Uuid),
   pullRequestSummary: Schema.NullOr(
@@ -156,7 +164,13 @@ export const IssuePosition = Schema.Union([
   description: "Choose one neighbour by issue key or UUID, or one end of the list.",
 });
 
+// Retain the usual handling of unrelated client extensions while refusing actor
+// overrides, server-computed history and attempts to edit an existing import.
+const immutableSource = { isImport: absent, provenance: absent };
 const editable = {
+  workedBy: absent,
+  createdBy: absent,
+  createdById: absent,
   projectPosition: Schema.optional(IssuePosition),
   subIssuePosition: Schema.optional(IssuePosition),
   relayedCrew: OptionalRelay,
@@ -183,6 +197,8 @@ export const RelationList = Schema.Struct({
 const DuplicateTarget = Schema.optional(Schema.NullOr(Ref));
 
 export const NewIssue = Schema.Struct({
+  isImport: Schema.optionalKey(Schema.Boolean),
+  provenance: Schema.optionalKey(IssueProvenance),
   relations: Schema.optional(
     Schema.Struct({ ...RelationList.fields, duplicateOf: DuplicateTarget }),
   ),
@@ -221,6 +237,7 @@ export const AssignFleetOffer = Schema.Struct({
 });
 
 export const EditIssue = Schema.Struct({
+  ...immutableSource,
   /** Require the caller's fleet to still be primary when accepting or closing an automatic offer. */
   primaryFleetDispatch: Schema.optional(Schema.Literal(true)),
   relations: Schema.optional(
@@ -334,18 +351,24 @@ export const Comment = Schema.Struct({
   archivedAt: Schema.optional(Schema.NullOr(Timestamp)),
   replyCount: Schema.Int,
   hasReplies: Schema.Boolean,
-  provenance: Schema.Null,
+  provenance: Schema.NullOr(CommentProvenance),
   relayedCrew: Schema.NullOr(RelayedCrew),
   media: Schema.Array(Attachment),
   mentions: Schema.Array(Mention),
 }).annotate({ identifier: "Comment" });
+const commentAuthor = { actualAuthor: absent, authorId: absent };
 export const CommentInput = Schema.Struct({
+  ...commentAuthor,
+  isImport: Schema.optionalKey(Schema.Boolean),
+  provenance: Schema.optionalKey(CommentProvenance),
   needsAttention: Schema.optionalKey(Schema.Boolean),
   relayedCrew: OptionalRelay,
   body: Paragraph(50_000).check(Schema.isPattern(/\S/u)),
   parentCommentId: Schema.optional(Schema.NullOr(Uuid)),
 });
 export const StatusComment = Schema.Struct({
+  ...commentAuthor,
+  ...immutableSource,
   relayedCrew: OptionalRelay,
   body: CommentInput.fields.body,
   version: Schema.optional(Version),

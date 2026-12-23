@@ -29,7 +29,7 @@ const fields: Readonly<Record<Group, readonly string[]>> = {
   decisions: ["decisionId"],
   issues: issueReferenceFields,
   labels: ["labelIds"],
-  people: ["mentionUserIds"],
+  people: ["mentionUserIds", "workedBy"],
   projects: ["projectId", "sourceProjectId"],
 };
 

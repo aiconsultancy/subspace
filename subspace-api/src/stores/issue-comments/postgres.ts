@@ -34,7 +34,7 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
     tables,
     org,
     sql`date_trunc('milliseconds', ${issueActivity.createdAt})`,
-    sql`date_trunc('milliseconds', ${comments.createdAt})`,
+    sql`date_trunc('milliseconds', coalesce(${comments.originalCreatedAt}, ${comments.createdAt}))`,
   );
   const decision = decisionReferenceQuery(decisions, org, postgresReferenceIds);
   const authorisation = postgresInitiativeAuthorisation(db);

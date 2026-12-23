@@ -117,6 +117,13 @@ export function issueCreateSqlite(
     media: (issueId, body) => localMediaSqlite(tx, member, issueId, body, true),
     relations: issueRelationWritesSqlite(tx, org),
     mentionPeople: (ids) => mentionPeopleSqlite(tx, org, ids),
+    addWorker: (issueId, userId) =>
+      tx
+        .insert(sqlite.issueWorkedBy)
+        .values({ organisationId: org, issueId, userId: userId.toLowerCase(), reason: "assigned" })
+        .onConflictDoNothing()
+        .returning({ userId: sqlite.issueWorkedBy.userId })
+        .pipe(Effect.map((rows) => rows.length > 0)),
     recordActivity: (actor, issueId, kind, data) =>
       append(issueActivityInput(actor, canonicalId(issueId), kind, data)).pipe(Effect.asVoid),
     trackers: (actor) => sqliteTrackerRefreshStore(tx, actor, append),

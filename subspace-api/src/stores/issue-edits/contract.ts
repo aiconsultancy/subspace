@@ -92,6 +92,7 @@ export type IssueEditStore = Pick<
   | "media"
   | "relations"
   | "mentionPeople"
+  | "addWorker"
   | "recordActivity"
   | "trackers"
 > &

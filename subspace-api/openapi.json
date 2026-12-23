@@ -15327,8 +15327,42 @@
                               }
                             ]
                           },
+                          "workedBy": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "person": {
+                                  "$ref": "#/components/schemas/Person"
+                                },
+                                "addedAt": {
+                                  "type": "string"
+                                },
+                                "reason": {
+                                  "type": "string",
+                                  "enum": [
+                                    "assigned",
+                                    "backfilled"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "person",
+                                "addedAt",
+                                "reason"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
                           "provenance": {
-                            "type": "null"
+                            "anyOf": [
+                              {
+                                "$ref": "#/components/schemas/IssueProvenance"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
                           "cycle": {
                             "anyOf": [
@@ -15482,6 +15516,7 @@
                           "lastActivityAt",
                           "lastActivity",
                           "relayedCrew",
+                          "workedBy",
                           "provenance",
                           "cycle",
                           "cycleId",
@@ -15957,8 +15992,42 @@
                               }
                             ]
                           },
+                          "workedBy": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "person": {
+                                  "$ref": "#/components/schemas/Person"
+                                },
+                                "addedAt": {
+                                  "type": "string"
+                                },
+                                "reason": {
+                                  "type": "string",
+                                  "enum": [
+                                    "assigned",
+                                    "backfilled"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "person",
+                                "addedAt",
+                                "reason"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
                           "provenance": {
-                            "type": "null"
+                            "anyOf": [
+                              {
+                                "$ref": "#/components/schemas/IssueProvenance"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
                           "cycle": {
                             "anyOf": [
@@ -16077,6 +16146,7 @@
                           "lastActivityAt",
                           "lastActivity",
                           "relayedCrew",
+                          "workedBy",
                           "provenance",
                           "cycle",
                           "cycleId",
@@ -22527,6 +22597,12 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "isImport": {
+                    "type": "boolean"
+                  },
+                  "provenance": {
+                    "$ref": "#/components/schemas/IssueProvenance"
+                  },
                   "relations": {
                     "anyOf": [
                       {
@@ -22607,6 +22683,15 @@
                     "type": "string",
                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
                     "format": "uuid"
+                  },
+                  "workedBy": {
+                    "not": {}
+                  },
+                  "createdBy": {
+                    "not": {}
+                  },
+                  "createdById": {
+                    "not": {}
                   },
                   "projectPosition": {
                     "anyOf": [
@@ -23733,6 +23818,12 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "isImport": {
+                    "not": {}
+                  },
+                  "provenance": {
+                    "not": {}
+                  },
                   "primaryFleetDispatch": {
                     "anyOf": [
                       {
@@ -23926,6 +24017,15 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 2147483647
+                  },
+                  "workedBy": {
+                    "not": {}
+                  },
+                  "createdBy": {
+                    "not": {}
+                  },
+                  "createdById": {
+                    "not": {}
                   },
                   "projectPosition": {
                     "anyOf": [
@@ -25264,6 +25364,18 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "actualAuthor": {
+                    "not": {}
+                  },
+                  "authorId": {
+                    "not": {}
+                  },
+                  "isImport": {
+                    "type": "boolean"
+                  },
+                  "provenance": {
+                    "$ref": "#/components/schemas/CommentProvenance"
+                  },
                   "needsAttention": {
                     "type": "boolean"
                   },
@@ -25450,6 +25562,18 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "actualAuthor": {
+                    "not": {}
+                  },
+                  "authorId": {
+                    "not": {}
+                  },
+                  "isImport": {
+                    "not": {}
+                  },
+                  "provenance": {
+                    "not": {}
+                  },
                   "relayedCrew": {
                     "anyOf": [
                       {
@@ -26914,6 +27038,18 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "actualAuthor": {
+                    "not": {}
+                  },
+                  "authorId": {
+                    "not": {}
+                  },
+                  "isImport": {
+                    "not": {}
+                  },
+                  "provenance": {
+                    "not": {}
+                  },
                   "relayedCrew": {
                     "anyOf": [
                       {
@@ -64106,7 +64242,14 @@
             "type": "boolean"
           },
           "provenance": {
-            "type": "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommentProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "relayedCrew": {
             "anyOf": [
@@ -64222,6 +64365,61 @@
           "relayedCrew",
           "media",
           "mentions"
+        ],
+        "additionalProperties": false
+      },
+      "CommentProvenance": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "not": {}
+          },
+          "sourceSystem": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[^\\u0085\\u2028\\u2029]+$"
+          },
+          "originalUrl": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048,
+                "minLength": 1,
+                "pattern": "^[^\\u0085\\u2028\\u2029]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "originalCreatedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d{1,7})?(?:Z|[+-]\\d{2}:\\d{2})$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "originalAuthorDisplayName": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1,
+                "pattern": "^[^\\u0085\\u2028\\u2029]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "sourceSystem"
         ],
         "additionalProperties": false
       },
@@ -64876,8 +65074,42 @@
               }
             ]
           },
+          "workedBy": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "person": {
+                  "$ref": "#/components/schemas/Person"
+                },
+                "addedAt": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "assigned",
+                    "backfilled"
+                  ]
+                }
+              },
+              "required": [
+                "person",
+                "addedAt",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          },
           "provenance": {
-            "type": "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssueProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "cycle": {
             "anyOf": [
@@ -65293,6 +65525,7 @@
           "lastActivityAt",
           "lastActivity",
           "relayedCrew",
+          "workedBy",
           "provenance",
           "cycle",
           "cycleId",
@@ -65622,8 +65855,42 @@
               }
             ]
           },
+          "workedBy": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "person": {
+                  "$ref": "#/components/schemas/Person"
+                },
+                "addedAt": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "assigned",
+                    "backfilled"
+                  ]
+                }
+              },
+              "required": [
+                "person",
+                "addedAt",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          },
           "provenance": {
-            "type": "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssueProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "cycle": {
             "anyOf": [
@@ -65742,6 +66009,7 @@
           "lastActivityAt",
           "lastActivity",
           "relayedCrew",
+          "workedBy",
           "provenance",
           "cycle",
           "cycleId",
@@ -65776,6 +66044,101 @@
           "id",
           "number",
           "state"
+        ],
+        "additionalProperties": false
+      },
+      "IssueProvenance": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "not": {}
+          },
+          "sourceSystem": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[^\\u0085\\u2028\\u2029]+$"
+          },
+          "originalUrl": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048,
+                "minLength": 1,
+                "pattern": "^[^\\u0085\\u2028\\u2029]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "originalCreatedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d{1,7})?(?:Z|[+-]\\d{2}:\\d{2})$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "originalIdentifier": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\u0085\\u2028\\u2029]+$"
+          },
+          "originalCreatorName": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1,
+                "pattern": "^[^\\u0085\\u2028\\u2029]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "originalStartedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d{1,7})?(?:Z|[+-]\\d{2}:\\d{2})$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "originalCompletedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d{1,7})?(?:Z|[+-]\\d{2}:\\d{2})$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "originalCanceledAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d{1,7})?(?:Z|[+-]\\d{2}:\\d{2})$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "sourceSystem",
+          "originalIdentifier"
         ],
         "additionalProperties": false
       },
@@ -66145,8 +66508,42 @@
               }
             ]
           },
+          "workedBy": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "person": {
+                  "$ref": "#/components/schemas/Person"
+                },
+                "addedAt": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "assigned",
+                    "backfilled"
+                  ]
+                }
+              },
+              "required": [
+                "person",
+                "addedAt",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          },
           "provenance": {
-            "type": "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssueProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "cycle": {
             "anyOf": [
@@ -66255,6 +66652,7 @@
           "lastActivityAt",
           "lastActivity",
           "relayedCrew",
+          "workedBy",
           "provenance",
           "cycle",
           "cycleId",
@@ -66385,6 +66783,12 @@
       "IdempotentIssue": {
         "type": "object",
         "properties": {
+          "isImport": {
+            "type": "boolean"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/IssueProvenance"
+          },
           "relations": {
             "anyOf": [
               {
@@ -66465,6 +66869,15 @@
             "type": "string",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
             "format": "uuid"
+          },
+          "workedBy": {
+            "not": {}
+          },
+          "createdBy": {
+            "not": {}
+          },
+          "createdById": {
+            "not": {}
           },
           "projectPosition": {
             "anyOf": [

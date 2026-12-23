@@ -1089,6 +1089,7 @@ export const issues = sqliteTable(
     stateId: uuid("state_id").notNull(),
     assigneeId: uuid("assignee_id"),
     readyForAgents: bool("ready_for_agents").notNull().default(false),
+    provenance: json<import("../issue-provenance").IssueProvenance>("provenance"),
     fleetOffer: json<import("../issue-contract").FleetOfferTurn>("fleet_offer"),
     ownerId: uuid("owner_id"),
     createdById: uuid("created_by_id").notNull(),
@@ -1201,6 +1202,31 @@ export const issues = sqliteTable(
     dateCheck("issues", t.dueDate),
     jsonCheck("issues", t.fleetOffer, "object"),
     jsonCheck("issues", t.relayedCrew, "object"),
+    jsonCheck("issues", t.provenance, "object"),
+  ],
+);
+
+export const issueWorkedBy = sqliteTable(
+  "issue_worked_by",
+  {
+    organisationId: organisationId(),
+    issueId: uuid("issue_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    createdAt: createdAt(),
+    reason: text("reason", { enum: ["assigned", "backfilled"] }).notNull(),
+  },
+  (t) => [
+    check("issue_worked_by_reason", sql`${t.reason} in ('assigned','backfilled')`),
+    ...canonicalUuids("issue_worked_by", t.organisationId, t.issueId, t.userId),
+    primaryKey({ columns: [t.organisationId, t.issueId, t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
   ],
 );
 
@@ -1231,6 +1257,8 @@ export const comments = sqliteTable(
     id: id(),
     organisationId: organisationId(),
     issueId: uuid("issue_id").notNull(),
+    provenance: json<import("../issue-provenance").CommentProvenance>("provenance"),
+    originalCreatedAt: timestamp("original_created_at"),
     parentCommentId: uuid("parent_comment_id"),
     authorId: uuid("author_id").notNull(),
     kind: text("kind", { enum: commentKinds }).notNull().default("comment"),
@@ -1266,6 +1294,7 @@ export const comments = sqliteTable(
     unique().on(t.organisationId, t.issueId, t.id),
     boolCheck("issue_comments", t.needsAttention),
     jsonCheck("issue_comments", t.relayedCrew, "object"),
+    jsonCheck("issue_comments", t.provenance, "object"),
     foreignKey({
       columns: [t.organisationId, t.resolvedById],
       foreignColumns: [users.organisationId, users.id],

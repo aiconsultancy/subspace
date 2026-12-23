@@ -119,7 +119,9 @@ function applyTrackerChildren(
         version: issue.version + 1,
       });
 
+      const worker = assign && assignee?.agent && (yield* store.addWorker(issue.id, assign));
       yield* store.recordActivity(actor, issue.id, "issue.changed", {
+        ...(worker && { workedBy: assign.toLowerCase() }),
         fields: [
           ...(assign ? ["assigneeId", ...(issue.readyForAgents ? ["readyForAgents"] : [])] : []),
           ...(stateId ? ["stateId"] : []),
@@ -309,7 +311,10 @@ export function editIssueWith(
     if (move || assignUnassignedChildren) fields.push("children");
     // An assignment that clears the flag records it as changed although the caller did not send it.
     if (ready.changed && !fields.includes("readyForAgents")) fields.push("readyForAgents");
+    const worker =
+      changesAgent && updated.assigneeId && (yield* store.addWorker(issue.id, updated.assigneeId));
     yield* store.recordActivity(actor, issue.id, "issue.changed", {
+      ...(worker && { workedBy: updated.assigneeId }),
       fields,
       ...(placement.parentId !== undefined && {
         parentId: placement.parentId,

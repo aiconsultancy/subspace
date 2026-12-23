@@ -1256,6 +1256,37 @@ for (const engine of engines)
       }),
     );
 
+    scenario("imports without subscribing, notifying or displacing the latest work", (h) =>
+      Effect.gen(function* () {
+        const input = comment(`@[Cleo](member:${h.fx.people.mentioned})`, {
+          isImport: true,
+          provenance: { sourceSystem: "Archive", originalAuthorDisplayName: "Historical author" },
+        });
+        const before = yield* untouched(h);
+        expect(yield* Effect.flip(h.create("captain", "subject", input))).toMatchObject({
+          status: 403,
+        });
+        expect(yield* untouched(h)).toEqual(before);
+        yield* h.create("guest", "subject", comment("Following"));
+        const latest = yield* h.lastActivity("subject");
+        const imported = yield* h.create("admin", "subject", input);
+        expect(imported).toMatchObject({
+          actualAuthor: { userId: h.fx.people.admin },
+          provenance: input.provenance,
+        });
+        expect(yield* h.lastActivity("subject")).toEqual(latest);
+        expect(yield* h.notices()).toEqual([]);
+        expect(yield* h.audits()).toContainEqual(
+          expect.objectContaining({
+            action: "issueCommentAdded",
+            changes: expect.objectContaining({ imported: true, commentId: imported.id }),
+          }),
+        );
+        yield* h.create("guest", "subject", comment("New work"));
+        expect(yield* h.notices()).toEqual([]);
+      }),
+    );
+
     scenario("creates a root comment, its mention, audit, notice and event", (h) =>
       Effect.gen(function* () {
         const before = yield* h.counts();

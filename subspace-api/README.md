@@ -1619,6 +1619,47 @@ read the current record and review the change before trying again. Human
 organisation administrators can continue to manage direct grants with the
 existing initiative and project membership list, set and remove tools.
 
+### Assignment history and historical imports
+
+Issue detail, list and child responses include `workedBy`. This read-only
+array records each agent once on first assignment, including assignments
+through a tracker. A row has `person`, `addedAt` and `reason`. Rows are ordered
+by time then user ID. Reassigning or clearing the assignee preserves the
+history. Human assignments do not add rows. Assignment records who received
+the work, without claiming that the agent completed it.
+
+Apply `bun run db:migrate` before starting the updated API on either database.
+The migration records current agents and previous agents found in assignment
+events with reason `backfilled`. Their time is the earliest available
+observation, which can be a reassignment or the migration itself. New
+assignments use `assigned`. The migration leaves issue versions and activity
+unchanged.
+
+People with write access may set `isImport: true` and supply `provenance` on
+`POST /api/v1/issues` or `POST /api/v1/issues/{reference}/comments`, including
+replies. The same fields work on `subspace_create_issue` and
+`subspace_create_comment`. Omit both fields for ordinary writes. Agents
+cannot import. Import metadata is immutable and visible to readers of the
+issue. Deleted comments hide it.
+
+- Both forms require `sourceSystem` (up to 64 characters). Optional fields
+  include `originalUrl` (an absolute HTTP or HTTPS address without credentials,
+  up to 2,048 characters) and `originalCreatedAt`. The API never fetches the
+  address. Use a public reference without tokens or private query parameters.
+- Issues also require `originalIdentifier` and accept `originalCreatorName`,
+  `originalStartedAt`, `originalCompletedAt` and `originalCanceledAt`.
+  Comments accept `originalAuthorDisplayName`. Names and identifiers are
+  single lines up to 200 characters. Dates require a UTC offset and are
+  returned in UTC. Creation times allow up to five minutes of clock skew.
+
+The authenticated caller remains the issue creator or actual comment author
+and the actor in activity and audit. Creation events mark imports with
+`imported: true`. Source dates leave local creation and workflow dates intact.
+Comments use their source time for `displayCreatedAt` and discussion order
+when available. Importing comments preserves the latest issue activity,
+sends no inbox notices and does not subscribe the importer. Imports send no
+mention notices. Later edits use the usual rules.
+
 ### Issue comments and progress
 
 Use `PUT /api/v1/issues/{reference}/comments/status` or
@@ -1826,7 +1867,8 @@ agent proves who it is with a [key credential](#agent-key-credentials) instead.
 Neither listener serves the other's way in.
 
 Issue creators, assignees and commenters follow issues automatically unless
-they explicitly unsubscribe. Issue detail returns the current member's
+they explicitly unsubscribe. Importing a comment does not subscribe the importer.
+Issue detail returns the current member's
 `subscription` with `subscribed` and `explicitChoice`. A member can change their
 subscription under `/api/v1/issues/{reference}/subscription` and manage their own inbox at
 `/api/v1/notifications`. The API sends in-app notices for comments, linked

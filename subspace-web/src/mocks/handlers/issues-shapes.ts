@@ -159,6 +159,7 @@ export function summaryOf(issue: IssueRecord) {
     lastActivityAt: issue.updatedAt,
     lastActivity: lastActivityOf(issue),
     relayedCrew: null,
+    workedBy: [],
     provenance: null,
     cycle: null,
     cycleId: null,

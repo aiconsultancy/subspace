@@ -5,7 +5,16 @@ import { type Database } from "../../db";
 import type { Member } from "../../identity";
 import { localMedia } from "../../issue-media";
 import { mentionPeople } from "../../mentions";
-import { cycles, issueLabels, issues, labels, milestones, states, users } from "../../schema";
+import {
+  cycles,
+  issueLabels,
+  issues,
+  issueWorkedBy,
+  labels,
+  milestones,
+  states,
+  users,
+} from "../../schema";
 import { fleetOwnershipPostgres } from "../fleet-ownership/postgres";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
@@ -104,6 +113,13 @@ export function issueCreatePostgres(db: Db, member: Member): IssueCreateStore {
     media: (issueId, body) => localMedia(db, member, issueId, body, true),
     relations: issueRelationWritesPostgres(db, org),
     mentionPeople: (ids) => mentionPeople(db, member, [...ids]),
+    addWorker: (issueId, userId) =>
+      db
+        .insert(issueWorkedBy)
+        .values({ organisationId: org, issueId, userId: userId.toLowerCase(), reason: "assigned" })
+        .onConflictDoNothing()
+        .returning({ userId: issueWorkedBy.userId })
+        .pipe(Effect.map((rows) => rows.length > 0)),
     recordActivity: (actor, issueId, kind, data) =>
       appendPostgresIssueActivity(db, issueActivityInput(actor, issueId, kind, data)).pipe(
         Effect.asVoid,

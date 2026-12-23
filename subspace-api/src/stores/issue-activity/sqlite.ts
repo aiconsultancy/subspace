@@ -229,10 +229,10 @@ function appendSqliteIssueActivity(
     });
 
     // Match the PostgreSQL inbox trigger. Progress still emits normal audit and live events.
-    const progress =
+    const skipInbox =
       (activity.kind === "comment.created" || activity.kind === "comment.edited") &&
-      (data.commentKind === "update" || data.commentKind === "status");
-    if (inboxKinds.has(activity.kind) && !progress) {
+      (data.commentKind === "update" || data.commentKind === "status" || data.imported === true);
+    if (inboxKinds.has(activity.kind) && !skipInbox) {
       const assigneeId = Object.hasOwn(data, "previousAssigneeId") ? issue.assigneeId : null;
       const subscribers = new Set<string>();
       if (
