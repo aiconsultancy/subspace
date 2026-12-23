@@ -249,26 +249,48 @@ class Guarded(unittest.TestCase):
 
         with self.held() as guard:
             lease = guard.lease()
+            bind = guarded_binding(guard, pin)
             intent = retirement.Retire("a" * 32, lease, GENERATION, "e" * 64, None, h)
 
             def work():
                 for wrong in (replace(intent, lease="other"), replace(intent, generation=None)):
                     with self.assertRaises(ValueError):
-                        guard.retirement_pin(h, wrong, pin)
+                        bind(h, wrong)
                 self.assertEqual(events, [])
-                guard.retirement_pin(h, intent, pin)
+                bind(h, intent)
                 with self.assertRaises(ValueError):
-                    guard.retirement_pin(replace(h, recovery="other"), None, pin)
+                    bind(replace(h, recovery="other"), None)
                 raise Crash()
 
             with self.assertRaises(Crash):
                 guard.guarded(lease, GENERATION, work)
             with self.assertRaises(RuntimeError):
-                guard.retirement_pin(h, intent, pin)
+                bind(h, intent)
             self.pause.generation = "lost"
             restore = replace(intent, generation=None)
-            self.assertIsInstance(guard.guarded(lease, None, lambda: guard.retirement_pin(h, restore, pin)), Pinned)
+            def recover():
+                with bind(h, restore) as pinned:
+                    self.assertIsInstance(pinned, Pinned)
+                return True
+            self.assertTrue(guard.guarded(lease, None, recover))
         self.assertEqual(events, ["enter", "exit", "enter", "exit"])
+
+    def test_provider_cannot_suppress_interrupt_or_mislabel_cleanup(self):
+        with self.held() as guard:
+            provider = MagicMock()
+            provider.return_value.__exit__.return_value = True
+
+            def interrupt():
+                guard.section().retain(provider, ENTRY)
+                raise Crash()
+
+            with self.assertRaises(Crash):
+                guard.guarded(guard.lease(), None, interrupt)
+            provider.return_value.__exit__.side_effect = ValueError("private")
+            self.assertIs(guard.guarded(guard.lease(), None,
+                                        lambda: (guard.section().retain(provider, ENTRY), Outcome.BLOCKED)[1]),
+                          Outcome.BLOCKED)
+            self.assertEqual(guard.cleanups, [guards.Cleanup("resource", "ValueError")])
 
     def test_one_owner_holds_both_locks_from_intent_through_the_settled_receipt(self):
         seen, settled, transition = [], [], deploys.transition
