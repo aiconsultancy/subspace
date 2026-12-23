@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { maxImageBytes, maxIssueBytes } from "../src/file-validation";
-import type { Attachment, Image } from "../src/media-contract";
+import type { Attachment, ChatUpload, Image, ReferenceCards } from "../src/media-contract";
 import { testDatabase } from "./entra-stack";
 import { mcpEvidenceFixture } from "./mcp-evidence-fixture";
 
@@ -131,7 +131,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
         });
       }
       const hints = new Map(result.tools.map(({ name, annotations }) => [name, annotations]));
-      for (const name of ["list_attachments", "read_attachment", "view_image", "read_text_page"])
+      for (const name of [
+        "list_attachments",
+        "read_attachment",
+        "view_image",
+        "read_text_page",
+        "resolve",
+      ])
         expect(hints.get("subspace_" + name)).toMatchObject({ readOnlyHint: true });
       for (const name of [
         "create_attachment",
@@ -142,6 +148,40 @@ for (const engine of ["sqlite", "postgres"] as const) {
         "delete_issue_image",
       ])
         expect(hints.get("subspace_" + name)).toMatchObject({ readOnlyHint: false });
+    });
+
+    test("resolves chat cards in order without revealing inaccessible uploads", async () => {
+      const { id } = await createIssue();
+      const { mediaId } = await file(id);
+      const upload = await value<typeof ChatUpload.Type>("share_attachment", {
+        mediaId,
+        uploadId: crypto.randomUUID(),
+      });
+      const { reference } = upload;
+      const args = { references: [reference, "unknown", reference] };
+      const cards = await value<typeof ReferenceCards.Type>("resolve", args, viewer);
+      expect(cards).toEqual(await request("/resolve", 200, "POST", args, viewer));
+      const available = { kind: "chatUpload", reference, status: "available", upload } as const;
+      const missing = { kind: "chatUpload", reference, status: "missing", upload: null } as const;
+      expect(cards.items).toEqual([available, { ...missing, reference: "unknown" }, available]);
+      for (const token of [hidden, foreign]) {
+        expect(await value("resolve", { references: [reference] }, token)).toEqual({
+          items: [missing],
+        });
+      }
+      expect(await value("get_chat_upload", { reference }, viewer)).toEqual(upload);
+    });
+
+    test("enforces the same chat reference bounds as REST", async () => {
+      const references = Array.from({ length: 50 }, () => "x".repeat(100));
+      const cards = await value<typeof ReferenceCards.Type>("resolve", { references });
+      expect(cards.items).toHaveLength(50);
+      for (const invalid of [[], [...references, "extra"], ["x".repeat(101)], [1]]) {
+        await refusal("resolve", { references: invalid }, 400);
+        expect(
+          (await api.call("/api/v1/resolve", admin, "POST", { references: invalid })).status,
+        ).toBe(400);
+      }
     });
 
     test("reuses retries through issue aliases and matches REST lists and original bytes", async () => {
