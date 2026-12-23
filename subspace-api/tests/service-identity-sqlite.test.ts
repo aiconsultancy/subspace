@@ -359,7 +359,7 @@ test("an administrator can reassign while off, but a stale token role grants no 
 });
 
 test("a retired SQLite service identity needs the switch and a fresh key, consuming its mark", async () => {
-  const { fixture, env, owner, own, key, close } = await sqliteServiceStack();
+  const { fixture, env, owner, own, other, member, key, close } = await sqliteServiceStack();
   try {
     await enableServiceIdentitiesForTest(env);
     const { agentId } = await seedServiceIdentityForTest(env, {
@@ -375,12 +375,15 @@ test("a retired SQLite service identity needs the switch and a fresh key, consum
       file.run("UPDATE agent_credentials SET revoked_at=12345 WHERE user_id=?", [agentId]);
       file.run("UPDATE service_identity_switch SET enabled=0");
       const fresh = agentKey();
-      const restore = (certificate: string) =>
+      const restore = (
+        certificate: string,
+        { actor = owner.id, projectId = own, stale = false } = {},
+      ) =>
         Effect.runPromise(
           Effect.scoped(
             Effect.gen(function* () {
               const db = yield* openSqlite(fixture.path);
-              const [person] = yield* db.select().from(users).where(eq(users.id, owner.id));
+              const [person] = yield* db.select().from(users).where(eq(users.id, actor));
               const [agent] = yield* db.select().from(users).where(eq(users.id, agentId));
               const caller = {
                 ...signedInAs(person!, "provisioned"),
@@ -390,8 +393,8 @@ test("a retired SQLite service identity needs the switch and a fresh key, consum
               return yield* Effect.result(
                 store.restoreServiceAgent(caller, {
                   agentId,
-                  projectId: own,
-                  version: agent!.version,
+                  projectId,
+                  version: agent!.version - (stale ? 1 : 0),
                   certificate,
                 }),
               );
@@ -403,6 +406,32 @@ test("a retired SQLite service identity needs the switch and a fresh key, consum
         failure: { status: 409 },
       });
       await enableServiceIdentitiesForTest(env);
+      expect(await restore(fresh.certificate, { actor: member("reader") })).toMatchObject({
+        _tag: "Failure",
+        failure: { status: 403 },
+      });
+      expect(await restore(fresh.certificate, { stale: true })).toMatchObject({
+        _tag: "Failure",
+        failure: { status: 409 },
+      });
+      expect(await restore(fresh.certificate, { projectId: other })).toMatchObject({
+        _tag: "Failure",
+        failure: { status: 404 },
+      });
+      file.run(
+        "UPDATE projects SET archived_at = CURRENT_TIMESTAMP, archived_by_user_id = ? WHERE id = ?",
+        [owner.id, own],
+      );
+      try {
+        expect(await restore(fresh.certificate)).toMatchObject({
+          _tag: "Failure",
+          failure: { status: 409, detail: "Service project unavailable." },
+        });
+      } finally {
+        file.run("UPDATE projects SET archived_at=NULL, archived_by_user_id=NULL WHERE id=?", [
+          own,
+        ]);
+      }
       expect(await restore(key.certificate)).toMatchObject({
         _tag: "Failure",
         failure: { status: 409 },
