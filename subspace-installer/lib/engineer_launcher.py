@@ -94,7 +94,7 @@ def classify(output, code) -> ModelStatus | Completed:
         events = [json.loads(line) for line in lines if line.lstrip().startswith(b"{")]
         errors = [event for event in events if event["type"] == "error"]
         if (errors and all(event["error"]["type"].startswith("provider.") for event in errors)
-                and all(event["type"] in {"error", "step_start", "step_finish"} for event in events)):
+                and all(event["type"] in {"error", "retry", "step_start", "step_finish"} for event in events)):
             return ModelStatus.PROVIDER_UNAVAILABLE
         steps = [event["part"]["reason"] for event in events if event["type"] == "step_finish"]
         session, = {event["sessionID"] for event in events}
@@ -147,8 +147,13 @@ def attempt(private, settings):
             return ModelResult(result)
         code, payload = bounded([*cli, "session", "export", result.session, "--sanitize"], home, env, EXPORT_LIMIT)
         if not code:
-            info = json.loads(payload)["info"]
-            if info["id"] == result.session and info["model"] == expected:
+            export = json.loads(payload)
+            info = export["info"]
+            # Standalone exports put the model on each generation, older versions on the session.
+            models = [row["model"] for row in export.get("messages", []) if "model" in row]
+            if "model" in info:
+                models.append(info["model"])
+            if info["id"] == result.session and models and all(model == expected for model in models):
                 return ModelResult(ModelStatus.VERIFIED, sanitise(result.text, key))
     except Exception as error:
         # Exception messages may contain model output or credentials; only log the type.
