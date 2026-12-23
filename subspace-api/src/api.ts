@@ -126,6 +126,7 @@ import { createGitHubClient } from "./github-app";
 import { GithubPollState, githubPollState, pollGitHub } from "./github-poll";
 import { AgentRank, CurrentMember, localMember } from "./identity";
 import { ircAuthenticateLayer, ircCredentialGroup, ircCredentialHandlers } from "./irc";
+import { administerUsername, usernameGroup } from "./username-administration";
 import { ReservedUsernames } from "./usernames";
 import {
   ChannelChanges,
@@ -548,6 +549,7 @@ const api = HttpApi.make("subspace")
     pairingGroup,
     deviceGroup,
     inviteGroup,
+    usernameGroup,
     linkedIdentityGroup,
     fleetAccessGroup,
     managementGroup,
@@ -974,6 +976,21 @@ function routes(
   const common = Layer.mergeAll(
     handlerLayers(new Set()),
     HttpApiBuilder.group(api, "ircCredentials", ircCredentialHandlers(options.irc)),
+    HttpApiBuilder.group(api, "usernames", (handlers) =>
+      handlers
+        .handle("readUsername", ({ params }) =>
+          handleDb(
+            Effect.flatMap(CurrentMember, (member) => administerUsername(member, params.userId)),
+          ),
+        )
+        .handle("changeUsername", ({ params, payload }) =>
+          handleDb(
+            Effect.flatMap(CurrentMember, (member) =>
+              administerUsername(member, params.userId, payload),
+            ),
+          ),
+        ),
+    ),
     HttpApiBuilder.group(api, "agentCredentials", agentCredentialHandlers),
     HttpApiBuilder.group(api, "enrolmentTokens", enrolmentTokenHandlers),
     HttpApiBuilder.group(api, "enrolment", enrolmentHandlers),

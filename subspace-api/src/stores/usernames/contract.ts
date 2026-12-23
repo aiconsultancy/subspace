@@ -20,6 +20,12 @@ export interface UsernameRecord {
   readonly service: boolean;
 }
 
+export interface UsernameAccount extends UsernameRecord {
+  readonly role: "member" | "admin";
+  readonly tokenRole: "member" | "admin" | null;
+  readonly active: boolean;
+}
+
 /** The record that retired a name, for a refusal that names it. */
 export interface RetiredHolder {
   readonly displayName: string;
@@ -47,7 +53,10 @@ export interface UsernameEdits {
   readonly lockOrganisation: (organisationId: string) => Query<void>;
   /** The organisation a provider account names, locked for the transaction; undefined when absent. */
   readonly organisation: (ref: OrganisationRef) => Query<string | undefined>;
-  readonly recordOf: (organisationId: string, subject: string) => Query<UsernameRecord | undefined>;
+  readonly recordOf: (
+    organisationId: string,
+    reference: { subject: string } | { userId: string },
+  ) => Query<UsernameAccount | undefined>;
   /** Whether a record other than `userId` holds the lower-case `key` as its username, IRC nick or agent name. */
   readonly nameHeldByAnother: (
     organisationId: string,

@@ -4,7 +4,7 @@ import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
-import type { RetiredHolder, UsernameRecord } from "./contract";
+import type { RetiredHolder, UsernameAccount } from "./contract";
 import { canonicalName } from "./rules";
 
 type Tables = Pick<
@@ -38,6 +38,7 @@ export function takenNamesFrom(
 export function usernameQueries<S extends Tables>(
   tables: S,
   nameKey: (column: SQLWrapper) => SQL,
+  lock: SQL,
   read: <Row extends object>(query: SQL) => Effect.Effect<Row[], EffectDrizzleQueryError>,
 ) {
   const users = column(tables, "users");
@@ -58,17 +59,23 @@ export function usernameQueries<S extends Tables>(
     and(retiredName(org, name), userId ? ne(retired.userId, userId) : undefined);
   const exists = (query: SQL) => read(query).pipe(Effect.map((rows) => rows.length > 0));
   return {
-    recordOf: (org: string, subject: string) =>
-      read<UsernameRecord>(sql`
+    recordOf: (org: string, ref: { subject: string } | { userId: string }) =>
+      read<UsernameAccount>(sql`
         select ${users.id} as "id", ${users.version} as "version",
           ${users.username} as "username", ${users.agentRank} as "agentRank",
+          ${users.role} as "role", ${users.tokenRole} as "tokenRole", ${users.active} as "active",
           exists (
             select 1 from ${tables.serviceAgents}
             where ${and(eq(serviceAgents.organisationId, users.organisationId), eq(serviceAgents.userId, users.id))}
           ) as "service"
         from ${tables.users}
-        where ${and(eq(users.organisationId, org), eq(users.subject, subject))}
-      `).pipe(Effect.map(([row]) => row && { ...row, service: Boolean(row.service) })),
+        where ${and(eq(users.organisationId, org), "userId" in ref ? eq(users.id, ref.userId) : eq(users.subject, ref.subject))}
+        ${lock}
+      `).pipe(
+        Effect.map(
+          ([row]) => row && { ...row, active: Boolean(row.active), service: Boolean(row.service) },
+        ),
+      ),
     nameHeldByAnother: (org: string, key: string, userId: string) =>
       exists(sql`
         select ${users.id} from ${tables.users}

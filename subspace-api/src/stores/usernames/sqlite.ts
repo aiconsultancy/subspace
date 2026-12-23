@@ -39,6 +39,7 @@ export function usernameEditsSqlite(tx: SqliteTransaction): UsernameEdits {
   const { retiredName, ...reads } = usernameQueries(
     sqlite,
     lowerName,
+    sql.empty(),
     <Row extends object>(query: SQL) => tx.all<Row>(query),
   );
   return {
@@ -66,16 +67,12 @@ export function usernameEditsSqlite(tx: SqliteTransaction): UsernameEdits {
         const retiredByAnotherNow = sql`exists (select 1 from ${sqlite.retiredUsernames} where ${sqlite.retiredUsernames.organisationId} = ${organisationId} and ${sqlite.retiredUsernames.name} = ${canonicalName(name)} and ${sqlite.retiredUsernames.userId} <> ${record.id})`;
         const changed = yield* tx
           .update(sqlite.users)
-          .set(
-            record.agentRank
-              ? {
-                  agentIrcNick: name,
-                  username: name,
-                  version: record.version + 1,
-                  updatedAt: sqlite.epochMilliseconds,
-                }
-              : { username: name },
-          )
+          .set({
+            agentIrcNick: record.agentRank ? name : undefined,
+            username: name,
+            version: sql`${sqlite.users.version} + 1`,
+            updatedAt: sqlite.epochMilliseconds,
+          })
           .where(
             and(
               eq(sqlite.users.organisationId, organisationId),
