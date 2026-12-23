@@ -18,8 +18,8 @@ async function panel() {
   return screen.findByRole("region", { name: "Relations" }, { timeout: 5000 });
 }
 
-function pageRelations(cursors: (string | null)[]) {
-  let fail = true;
+function pageRelations(cursors: (string | null)[], failInitially = true) {
+  let fail = failInitially;
   server.use(
     http.get(route, ({ request }) => {
       const cursor = new URL(request.url).searchParams.get("cursor");
@@ -48,6 +48,10 @@ function pageRelations(cursors: (string | null)[]) {
       return HttpResponse.json({ items: rows.slice(22), nextCursor: null });
     }),
   );
+
+  return () => {
+    fail = true;
+  };
 }
 
 describe("paging issue relations", { timeout: 15_000 }, () => {
@@ -96,6 +100,53 @@ describe("paging issue relations", { timeout: 15_000 }, () => {
     expect(list.getAllByRole("link")).toHaveLength(23);
     expect(list.queryByRole("button", retry)).not.toBeInTheDocument();
   });
+
+  it("keeps all rows and offers a quiet retry after a middle page fails during a live refresh", async () => {
+    const user = userEvent.setup();
+    relateToWholeProject("PLAT-31");
+    const failMiddle = pageRelations([], false);
+    const { live } = await renderLive("/issues/PLAT-31");
+    const list = within(await panel());
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
+    await user.click(await list.findByRole("button", more));
+    await list.findByRole("link", { name: /PLAT-8/u });
+    await user.click(list.getByRole("button", more));
+    await list.findByRole("link", { name: /PLAT-9/u });
+
+    failMiddle();
+    const last = storedIssue("PLAT-9");
+    last.title = "Retried the refresh";
+    live.change("PLAT", last.id, "PLAT-9");
+    const retryButton = await list.findByRole("button", retry);
+    expect(list.getAllByRole("link")).toHaveLength(23);
+    expect(list.queryByRole("alert")).not.toBeInTheDocument();
+    expect(list.getByRole("status")).toHaveTextContent(
+      "Showing what was last read",
+    );
+    await user.click(retryButton);
+    await list.findByRole("link", { name: /Retried the refresh/u });
+    expect(list.queryByRole("button", retry)).not.toBeInTheDocument();
+  });
+
+  it.each([403, 404] as const)(
+    "hides all rows without retry after a %i",
+    async (status) => {
+      relateToWholeProject("PLAT-31");
+      const { live } = await renderLive("/issues/PLAT-31");
+      const list = within(await panel());
+      await list.findByRole("link", { name: /PLAT-9/u });
+      await waitFor(() => {
+        expect(live.watched()).toContain("PLAT");
+      });
+      server.use(http.get(route, () => new HttpResponse(null, { status })));
+      live.change("PLAT", storedIssue("PLAT-9").id, "PLAT-9");
+      await list.findByText("Relations are unavailable.");
+      expect(list.queryByRole("link")).not.toBeInTheDocument();
+      expect(list.queryByRole("button", retry)).not.toBeInTheDocument();
+    },
+  );
 
   it("cancels the pending page when opening another issue", async () => {
     const user = userEvent.setup();

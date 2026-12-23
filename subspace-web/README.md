@@ -312,10 +312,9 @@ return with the browser's Back button.
 
 ## Issue relations
 
-The issue page shows related issues grouped by how they link to this
-issue. For long lists, choose **Load more relations** to continue.
-If a page fails, **Retry loading relations** keeps the rows already
-shown. See [issue relations](docs/changes/issue-relations/README.md).
+The issue page groups links by relation kind and loads the first two
+pages automatically when available. Choose **Load more relations**
+to continue. If a page fails, choose **Retry loading relations**. See [issue relations](docs/changes/issue-relations/README.md).
 
 ## Issue and decision comments
 

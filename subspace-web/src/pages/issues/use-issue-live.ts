@@ -10,6 +10,8 @@ import {
   useOnDecisionChange,
 } from "@/integrations/live/hooks.ts";
 
+import { mergeRelationPages } from "./relations.ts";
+
 import type {
   IssueDetail,
   IssueRelation,
@@ -65,16 +67,14 @@ export function useIssueLive(
   useLiveRefresh(issue ? [issue.projectKey] : [], (change) => {
     const cursor = issue?.relations.nextCursor ?? null;
 
-    const relations = [
-      ...(issue?.relations.items ?? []),
-      ...((cursor === null
+    const pages =
+      cursor === null
         ? undefined
-        : queryClient
-            .getQueryData<InfiniteData<Page<IssueRelation>>>(
-              issueKeys.relationsAfter(issue?.identifier ?? key, cursor),
-            )
-            ?.pages.flatMap((page) => page.items)) ?? []),
-    ];
+        : queryClient.getQueryData<InfiniteData<Page<IssueRelation>>>(
+            issueKeys.relationsAfter(issue?.identifier ?? key, cursor),
+          )?.pages;
+
+    const relations = issue ? mergeRelationPages(issue.relations, pages) : [];
 
     if (
       change !== null &&
