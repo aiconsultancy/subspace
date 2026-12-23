@@ -131,6 +131,7 @@ import {
   InitiativeMemberPage,
   SetInitiativeMember,
   InitiativePage,
+  InitiativeProjectsQuery,
   InitiativeQuery,
   MemberInitiative,
   UpdateInitiative,
@@ -402,7 +403,7 @@ const initiativeGroup = HttpApiGroup.make("initiatives")
     }),
     HttpApiEndpoint.get("initiativeProjects", "/initiatives/:id/projects", {
       params: initiativeParams,
-      query: { ...PageQuery, scope: Schema.optional(Schema.Literals(["all", "direct"])) },
+      query: InitiativeProjectsQuery,
       success: Schema.Struct({
         items: Schema.Array(Project),
         nextCursor: NullableString,

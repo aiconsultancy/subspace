@@ -33,7 +33,10 @@ export const ReplaceWorkflow = Schema.Struct({
     }),
   ).check(Schema.isMinLength(7), Schema.isMaxLength(50)),
 });
-const DeleteState = Schema.Struct({ version: Version, replacementStateId: Schema.optional(Uuid) });
+export const DeleteState = Schema.Struct({
+  version: Version,
+  replacementStateId: Schema.optional(Uuid),
+});
 export const EstimateInput = Schema.Struct({ version: Version, scale: EstimateScale });
 const EstimatePreview = Schema.Struct({
   scale: EstimateScale,
