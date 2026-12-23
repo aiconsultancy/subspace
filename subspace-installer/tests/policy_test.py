@@ -902,6 +902,32 @@ class FleetPolicyTests(unittest.TestCase):
             bridge.touch()
             require_feature(cfg, source, "subspace_agents")
 
+    def test_signed_enrolment_does_not_imply_irc_permissions(self):
+        config = example_config()
+        config["api"] = {"url": "http://127.0.0.1:3000", "enrolment": True}
+        config["irc"].update(mode="remote", host="irc.example.test")
+        config["irc"].pop("compose", None)
+        standalone = validate(config, officer_secrets(), check_files=False)
+        self.assertEqual(standalone["irc"]["allowedAccounts"], config["irc"]["allowedAccounts"])
+
+        config["irc"].pop("allowedAccounts")
+        config["irc"]["permissionSource"] = "subspace"
+        with self.assertRaisesRegex(Invalid, "bundled API on loopback port 3000"):
+            validate(config, officer_secrets(), check_files=False)
+
+        config["api"]["url"] = "https://subspace.example.com"
+        managed = validate(config, officer_secrets(), check_files=False)
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work)
+            policy = source / "src/coordination/fleet/fleet-policy.ts"
+            policy.parent.mkdir(parents=True)
+            policy.write_text("humanAccounts: Schema.Array(Account)")
+            require_feature(standalone, source, "fleet_chat")
+            with self.assertRaisesRegex(Invalid, "fleetPolicy.permissionSource"):
+                require_feature(managed, source, "fleet_chat")
+            policy.write_text("permissionSource: Schema.optional(Source)")
+            require_feature(managed, source, "fleet_chat")
+
     def test_subspace_permissions_replace_local_irc_and_teams_lists(self):
         config = example_config()
         config["api"] = {"url": "https://subspace.example.com", "enrolment": True}

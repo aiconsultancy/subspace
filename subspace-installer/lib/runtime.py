@@ -1708,6 +1708,9 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     api = context.api
     require_api_skill(api)
     irc = irc_config(cfg["irc"], context, check_files)
+    require(irc.get("permissionSource") != "subspace" or not loopback_api(api),
+            f"The bundled API on loopback port {SUBSPACE_API_PORT} cannot supply irc.permissionSource. "
+            "Select an API with signed fleet IRC permissions.")
     captain_ids = [person["id"] for person in officers[1:]]
     trouble = standard_channels.problem(slug, captain_ids, plain)
     require(trouble is None, trouble)
@@ -2853,7 +2856,8 @@ def stargate_requirements(cfg):
         Requirement(bool((cfg.get("usageGuard") or {}).get("enabled")), "usage_guard",
                     "Usage guard requires a newer Stargate.",
                     "Set usageGuard.enabled=false, or pass --no-usage-guard in guided setup."),
-        Requirement(fleet_chat, "fleet_chat", "Select a Stargate revision with API-backed fleet chat permissions."),
+        Requirement(fleet_chat, "fleet_chat", "irc.permissionSource needs API-backed fleet chat permissions.",
+                    "Select a Stargate revision with fleetPolicy.permissionSource support."),
         Requirement(bool(fleet_chat and cfg["integrations"]["teams"]), "project_chat",
                     "Select a Stargate revision with API-backed fleet chat permissions for Teams."),
         Requirement(bool(cfg.get("captainPeerMessages")), "peer_messages",

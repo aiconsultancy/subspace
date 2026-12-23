@@ -90,8 +90,10 @@ captain, named as the officer: its ID, such as `atlas` and `ouzel`
 certificate each, whose fingerprints the installer prints for you to bind to
 the accounts ([IRC sign-in](#irc-sign-in)); with `"auth": "password"` under
 `irc`, supply their passwords in `ircPasswords` instead. Crew have no IRC accounts. For standalone
-IRC permissions, add trusted human SASL accounts to `irc.allowedAccounts`. To use API permissions,
-set `irc.permissionSource` to `subspace` with signed enrolment and omit `irc.allowedAccounts`. The officers create the fleet's
+IRC permissions, add trusted human SASL accounts to `irc.allowedAccounts`.
+Use this mode with the bundled API and the default Stargate pin. See
+[Managed IRC permissions](#managed-irc-permissions) for external deployments.
+The officers create the fleet's
 [standard channels](#channels) (`--dry-run` lists them) by joining them, so
 they need no registration; registering them with ChanServ is optional, keeps
 their topic and modes when they empty, and lets the IRC operator grant access
@@ -2363,25 +2365,47 @@ file, and put the token in the secrets directory as
 `subspace-enrolment-token`. The gateway user must reach the API's port (the
 lockdown limits only this VM's loopback ports).
 
-For `irc.permissionSource: "subspace"`, use a registered remote IRC server
-whose host, port and TLS settings match the gateway's connection. Use the shared
-OpenCode gateway for all officers and a Stargate revision that supports
-`fleetPolicy.permissionSource`.
-Use a Subspace API that serves the signed fleet IRC permissions endpoint.
-The registered IRC server must authenticate Subspace accounts from the fleet's
-organisation and reserve those names for their authenticated owners.
-The gateway denies new requests while it cannot read current API grants.
+What is verified: the rendered files and refusals in the installer's tests,
+and the token check against the merged API in a throwaway PostgreSQL. No
+hosted API was available, so enrolment, the signing proxy and a harness
+calling the tools through the bridge have not run against one.
+
+### Managed IRC permissions
+
+Signed enrolment authenticates officers. It does not grant anyone permission
+to send them IRC requests. The bundled API has no signed fleet IRC permissions
+endpoint and the default Stargate pin requires account lists. The installer refuses
+`irc.permissionSource: "subspace"` with the local API on loopback port 3000
+or a gateway checkout without `fleetPolicy.permissionSource`. It never switches
+a managed fleet to a local list on failure.
+
+Use this option only with an external API that serves signed fleet IRC grants
+and a compatible shared OpenCode gateway. The installer checks the gateway
+source, but cannot verify the external service from its URL. Set
+`api.enrolment` to `true`, omit `irc.allowedAccounts` and use a registered
+remote IRC server whose host, port and TLS settings match the gateway.
+The server must reserve account names for their authenticated owners.
+
+Before enabling this mode, verify the following with the external provider.
+
+- Only the authenticated account with a current grant for the requested
+  action, fleet and project may make that request. A nickname, channel
+  membership or a grant in another project gives no authority. An officer
+  account cannot act as a human operator.
+- Reject new requests from unregistered accounts and after revocation.
+  Reject them when grants are missing, stale or unreadable. The installer
+  supplies no fallback human, agent or peer account lists.
+- Keep the [channel wake rules](#channels) and officer capabilities separate
+  from account grants. The rear admiral can read code. Captains can also
+  implement changes in their assigned checkouts. IRC access alone does
+  not grant host operator rights or access to the Engineer.
+
 If the installation includes a Teams stakeholder registration, provide signed
 `projectChatAccess` for the enrolled conversations and omit `users`.
 Guided rebuilds preserve the installed IRC permission source. Use the fleet
 installer with an explicit configuration to change that source. To remove an
 installed signed Teams registration through guided setup, set `stakeholders.teams`
 to `null` in the saved inputs.
-
-What is verified: the rendered files and refusals in the installer's tests,
-and the token check against the merged API in a throwaway PostgreSQL. No
-hosted API was available, so enrolment, the signing proxy and a harness
-calling the tools through the bridge have not run against one.
 
 ## Usage guard
 
@@ -3962,7 +3986,7 @@ and live policy. On a first install, it removes the new policy on failure.
 | `captainTools` | `standard`, captains code, or `delegate`, captains with crew leave edits, commits and pushes to them and have an open shell with writes refused (see [Instructions, permissions and toolchains](#instructions-permissions-and-toolchains)). Absent means `standard`, as for a fleet installed before the setting; `subspace-setup` and `fleet.example.json` give a new fleet `delegate`. |
 | `crew` | Fleet-wide `claude` and `codex` objects with `count` (0 to 10, default 2) and `model`. Guided setup writes `claude-opus-5-5` and `gpt-6.2-sol` on new fleets. A captain's `crew` overrides the fleet values. Crew need at least one repository and an OpenCode captain. See [crew and repositories](#crew-and-repositories). |
 | `repositories` | Ordered `{"id", "url", "private"}` objects that every captain checks out, each with an optional one-line `description` (at most 200 characters) and `tracker` (at most 300) for the captains' [workspace instructions](#workspace-instructions), and an optional `check` (one command line, at most 300 characters) that `--verify-toolchains` runs ([Toolchains](#toolchains)). The ID, URL and visibility are fixed once installed; the description, tracker and check may change. See [crew and repositories](#crew-and-repositories). |
-| `irc` | `mode` is `remote` or `local`. Remote requires `host` and uses TLS/6697 unless a different port is set. Local binds loopback and can use TLS with `caFile` and the two Compose TLS files. Set `permissionSource` to `subspace` with signed Subspace enrolment and omit `allowedAccounts`. Standalone fleets use `allowedAccounts` for their human SASL account grants. `auth` is `certificate` or `password`. See [IRC sign-in](#irc-sign-in). |
+| `irc` | `mode` is `remote` or `local`. Remote requires `host` and uses TLS/6697 unless a different port is set. Local binds loopback and can use TLS with `caFile` and the two Compose TLS files. Use `allowedAccounts` for standalone human SASL account grants. The optional `permissionSource` requires [managed IRC permissions](#managed-irc-permissions). `auth` is `certificate` or `password`. See [IRC sign-in](#irc-sign-in). |
 | `irc.starbaseChannel`, `irc.commandChannel`, member `channel` | Optional, and only ever the [standard names](#channels): `#<slug>-starbase`, `#<slug>-command`, and Starbase for the rear admiral and `#<id>` for a captain (`#<slug>-<id>` with fleet-prefixed names). Any other name is refused. |
 | `irc.advertise` | Optional `host`, `port`, `tls` and `websocketUrl` that the API publishes. Defaults to the IRC endpoint used by the gateway. For a desktop on another machine, advertise an endpoint it can actually reach. |
 | `irc.compose` | Local mode only. Defaults to the Subspace repository. Requires a full `ref` and an `operator` account. Optional `repo`, `serverName`, `tlsBind`, `tlsPort` (6697), `tlsCert`, `tlsKey`, `channels` (additional channel names to seed) and `history`: `{"database": "sqlite"}` (the default) or `{"database": "postgresql", "host": …, "port": 5432, "user": "ergo", "name": "ergo_history", "sslMode": "disable", "network": <Docker network that reaches it>}` with `ircHistoryPassword` in the secrets file. `subspace-setup` uses the API's PostgreSQL this way on a single-host fleet. |
