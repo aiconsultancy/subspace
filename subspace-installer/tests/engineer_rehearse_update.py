@@ -36,10 +36,13 @@ was not possible, delete the tag straight after the run (git -C MIRROR tag -d TA
 rehearsal fails unless resolution picks exactly that tag for the candidate.
 """
 
-from contextlib import contextmanager
-import os
-import stat
 import sys
+
+sys.dont_write_bytecode = True  # root never writes bytecode into the archive it proves
+
+from contextlib import contextmanager  # noqa: E402
+import os  # noqa: E402
+import stat  # noqa: E402
 
 GUARD = "engineer_prepare_update.py"  # Its archive checks import only os, stat and sys.
 
@@ -65,19 +68,46 @@ def untrusted_path(here, siblings, owner=0, root=os.sep):
     return None
 
 
+def unclean_archive(here):
+    """Why the archive's subspace-installer lib and tests (here is tests) could make root run code it did not
+    prove, or None: any __pycache__ directory or .pyc file (bytecode the loader would prefer to the proved source),
+    or any module or package named like a standard library module (it would shadow it on sys.path). Only os and
+    sys."""
+    installer = os.path.dirname(here)
+    for top in ("lib", "tests"):
+        folder = os.path.join(installer, top)
+        for entry in sorted(os.listdir(folder)):
+            stem = entry[:-3] if entry.endswith(".py") else entry
+            if stem in sys.stdlib_module_names and (entry.endswith(".py") or os.path.isdir(os.path.join(folder, entry))):
+                return f"{os.path.join(folder, entry)} shadows the standard library module {stem}"
+        for parent, directories, files in os.walk(folder):
+            for name in (*directories, *files):
+                if name == "__pycache__" or name.endswith((".pyc", ".pyo")):
+                    return f"{os.path.join(parent, name)} is bytecode, not proved source"
+    return None
+
+
+def load_proved(name, path):
+    """The module at exactly path, the file the guard proved, registered as name: no sys.path lookup."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def guard(invoked, siblings=(GUARD,)):
     """The archive this script was started from, once proved, using engineer_prepare_update's own checks. Before
-    that sibling is imported, every directory from / to it and each sibling root loads (siblings) must be root's
-    alone."""
+    that sibling is loaded, every directory from / to it and each sibling root loads (siblings) must be root's
+    alone, and lib and tests must hold no bytecode and no module shadowing the standard library. The sibling is
+    then loaded from exactly the proved file."""
     here = os.path.dirname(os.path.abspath(invoked))
-    refused = untrusted_path(here, siblings)
+    refused = untrusted_path(here, siblings) or unclean_archive(here)
     if refused:
         sys.exit(f"{os.path.basename(invoked)}: run only from a trusted, root-owned clean source archive: {refused}")
-    sys.path.insert(0, here)
-    import engineer_prepare_update
-
-    del sys.path[0]
-    return engineer_prepare_update.guard(invoked)
+    return load_proved("engineer_prepare_update", os.path.join(here, GUARD)).guard(invoked)
 
 
 STAND_INS = ("release-catalogue", "baseline")

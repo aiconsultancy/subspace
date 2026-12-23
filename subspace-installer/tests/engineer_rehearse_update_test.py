@@ -346,6 +346,52 @@ class GuardTests(unittest.TestCase):
         self.assertIn("missing.py cannot be inspected", rehearsal.untrusted_path("/", ("missing.py",)))
 
 
+class CleanArchiveTests(unittest.TestCase):
+    def archive(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for top in ("lib", "tests"):
+            (root / "subspace-installer" / top).mkdir(parents=True)
+            (root / "subspace-installer" / top / f"engineer_{top}.py").write_text("")
+        return root / "subspace-installer" / "tests"
+
+    def test_r6_a_clean_archive_passes(self):
+        self.assertIsNone(rehearsal.unclean_archive(str(self.archive())))
+
+    def test_r6_planted_bytecode_is_refused(self):
+        for plant in ("lib/__pycache__", "tests/__pycache__", "lib/pkg/__pycache__"):
+            with self.subTest(plant=plant):
+                tests = self.archive()
+                (tests.parent / plant).mkdir(parents=True)
+                self.assertIn("is bytecode, not proved source", rehearsal.unclean_archive(str(tests)))
+        tests = self.archive()
+        (tests.parent / "lib" / "stale.pyc").write_bytes(b"")
+        self.assertIn("stale.pyc is bytecode", rehearsal.unclean_archive(str(tests)))
+
+    def test_r6_a_planted_stdlib_named_module_is_refused(self):
+        for plant in ("lib/json.py", "tests/subprocess.py"):
+            with self.subTest(plant=plant):
+                tests = self.archive()
+                (tests.parent / plant).write_text("")
+                self.assertIn("shadows the standard library module", rehearsal.unclean_archive(str(tests)))
+        tests = self.archive()
+        (tests.parent / "lib" / "email").mkdir()
+        self.assertIn("shadows the standard library module email", rehearsal.unclean_archive(str(tests)))
+
+    def test_r6_the_sibling_is_loaded_from_the_proved_file_not_sys_path(self):
+        tests, decoy = self.archive(), Path(self.enterContext(tempfile.TemporaryDirectory()))
+        marker = decoy / "decoy-imported"
+        (decoy / "engineer_prepare_update.py").write_text(f"open({str(marker)!r}, 'w').close()\n"
+                                                         "def guard(invoked):\n    return 'decoy'\n")
+        (tests / "engineer_prepare_update.py").write_text("def guard(invoked):\n    return 'proved'\n")
+        with patch.dict(sys.modules), patch.object(sys, "path", [str(decoy), *sys.path]), \
+                patch.object(rehearsal, "untrusted_path", return_value=None):
+            sys.modules.pop("engineer_prepare_update", None)
+            self.assertEqual(rehearsal.guard(str(tests / "engineer_rehearse_update.py")), "proved")
+            self.assertEqual(sys.modules["engineer_prepare_update"].__file__, str(tests / "engineer_prepare_update.py"))
+        self.assertFalse(marker.exists())
+        self.assertFalse((tests / "__pycache__").exists())  # and no bytecode was written beside it
+
+
 class RealStepsTests(unittest.TestCase):
     def test_the_source_cache_is_temporary_and_under_the_scratch_for_the_whole_run(self):
         from engineer_scratch import Scratch

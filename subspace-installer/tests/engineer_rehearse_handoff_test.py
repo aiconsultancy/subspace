@@ -456,6 +456,26 @@ class HandoffTests(unittest.TestCase):
             os.waitpid(child, 0)
         self.assertFalse(alive, "the child outlived the interrupt, after the lock would have gone")
 
+    def test_r6_the_update_rehearsal_is_loaded_from_the_proved_file_not_sys_path(self):
+        installer, decoy = self.root / "archive" / "subspace-installer", self.root / "decoy"
+        for top in ("lib", "tests"):
+            (installer / top).mkdir(parents=True)
+        decoy.mkdir()
+        marker = self.root / "decoy-imported"
+        (decoy / "engineer_rehearse_update.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+        (installer / "tests" / "engineer_rehearse_update.py").write_text(
+            "def guard(invoked, siblings):\n    return ('proved', siblings)\n")
+        with patch.dict(sys.modules), patch.object(sys, "path", [str(decoy), *sys.path]), \
+                patch.object(handoff, "untrusted_path", return_value=None):
+            sys.modules.pop("engineer_rehearse_update", None)
+            found = handoff.guard(str(installer / "tests" / "engineer_rehearse_handoff.py"))
+        self.assertEqual(found, ("proved", ("engineer_rehearse_update.py", "engineer_prepare_update.py")))
+        self.assertFalse(marker.exists())
+        (installer / "lib" / "__pycache__").mkdir()
+        with self.assertRaises(SystemExit) as refused, patch.object(handoff, "untrusted_path", return_value=None):
+            handoff.guard(str(installer / "tests" / "engineer_rehearse_handoff.py"))
+        self.assertIn("is bytecode, not proved source", str(refused.exception))
+
     def test_without_the_disposable_marker_nothing_is_made(self):
         errors = StringIO()
         with redirect_stderr(errors):
