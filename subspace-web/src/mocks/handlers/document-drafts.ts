@@ -1,5 +1,6 @@
 import { HttpResponse, http } from "msw";
 
+import { documentContentLimit } from "@/integrations/documents/types.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 
@@ -32,7 +33,7 @@ function save(
     title.trim().length > 200 ||
     /\p{Cc}/u.test(title.trim()) ||
     typeof content !== "string" ||
-    content.length > 65_536 ||
+    content.length > documentContentLimit ||
     content.includes("\0")
   )
     return problem(400, "Invalid draft.");

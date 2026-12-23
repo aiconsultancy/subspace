@@ -122,6 +122,84 @@ for (const engine of ["sqlite", "postgres"] as const) {
       );
     }
 
+    test("round-trips an issue draft across the old and new content boundaries", async () => {
+      const host = await project("LARGE");
+      const issue = await call<Item>(201, "/issues", admin, "POST", {
+        projectId: host.id,
+        title: "Large plan",
+        summary: "Document size boundaries",
+      });
+      const path = `/issues/${issue.id}/documents`;
+      const first = { type: "spec", title: "Plan", content: "x".repeat(65_536) };
+      const doc = await call<Item>(201, path, admin, "POST", first);
+      const draftPath = `/projects/LARGE/document-drafts/issue/${doc.id}`;
+      const draft = await call<State>(200, draftPath, admin, "PUT", {
+        ...next,
+        content: first.content + "x",
+      });
+      expect(draft.draft?.content).toHaveLength(65_537);
+
+      const content = "🚀".repeat(100_000);
+      const saved = await call<State>(200, draftPath, admin, "PUT", {
+        ...next,
+        token: draft.draft!.token,
+        content,
+      });
+      const token = saved.draft!.token;
+      await call(400, draftPath, admin, "PUT", { ...next, token, content: content + "x" });
+      expect(await call(200, draftPath)).toEqual(saved);
+      await call(200, `${draftPath}/publish`, admin, "POST", { token });
+      expect(await call(200, `/documents/${doc.id}/revisions/2`)).toMatchObject({ content });
+      await call(400, path, admin, "POST", { ...first, content: content + "x" });
+    });
+
+    test("only the document content can exceed the normal MCP envelope budget", async () => {
+      const host = await project("TOOLS");
+      const issue = await call<Item>(201, "/issues", admin, "POST", {
+        projectId: host.id,
+        title: "MCP documents",
+        summary: "Document request size",
+      });
+      const invoke = (name: string, args: object) =>
+        api.call("/mcp", admin.token, "POST", {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        });
+      const content = '文"'.repeat(100_000);
+      const args = { issue: issue.id, type: "spec", title: "Plan", content };
+      const created = await invoke("subspace_create_document", args);
+      expect(created.status).toBe(200);
+      const result = (await created.json()) as {
+        result: { structuredContent: { id: string; content: string } };
+      };
+      const { id: document, content: stored } = result.result.structuredContent;
+      expect(stored).toBe(content);
+      const edit = { document, baseRevision: 1, content: "界".repeat(200_000) };
+      const updated = await invoke("subspace_update_document", edit);
+      expect(updated.status).toBe(200);
+      expect(await call(200, `/documents/${document}/revisions/2`)).toMatchObject({
+        content: edit.content,
+      });
+      expect(
+        (await invoke("subspace_update_document", { ...edit, content: edit.content + "x" })).status,
+      ).toBe(413);
+      expect((await invoke("subspace_create_issue", args)).status).toBe(413);
+      expect(
+        (
+          await invoke("subspace_create_document", {
+            ...args,
+            note: edit.content,
+            content: "short",
+          })
+        ).status,
+      ).toBe(413);
+      expect(
+        (await invoke("subspace_create_document", { ...args, extra: "x".repeat(256_000) })).status,
+      ).toBe(413);
+    });
+
     test("isolates authors and tabs, checks bases and retains project revision authors", async () => {
       const { source, doc, path } = await createDocument("DRAFT");
       await grant(source.id, "contributor");
@@ -153,7 +231,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       expect(saved.draft!.token).not.toBe(winning.draft!.token);
       await call(409, `${draftPath}/publish`, admin, "POST", { token });
-      const max = "é".repeat(65_536);
+      const max = "文".repeat(200_000);
       await call(400, draftPath, editor, "PUT", { ...next, content: max + "a" });
       const other = await call<State>(200, draftPath, editor, "PUT", { ...next, content: max });
       await call(200, `${draftPath}/publish`, editor, "POST", { token: other.draft!.token });

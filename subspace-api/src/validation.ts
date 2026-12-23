@@ -65,7 +65,8 @@ export const Paragraph = (max: number) =>
     Schema.isMaxLength(max),
     Schema.makeFilter((value) => !value.includes("\0"), { expected: "text without NUL" }),
   );
-export const DocumentContent = Paragraph(65_536);
+export const maxDocumentLength = 200_000;
+export const DocumentContent = Paragraph(maxDocumentLength);
 export const Line = (max: number) =>
   Paragraph(max).check(
     Schema.isMinLength(1),

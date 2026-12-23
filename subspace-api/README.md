@@ -461,9 +461,13 @@ For both uploads, pass `issue`, `fileName`, `contentType` and canonical
 Use the returned
 `markdownReference` in the same issue. Retrying with the same caller, issue,
 kind, name, type and bytes returns the active copy. If it is still saving,
-retry after the 409. Only the base64 argument of these two tools and
-`subspace_create_project_attachment` can exceed the 256,000-byte MCP request
-budget. The whole request must fit in 14,000,000 bytes.
+retry after the 409.
+
+MCP requests can use up to 256,000 bytes. A larger call can carry one
+`base64` argument for either upload above or `subspace_create_project_attachment`,
+or one `content` argument for `subspace_create_document` or
+`subspace_update_document` (up to 200,000 UTF-16 code units). The rest of
+the JSON must fit in 256,000 bytes and the whole request in 14,000,000 bytes.
 
 To inspect content, use `subspace_view_image` or `subspace_read_text_page`
 with `kind: "attachment"` and the media UUID as `reference`. For an exact
@@ -576,8 +580,10 @@ To restore an older snapshot, copy its title and content into a new draft based
 on the current revision, then publish. Publishing an unchanged draft clears it
 without adding a revision.
 
-Draft content can be empty and has the same 65,536-character limit as published
-content. Saving trims the title. Edit access is required on the active host and
+Draft content can be empty. Drafts and published documents accept up to
+200,000 UTF-16 code units, the same count as JavaScript string length.
+A character outside the Basic Multilingual Plane counts as two units.
+Saving trims the title. Edit access is required on the active host and
 all source projects. A shared document needs a current link and a known source.
 An issue document needs an active issue in the host project and follows the
 existing issue document edit permissions. Archived documents cannot be edited.
