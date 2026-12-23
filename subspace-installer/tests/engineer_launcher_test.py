@@ -70,7 +70,13 @@ if "run" in args:
 else:
     assert {"session", "export", "--sanitize"} <= set(args) and key is None
     model = settings["sessionModel"] if mode != "wrong-model" else {"id": "fixture-mismatch"}
-    print(json.dumps({"info": {"id": sid, "model": model}}))
+    if mode.startswith("native"):
+        rows = [{"type": "user"}, {"model": model}, {"model": model}, {"type": "finish"}]
+        if mode == "native-mismatch":
+            rows[1]["model"] = {"id": "other"}
+        print(json.dumps({"info": {"id": sid}, "messages": [] if mode == "native-empty" else rows}))
+    else:
+        print(json.dumps({"info": {"id": sid, "model": model}}))
 '''
 
 
@@ -211,8 +217,11 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(self.run_model().status, ModelStatus.VERIFIED)
         self.assertEqual(len(self.transients), 2)
 
+    def test_standalone_export_uses_generation_models(self):
+        self.assertEqual(self.run_model("native").status, ModelStatus.VERIFIED)
+
     def test_provider_after_tool_wrong_model_and_oversize_are_unverified(self):
-        for behaviour in ("provider-after-tool", "wrong-model", "oversize"):
+        for behaviour in ("provider-after-tool", "wrong-model", "oversize", "native-empty", "native-mismatch"):
             with self.subTest(behaviour=behaviour):
                 self.assertEqual(self.run_model(behaviour).status, ModelStatus.UNVERIFIED)
                 self.discard()
@@ -222,6 +231,8 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(status, ModelStatus.PROVIDER_UNAVAILABLE)
         self.assertTrue(status.retryable)
         provider_error = b'{"type":"error","error":{"type":"provider.auth"}}'
+        retry = b'{"type":"retry","error":{"type":"provider.internal"}}\n'
+        self.assertIs(launcher.classify(retry + provider_error, 1), ModelStatus.PROVIDER_UNAVAILABLE)
         self.assertIs(launcher.classify(b'{"type":"tool_use"\n' + provider_error, 1), ModelStatus.UNVERIFIED)
 
     def test_sanitise_keeps_credential_labels_and_plain_diagnostics(self):
