@@ -108,6 +108,9 @@ choose **Archived projects**, then select its name. See
 [project settings](docs/changes/project-settings/README.md) for permissions
 and how to handle concurrent edits.
 
+Use **Issue cycles** to set the start day, length, number of upcoming cycles
+and how to handle unfinished issues. See [cycle settings](docs/changes/cycle-settings/README.md).
+
 Choose **Document types** in **Projects** to see the organisation catalogue.
 Use **Document approvals** in the project settings to manage human approval
 and model review requirements. See [Document types and approvals](docs/changes/document-policy/README.md).
