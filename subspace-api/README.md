@@ -1638,6 +1638,48 @@ scope, and update clients reload their scope on `accessChanged` or reconnect.
 The [contract](docs/changes/initiative-access/README.md) defines the responses
 and rollout checks.
 
+## Teams design reviews
+
+This optional integration serves one fleet, project and trusted Teams group
+chat per installation. Leave `TEAMS_DESIGN_RELAY` unset to disable it.
+Apply the migrations, then configure the API with a server-side JSON object
+containing a dedicated random `secret` (32–512 characters), lowercase UUIDs
+`organisationId`, `fleetId`, `officerId`, `projectId`, `tenantId` and the
+exact Teams `conversationId`. Use a project with a two to five character key
+for the gateway's decision references.
+
+Only connect a chat whose entire audience may see the project's open
+design proposals and screenshots. Treat the relay as a trusted service.
+Restrict its Unix socket to the gateway, verify Teams activities and their
+conversation there, and forward only these paths over HTTPS with the
+dedicated bearer token. Never expose the secret to the Teams client. The
+gateway verifies the request message and binds the replying Teams user to
+the activity. The API verifies the configured target and current assignment
+of the enrolled rear admiral. Configure the gateway's `designReviews` with
+the same fleet, conversation and relay socket.
+
+Under `/api/v1/fleets/{fleetId}`:
+
+- GET `teams-design-requests?offset=0` lists up to four open proposals.
+  Follow `nextOffset` until null. The response omits external preview URLs.
+- GET `teams-design-requests/{decisionId}/evidence?version={decisionVersion}`
+  returns one to four distinct, ready issue images embedded in the current
+  design revision. A missing image or unsupported set prevents delivery.
+  The first successful fetch pins the evidence fingerprint for that version.
+- POST `teams-design-replies` records an approval or a request for changes
+  with required feedback. Include the exact project, decision and version,
+  document and revision, tenant, conversation, reviewer object ID, both
+  message IDs and event time (Unix seconds). See `TeamsReply` in
+  `src/stores/teams-reviews/reply.ts`. The API resolves an active Entra
+  user and applies current project and approval rules. Source events may
+  be up to five minutes old or 30 seconds ahead. A successful vote returns 204. The audit trail identifies Teams and the receipt stores the message
+  IDs for the life of the organisation. A repeated message cannot cast another vote.
+
+Test with a dedicated project and two named reviewers. Fetch evidence,
+approve once and confirm that a second vote needs the new version and
+another evidence fetch. Request changes on another proposal and confirm
+the revision notes in Decisions. Remove project access and verify denial.
+
 ## Fleets and ships
 
 [Human fleet access](docs/fleet-access.md) controls managed fleet services. The

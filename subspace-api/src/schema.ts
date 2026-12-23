@@ -2562,3 +2562,17 @@ export const serviceIdentitySwitch = pgTable(
   },
   (t) => [check("service_identity_switch_one", sql`${t.id} = 1`)],
 );
+
+/** Evidence fingerprints and accepted provider messages scoped to one organisation. */
+export const teamsReviewReceipts = pgTable(
+  "teams_review_receipts",
+  {
+    organisationId: organisationId(),
+    key: text("receipt_key").notNull(),
+    decisionId: uuid("decision_id").notNull(),
+    digest: text("digest").notNull(),
+    requestMessageId: text("request_message_id"),
+    replyMessageId: text("reply_message_id"),
+  },
+  (t) => [primaryKey({ columns: [t.organisationId, t.key] })],
+);

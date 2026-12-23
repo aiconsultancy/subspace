@@ -6,6 +6,7 @@ import { canonicalName } from "./usernames";
 import { githubConfig } from "./github-app";
 import { mcpAccess } from "./mcp-access";
 import { projectChatRelayConfig } from "./project-chat-relay";
+import { teamsDesignConfig } from "./teams-design-config";
 import { slackDecisionRelayConfig } from "./slack-decision-relay";
 import { organisations } from "./schema";
 import { isUuid } from "./validation";
@@ -562,6 +563,10 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
       total: integerSetting(env, "SSE_MAX_STREAMS", 256, 1, 10_000),
     },
     github: githubConfig(env),
+    teamsDesignRelay: teamsDesignConfig(
+      env.TEAMS_DESIGN_RELAY,
+      adminRole ? "lowerOfBoth" : "provisioned",
+    ),
     projectChatRelay: projectChatRelayConfig(
       env.PROJECT_CHAT_RELAY,
       adminRole ? "lowerOfBoth" : "provisioned",
