@@ -210,9 +210,18 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     await enableServiceIdentitiesForTest(env());
     const key = agentKey();
     await seed("Engineer-receipt", key);
-    exerciseRetirement(env());
+    await sql(
+      "ALTER TABLE service_identity_switch ADD CONSTRAINT reject_receipt CHECK (retirement_receipt IS NULL)",
+    );
+    try {
+      expectReceiptRollback(env());
+      expect(await decisions(key)).toBe(200);
+    } finally {
+      await sql("ALTER TABLE service_identity_switch DROP CONSTRAINT reject_receipt");
+    }
+    await exerciseRetirement(env());
     expect(await decisions(key)).toBe(401);
-  }, 30000);
+  }, 60000);
 
   test("older code's writes to a service identity fail, and its deactivation sticks", async () => {
     await enableServiceIdentitiesForTest(env());
@@ -424,7 +433,17 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
   });
 });
 
-function exerciseRetirement(database: Record<string, string>) {
+function expectReceiptRollback(database: Record<string, string>) {
+  const before = serviceIdentitiesCommand("retirement-status", database);
+  expect(before).toMatchObject({
+    exit: 0,
+    output: { enabled: true, active: 1, activeKeys: 1, receipt: null },
+  });
+  expect(serviceIdentitiesCommand("retire", database, ["a".repeat(32), "-"]).exit).toBe(1);
+  expect(serviceIdentitiesCommand("retirement-status", database)).toEqual(before);
+}
+
+async function exerciseRetirement(database: Record<string, string>) {
   const receipt = "a".repeat(32);
   const next = "b".repeat(32);
   const status = () => serviceIdentitiesCommand("retirement-status", database);
@@ -445,7 +464,31 @@ function exerciseRetirement(database: Record<string, string>) {
   expect(retire(receipt, "-")).toEqual(off);
   expect(retire(next, "-").exit).toBe(1);
   expect(status()).toEqual(off);
-  expect(retire(next, receipt)).toMatchObject({ exit: 0, output: { receipt: next } });
+  await checkReopenedSwitch(database, receipt);
+}
+
+async function checkReopenedSwitch(database: Record<string, string>, receipt: string) {
+  const status = () => serviceIdentitiesCommand("retirement-status", database);
+  const retire = (id: string, previous: string) =>
+    serviceIdentitiesCommand("retire", database, [id, previous]);
+  const next = "b".repeat(32);
+  await enableServiceIdentitiesForTest(database);
+  const reopened = status();
+  expect(reopened).toMatchObject({ exit: 0, output: { enabled: true, receipt } });
+  expect(retire(receipt, "-").exit).toBe(1);
+  expect(status()).toEqual(reopened);
+
+  const retired = retire(next, receipt);
+  expect(retired).toMatchObject({
+    exit: 0,
+    output: { enabled: false, active: 0, activeKeys: 0, receipt: next },
+  });
+  const advanced = "c".repeat(32);
+  expect(retire(advanced, next)).toMatchObject({
+    exit: 0,
+    output: { enabled: false, receipt: advanced },
+  });
+  expect(status().output).toMatchObject({ receipt: advanced });
 }
 
 describe("service identity rollout on SQLite", () => {
@@ -482,14 +525,27 @@ describe("service identity rollout on SQLite", () => {
       const key = agentKey();
       await seed(stack, key);
       await enableServiceIdentitiesForTest(stack.env);
-      exerciseRetirement(stack.env);
+      const file = new SqliteFile(stack.fixture.path);
+      try {
+        file.run(
+          "CREATE TRIGGER reject_receipt BEFORE UPDATE OF retirement_receipt ON service_identity_switch BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+        );
+        expectReceiptRollback(stack.env);
+        expect(
+          (await stack.request("/decisions", await agentToken(key, stack.audience))).status,
+        ).toBe(200);
+        file.run("DROP TRIGGER reject_receipt");
+      } finally {
+        file.close();
+      }
+      await exerciseRetirement(stack.env);
       expect(
         (await stack.request("/decisions", await agentToken(key, stack.audience))).status,
       ).toBe(401);
     } finally {
       await stack.close();
     }
-  }, 30000);
+  }, 60000);
 
   test("bearer sign-in needs the switch, lifecycle writes refuse, and older writers are guarded", async () => {
     const stack = await sqliteServiceStack();
