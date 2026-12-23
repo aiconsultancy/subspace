@@ -26,6 +26,7 @@ export function useSettingsAccess(project: Project) {
     (editable || project.archived);
 
   return {
+    canAssign: canArchive && editable && me.kind === "human",
     canArchive,
     editable,
     initiative,

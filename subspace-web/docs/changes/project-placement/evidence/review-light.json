@@ -1,0 +1,5 @@
+{
+  "title": "Detach a project from its initiative",
+  "crop": [210, 32, 1296, 384],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

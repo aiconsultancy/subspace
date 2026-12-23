@@ -3,8 +3,9 @@ import { HttpResponse, http } from "msw";
 import { isRecord } from "@/lib/is-record.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
-import { signedInPerson } from "@/mocks/scope.ts";
+import { accessMode, signedInPerson } from "@/mocks/scope.ts";
 
+import { readableInitiatives } from "./admin.ts";
 import { policyChanges } from "./approval-policy.ts";
 import { writable } from "./project-guard.ts";
 import { saveProject } from "./project-store.ts";
@@ -131,6 +132,48 @@ function update(project: Project, body: Record<string, unknown>) {
 }
 
 export const handlers = [
+  http.put<Params>(
+    `${path}/initiative`,
+    mockRoute(async ({ params, request }) => {
+      const body: unknown = await request.json();
+
+      if (!isRecord(body) || !Number.isInteger(body["version"]))
+        return problem(400, "Supply the current project version.");
+
+      if (accessMode() === "scoped" && !signedInPerson().isAdmin)
+        return problem(
+          403,
+          "This operation requires a human organisation administrator.",
+        );
+
+      const project = writable(params.reference, body["version"]);
+
+      if (project instanceof Response) return project;
+
+      const initiativeId = body["initiativeId"];
+
+      if (
+        initiativeId !== project.initiativeId &&
+        (Object.keys(project.humanApprovalApprovers).length > 0 ||
+          Object.keys(project.humanApprovalRules).length > 0)
+      )
+        return problem(409, "Clear named approvers before moving the project.");
+
+      if (
+        initiativeId !== null &&
+        (typeof initiativeId !== "string" ||
+          !readableInitiatives().some(
+            (item) =>
+              item.id === initiativeId &&
+              !item.archived &&
+              (item.status === "active" || item.status === "planned"),
+          ))
+      )
+        return problem(400, "Select an active or planned initiative.");
+
+      return HttpResponse.json(saveProject(project, { initiativeId }));
+    }),
+  ),
   http.put<Params>(
     path,
     mockRoute(async ({ params, request }) => {

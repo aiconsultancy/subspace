@@ -4,6 +4,7 @@ import { ProjectRepositories } from "@/pages/projects/components/ProjectReposito
 import { ApprovalSettings } from "./approvals/ApprovalSettings.tsx";
 import { ArchiveSettings } from "./ArchiveSettings.tsx";
 import { DetailSettings } from "./DetailSettings.tsx";
+import { PlacementSettings } from "./PlacementSettings.tsx";
 import { EstimateSettings } from "./EstimateSettings.tsx";
 import { useSettingsAccess } from "./use-settings-access.ts";
 import { WorkflowSettings } from "./WorkflowSettings.tsx";
@@ -11,7 +12,7 @@ import { WorkflowSettings } from "./WorkflowSettings.tsx";
 import type { Project } from "@/integrations/projects/types.ts";
 
 export function SettingsContent({ project }: { readonly project: Project }) {
-  const { canArchive, editable, initiative, canManageRepositories } =
+  const { canAssign, canArchive, editable, initiative, canManageRepositories } =
     useSettingsAccess(project);
 
   return (
@@ -28,6 +29,7 @@ export function SettingsContent({ project }: { readonly project: Project }) {
           an administrator can change them.
         </Callout>
       ) : null}
+      {canAssign ? <PlacementSettings project={project} /> : null}
       <DetailSettings project={project} editable={editable} />
       <WorkflowSettings project={project} editable={editable} />
       <div id="estimates">

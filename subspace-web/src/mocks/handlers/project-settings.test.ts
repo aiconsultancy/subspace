@@ -99,3 +99,32 @@ describe("project settings writes", () => {
     });
   });
 });
+
+describe("project assignment", () => {
+  const change = { version: 1, initiativeId: null };
+  const assign = "/projects/MOB/initiative";
+
+  it("rejects a scoped lead, an archived project, a stale version and named approvers", async () => {
+    expect((await send("PUT", "/projects/LEG/initiative", change)).status).toBe(
+      409,
+    );
+    expect((await send("PUT", path + "/initiative", change)).status).toBe(409);
+    await expect(
+      call(assign, { method: "PUT", body: { ...change, version: 2 } }),
+    ).resolves.toMatchObject({ status: 409, body: { currentVersion: 1 } });
+    setPersona("contributor");
+    expect((await send("PUT", assign, change)).status).toBe(403);
+  });
+
+  it("lets admins read a detached project but removes scoped access even with a direct role", async () => {
+    expect((await send("PUT", assign, change)).status).toBe(200);
+    expect((await call("/projects/MOB")).body).toMatchObject({
+      initiativeId: null,
+      version: 2,
+    });
+    setPersona("many-projects");
+    expect((await call("/projects/MOB")).status).toBe(404);
+    setPersona("contributor");
+    expect((await call("/projects/MOB")).status).toBe(404);
+  });
+});
