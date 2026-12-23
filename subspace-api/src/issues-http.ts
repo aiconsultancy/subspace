@@ -22,6 +22,7 @@ import {
   IssueQuery,
   NewIssue,
   Relation,
+  RelationQuery,
 } from "./issue-contract";
 import {
   createComment,
@@ -55,8 +56,11 @@ import {
   ProjectUpdate,
   Label,
   LabelInput,
+  LabelList,
+  CycleQuery,
   listCycles,
   listLabels,
+  MilestoneQuery,
   listMilestones,
   listProjects,
   Milestone,
@@ -148,11 +152,7 @@ export const projectGroup = HttpApiGroup.make("projects")
     }),
     HttpApiEndpoint.get("milestones", "/projects/:reference/milestones", {
       params,
-      query: {
-        ...PageQuery,
-        milestoneId: Schema.optional(Uuid),
-        includeContent: Schema.optional(Schema.Boolean),
-      },
+      query: MilestoneQuery,
       success: MilestonePage,
       error: endpointErrors,
     }),
@@ -163,7 +163,7 @@ export const projectGroup = HttpApiGroup.make("projects")
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("cycles", "/issue-cycles", {
-      query: { ...PageQuery, project: Schema.optional(Ref) },
+      query: CycleQuery,
       success: pageOf(Cycle),
       error: endpointErrors,
     }),
@@ -173,7 +173,7 @@ export const projectGroup = HttpApiGroup.make("projects")
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("labels", "/labels", {
-      query: { ...PageQuery, includeArchived: Schema.optional(Schema.Boolean) },
+      query: LabelList,
       success: pageOf(Label),
       error: endpointErrors,
     }),
@@ -293,7 +293,7 @@ export const issueGroup = HttpApiGroup.make("issues")
     }),
     HttpApiEndpoint.get("relations", "/issues/:reference/relations", {
       params,
-      query: PageQuery,
+      query: RelationQuery,
       success: pageOf(Relation),
       error: endpointErrors,
     }),

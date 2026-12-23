@@ -32,7 +32,7 @@ type Backend = {
   create: (member: Member, input: LabelInput) => Effect.Effect<Label, unknown>;
   list: (
     member: Member,
-    query: { limit?: number; cursor?: string; includeArchived?: boolean },
+    query: import("../src/stores/labels/policy").LabelQuery,
   ) => Effect.Effect<{ items: readonly Label[]; nextCursor: string | null }, unknown>;
   change: (
     member: Member,
@@ -193,7 +193,19 @@ function cases(
         yield* create(foreign, label("Café"));
         expect(yield* Effect.flip(create(admin, label("Café")))).toMatchObject({ status: 409 });
 
+        expect(
+          (yield* list(admin, { state: "archived", q: "RCH", includeArchived: false })).items.map(
+            (item) => item.name,
+          ),
+        ).toEqual(["Archived"]);
+        expect(
+          (yield* list(admin, { state: "active", includeArchived: true, q: "FÉ" })).items,
+        ).toHaveLength(2);
+        expect((yield* list(admin, { q: "%" })).items).toHaveLength(0);
         const first = yield* list(admin, { limit: 1 });
+        expect(
+          yield* Effect.flip(list(admin, { q: "café", cursor: first.nextCursor! })),
+        ).toMatchObject({ status: 400 });
         const second = yield* list(admin, { limit: 1, cursor: first.nextCursor! });
         expect(first.nextCursor).toBeString();
         expect(second.nextCursor).toBeNull();

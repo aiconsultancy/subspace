@@ -1,4 +1,5 @@
-import { asc } from "drizzle-orm";
+import { directorySearch, sqliteRawLiteralSearch } from "../../db/literal-search";
+import { and, asc } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import {
@@ -91,7 +92,12 @@ export function rosterEditsSqlite(
         .select(query.peopleFields(scope.useTokenRole))
         .from(users)
         .leftJoin(memberActivity, query.peopleActivityJoin)
-        .where(query.people(organisationId, scope))
+        .where(
+          and(
+            query.people(organisationId, scope),
+            directorySearch(users, sqliteRawLiteralSearch, scope.q),
+          ),
+        )
         .pipe(
           Effect.map((rows) => {
             // PostgreSQL's C collation compares UTF-8 bytes, not JavaScript's UTF-16 units.

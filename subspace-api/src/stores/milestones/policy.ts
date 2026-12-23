@@ -1,9 +1,9 @@
 import { withCrew } from "../../crew";
 import { Effect } from "effect";
 import type { Member } from "../../identity";
-import { byKey, page } from "../../paging";
+import { planningAnchor, planningPage } from "../planning-page";
 import { problem } from "../../problems";
-import { milestoneDto } from "../../projects";
+import { milestoneComplete, milestoneDto, milestoneStatus } from "../../projects";
 import { isUuid, today } from "../../validation";
 import type { ProjectReads } from "../project-access/contract";
 import { readProjectForWriteWith, readProjectWith } from "../project-access/policy";
@@ -12,7 +12,6 @@ import type {
   MilestoneFields,
   MilestoneProgress,
   MilestoneReads,
-  MilestoneRow,
   MilestoneStore,
 } from "./contract";
 
@@ -21,6 +20,9 @@ export type MilestoneListQuery = {
   readonly limit?: number | undefined;
   readonly milestoneId?: string | undefined;
   readonly includeContent?: boolean | undefined;
+  readonly sort?: "order" | "date" | undefined;
+  readonly from?: string | undefined;
+  readonly through?: string | undefined;
 };
 
 export type MilestoneCreate = MilestoneFields &
@@ -35,9 +37,6 @@ export type MilestoneWrite = Pick<Member, "relayedCrew"> & {
   readonly move?: "up" | "down" | undefined;
   readonly remove?: boolean | undefined;
 };
-
-const milestoneKey = (row: Pick<MilestoneRow, "id" | "sortOrder">) =>
-  `${String(row.sortOrder).padStart(10, "0")}:${row.id}`;
 
 /** Run inside the caller's write lock, so the project and its milestones do not change under it. */
 function writableProject(store: ProjectReads, member: Member, reference: string) {
@@ -88,43 +87,68 @@ export function listMilestonesWith(
   return Effect.gen(function* () {
     const organisationId = member.organisationId;
     const { project } = yield* readProjectWith(store, member, reference);
-    const rows = [...(yield* store.listRows(organisationId, project.id, undefined))].sort(
-      byKey(milestoneKey),
+    const { from, through, limit = 50 } = query;
+    if ((from === undefined) !== (through === undefined) || (from && through && from > through))
+      return yield* Effect.fail(
+        problem(400, "Supply from and through together in ascending date order."),
+      );
+    const byDate = query.sort === "date";
+    const milestoneId = query.milestoneId?.toLowerCase();
+    const scope = {
+      project: project.id,
+      milestoneId,
+      from,
+      through,
+      sort: byDate ? "date" : undefined,
+      includeContent: query.includeContent === false ? false : undefined,
+    };
+    const after = yield* planningAnchor(scope, query.cursor, byDate ? "nullableDate" : "number");
+    const rows = yield* store.pageRows(organisationId, project.id, {
+      milestoneId,
+      from,
+      through,
+      byDate,
+      after,
+      limit,
+    });
+    const result = planningPage(rows, limit, scope, (row) =>
+      byDate ? row.targetDate : row.sortOrder,
     );
     const day = today();
-    const people = new Map((yield* store.people(organisationId)).map((entry) => [entry.id, entry]));
+    const statuses = yield* store.statusRows(organisationId, project.id);
     const progress = yield* milestoneProgressFor(
       store,
       organisationId,
       project.id,
-      rows.map((row) => row.id),
+      statuses.map((row) => row.id),
     );
-    const milestones = rows.map((row) =>
-      milestoneDto(
+    let doneCount = 0;
+    let next: string | undefined;
+    for (const row of statuses) {
+      const status = milestoneStatus(
         row,
-        row.completedById ? people.get(row.completedById) : undefined,
-        query.includeContent !== false,
-        progress.get(row.id),
-        false,
+        milestoneComplete(progress.get(row.id)),
         day,
-      ),
-    );
-    const next = milestones.find((row) => row.status === "unstarted")?.id;
-    const requested = query.milestoneId?.toLowerCase();
-    const result = yield* page(
-      requested ? milestones.filter((row) => row.id === requested) : milestones,
-      { project: project.id, milestoneId: query.milestoneId },
-      milestoneKey,
-      query.limit,
-      query.cursor,
-    );
+        next === undefined,
+      );
+      if (status === "done") doneCount++;
+      if (status === "next") next = row.id;
+    }
+    const people = new Map((yield* store.people(organisationId)).map((entry) => [entry.id, entry]));
     return {
       ...result,
       items: result.items.map((row) =>
-        row.id === next ? { ...row, status: "next" as const } : row,
+        milestoneDto(
+          row,
+          row.completedById ? people.get(row.completedById) : undefined,
+          query.includeContent !== false,
+          progress.get(row.id),
+          row.id === next,
+          day,
+        ),
       ),
-      totalCount: milestones.length,
-      doneCount: milestones.filter((row) => row.status === "done").length,
+      totalCount: statuses.length,
+      doneCount,
       today: day,
       timeZone: "UTC" as const,
     };

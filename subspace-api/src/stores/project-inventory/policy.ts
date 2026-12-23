@@ -11,6 +11,8 @@ import {
   type InitiativePolicy,
   waitingForInitiative,
 } from "../initiative-access/policy";
+import { planningAnchor, planningPage } from "../planning-page";
+import type { CycleFilter } from "./cycles";
 import type { ProjectLookup } from "../project-lookup/lookup";
 
 type StateRow = typeof states.$inferSelect;
@@ -18,17 +20,23 @@ type CycleRow = typeof cycles.$inferSelect;
 type UserRow = typeof users.$inferSelect;
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 type Page = { cursor?: string; limit?: number };
+export type CycleListQuery = Page & {
+  project?: string;
+  state?: CycleRow["state"] | "finished";
+  number?: number;
+};
 export type UserListQuery = Page & {
   project?: string;
   decisionAssignees?: "true";
   kind?: ReturnType<typeof memberKind>;
+  q?: string;
 };
 
 export type ProjectInventory = {
   readonly project: (org: string, reference: string) => Query<ProjectLookup | null>;
   readonly states: (org: string, projectId: string) => Query<readonly StateRow[]>;
-  readonly users: (org: string) => Query<readonly UserRow[]>;
-  readonly cycles: (org: string, projectId?: string) => Query<readonly CycleRow[]>;
+  readonly users: (org: string, q?: string) => Query<readonly UserRow[]>;
+  readonly cycles: (org: string, filter: CycleFilter) => Query<readonly CycleRow[]>;
 };
 
 export type InventoryFilters = {
@@ -75,6 +83,7 @@ function pageUsers(rows: readonly UserRow[], org: string, query: UserListQuery, 
         resource: "users",
         project,
         kind: query.kind,
+        q: query.q,
         decisionAssignees: query.decisionAssignees,
       },
       key,
@@ -120,7 +129,7 @@ export function listUsersInScopeWith(
     if (query.decisionAssignees && project?.archivedAt)
       return yield* pageUsers([], org, query, project.id);
     if (scope?.waiting && !project) return yield* Effect.fail(waitingForInitiative());
-    const users = yield* inventory.users(org);
+    const users = yield* inventory.users(org, query.q);
     const rows = users.filter(
       (person) =>
         (!query.kind || memberKind(person) === query.kind) &&
@@ -145,21 +154,20 @@ export function listUsersInScopeWith(
   });
 }
 
-export function listCyclesWith(
-  inventory: ProjectInventory,
-  org: string,
-  query: Page & { project?: string },
-) {
+export function listCyclesWith(inventory: ProjectInventory, org: string, query: CycleListQuery) {
   return Effect.gen(function* () {
     const id = query.project ? yield* projectId(inventory, org, query.project) : undefined;
-    const rows = yield* inventory.cycles(org, id);
-    const key = (row: CycleRow) => `${row.startDate}:${row.id}`;
-    return yield* page(
-      [...rows].sort(byKey(key)),
-      { org, cycles: id },
-      key,
-      query.limit,
-      query.cursor,
-    );
+    const state = query.state === "finished" ? "closed" : query.state;
+    const scope = { org, cycles: id, state, number: query.number };
+    const after = yield* planningAnchor(scope, query.cursor, state ? "number" : "date");
+    const limit = query.limit ?? 50;
+    const rows = yield* inventory.cycles(org, {
+      projectId: id,
+      state,
+      number: query.number,
+      after,
+      limit,
+    });
+    return planningPage(rows, limit, scope, (row) => (state ? row.number : row.startDate));
   });
 }

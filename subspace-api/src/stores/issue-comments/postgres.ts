@@ -85,7 +85,7 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
         .select({ event: issueActivity, actor: users })
         .from(issueActivity)
         .leftJoin(users, query.actorJoin)
-        .where(query.timeline(issueId, page?.after))
+        .where(query.timeline(issueId, page?.after, page?.kind))
         .orderBy(...query.timelineOrder);
       return page?.limit === undefined ? base : base.limit(page.limit);
     },

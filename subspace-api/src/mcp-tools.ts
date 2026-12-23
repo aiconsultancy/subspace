@@ -80,6 +80,8 @@ import { memberInitiatives } from "./initiatives";
 import {
   CommentInput,
   CommentFilters,
+  ActivityQuery,
+  RelationQuery,
   StatusComment,
   EditComment,
   EditIssue,
@@ -131,8 +133,12 @@ import {
   createLabel,
   createMilestone,
   LabelInput,
+  LabelList,
+  DirectorySearch,
+  CycleQuery,
   listCycles,
   listLabels,
+  MilestoneQuery,
   listMilestones,
   MilestoneInput,
   listProjects,
@@ -246,9 +252,9 @@ export const mcpTools = {
       changeView(member, { id: viewId, remove: version, relayedCrew }),
   ),
   subspace_list_milestones: tool(
-    "List a project's milestones.",
+    "List a project's milestones by manual order or target date. Supply from and through together as inclusive calendar dates.",
     true,
-    Schema.Struct({ ...project, ...PageQuery, includeContent: Schema.optional(Schema.Boolean) }),
+    Schema.Struct({ ...project, ...MilestoneQuery }),
     (member, { project, ...query }) => listMilestones(member, project, query),
   ),
   subspace_create_milestone: tool(
@@ -298,9 +304,9 @@ export const mcpTools = {
       changeProjectUpdate(member, project, { id: updateId, remove: version, relayedCrew }),
   ),
   subspace_list_cycles: tool(
-    "List issue cycles.",
+    "List issue cycles by project, stored state and positive number. Finished cycles are returned as closed.",
     true,
-    Schema.Struct({ ...PageQuery, project: Schema.optional(Ref) }),
+    Schema.Struct(CycleQuery),
     listCycles,
   ),
   subspace_get_cycle: tool(
@@ -764,7 +770,7 @@ export const mcpTools = {
     (member, { projectId, userId, version }) =>
       changeProjectMember(member, projectId, userId, version, null),
   ),
-  subspace_list_users: tool("List active people and agents.", true, Pagination, listUsers),
+  subspace_list_users: tool("List active people and agents.", true, DirectorySearch, listUsers),
   subspace_list_projects: tool(
     "List projects with cursor paging.",
     true,
@@ -783,12 +789,7 @@ export const mcpTools = {
     Schema.Struct({ ...project, ...PageQuery }),
     (member, { project, ...query }) => projectStates(member, project, query),
   ),
-  subspace_list_labels: tool(
-    "List issue labels.",
-    true,
-    Schema.Struct({ ...PageQuery, includeArchived: Schema.optional(Schema.Boolean) }),
-    listLabels,
-  ),
+  subspace_list_labels: tool("List issue labels.", true, LabelList, listLabels),
   subspace_list_issues: tool(
     'List issues with optional filters and cursor paging. Filters combine. Use assignee ["me"] with includeOwned true to find issues you own or are assigned to. With no assignee filter, includeOwned true finds your owned issues. With no stateType filter it returns every state, open and closed; archived issues appear only with includeArchived true. Set hasEvidence to true for issues with live evidence entries or false for issues without any. Search here before creating an issue or tracker: q for words, includeArchived true, and type "tracker" for trackers; use stateType only to narrow on purpose. parent lists a tracker\'s children.',
     true,
@@ -832,15 +833,15 @@ export const mcpTools = {
     (member, args) => groupIssues(member, args.filters),
   ),
   subspace_list_issue_relations: tool(
-    "List an issue's relationships.",
+    "List relationships by direction from this issue. Set includeArchived to false to hide archived targets. Keep the same filters when paging.",
     true,
-    IssuePage,
+    Schema.Struct({ ...issue, ...RelationQuery.fields }),
     (member, { issue, ...query }) => listRelations(member, issue, query),
   ),
   subspace_list_issue_activity: tool(
-    "List an issue's activity.",
+    "List issue activity. Filter by one dotted kind such as comment.created and keep it when paging.",
     true,
-    IssuePage,
+    Schema.Struct({ ...IssuePage.fields, kind: ActivityQuery.fields.kind }),
     (member, { issue, ...query }) => issueTimeline(member, issue, query),
   ),
   subspace_list_issue_pull_requests: tool(

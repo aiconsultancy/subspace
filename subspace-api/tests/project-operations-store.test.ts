@@ -236,6 +236,15 @@ const support = {
       startDate: "2026-11-01",
       endDate: "2026-11-07",
     },
+    ...[2, 3, 4, 5].map((number) => ({
+      id: at(430 + number),
+      organisationId: ids.org,
+      projectId: ids.ALP,
+      number,
+      state: number < 4 ? ("closed" as const) : ("upcoming" as const),
+      startDate: "2026-11-09",
+      endDate: "2026-11-15",
+    })),
     {
       id: at(422),
       organisationId: ids.otherOrg,
@@ -313,8 +322,27 @@ function verifySupportLists(
     );
     expect(next.items.map(({ id }) => id)).toEqual([ids.ada]);
     const cycles = yield* listCyclesWith(inventory, ids.org, {});
-    expect(cycles.items.map(({ projectId }) => projectId)).toEqual([ids.BET, ids.ALP]);
-    const filtered = yield* listCyclesWith(inventory, ids.org, { project: "alp" });
+    expect(cycles.items.map(({ projectId }) => projectId)).toEqual([
+      ids.BET,
+      ...Array(5).fill(ids.ALP),
+    ]);
+    const filtered = yield* listCyclesWith(inventory, ids.org, { project: "alp", number: 1 });
+    const recent = yield* listCyclesWith(inventory, ids.org, { state: "finished", limit: 1 });
+    expect(recent.items.map((row) => row.number)).toEqual([3]);
+    const cursor = recent.nextCursor!;
+    const older = yield* listCyclesWith(inventory, ids.org, { state: "closed", cursor });
+    expect(older.items.map((row) => row.number)).toEqual([2]);
+    for (const filters of [
+      { state: "upcoming" as const },
+      { state: "closed" as const, number: 2 },
+      { project: "ALP", state: "closed" as const },
+    ]) {
+      expect(
+        yield* Effect.flip(listCyclesWith(inventory, ids.org, { ...filters, cursor })),
+      ).toMatchObject({ status: 400 });
+    }
+    const upcoming = yield* listCyclesWith(inventory, ids.org, { state: "upcoming" });
+    expect(upcoming.items.map((row) => row.number)).toEqual([4, 5]);
     expect(filtered.items.map(({ projectId }) => projectId)).toEqual([ids.ALP]);
   });
 }
@@ -328,6 +356,9 @@ function verifyScopedDirectory(
     const list = (query: UserListQuery) =>
       listUsersInScopeWith(inventory, member, query, authorisation);
     const scope = { project: "ALP", kind: "human", limit: 1 } as const;
+    expect((yield* list({ ...scope, q: "Da LE" })).items.map((item) => item.id)).toEqual([ids.ada]);
+    expect((yield* list({ ...scope, q: "%" })).items).toHaveLength(0);
+    expect((yield* list({ ...scope, q: "Stranger" })).items).toHaveLength(0);
     const humans = yield* list(scope);
     expect(humans.items.map(({ id, kind }) => [id, kind])).toEqual([
       [support.activeUser.id, "human"],
@@ -341,6 +372,7 @@ function verifyScopedDirectory(
     expect(agents.items.map(({ id, kind }) => [id, kind])).toEqual([[directoryAgent.id, "agent"]]);
     expect(agents.nextCursor).toBeNull();
     const rejected = [
+      { ...scope, q: "a" },
       { ...scope, kind: "agent" },
       { ...scope, project: "BET" },
       { ...scope, decisionAssignees: "true" },

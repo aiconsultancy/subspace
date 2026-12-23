@@ -1,4 +1,4 @@
-import { sql, type SQLWrapper } from "drizzle-orm";
+import { or, sql, type SQLWrapper } from "drizzle-orm";
 import { nonAsciiVariants, sqliteComparisonGlob, sqliteComparisonKey } from "./sqlite-lowercase";
 
 export const postgresLiteralSearch = (q: string) => {
@@ -25,3 +25,14 @@ export const sqliteRawLiteralSearch = (q: string) => {
   const pattern = sqliteComparisonGlob(sqliteComparisonKey(q));
   return (column: SQLWrapper) => sql`${column} glob ${pattern}`;
 };
+
+/** Match only the directory fields visible in both the picker and the administrator roster. */
+export function directorySearch(
+  users: { displayName: SQLWrapper; email: SQLWrapper },
+  search: typeof postgresLiteralSearch,
+  q?: string,
+) {
+  if (!q) return undefined;
+  const matches = search(q);
+  return or(matches(users.displayName), matches(users.email));
+}

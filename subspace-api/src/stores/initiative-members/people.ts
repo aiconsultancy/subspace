@@ -8,6 +8,7 @@ import { requireInitiativeAdministrator } from "./policy";
 export type PeopleQueryInput = {
   readonly cursor?: string;
   readonly limit?: number;
+  readonly q?: string;
   readonly membership?: "none";
   readonly kind?: "human" | "agent";
 };
@@ -28,6 +29,7 @@ export function listPeopleWith(store: RosterStore, member: Member, query: People
           view: "initiativeAccess",
           membership: query.membership,
           kind: query.kind,
+          q: query.q,
         };
         const after = yield* cursorAnchor(filter, query.cursor);
         if (query.kind === "agent") return { items: [], nextCursor: null };
@@ -35,7 +37,7 @@ export function listPeopleWith(store: RosterStore, member: Member, query: People
         const useTokenRole = usesTokenRoles(member);
         const people = yield* edits.people(
           organisationId,
-          { withoutAccess: query.membership === "none", useTokenRole },
+          { q: query.q, withoutAccess: query.membership === "none", useTokenRole },
           after,
           limit + 1,
         );

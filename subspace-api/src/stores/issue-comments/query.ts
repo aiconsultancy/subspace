@@ -75,11 +75,12 @@ export function commentQueries(
     authorJoin: and(eq(users.organisationId, org), eq(users.id, comments.authorId)),
     actorJoin: and(eq(users.organisationId, org), eq(users.id, issueActivity.actorId)),
     timelineOrder: [desc(timelineMilliseconds), asc(issueActivity.id)] as const,
-    timeline: (issueId: string, after?: InboxCursorAnchor) => {
+    timeline: (issueId: string, after?: InboxCursorAnchor, kind?: string) => {
       const afterTime = after ? sql.param(after.createdAt, issueActivity.createdAt) : undefined;
       return and(
         eq(issueActivity.organisationId, org),
         eq(issueActivity.issueId, issueId),
+        kind ? eq(issueActivity.kind, kind) : undefined,
         sql`(${issueActivity.kind} not in ('comment.created', 'comment.edited', 'comment.deleted', 'comment.resolved')
           or lower(coalesce(${issueActivity.data}->>'commentId', '')) not in (
             select cast(${comments.id} as text) from ${comments}

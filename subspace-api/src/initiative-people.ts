@@ -9,7 +9,7 @@ import { databaseFailure } from "./middleware";
 import { problem } from "./problems";
 import { listUsers } from "./projects";
 import { memberActivity } from "./schema";
-import { PageQuery, Ref } from "./validation";
+import { PageQuery, Paragraph, Ref } from "./validation";
 import { listPeopleWith } from "./stores/initiative-members/people";
 import { rosterStorePostgres } from "./stores/initiative-members/postgres";
 import { rosterStoreSqlite } from "./stores/initiative-members/sqlite";
@@ -18,6 +18,7 @@ type Db = (typeof Database)["Service"];
 
 export const PeopleQuery = Schema.Struct({
   ...PageQuery,
+  q: Schema.optional(Paragraph(200)),
   kind: Schema.optional(Schema.Literals(["human", "agent"])),
   view: Schema.optional(Schema.Literal("initiativeAccess")),
   project: Schema.optional(Ref),

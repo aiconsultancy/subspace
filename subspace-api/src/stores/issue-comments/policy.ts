@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { withCrew } from "../../crew";
 import type { Member } from "../../identity";
 import type {
+  ActivityQuery,
   ArchiveComment,
   CommentInput,
   EditComment,
@@ -247,14 +248,14 @@ export function issueTimelineWith(
   store: IssueCommentReadStore,
   member: Member,
   reference: string,
-  query: CommentQuery,
+  query: typeof ActivityQuery.Type,
 ) {
   return Effect.gen(function* () {
     const issue = yield* requireIssue(store, reference);
-    const scope = { org: member.organisationId, timeline: issue.id };
+    const scope = { org: member.organisationId, timeline: issue.id, kind: query.kind };
     const after = yield* readInboxCursor(scope, query.cursor);
     const limit = query.limit ?? 50;
-    const rows = yield* store.timeline(issue.id, { after, limit: limit + 1 });
+    const rows = yield* store.timeline(issue.id, { after, limit: limit + 1, kind: query.kind });
     const pagedItems = rows.slice(0, limit);
     const last = pagedItems.at(-1);
     const nextCursor =

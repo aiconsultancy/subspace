@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, ne, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 
@@ -10,10 +10,11 @@ export function labelQueries<T extends LabelTables>(tables: T) {
   return {
     scope: (organisationId: string, id: string) =>
       and(eq(labels.organisationId, organisationId), eq(labels.id, id)),
-    list: (organisationId: string, includeArchived: boolean) =>
+    list: (organisationId: string, state: "active" | "archived" | undefined, matches?: SQL) =>
       and(
         eq(labels.organisationId, organisationId),
-        includeArchived ? undefined : eq(labels.state, "active"),
+        state ? eq(labels.state, state) : undefined,
+        matches,
       ),
     nameTaken: (organisationId: string, id: string, name: string) =>
       sql`select 1 from ${labels} where ${and(

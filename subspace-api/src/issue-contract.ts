@@ -132,6 +132,11 @@ export const Relation = Schema.Struct({
   ...IssueFields.fields,
   kind: Schema.Literals(["blocks", "blockedBy", "relatedTo", "duplicateOf", "duplicatedBy"]),
 }).annotate({ identifier: "IssueRelation" });
+export const RelationQuery = Schema.Struct({
+  ...PageQuery,
+  kind: Schema.optional(Relation.fields.kind),
+  includeArchived: Schema.optional(Schema.Boolean),
+});
 export const IssueSubscriptionState = Schema.Struct({
   subscribed: Schema.Boolean,
   explicitChoice: Schema.Boolean,
@@ -398,7 +403,11 @@ export const CommentLocation = Schema.Struct({
   beforeCursor: NullableString,
   afterCursor: NullableString,
 });
-export const ActivityQuery = Schema.Struct({ ...PageQuery, before: OptionalString });
+export const ActivityQuery = Schema.Struct({
+  ...PageQuery,
+  before: OptionalString,
+  kind: Schema.optional(Line(80).check(Schema.isPattern(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/u))),
+});
 
 export const ActivityEntry = Schema.Struct({
   id: Uuid,

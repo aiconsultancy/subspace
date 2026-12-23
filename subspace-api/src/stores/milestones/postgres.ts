@@ -17,6 +17,21 @@ export function milestonesPostgres(db: EffectPgDatabase): MilestoneStore {
     ...projectAccessPostgres(db),
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectPostgres(db, organisationId, reference, policy),
+    statusRows: (organisationId, projectId) =>
+      db
+        .select(queries.status)
+        .from(milestones)
+        .where(queries.scope(organisationId, projectId))
+        .orderBy(...queries.order),
+    pageRows: (organisationId, projectId, filter) => {
+      const query = queries.page(organisationId, projectId, filter);
+      return db
+        .select()
+        .from(milestones)
+        .where(query.where)
+        .orderBy(query.order, milestones.id)
+        .limit(filter.limit + 1);
+    },
     listRows: (organisationId, projectId, milestoneId) =>
       db
         .select()

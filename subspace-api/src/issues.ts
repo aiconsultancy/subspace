@@ -11,6 +11,8 @@ import {
   visibleProjectFilter,
 } from "./initiative-policy";
 import {
+  type ActivityQuery,
+  type RelationQuery,
   type CommentInput,
   type StatusComment,
   type EditIssue,
@@ -91,6 +93,7 @@ import { createIssueSqlite } from "./stores/issue-create/sqlite";
 import { issueCreatePostgres } from "./stores/issue-create/postgres";
 import { groupIssuesSqlite, listIssuesSqlite } from "./stores/issue-list/sqlite";
 import { selectLinkedRelationsPostgres } from "./stores/issue-relations/postgres";
+import { relationFilters } from "./stores/issue-relations/selection";
 import { duplicateTargetQuery } from "./stores/issue-relations/query";
 import { issueSnapshotPostgres } from "./stores/issue-snapshot/postgres";
 import { issueDto, issueSummariesInOrder } from "./stores/issue-summary/summary";
@@ -532,7 +535,7 @@ export const createComment = (
 export const issueTimeline = (
   member: Member,
   reference: string,
-  query: { limit?: number; cursor?: string },
+  query: typeof ActivityQuery.Type,
 ) =>
   onBackend({
     postgres: (db) =>
@@ -551,14 +554,16 @@ function relationPagePostgres(
   member: Member,
   policy: InitiativePolicy | null,
   issueId: string,
-  query: { readonly limit?: number; readonly cursor?: string },
+  query: typeof RelationQuery.Type,
 ) {
   return Effect.gen(function* () {
     const org = member.organisationId;
-    const scope = { org, relations: issueId };
+    const filters = relationFilters(query);
+    const scope = { org, relations: issueId, ...filters };
     const anchor = yield* cursorAnchor(scope, query.cursor);
     const limit = query.limit ?? 50;
     const linked = yield* selectLinkedRelationsPostgres(db, {
+      ...filters,
       organisationId: org,
       issueId,
       anchor,
@@ -574,7 +579,7 @@ function relationPagePostgres(
 export const listRelations = (
   member: Member,
   reference: string,
-  query: { limit?: number; cursor?: string },
+  query: typeof RelationQuery.Type,
 ) =>
   onBackend({
     postgres: (db) =>
