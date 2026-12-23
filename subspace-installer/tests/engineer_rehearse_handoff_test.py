@@ -309,6 +309,43 @@ class HandoffTests(unittest.TestCase):
         self.assertIn("--state", str(refused.exception))
         self.assertFalse(os.path.lexists(other / "handoff"))
 
+    def test_r4_an_interrupt_right_after_fork_still_stops_the_child(self):
+        import signal
+        import time
+
+        pids, real_fork = self.root / "pids", os.fork
+
+        def fork():
+            pid = real_fork()
+            if pid:
+                os.kill(os.getpid(), signal.SIGINT)  # delivered at once unless the parent masked it
+            return pid
+
+        def work():
+            pids.write_text(str(os.getpid()))
+            time.sleep(60)
+
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
+        with patch("os.fork", fork), self.assertRaises(KeyboardInterrupt), redirect_stderr(StringIO()):
+            handoff.as_engineer(None, self.root, work)
+        for _ in range(60):
+            if pids.exists() and pids.read_text():
+                break
+            time.sleep(0.05)
+        child = int(pids.read_text()) if pids.exists() and pids.read_text() else None
+        if child is None:
+            return  # the child was stopped before it could start its work
+        alive = True
+        try:
+            alive = os.waitpid(child, os.WNOHANG) == (0, 0)
+        except ChildProcessError:
+            alive = False
+        if alive:
+            os.kill(child, signal.SIGKILL)
+            os.waitpid(child, 0)
+        self.assertFalse(alive, "the child outlived the interrupt, after the lock would have gone")
+
     def test_without_the_disposable_marker_nothing_is_made(self):
         errors = StringIO()
         with redirect_stderr(errors):

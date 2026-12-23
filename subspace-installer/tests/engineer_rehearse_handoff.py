@@ -210,15 +210,23 @@ def as_engineer(engineer, state, work):
     unit's PATH, working in state, holding no descriptor of root's but 0, 1, 2 and its result pipe, in a process
     group of its own. Its JSON result; a child that fails raises RuntimeError. If the parent is interrupted or fails
     while it waits, it kills the child's process group and reaps the child before it re-raises, so the acceptance
-    lock is released only once the child has exited."""
+    lock is released only once the child has exited. SIGINT, SIGTERM and SIGHUP stay blocked from before the fork
+    until the parent is inside that guarantee, and in the child until it has its own group and descriptors, so no
+    stop signal can land in between."""
     import json
     import resource
+    import signal
     import traceback
 
     from engineer_model import ENGINEER_PATH
 
-    read, write = os.pipe()
-    pid = os.fork()
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, [getattr(signal, name) for name in STOP_SIGNALS])
+    try:
+        read, write = os.pipe()
+        pid = os.fork()
+    except BaseException:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        raise
     if pid == 0:
         code = 1
         try:
@@ -227,6 +235,7 @@ def as_engineer(engineer, state, work):
             limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
             os.closerange(3, write)  # the acceptance lock, the evidence and anything else root holds
             os.closerange(write + 1, limit if limit != resource.RLIM_INFINITY else 1 << 20)
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
             os.umask(0o077)
             if engineer is not None:
                 engineer.become()
@@ -241,33 +250,39 @@ def as_engineer(engineer, state, work):
         finally:
             os._exit(code)
     try:
-        os.setpgid(pid, pid)  # as the child does itself, whichever runs first
-    except OSError:
-        pass  # it already has, or has already exited
-    os.close(write)
-    try:
+        try:
+            os.setpgid(pid, pid)  # as the child does itself, whichever runs first
+        except OSError:
+            pass  # it already has, or has already exited
+        os.close(write)
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)  # a pending stop signal lands here, inside the guarantee
         with os.fdopen(read, "rb") as pipe:
             data = pipe.read()
         code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     except BaseException:
         stop(pid)
         raise
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
     if code != 0 or not data:
         raise RuntimeError(f"the planner run as {engineer.name if engineer else 'the caller'} failed (exit {code}); "
                            f"{NEEDS}")
     return json.loads(data)
 
 
+STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP")  # blocked across the fork; resolved with signal at use
+
+
 def stop(pid):
-    """Kill the child's process group and reap the child, whatever interrupts this."""
+    """Kill the child's process group and the child itself (which may not have its own group yet), then reap it,
+    whatever interrupts this."""
     import signal
 
     for kill, target in ((os.killpg, pid), (os.kill, pid)):
         try:
             kill(target, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
-            continue
-        break
+            pass
     while True:
         try:
             os.waitpid(pid, 0)
