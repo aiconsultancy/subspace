@@ -24,7 +24,7 @@ its recorded key, verified at a time not in the future, and a fresh healthy obse
 verification showing its fleet-local commits. A shared vm component passes only when its host's matching run and
 fresh running snapshot both show the commit this fleet's plan selects.
 
-A status verifies something only when it names the fleet it was read for and the current rollout, and was published
+A status verifies something only when it names the fleet it was read for and the current rollout, and its supporting evidence is
 within stale_seconds; anything else counts as not verified. A run passes the gate only when done with
 verification.healthy, and fails at any other ending state or when held with a decision. A result counts only for the
 target's recorded deploy key and only from its latest attempt; a failed attempt's result never heals it, so a delayed
@@ -337,7 +337,7 @@ class Rollouts:
         return self.deploy.matches_scope(self.settings.fleet, selected_names(plan), frozenset(local), hosts)
 
     def fresh(self, fleet, rollout):
-        """fleet's own status for rollout, published within stale_seconds, else None."""
+        """fleet's own status for rollout, fresh within stale_seconds, else None."""
         status = self.exchange.read_status(fleet).document
         if not isinstance(status, dict) or status.get("fleet") != fleet or status.get("rollout") != rollout.key:
             return None
@@ -411,6 +411,7 @@ class Rollouts:
         published, selected, local = {}, selected_names(plan), fleet_local(plan.selected, self.bound(shared))
         own = frozenset(local["components"])
         canary = waves[0]
+        evidence_at = self.now()
         for name in names:
             target = self.store.target(rollout.id, name)
             # The canary always deploys: an observation, perhaps taken before any deploy, never stands in for its
@@ -457,6 +458,10 @@ class Rollouts:
                 # checks both independently and must still detect receipt expiry.
             if name == self.settings.fleet and name in canary:
                 target = self.unhealthy(rollout, target, run)
+                # A new survey cannot extend an older proof. Age the combined status from the
+                # start of the check. Health and verification keep their actual observation times.
+                if type(requested) is int and gate(run) is TargetState.HEALTHY:
+                    evidence_at = min(evidence_at, requested)
             if not finished and self.record_run(rollout, target, run):
                 target = self.store.target(rollout.id, name)
             # The fleet's run relays its fleet-local revisions; a hosted shared target only its own, if selected.
@@ -467,7 +472,7 @@ class Rollouts:
             published[name] = {"state": target.state.value, "key": target.deploy_key, "run": relay}
         if finished:
             return {"rollout": document["key"], "targets": published}
-        return {"rollout": document["key"], "targets": published,
+        return {"rollout": document["key"], "targets": published, "at": evidence_at,
                 **self.compat_check(document, published[self.settings.fleet]["state"], previous, own)}
 
     def compat_check(self, document, own, previous, names=None):
@@ -945,7 +950,8 @@ class Rollouts:
                 return pending
             if (target.deploy_key or isinstance(entry, dict) and entry.get("key")) and not owned(target, entry, run):
                 return pending  # A keyed target passes only on its member's own receipt, never a survey alone.
-            if after_shared and not checked_since(status["health"], rollout.shared_at):
+            if after_shared and not (checked_since(status, rollout.shared_at)
+                                     and checked_since(status["health"], rollout.shared_at)):
                 return Verdict.WAITING
             if receipt and not self.receipted(rollout, target, entry, status):
                 # Report expired or absent proof as a halt that a fresh scoped check can repair.

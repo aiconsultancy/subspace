@@ -544,6 +544,23 @@ class ProofTest(Harness):
         self.assertEqual(a.store.get(context.rollout).state, S.ROLLING)
         return a, target, context
 
+    def test_cached_member_status_never_extends_a_proof_or_covers_a_later_shared_change(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        self.round()
+        rollout = a.store.get(context.rollout)
+        status = a.rollouts.fresh("fleet-a", rollout)
+        self.assertEqual(status["at"], context.request.requested)
+        self.assertGreater(status["health"]["at"], settled.verdict.at)
+        # Simulate the holder reading that status before the member sees the shared publication.
+        later = replace(rollout, shared_at=settled.verdict.at)
+        self.assertEqual(a.rollouts.fleet_verdict(later, "fleet-a", after_shared=True).name, "WAITING")
+        self.time = context.request.requested + a.rollouts.settings.stale_seconds + 1
+        self.assertTrue(a.rollouts.recent(settled.verdict.at))
+        self.assertIsNone(a.rollouts.fresh("fleet-a", rollout))
+
     def test_member_observes_shared_publication_without_importing_the_lease(self):
         a, target = self.drifted()
         settled, context = self.request(a, target)
