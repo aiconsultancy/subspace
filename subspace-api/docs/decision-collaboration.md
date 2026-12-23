@@ -44,6 +44,33 @@ A version mismatch receives 409 and leaves the queued outcome pending.
 An acknowledgement without `version` retains its existing behaviour.
 Reopening removes a pending outcome. The in-app inbox reports the reopen.
 
+## Current approval status for a document revision
+
+Use `GET /api/v1/documents/{reference}/revisions/{number}/human-approval-status`
+to compare a published issue document revision with the current project rule.
+The API reads the rule, eligible reviewers, decision and screenshot evidence
+in the same snapshot as the authorised revision. An inaccessible or unknown
+revision returns 404.
+
+- `required` describes the type under the current project settings and issue
+  labels. `appliesToCurrentRevision` is true only for the latest required
+  revision of an active document, issue and project.
+- `status` describes the visible decision for that exact revision. It can be
+  `missing`, `proposed`, `approved` or `changesRequested`. The current project
+  takes precedence. A visible decision from a previous project sets
+  `previousProject` and cannot satisfy the current rule.
+- `satisfiesCurrentRule` is null when the rule does not apply to this revision.
+  Otherwise it reports whether the approved decision meets the current
+  reviewer rule and any required screenshot is ready. `missingScreenshot`
+  identifies a frontend Design revision that lacks a ready embedded image.
+- `approvers` lists the configured reviewers, their current eligibility and
+  recorded votes. An empty list means no named reviewer is required. A
+  group vote counts only for the matching rule version and `mode` determines
+  whether one or all must approve. A named single reviewer must have made the
+  approval. An unrestricted rule accepts any valid human approval.
+
+This comparison does not change completed decisions or issue readiness.
+
 ## Human approval evidence for a document revision
 
 Use `GET /api/v1/documents/{reference}/revisions/{number}/human-approval-evidence`

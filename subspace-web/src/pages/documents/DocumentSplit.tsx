@@ -48,9 +48,7 @@ export function DocumentSplit({
           />
         )}
         <ReviewPanel
-          reference={reference}
           shown={shown.number}
-          latest={document.revision}
           review={page.review}
           approvals={page.approvals}
           history={page.history}

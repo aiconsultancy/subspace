@@ -408,6 +408,13 @@ information as `humanApproval` when a requirement applies. An earlier
 approval cannot satisfy a new revision. Approval permits starting or handing
 off work and leaves the issue's status as it was.
 
+For one published issue document, use
+`GET /api/v1/documents/{reference}/revisions/{number}/human-approval-status`.
+It compares that revision's visible decisions with the current project rule.
+See [revision status and history](docs/decision-collaboration.md#current-approval-status-for-a-document-revision)
+for how to distinguish a missing decision, an outdated approval and a type
+that needs no approval.
+
 Use `![Screenshot](subspace-media:<uuid>)` for an issue image in Markdown and
 `[File](subspace-media:<uuid>)` to link an issue file or image. Save the lowercase attachment UUID
 returned by the upload. Updated servers include the full tag as

@@ -14,20 +14,16 @@ import { RequiredReviews } from "./RequiredReviews.tsx";
 import type { DocumentPageState } from "@/pages/documents/use-document-page.ts";
 
 export interface ReviewPanelProps {
-  readonly reference: string;
   readonly shown: number;
-  readonly latest: number;
   readonly review: DocumentPageState["review"];
   readonly approvals: DocumentPageState["approvals"];
   readonly history: DocumentPageState["history"];
   readonly projectKey: string | null;
 }
 
-/** The required reviews of the revision on screen and, on the latest, its approval. */
+/** The required reviews of the revision on screen and its current approval rule. */
 export function ReviewPanel({
-  reference,
   shown,
-  latest,
   review,
   approvals,
   history,
@@ -70,13 +66,7 @@ export function ReviewPanel({
         ) : (
           pending
         )}
-        {shown === latest ? (
-          <ApprovalLine
-            reference={reference}
-            revision={shown}
-            status={unlessGone(approvals.data, approvals.error)}
-          />
-        ) : null}
+        <ApprovalLine revision={shown} query={approvals} />
       </section>
       <ApprovalHistory
         shown={shown}

@@ -16,6 +16,7 @@ import { findIssue } from "./issues-store.ts";
 import type {
   ProjectRevisionDetail,
   RevisionApprovalEvidence,
+  RevisionApprovalStatus,
 } from "@/integrations/documents/types.ts";
 
 function projectRevisions(
@@ -144,6 +145,55 @@ export const handlers = [
       return revision === undefined
         ? problem(404, "Document not found on this project.")
         : HttpResponse.json(revision);
+    }),
+  ),
+  http.get<{ reference: string; number: string }>(
+    "*/api/v1/documents/:reference/revisions/:number/human-approval-status",
+    mockRoute(({ params }) => {
+      const reference = params.reference.toUpperCase();
+
+      const document = issueDocuments.find(
+        (item) =>
+          item.reference === reference || item.id.toUpperCase() === reference,
+      );
+
+      const number = Number(params.number);
+
+      if (
+        document === undefined ||
+        !findIssue(document.issueId) ||
+        !document.revisions.some((item) => item.number === number)
+      )
+        return problem(404, "Document revision not found.");
+
+      const required = document.approval !== null;
+
+      const applies =
+        required &&
+        document.archivedAt === null &&
+        number === document.revisions.at(-1)?.number;
+
+      const approval = applies ? document.approval : null;
+
+      return HttpResponse.json({
+        revision: number,
+        required,
+        appliesToCurrentRevision: applies,
+        satisfiesCurrentRule: applies ? approval?.status === "approved" : null,
+        previousProject: false,
+        status: approval?.status ?? "missing",
+        decisionReference: approval?.decisionReference ?? null,
+        mode: required ? "any" : null,
+        approvers: required
+          ? [people.ada, people.rui].map(({ id, displayName }) => ({
+              userId: id,
+              displayName,
+              eligible: true,
+              approved: approval?.status === "approved" && id === people.ada.id,
+            }))
+          : [],
+        missingScreenshot: false,
+      } satisfies RevisionApprovalStatus);
     }),
   ),
   http.get<{ reference: string; number: string }>(
