@@ -82,9 +82,15 @@ design. Choose a design and revision to see the issue images embedded in
 that round, in document order. Select a thumbnail to open the viewer, or
 follow the revision link to read the design. Other files stay in **Attachments**.
 
-On a design decision the gallery stays on the revision named by the decision.
-Warnings identify newer revisions, archived designs and missing screenshots.
-See the [design screenshots change record](docs/changes/screenshot-rounds/README.md).
+A design approval always shows the exact document revision named by the
+decision. If someone posts a later design in a different document, both
+the issue and the decision link to it. Approving the earlier design can
+unblock frontend work. That approval covers only the named revision.
+A warning also identifies a revised or archived target, or missing screenshots.
+
+Other decisions show the gallery for their linked primary issue, when it
+has designs. See the [gallery](docs/changes/screenshot-rounds/README.md)
+and [approval warning](docs/changes/design-context/README.md) examples.
 
 ## Initiative settings
 

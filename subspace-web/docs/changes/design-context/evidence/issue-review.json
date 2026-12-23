@@ -1,0 +1,12 @@
+{
+  "title": "Check the open design approval on the issue",
+  "crop": [218, 266, 1032, 775],
+  "panels": [
+    {
+      "image": "issue-before.png"
+    },
+    {
+      "image": "issue-after.png"
+    }
+  ]
+}

@@ -24,6 +24,8 @@ export const issueKeys = {
   relations: (key: string) => ["issues", "detail", key, "relations"] as const,
   relationsAfter: (key: string, cursor: string) =>
     ["issues", "detail", key, "relations", cursor] as const,
+  designProposals: (key: string) =>
+    [...issueKeys.detail(key), "design-proposals"] as const,
   designs: (key: string) => [...issueKeys.detail(key), "designs"] as const,
   images: (key: string) => [...issueKeys.detail(key), "images"] as const,
   attachments: (key: string) =>

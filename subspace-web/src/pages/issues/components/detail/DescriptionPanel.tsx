@@ -27,6 +27,7 @@ export function DescriptionPanel({ issue }: { readonly issue: IssueDetail }) {
       </section>
       <DesignScreenshots
         key={issue.id}
+        mode="issue"
         issueId={issue.id}
         issueKey={issue.identifier}
       />

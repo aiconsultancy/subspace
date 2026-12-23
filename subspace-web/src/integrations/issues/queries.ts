@@ -8,6 +8,7 @@ import {
 import { useCallback, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { fetchDesignProposals } from "@/integrations/decisions/api.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
 
 import {
@@ -123,6 +124,17 @@ export function useRelations(key: string, cursor: string | null) {
     queryKey: issueKeys.relationsAfter(key, cursor ?? ""),
     queryFn: async () => fetchRelations(api, key, cursor ?? ""),
     enabled: cursor !== null,
+  });
+}
+
+export function useDesignProposals(issueId: string, enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    enabled,
+    queryKey: issueKeys.designProposals(issueId),
+    queryFn: async ({ signal }) => fetchDesignProposals(api, issueId, signal),
+    staleTime: 0,
   });
 }
 

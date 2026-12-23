@@ -1,9 +1,13 @@
 import { useServices } from "@/app/services-context.ts";
-import { invalidateDesignHistory } from "@/integrations/issues/design-cache.ts";
+import {
+  invalidateDesignHistory,
+  invalidateDesignProposals,
+} from "@/integrations/issues/design-cache.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
   useOnAccessChange,
+  useOnDecisionChange,
 } from "@/integrations/live/hooks.ts";
 
 import type {
@@ -53,6 +57,10 @@ export function useIssueLive(
 ) {
   const { queryClient } = useServices();
 
+  useOnDecisionChange(() => {
+    if (issue) invalidateDesignProposals(queryClient, issue.id);
+  });
+
   useLiveRefresh(issue ? [issue.projectKey] : [], (change) => {
     const cursor = issue?.relations.nextCursor ?? null;
 
@@ -72,7 +80,7 @@ export function useIssueLive(
       return;
 
     if (issue && (change === null || change.issueId === issue.id))
-      invalidateDesignHistory(queryClient, issue.id);
+      invalidateDesignHistory(queryClient, issue.id, "issue");
 
     void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
 

@@ -1,50 +1,95 @@
 import { useState } from "react";
 
 import { NativeSelect } from "@/components/ui/input.tsx";
-import { useDesigns } from "@/integrations/issues/queries.ts";
-import { unlessGone } from "@/lib/api/errors.ts";
+import {
+  useDesignProposals,
+  useDesigns,
+} from "@/integrations/issues/queries.ts";
+import { isApiError, unlessGone } from "@/lib/api/errors.ts";
 
 import { Callout } from "./Callout.tsx";
 import { DesignRound } from "./DesignRound.tsx";
+import { DesignWarning } from "./DesignWarning.tsx";
 import { Panel } from "./Panel.tsx";
 import { RefreshNotice } from "./RefreshNotice.tsx";
 
 import type { ApprovalTarget } from "@/integrations/decisions/types.ts";
 
-interface DesignScreenshotsProps {
-  readonly issueId: string;
-  readonly issueKey?: string;
-  readonly target?: ApprovalTarget;
-}
+type DesignScreenshotsProps = { readonly issueId: string } & (
+  | {
+      readonly mode: "issue";
+      readonly issueKey: string;
+      readonly approval?: never;
+    }
+  | {
+      readonly mode: "decision";
+      readonly issueKey?: never;
+      readonly approval?:
+        | { readonly target: ApprovalTarget; readonly pending: boolean }
+        | undefined;
+    }
+);
 
 interface Selection {
   readonly id: string;
   readonly revision: number | null;
 }
 
-/** A decision pins the document by ID. An issue starts on the most recently updated active design. */
-export function DesignScreenshots({
-  issueId,
-  issueKey,
-  target,
-}: DesignScreenshotsProps) {
+function useDesignChoices(issueId: string) {
   const designs = useDesigns(issueId);
-  const [picked, setPicked] = useState<Selection | null>(null);
-  const data = unlessGone(designs.data, designs.error);
 
-  const wanted = target?.documentId ?? picked?.id;
-  const revision = target?.documentRevision ?? picked?.revision;
+  const designList = isApiError(designs.error, "issueNotFound")
+    ? undefined
+    : unlessGone(designs.data, designs.error);
 
-  const choices = (data?.items ?? [])
+  const choices = (designList?.items ?? [])
     .filter((item) => item.issueId === issueId && item.type === "design")
     .toSorted(
       (a, b) =>
         Number(a.archived) - Number(b.archived) ||
-        b.updatedAt.localeCompare(a.updatedAt),
+        Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
     );
 
+  return { designs, designList, choices };
+}
+
+function usePendingApprovals(issueId: string, enabled: boolean) {
+  const proposals = useDesignProposals(issueId, enabled);
+
+  const proposalData =
+    enabled && !isApiError(proposals.error, "issueNotFound")
+      ? unlessGone(proposals.data, proposals.error)
+      : undefined;
+
+  return {
+    approvals: proposalData?.approvals,
+    incomplete:
+      enabled && (proposals.isError || proposalData?.incomplete === true),
+  };
+}
+
+/** Design approvals pin a revision. Other views start on the latest active design. */
+export function DesignScreenshots({
+  issueId,
+  issueKey,
+  mode,
+  approval,
+}: DesignScreenshotsProps) {
+  const [picked, setPicked] = useState<Selection | null>(null);
+
+  const target = approval?.target;
+  const wanted = target?.documentId ?? picked?.id;
+  const revision = target?.documentRevision ?? picked?.revision;
+
+  const { designs, designList, choices } = useDesignChoices(issueId);
+
+  const { approvals, incomplete } = usePendingApprovals(
+    issueId,
+    mode === "issue" && choices.length > 0,
+  );
+
   // Without a selection, hide the gallery when designs are absent or unavailable.
-  if (!wanted && !data?.more && choices.length === 0) return null;
+  if (!wanted && !designList?.more && choices.length === 0) return null;
 
   // Never substitute another design for a pin or an explicit selection.
   const design =
@@ -56,10 +101,33 @@ export function DesignScreenshots({
 
   return (
     <Panel title="Design screenshots">
-      <RefreshNotice failed={data !== undefined && designs.isRefetchError} />
-      {data?.more ? (
+      <RefreshNotice
+        failed={designList !== undefined && designs.isRefetchError}
+      />
+      {designList?.more ? (
         <Callout tone="warning">Only some designs could be listed.</Callout>
       ) : null}
+      {approval ? (
+        <DesignWarning
+          designs={choices}
+          target={approval.target}
+          pending={approval.pending}
+        />
+      ) : null}
+      {incomplete ? (
+        <Callout tone="warning">
+          Some design approvals could not be checked.
+        </Callout>
+      ) : null}
+      {approvals?.map(({ identifier, target: proposal }) => (
+        <DesignWarning
+          key={identifier}
+          designs={choices}
+          target={proposal}
+          pending
+          decision={identifier}
+        />
+      ))}
       {showPicker ? (
         <NativeSelect
           aria-label="Design document"
