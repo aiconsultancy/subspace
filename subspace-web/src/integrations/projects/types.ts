@@ -22,8 +22,10 @@ export interface ProjectProgress {
 /** A file attached to a project rather than one of its issues. */
 export type ProjectAttachment = components["schemas"]["ProjectAttachment"];
 
-export type ProjectAssignment =
-  operations["projects.assignProject"]["requestBody"]["content"]["application/json"];
+export type ProjectAssignment = Omit<
+  operations["projects.assignProject"]["requestBody"]["content"]["application/json"],
+  "relayedCrew"
+>;
 
 export type ProjectUpdate =
   operations["projects.updateProject"]["requestBody"]["content"]["application/json"];
@@ -49,5 +51,7 @@ export type EditDocumentType =
 export type CreateDocumentType =
   operations["projectDocuments.createType"]["requestBody"]["content"]["application/json"];
 
-export type CycleUpdate =
-  operations["cycles.settings"]["requestBody"]["content"]["application/json"];
+export type CycleUpdate = Omit<
+  operations["cycles.settings"]["requestBody"]["content"]["application/json"],
+  "relayedCrew"
+>;

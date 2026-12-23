@@ -196,6 +196,26 @@ issues without a dedicated tracker as children by setting their `parentId` to
 the tracker's ID or issue key. Keep its title so agents can find it. Its state follows
 its children, so completing all the children can close the tracker until new work is filed.
 
+## Recording work on behalf of crew
+
+A captain or rear admiral can send `"relayedCrew": {"name": "Tern", "model": "example-model"}`
+with a supported REST or MCP write. The officer stays the authenticated
+actor. The name and model describe the contributor and give no permissions.
+Omit the field for the officer's own work. Human callers and crew accounts
+cannot relay someone else's work.
+
+- To-dos retain the original `relayedCrew` and the latest
+  `updatedRelayedCrew`. A direct edit clears the latest attribution only.
+- Issue images, issue files and project attachments keep the uploader's
+  attribution. Send both `relayedCrewName` and `relayedCrewModel` as form
+  fields for multipart uploads. Use the object for MCP and JSON writes.
+- Audit entries record the contributor for eligible changes to saved views,
+  subscriptions, bulk inbox reads, milestones, project updates, cycle
+  assignments and initiatives. Human-only operations remain human-only.
+
+Run `bun run db:migrate` before starting the API. Existing uploads and
+to-dos keep their original owners without inferring any crew names.
+
 ## Issue order
 
 `GET /api/v1/issues?order=manual` uses each issue's `projectRank`. Add

@@ -132,6 +132,7 @@ import {
   ChannelChanges,
   ChannelConfiguration,
   CreateInitiative,
+  InitiativeVersion,
   InitiativeDetail,
   InitiativeFleetAssignments,
   InitiativeMemberChange,
@@ -356,13 +357,13 @@ const initiativeGroup = HttpApiGroup.make("initiatives")
     ),
     HttpApiEndpoint.post("archiveInitiative", "/initiatives/:id/archive", {
       params: initiativeParams,
-      payload: versionPayload,
+      payload: InitiativeVersion,
       success: InitiativeDetail,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("unarchiveInitiative", "/initiatives/:id/unarchive", {
       params: initiativeParams,
-      payload: versionPayload,
+      payload: InitiativeVersion,
       success: InitiativeDetail,
       error: endpointErrors,
     }),

@@ -55,6 +55,7 @@ function projectAttachmentDto(row: Row, uploader: Member, removal: Removal) {
     sha256: row.sha256,
     url: `/api/v1/projects/${row.projectId}/attachments/${row.id}/content`,
     uploadedBy: person(uploader)!,
+    ...(row.relayedCrew && { relayedCrew: row.relayedCrew }),
     createdAt: dateTime(row.createdAt),
     removal,
   };

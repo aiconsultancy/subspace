@@ -1284,6 +1284,7 @@ export const uploads = pgTable(
     chatSourceVerified: boolean("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
+    relayedCrew: jsonb("relayed_crew").$type<{ name: string; model: string }>(),
     idempotencyKey: text("idempotency_key"),
     kind: text({ enum: ["chat", "image", "file", "evidence", "project"] }).notNull(),
     state: text({ enum: ["pending", "ready", "removed", "deleted"] })
@@ -1658,6 +1659,8 @@ export const todos = pgTable(
     doneById: uuid("done_by_id"),
     createdById: uuid("created_by_id").notNull(),
     updatedById: uuid("updated_by_id"),
+    relayedCrew: jsonb("relayed_crew").$type<{ name: string; model: string }>(),
+    updatedRelayedCrew: jsonb("updated_relayed_crew").$type<{ name: string; model: string }>(),
     version: integer().default(1).notNull(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

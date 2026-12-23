@@ -1,3 +1,4 @@
+import { withCrew } from "../../crew";
 import { Effect } from "effect";
 import type { Member } from "../../identity";
 import { byKey, page } from "../../paging";
@@ -22,9 +23,10 @@ export type MilestoneListQuery = {
   readonly includeContent?: boolean | undefined;
 };
 
-export type MilestoneCreate = MilestoneFields & { readonly position?: number | undefined };
+export type MilestoneCreate = MilestoneFields &
+  Pick<Member, "relayedCrew"> & { readonly position?: number | undefined };
 
-export type MilestoneWrite = {
+export type MilestoneWrite = Pick<Member, "relayedCrew"> & {
   readonly version: number;
   readonly name?: string | undefined;
   readonly description?: string | null | undefined;
@@ -132,16 +134,17 @@ export function listMilestonesWith(
 /** Run inside the caller's write lock; the milestone and the renumbering of its neighbours commit together. */
 export function createMilestoneWith(
   store: MilestoneStore,
-  member: Member,
+  caller: Member,
   reference: string,
   input: MilestoneCreate,
 ) {
   return Effect.gen(function* () {
+    const { relayedCrew, position, ...fields } = input;
+    const member = yield* withCrew(caller, relayedCrew);
     const organisationId = member.organisationId;
     const { project } = yield* readProjectForWriteWith(store, member, reference);
     if (project.archivedAt)
       return yield* Effect.fail(problem(409, "Unarchive the project before adding milestones."));
-    const { position, ...fields } = input;
     const rows = [...(yield* store.orderedRows(organisationId, project.id))];
     const index = (position ?? rows.length + 1) - 1;
     if (index > rows.length)
@@ -174,12 +177,14 @@ export function createMilestoneWith(
  */
 export function changeMilestoneWith(
   store: MilestoneStore,
-  member: Member,
+  caller: Member,
   reference: string,
   id: string,
   input: MilestoneWrite,
 ) {
   return Effect.gen(function* () {
+    const { relayedCrew, version, completed, move, remove, ...fields } = input;
+    const member = yield* withCrew(caller, relayedCrew);
     const organisationId = member.organisationId;
     const project = yield* writableProject(store, member, reference);
     // Non-UUID internal input keeps the old path rather than binding an unsafe UUID shape.
@@ -189,9 +194,9 @@ export function changeMilestoneWith(
     const index = rows.findIndex((row) => row.id === id);
     const before = rows[index];
     if (!before) return yield* Effect.fail(problem(404, "Milestone not found."));
-    if (before.version !== input.version)
+    if (before.version !== version)
       return yield* Effect.fail(problem(409, "The milestone version is stale.", before.version));
-    if (input.remove) {
+    if (remove) {
       const cleared = yield* store.clearIssues(organisationId, project.id, id);
       for (const issue of cleared)
         yield* store.recordActivity(
@@ -204,7 +209,6 @@ export function changeMilestoneWith(
       yield* planningAudit(store, member, project.id, "milestoneDeleted", id);
       return milestoneDto(before);
     }
-    const { version: _version, completed, move, remove: _remove, ...fields } = input;
     if (!Object.keys(fields).length && completed === undefined && !move)
       return yield* Effect.fail(problem(400, "Supply a milestone field to update."));
     const progress = (yield* milestoneProgressFor(store, organisationId, project.id, [id])).get(id);

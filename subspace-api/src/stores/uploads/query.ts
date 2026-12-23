@@ -56,6 +56,11 @@ export const originalAttachment = (table: UploadTable, upload: NewUpload) => ({
     upload.projectId === null ? isNull(table.projectId) : eq(table.projectId, upload.projectId),
     eq(table.kind, upload.kind),
     eq(table.uploadedById, upload.uploadedById),
+    // An officer may upload identical bytes for two different crew members.
+    upload.relayedCrew
+      ? sql`(${table.relayedCrew} ->> 'name' = ${upload.relayedCrew.name}
+            and ${table.relayedCrew} ->> 'model' = ${upload.relayedCrew.model})`
+      : isNull(table.relayedCrew),
     eq(table.fileName, upload.fileName),
     eq(table.contentType, upload.contentType),
     eq(table.sha256, upload.sha256),

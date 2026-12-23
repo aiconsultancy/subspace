@@ -80,6 +80,7 @@ export function mediaDescriptor(row: Row) {
     sha256: row.sha256,
     url: mediaUrl(row),
     mediaId: row.id,
+    ...(row.relayedCrew && { relayedCrew: row.relayedCrew }),
     markdownReference: issueMediaReference(row.id),
     version: 1,
     kind: row.kind === "image" ? ("image" as const) : ("file" as const),

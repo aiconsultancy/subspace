@@ -67,6 +67,15 @@ async function seed(
     values ($1,$2,$3,1,'NAV-1',$4,$5,$6,'Course','Route'${sqlite ? ",'course','route'" : ""})`,
     [issue, org, project, state, user, second],
   );
+  await run(
+    "insert into issue_todos (id, organisation_id, issue_id, created_by_id, text, position) values ($1,$2,$3,$4,'Read notes',1)",
+    [crypto.randomUUID(), org, issue, user],
+  );
+  await run(
+    `insert into uploads (id, organisation_id, issue_id, uploaded_by_id, kind, file_name, content_type, size_bytes, sha256)
+    values ($1,$2,$3,$4,'file','notes.txt','text/plain',1,$5)`,
+    [crypto.randomUUID(), org, issue, user, "a".repeat(64)],
+  );
   for (const previousAssigneeId of [first, user, first]) {
     await run(
       `insert into issue_activity (id, organisation_id, issue_id, actor_id, kind, data)
@@ -75,6 +84,12 @@ async function seed(
     );
   }
 }
+
+const existingWork = `select t.text, t.relayed_crew, t.updated_relayed_crew, u.relayed_crew as uploader
+  from issue_todos t join uploads u on u.issue_id=t.issue_id and u.organisation_id=t.organisation_id`;
+const legacyWork = [
+  { text: "Read notes", relayed_crew: null, updated_relayed_crew: null, uploader: null },
+];
 
 const workers = `select u.display_name as name, w.reason, i.version from issue_worked_by w
   join users u on u.id=w.user_id join issues i on i.id=w.issue_id order by name`;
@@ -93,6 +108,7 @@ test("SQLite backfills current and previous agents only once", () =>
     }
     await Effect.runPromise(migrateSqlite(path, sqliteMigrationsFolder));
     using db = new Database(path);
+    expect(db.query(existingWork).all()).toEqual(legacyWork);
     expect(db.query(workers).all()).toEqual(expected);
     expect(db.query("pragma foreign_key_check").all()).toEqual([]);
   }));
@@ -104,6 +120,7 @@ test.skipIf(!testDatabase)("PostgreSQL backfills current and previous agents onl
       await applyMigrations(db.url, earlier);
       await seed(false, (sql, args) => db.client.query(sql, args));
       await applyMigrations(db.url);
+      expect((await db.client.query(existingWork)).rows).toEqual(legacyWork);
       expect((await db.client.query(workers)).rows).toEqual(expected);
     } finally {
       await db.drop();

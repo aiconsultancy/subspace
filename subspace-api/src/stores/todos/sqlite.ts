@@ -49,12 +49,11 @@ export function sqliteTodoStore(
       tx
         .insert(sqlite.todos)
         .values(
-          entries.map(({ text, position }) => ({
+          entries.map((entry) => ({
             organisationId,
             issueId,
             createdById,
-            text,
-            position,
+            ...entry,
           })),
         )
         .returning(),
@@ -68,6 +67,7 @@ export function sqliteTodoStore(
             : {}),
           version: change.version,
           updatedById: change.updatedById,
+          updatedRelayedCrew: change.updatedRelayedCrew,
           updatedAt: sqlite.epochMilliseconds,
         })
         .where(todoRowScope(sqlite.todos, organisationId, issueId, todoId))

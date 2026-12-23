@@ -72,6 +72,7 @@ const FleetRepository = Schema.Struct({
   ),
 }).annotate({ identifier: "FleetRepository" });
 export const SetRepos = Schema.Struct({
+  relayedCrew: Schema.optional(Schema.Null),
   version: Version,
   repositories: Schema.Array(Repo).check(Schema.isMaxLength(50)),
 });
@@ -149,7 +150,11 @@ export { repositoryProjects, repositoryProjectReferences } from "./github-projec
 type Db = (typeof Database)["Service"];
 type Link = typeof pullRequestLinks.$inferSelect;
 
-const SingleRepo = Schema.Struct({ repository: Repo, version: Schema.optional(Version) });
+const SingleRepo = Schema.Struct({
+  relayedCrew: Schema.optional(Schema.Null),
+  repository: Repo,
+  version: Schema.optional(Version),
+});
 export const RepositoryQuery = Schema.Struct({
   repository: Repo,
   ...PageQuery,

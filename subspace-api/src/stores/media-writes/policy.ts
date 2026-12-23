@@ -68,6 +68,7 @@ export function insertReserved(
       organisationId: member.organisationId,
       kind,
       uploadedById: member.id,
+      relayedCrew: member.relayedCrew ?? null,
       ...owner,
       fileName: file.name,
       contentType: file.contentType,

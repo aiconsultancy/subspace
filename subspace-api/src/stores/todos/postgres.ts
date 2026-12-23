@@ -34,12 +34,11 @@ export function postgresTodoStore(db: Db): TodoStore {
       db
         .insert(todos)
         .values(
-          entries.map(({ text, position }) => ({
+          entries.map((entry) => ({
             organisationId,
             issueId,
             createdById,
-            text,
-            position,
+            ...entry,
           })),
         )
         .returning(),
@@ -53,6 +52,7 @@ export function postgresTodoStore(db: Db): TodoStore {
             : {}),
           version: change.version,
           updatedById: change.updatedById,
+          updatedRelayedCrew: change.updatedRelayedCrew,
           updatedAt: sql`now()`,
         })
         .where(todoRowScope(todos, organisationId, issueId, todoId))

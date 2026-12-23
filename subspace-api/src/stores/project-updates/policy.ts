@@ -1,3 +1,4 @@
+import { withCrew } from "../../crew";
 import { Effect } from "effect";
 import type { Member } from "../../identity";
 import { markdownMentions, mentionStatuses, validatedMentionsWith } from "../../mentions";
@@ -16,16 +17,21 @@ export type ProjectUpdateListQuery = {
 };
 
 export type ProjectUpdateWrite =
-  | { readonly create: { readonly body: string; readonly health: UpdateHealth } }
+  | {
+      readonly create: Pick<Member, "relayedCrew"> & {
+        readonly body: string;
+        readonly health: UpdateHealth;
+      };
+    }
   | {
       readonly id: string;
-      readonly edit: {
+      readonly edit: Pick<Member, "relayedCrew"> & {
         readonly version: number;
         readonly body?: string | undefined;
         readonly health?: UpdateHealth | undefined;
       };
     }
-  | { readonly id: string; readonly remove: number };
+  | (Pick<Member, "relayedCrew"> & { readonly id: string; readonly remove: number });
 
 /** Run inside the caller's write lock, so the project and its updates do not change under it. */
 function writableProject(store: ProjectUpdateReads, member: Member, reference: string) {
@@ -146,11 +152,13 @@ export function listProjectUpdatesWith(
 /** Run inside the caller's write lock; the update, project health and audit record commit together. */
 export function changeProjectUpdateWith(
   store: ProjectUpdateStore,
-  member: Member,
+  caller: Member,
   reference: string,
   input: ProjectUpdateWrite,
 ) {
   return Effect.gen(function* () {
+    const attribution = "create" in input ? input.create : "edit" in input ? input.edit : input;
+    const member = yield* withCrew(caller, attribution.relayedCrew);
     const org = member.organisationId;
     const { project, actor } = yield* writableProject(store, member, reference);
     const before =

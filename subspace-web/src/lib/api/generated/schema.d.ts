@@ -3766,8 +3766,14 @@ export interface components {
             createdBy: components["schemas"]["Person"];
             updatedBy: components["schemas"]["Person"] | null;
             doneBy: components["schemas"]["Person"] | null;
-            relayedCrew: null;
-            updatedRelayedCrew: null;
+            relayedCrew: {
+                name: string;
+                model: string;
+            } | null;
+            updatedRelayedCrew: {
+                name: string;
+                model: string;
+            } | null;
             version: number;
             createdAt: string;
             updatedAt: string;
@@ -4274,12 +4280,20 @@ export interface components {
             url: string;
             uploadedBy: components["schemas"]["Person"];
             createdAt: string;
+            relayedCrew?: {
+                name: string;
+                model: string;
+            };
             /** @enum {string} */
             removal: "available" | "archived";
         };
         Attachment: {
             /** Format: uuid */
             mediaId: string;
+            relayedCrew?: {
+                name: string;
+                model: string;
+            };
             version: number;
             /** @enum {string} */
             kind: "file" | "image";
@@ -4307,7 +4321,10 @@ export interface components {
             markdownReference?: string;
             uploadedBy: components["schemas"]["Person"];
             createdAt: string;
-            relayedCrew: null;
+            relayedCrew: {
+                name: string;
+                model: string;
+            } | null;
         };
         ReferenceCards: {
             items: {
@@ -7236,6 +7253,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: null;
                     name: string;
                     /** Format: uuid */
                     ownerId: string;
@@ -7440,13 +7458,17 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    version: number;
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                     name?: string | null;
                     ownerId?: string | null;
                     description?: string | null;
                     status?: ("planned" | "active" | "completed" | "canceled") | null;
                     targetDate?: string | null;
                     parentId?: string | null;
-                    version: number;
                 };
             };
         };
@@ -7547,6 +7569,10 @@ export interface operations {
             content: {
                 "application/json": {
                     version: number;
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                 };
             };
         };
@@ -7647,6 +7673,10 @@ export interface operations {
             content: {
                 "application/json": {
                     version: number;
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                 };
             };
         };
@@ -10500,6 +10530,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: null;
                     initiativeId: string | null;
                     version: number;
                 };
@@ -10907,6 +10938,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                     name: string;
                     description?: string | null;
                     targetDate?: string | null;
@@ -12166,6 +12201,10 @@ export interface operations {
             content: {
                 "application/json": {
                     version: number;
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                 };
             };
         };
@@ -12264,6 +12303,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                     version: number;
                     name?: string | null;
                     description?: string | null;
@@ -12498,6 +12541,10 @@ export interface operations {
                     body: string;
                     /** @enum {string} */
                     health: "onTrack" | "atRisk" | "offTrack";
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                 };
             };
         };
@@ -12628,6 +12675,10 @@ export interface operations {
             content: {
                 "application/json": {
                     version: number;
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                 };
             };
         };
@@ -12726,6 +12777,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                     version: number;
                     body?: string | null;
                     health?: ("onTrack" | "atRisk" | "offTrack") | null;
@@ -12858,6 +12913,7 @@ export interface operations {
             content: {
                 "application/json": {
                     version: number;
+                    relayedCrew?: null;
                     enabled: boolean;
                     lengthWeeks: number;
                     /** @enum {string} */
@@ -13196,6 +13252,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                     issues: string[];
                 };
             };
@@ -13879,6 +13939,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                     name: string;
                     /** @enum {string} */
                     visibility: "personal" | "shared";
@@ -14293,6 +14357,10 @@ export interface operations {
             content: {
                 "application/json": {
                     version: number;
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                 };
             };
         };
@@ -14390,6 +14458,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                     version: number;
                     name?: string | null;
                     visibility?: ("personal" | "shared") | null;
@@ -18249,6 +18321,8 @@ export interface operations {
                 "multipart/form-data": {
                     /** Format: binary */
                     file: string;
+                    relayedCrewName?: string;
+                    relayedCrewModel?: string;
                 };
             };
         };
@@ -18450,6 +18524,8 @@ export interface operations {
                 "multipart/form-data": {
                     /** Format: binary */
                     file: string;
+                    relayedCrewName?: string;
+                    relayedCrewModel?: string;
                 };
             };
         };
@@ -18647,7 +18723,16 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
+                } | null;
+            };
+        };
         responses: {
             /** @description Success */
             200: {
@@ -18951,7 +19036,16 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
+                } | null;
+            };
+        };
         responses: {
             /** @description Success */
             200: {
@@ -19045,7 +19139,16 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
+                } | null;
+            };
+        };
         responses: {
             /** @description Success */
             200: {
@@ -19139,7 +19242,16 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
+                } | null;
+            };
+        };
         responses: {
             /** @description Success */
             200: {
@@ -19340,6 +19452,8 @@ export interface operations {
                 "multipart/form-data": {
                     /** Format: binary */
                     file: string;
+                    relayedCrewName?: string;
+                    relayedCrewModel?: string;
                 };
             };
         };
@@ -19532,7 +19646,16 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
+                } | null;
+            };
+        };
         responses: {
             /** @description Success */
             200: {
@@ -25623,6 +25746,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: null;
                     version: number;
                     repositories: string[];
                 };
@@ -25736,6 +25860,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: null;
                     repository: string;
                     version?: number | null;
                 };
@@ -25849,6 +25974,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: null;
                     repository: string;
                     version?: number | null;
                 };
@@ -26156,6 +26282,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: null;
                     version: number;
                     repositories: string[];
                 };
@@ -27137,6 +27264,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                     text?: string | null;
                     items?: {
                         text: string;
@@ -27244,6 +27375,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                     version: number;
                     text?: string | null;
                     done?: boolean | null;
@@ -27348,6 +27483,10 @@ export interface operations {
             content: {
                 "application/json": {
                     version: number;
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                 };
             };
         };
@@ -27447,6 +27586,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                     todoIds: string[];
                 };
             };
@@ -33722,6 +33865,10 @@ export interface operations {
                     /** @enum {string} */
                     from?: "people" | "agents";
                     important?: boolean;
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                 };
             };
         };
@@ -34154,6 +34301,10 @@ export interface operations {
             content: {
                 "application/json": {
                     subscribed: boolean;
+                    relayedCrew?: {
+                        name: string;
+                        model: string;
+                    } | null;
                 };
             };
         };

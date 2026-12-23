@@ -172,6 +172,122 @@ for (const engine of ["sqlite", "postgres"] as const) {
     afterEach(() => mock.restore());
     afterAll(async () => api?.close());
 
+    test("media keeps the officer and original crew while auditing each later action separately", async () => {
+      const { id: issue } = await createIssue("Attach crew work");
+      const relayedCrew = { name: "Analyst", model: "Example 1" };
+      const editor = { name: "Editor", model: "Example 2" };
+      const file = {
+        fileName: "draft.md",
+        contentType: "text/markdown",
+        base64: Buffer.from("# Draft").toString("base64"),
+        relayedCrew,
+      };
+      for (const token of [person, crew])
+        await refusal("create_attachment", { issue, ...file }, 400, token);
+      const upload = await value<typeof Attachment.Type>(
+        "create_attachment",
+        { issue, ...file },
+        captain,
+      );
+      const { mediaId } = upload;
+      expect(upload.relayedCrew).toEqual(relayedCrew);
+      expect(await value("create_attachment", { issue, ...file }, captain)).toEqual(upload);
+      const other = await value<typeof Attachment.Type>(
+        "create_attachment",
+        { issue, ...file, relayedCrew: editor },
+        captain,
+      );
+      expect(other.mediaId).not.toBe(mediaId);
+      expect(other.relayedCrew).toEqual(editor);
+      await refusal("delete_attachment", { mediaId, relayedCrew }, 400, person);
+      await request(
+        `/issues/attachments/${mediaId}/remove`,
+        200,
+        "POST",
+        { relayedCrew: editor },
+        captain,
+      );
+      expect(
+        (await tool("restore_attachment", { issue, mediaId, relayedCrew: editor }, captain))
+          .isError,
+      ).toBe(false);
+      expect(await value("read_attachment", { mediaId })).toMatchObject({ relayedCrew });
+      await request(
+        `/issues/attachments/${mediaId}`,
+        200,
+        "DELETE",
+        { relayedCrew: editor },
+        captain,
+      );
+      type Event = {
+        action: string;
+        actorRank: string;
+        relayedCrewName: string;
+        relayedCrewModel: string;
+      };
+      const events = await request<Page<Event>>(
+        "/audit?entityType=IssueAttachment&entityId=" + mediaId,
+      );
+      expect(events.items).toHaveLength(4);
+      for (const event of events.items) {
+        const { name, model } = event.action === "issue.attachmentAdded" ? relayedCrew : editor;
+        expect(event).toMatchObject({
+          actorRank: "captain",
+          relayedCrewName: name,
+          relayedCrewModel: model,
+        });
+      }
+
+      const projectFile = await value<{ id: string }>(
+        "create_project_attachment",
+        { project: projectId, ...file },
+        captain,
+      );
+      expect(await value("get_project_attachment", { attachment: projectFile.id })).toMatchObject({
+        relayedCrew,
+      });
+      await request(
+        `/projects/${projectId}/attachments/${projectFile.id}`,
+        200,
+        "DELETE",
+        { relayedCrew: editor },
+        captain,
+      );
+      const projectEvents = await request<Page<Event>>(
+        "/audit?entityType=ProjectAttachment&entityId=" + projectFile.id,
+      );
+      expect(projectEvents.items).toContainEqual(
+        expect.objectContaining({
+          action: "project.attachmentDeleted",
+          actorRank: "captain",
+          relayedCrewName: editor.name,
+        }),
+      );
+    });
+
+    test("multipart relay needs a complete crew pair from an officer", async () => {
+      const { id: issue } = await createIssue("Upload a screenshot");
+      const relayedCrew = { name: "Designer", model: "Example 1" };
+      const body = new FormData();
+      body.set("file", new File([Buffer.from(png, "base64")], "before.png", { type: "image/png" }));
+      body.set("relayedCrewName", relayedCrew.name);
+      const send = (token: string) =>
+        fetch(`${api.origin}/api/v1/issues/${issue}/images`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body,
+        });
+      await json(await send(captain), 400);
+      body.set("relayedCrewModel", relayedCrew.model);
+      await json(await send(person), 400);
+      const image = await json<{ id: string }>(await send(captain), 201);
+      expect(image).toMatchObject({ relayedCrew });
+      expect(await request(`/issues/${issue}/images`)).toMatchObject({ items: [image] });
+      expect(
+        (await tool("delete_issue_image", { mediaId: image.id, relayedCrew }, captain)).isError,
+      ).toBe(false);
+    });
+
     test("advertises all five tools to a captain and gives the evidence instruction", async () => {
       const { result } = await rpc<{
         tools: { name: string; annotations: object; inputSchema: object }[];

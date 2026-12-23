@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
+import { OptionalRelay, withCrew } from "./crew";
 import { onBackend } from "./db/selected";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
@@ -18,6 +19,7 @@ import { pageOf, Ref, Uuid } from "./validation";
 
 const Text = Schema.Trim.pipe(Schema.decodeTo(TodoText));
 export const Add = Schema.Struct({
+  relayedCrew: OptionalRelay,
   text: Schema.optional(Text),
   items: Schema.optional(
     Schema.Array(Schema.Struct({ text: Text })).check(
@@ -27,12 +29,14 @@ export const Add = Schema.Struct({
   ),
 });
 export const Edit = Schema.Struct({
+  relayedCrew: OptionalRelay,
   version: Version,
   text: Schema.optional(Text),
   done: Schema.optional(Schema.Boolean),
 });
-const Delete = Schema.Struct({ version: Version });
+export const DeleteTodo = Schema.Struct({ version: Version, relayedCrew: OptionalRelay });
 export const Reorder = Schema.Struct({
+  relayedCrew: OptionalRelay,
   todoIds: Schema.Array(Uuid).check(Schema.isMaxLength(todoMaximum)),
 });
 
@@ -42,33 +46,46 @@ export const list = (member: Member, reference: string) =>
     sqlite: ({ db }) => listTodosSqlite(db, member, reference),
   });
 
-export const add = (member: Member, reference: string, input: typeof Add.Type) =>
-  onBackend({
-    postgres: (db) =>
-      db.transaction((tx) => addTodos(postgresTodoStore(tx), member, reference, input)),
-    sqlite: (activity) => addTodosSqlite(activity, member, reference, input),
-  });
+export const add = (caller: Member, reference: string, input: typeof Add.Type) =>
+  Effect.flatMap(withCrew(caller, input.relayedCrew), (member) =>
+    onBackend({
+      postgres: (db) =>
+        db.transaction((tx) => addTodos(postgresTodoStore(tx), member, reference, input)),
+      sqlite: (activity) => addTodosSqlite(activity, member, reference, input),
+    }),
+  );
 
 export function edit(
-  member: Member,
+  caller: Member,
   reference: string,
   id: string,
-  input: typeof Edit.Type | typeof Delete.Type,
+  input: typeof Edit.Type | typeof DeleteTodo.Type,
   remove = false,
 ) {
-  return onBackend({
-    postgres: (db) =>
-      db.transaction((tx) => editTodo(postgresTodoStore(tx), member, reference, id, input, remove)),
-    sqlite: (activity) => editTodoSqlite(activity, member, reference, id, input, remove),
-  });
+  return Effect.flatMap(withCrew(caller, input.relayedCrew), (member) =>
+    onBackend({
+      postgres: (db) =>
+        db.transaction((tx) =>
+          editTodo(postgresTodoStore(tx), member, reference, id, input, remove),
+        ),
+      sqlite: (activity) => editTodoSqlite(activity, member, reference, id, input, remove),
+    }),
+  );
 }
 
-export const reorder = (member: Member, reference: string, requested: readonly string[]) =>
-  onBackend({
-    postgres: (db) =>
-      db.transaction((tx) => reorderTodos(postgresTodoStore(tx), member, reference, requested)),
-    sqlite: (activity) => reorderTodosSqlite(activity, member, reference, requested),
-  });
+export const reorder = (
+  caller: Member,
+  reference: string,
+  requested: readonly string[],
+  relayedCrew?: Member["relayedCrew"],
+) =>
+  Effect.flatMap(withCrew(caller, relayedCrew), (member) =>
+    onBackend({
+      postgres: (db) =>
+        db.transaction((tx) => reorderTodos(postgresTodoStore(tx), member, reference, requested)),
+      sqlite: (activity) => reorderTodosSqlite(activity, member, reference, requested),
+    }),
+  );
 
 const params = { reference: Ref };
 const todoParams = { ...params, todoId: Uuid };
@@ -94,7 +111,7 @@ export const todoGroup = HttpApiGroup.make("todos")
     }),
     HttpApiEndpoint.post("deleteTodo", "/issues/:reference/todos/:todoId/delete", {
       params: todoParams,
-      payload: Delete,
+      payload: DeleteTodo,
       success: Todo,
       error: endpointErrors,
     }),
@@ -136,7 +153,7 @@ export const todoHandlers = (
     .handle("orderTodos", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          reorder(member, params.reference, payload.todoIds),
+          reorder(member, params.reference, payload.todoIds, payload.relayedCrew),
         ),
       ),
     );
