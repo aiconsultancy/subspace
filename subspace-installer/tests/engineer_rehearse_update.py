@@ -20,8 +20,10 @@ with --deployment, deploy-repo selects an already-merged deployment commit whose
 candidate, rather than opening and following a forge pull request. Its pins are checked; its reachability from the
 deployment repository's default branch is not proven, and its evidence says so. integrate is skipped: a fork base is refused.
 A question is answered locally (--answer). The journal is a fresh state directory of its own, never a fleet's.
-Shareable evidence goes to /root/engineer-acceptance/: the plan, its selection and digest, each step and the pair
-receipts, the inputs and the tool versions. A rehearsal READY is not a production READY.
+Shareable evidence goes to /root/engineer-acceptance/ as a closed projection: commit SHAs, digests, counts, check
+names and states, with no URL, path, raw planner result or exception text (a failure is shared as its check's name
+and its exception's class). Any other field is refused. The full records and failure texts go to the root-only
+private diagnostics. A rehearsal READY is not a production READY.
 
 --scratch is a dedicated, size-capped tmpfs (bounded_scratch verifies it). The faithful choice is the Engineer's own
 update scratch, engineer_model.UPDATE_SCRATCH (/var/lib/subspace-fleet/engineer/pairs), which check_installation uses,
@@ -122,6 +124,151 @@ SYNTHETIC = "synthetic: made in a throwaway mirror copy for this rehearsal only;
 def synthetic_tag(args):
     """The rehearsal's synthetic release tag for the candidate, as the evidence records it."""
     return {"name": args.synthetic_release_tag, "commit": args.candidate[0], "note": SYNTHETIC}
+
+
+# The shareable evidence is a closed projection: every field it may hold is named here with a fixed type, and any
+# other field, or a value of another type, is refused (fail closed) rather than dropped. Commit SHAs, digests, counts,
+# check names and the harness's own label constants only: no URL, path, raw planner result or exception text. The
+# full internal records go to the root-only private diagnostics.
+SHA, DIGEST = "sha", "digest"
+NAME, COUNT, INTEGER, SECONDS, FLAG, VERSION = "name", "count", "integer", "seconds", "flag", "version"
+
+
+class Unshareable(Exception):
+    """A value outside the shareable evidence's closed projection."""
+
+
+def optional(spec):
+    return ("optional", spec)
+
+
+def label_spec(words):
+    """The rehearsal label, its stand-ins and skipped steps limited to the harness's own words."""
+    return {"standIns": [frozenset(words["standIns"])], "skipped": [frozenset(words["skipped"])],
+            "syntheticReleaseTag": {"name": NAME, "commit": SHA, "note": frozenset({SYNTHETIC})}}
+
+
+def closed(value, spec, where):
+    """value, proved to fit spec exactly, or raise Unshareable naming the first field that does not."""
+    import re
+
+    patterns = {SHA: r"[0-9a-f]{40}", DIGEST: r"[0-9a-f]{64}", NAME: r"[A-Za-z0-9][A-Za-z0-9._:+-]{0,79}",
+                VERSION: r"[A-Za-z0-9][A-Za-z0-9 ._()+/-]{0,79}"}
+    if isinstance(spec, tuple):
+        return value is None or closed(value, spec[1], where)
+    if isinstance(spec, dict):
+        if not isinstance(value, dict):
+            raise Unshareable(f"{where} must be an object")
+        for key in value:
+            if key not in spec:
+                raise Unshareable(f"{where}.{key} is not a shareable field")
+            closed(value[key], spec[key], f"{where}.{key}")
+        return True
+    if isinstance(spec, list):
+        if not isinstance(value, list):
+            raise Unshareable(f"{where} must be a list")
+        for index, item in enumerate(value):
+            closed(item, spec[0], f"{where}[{index}]")
+        return True
+    if isinstance(spec, frozenset):
+        ok = isinstance(value, str) and value in spec
+    elif spec in patterns:
+        ok = isinstance(value, str) and re.fullmatch(patterns[spec], value) is not None and "//" not in value
+    elif spec == FLAG:
+        ok = isinstance(value, bool)
+    elif spec in (COUNT, INTEGER, SECONDS):
+        ok = isinstance(value, (int, float) if spec == SECONDS else int) and not isinstance(value, bool) \
+            and (spec == INTEGER or value >= 0)
+    else:
+        raise Unshareable(f"{where} has no shareable type")
+    if not ok:
+        raise Unshareable(f"{where} is not a shareable {spec if isinstance(spec, str) else 'label word'}")
+    return True
+
+
+def share(evidence, name, value, spec, internal):
+    """Write value as shareable evidence once it fits spec; the internal record goes only to private diagnostics."""
+    import json
+
+    evidence.private_text(name, json.dumps(internal, indent=1, default=str))
+    closed(value, spec, name)
+    evidence.write(name, value)
+
+
+@contextmanager
+def check(evidence, name):
+    """Run a check of the rehearsal: a failure is shared as the check's name and the exception's class only; its
+    full text goes to the private diagnostics."""
+    import traceback
+
+    from engineer_evidence import Failure
+
+    try:
+        yield
+    except Exception as error:
+        evidence.private_text(f"failure-{name}.txt", "".join(traceback.format_exception(error)))
+        raise Failure(f"{name}: {type(error).__name__}") from None
+
+
+VERSIONS = {"python": VERSION, "git": VERSION, "bwrap": VERSION, "os": VERSION}
+COMMITS = {"subspace": SHA, "stargate": SHA}
+STEPS = [{"name": NAME, "state": NAME, "attempts": COUNT}]
+RESOLUTIONS = [{"subspace": optional(SHA), "stargate": optional(SHA), "subspaceTag": optional(NAME), "matches": FLAG}]
+
+
+def shared_steps(summary):
+    return [{"name": step.get("name"), "state": step.get("state"), "attempts": step.get("attempts")}
+            for step in summary.get("steps") or []]
+
+
+def shared_resolutions(found):
+    def commit(target, name):
+        return ((target or {}).get(name) or {}).get("commit")
+
+    return [{"subspace": commit(entry["target"], "subspace"), "stargate": commit(entry["target"], "stargate"),
+             "subspaceTag": ((entry["target"] or {}).get("subspace") or {}).get("tag") or None,
+             "matches": entry["matches"]} for entry in found]
+
+
+def update_specs(words):
+    label = label_spec(words)
+    inputs = {"rehearsal": label, "installed": COMMITS, "candidate": COMMITS, "stargateRelease": optional(NAME),
+              "syntheticReleaseTag": label["syntheticReleaseTag"], "deployment": optional({"commit": SHA}),
+              "answer": NAME, "bunDigest": DIGEST, "settingsDigest": DIGEST, "installedIsFixture": FLAG}
+    selected = optional({"components": {"subspace": {"commit": SHA}, "stargate": {"commit": SHA}},
+                         "deployment": {"commit": SHA}})
+    plan = {"rehearsal": label, "plan": optional(COUNT), "state": optional(NAME), "selectedDigest": optional(DIGEST),
+            "selected": selected, "steps": STEPS, "pairReceipts": [{"name": NAME, "exitCode": optional(INTEGER)}],
+            "decisions": COUNT, "resolutions": RESOLUTIONS, "runs": COUNT}
+    line = {"rehearsal": label, "plan": optional(COUNT), "state": optional(NAME), "selectedDigest": optional(DIGEST)}
+    return inputs, plan, line
+
+
+def shared_inputs(args, inputs):
+    from engineer_plans import digest
+
+    return {"rehearsal": rehearsal_label(args), "installed": dict(zip(("subspace", "stargate"), args.installed)),
+            "candidate": dict(zip(("subspace", "stargate"), args.candidate)),
+            "stargateRelease": args.stargate_release or None,
+            "syntheticReleaseTag": synthetic_tag(args),
+            "deployment": {"commit": args.deployment[1]} if args.deployment else None, "answer": args.answer,
+            "bunDigest": inputs.bun_digest, "settingsDigest": digest(inputs.wire()),
+            "installedIsFixture": inputs.installed is None}
+
+
+def shared_plan(summary, found, results):
+    selected = summary.get("selected")
+    if selected is not None:
+        selected = {"components": {name: {"commit": (entry or {}).get("commit")}
+                                   for name, entry in (selected.get("components") or {}).items()},
+                    **({"deployment": {"commit": selected["deployment"].get("commit")}}
+                       if selected.get("deployment") else {})}
+    return {"rehearsal": summary["rehearsal"], "plan": summary.get("plan"), "state": summary.get("state"),
+            "selectedDigest": summary.get("selectedDigest"), "selected": selected, "steps": shared_steps(summary),
+            "pairReceipts": [{"name": receipt.get("name"), "exitCode": receipt.get("exitCode")}
+                             for receipt in summary.get("pairReceipts") or []],
+            "decisions": len(summary.get("decisions") or []), "resolutions": shared_resolutions(found),
+            "runs": len(results)}
 
 
 def rehearsal_label(args):
@@ -410,6 +557,8 @@ def rehearse(args, *, run, clock, make_steps, wall=None, mkdtemp=None):
 
     if not args.yes:
         sys.exit("engineer-rehearse-update: the rehearsal changes the VM: pass --yes")
+    words = {"standIns": (*STAND_INS, "deploy-repo"), "skipped": SKIPPED}
+    inputs_spec, plan_spec, line_spec = update_specs(words)
     refuse_credentials(args, "engineer-rehearse-update")
     require_state_chain(args.state, "engineer-rehearse-update")
     mkdtemp = mkdtemp or (lambda parent: anchored_mkdtemp(parent, "rehearsal-"))
@@ -420,27 +569,36 @@ def rehearse(args, *, run, clock, make_steps, wall=None, mkdtemp=None):
 
         with interrupt_on_termination(), acceptance_lock(args.lock), \
                 Evidence(args.out, "rehearse-update", run, clock) as evidence:
-            inputs = read_inputs(args.fixtures, args.bun, args.bun_cache)
-            evidence.write("inputs.json", {"rehearsal": label, **inputs_record(args, inputs)})
-            evidence.write("versions.json", versions(evidence.run))
-            args.state.mkdir(mode=0o700, parents=True, exist_ok=True)
-            state = mkdtemp(args.state)
-            refuse_used_state(state)
+            with check(evidence, "inputs"):
+                inputs = read_inputs(args.fixtures, args.bun, args.bun_cache)
+                share(evidence, "inputs.json", shared_inputs(args, inputs), inputs_spec,
+                      {"rehearsal": label, **inputs_record(args, inputs)})
+                tools = versions(evidence.run)
+                share(evidence, "versions.json", tools, VERSIONS, tools)
+            with check(evidence, "state"):
+                args.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+                state = mkdtemp(args.state)
+                refuse_used_state(state)
             found = []
-            base = base_for(args, inputs, digest)
-            with make_steps(args, inputs, state, found) as steps, \
-                    closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
-                results = drive(db, steps, base=base, state=state, option=args.answer,
-                                clock=wall or time.time)
-                last = results[-1] if results else {}
-                summary = plan_evidence(db, last.get("plan"), label)
-            evidence.write("plan.json", {**summary, "resolutions": found, "runs": results})
-            if found and not found[-1]["matches"]:
-                raise Failure("release resolution over the mirrors did not pick the named candidate at "
-                              f"{args.synthetic_release_tag}")
-            if summary.get("state") != "ready":
-                raise Failure(f"the plan ended {summary.get('state') or 'without a plan'}, not ready")
-            line = {key: summary[key] for key in ("rehearsal", "plan", "state", "selectedDigest")}
+            with check(evidence, "plan"):
+                base = base_for(args, inputs, digest)
+                with make_steps(args, inputs, state, found) as steps, \
+                        closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
+                    results = drive(db, steps, base=base, state=state, option=args.answer,
+                                    clock=wall or time.time)
+                    last = results[-1] if results else {}
+                    summary = plan_evidence(db, last.get("plan"), label)
+                share(evidence, "plan.json", shared_plan(summary, found, results), plan_spec,
+                      {**summary, "resolutions": found, "runs": results})
+            with check(evidence, "resolution"):
+                if found and not found[-1]["matches"]:
+                    raise Failure("release resolution over the mirrors did not pick the named candidate at "
+                                  f"{args.synthetic_release_tag}")
+            with check(evidence, "ready"):
+                if summary.get("state") != "ready":
+                    raise Failure(f"the plan ended {summary.get('state') or 'without a plan'}, not ready")
+                line = {key: summary[key] for key in ("rehearsal", "plan", "state", "selectedDigest")}
+                closed(line, line_spec, "summary")
             print(json.dumps(line, sort_keys=True))
         return int(bool(evidence.failures))
     except Failure as error:

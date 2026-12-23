@@ -207,9 +207,8 @@ class EntryTests(unittest.TestCase):
 
         output, errors = StringIO(), StringIO()
         with redirect_stdout(output), redirect_stderr(errors):
-            code = rehearsal.rehearse(self.args, run=run, clock=lambda: 0,
-                                      make_steps=lambda args, _inputs, _state, _found: nullcontext(fake_steps(args)[0]),
-                                      **patches)
+            patches.setdefault("make_steps", lambda args, _inputs, _state, _found: nullcontext(fake_steps(args)[0]))
+            code = rehearsal.rehearse(self.args, run=run, clock=lambda: 0, **patches)
         return code, output.getvalue(), errors.getvalue()
 
     def test_without_the_disposable_marker_nothing_is_created(self):
@@ -323,6 +322,39 @@ class EntryTests(unittest.TestCase):
                                                          "note": rehearsal.SYNTHETIC})
         self.assertEqual(json.loads((run / "versions.json").read_text())["git"], "git 1.0")
         self.assertEqual((run / "outcome.txt").read_text(), "passed\n")
+        shared = "".join(path.read_text() for path in run.iterdir()) + output
+        for leak in ("https://", "10.50.60.11", "repository", "receipts\"", "remaining"):
+            self.assertNotIn(leak, shared)  # the planner's raw results and the repository URLs stay private
+        self.assertEqual(plan["selected"]["components"]["subspace"], {"commit": CANDIDATE[0]})
+
+    def test_r7_an_exception_message_and_planted_urls_never_reach_the_shared_output(self):
+        secret = "https://user:password@example.com/private.git"
+
+        @contextmanager
+        def raising(*_):
+            raise RuntimeError(f"planner result {{'repository': '{secret}'}} at /srv/private/path")
+            yield
+
+        with patch("engineer_acceptance_update.require_disposable"), \
+                patch.object(rehearsal, "read_inputs", return_value=Inputs()):
+            code, output, errors = self.rehearse(make_steps=raising)
+        self.assertEqual(code, 1)
+        [run] = [path for path in self.args.out.iterdir() if path.is_dir()]
+        shared = "".join(path.read_text() for path in run.iterdir()) + output + errors
+        for leak in ("example.com", "password", "/srv/private", "planner result"):
+            self.assertNotIn(leak, shared)
+        self.assertIn("failed: plan: RuntimeError", shared)
+        [private] = [path for path in (self.root / "evidence-private").iterdir() if path.is_dir()]
+        self.assertIn("/srv/private/path", (private / "failure-plan.txt").read_text())
+
+    def test_r7_a_planted_url_in_a_projected_field_is_refused(self):
+        _, plan_spec, _ = rehearsal.update_specs({"standIns": rehearsal.STAND_INS, "skipped": rehearsal.SKIPPED})
+        for planted in ({"state": "https://user:password@example.com/x"}, {"steps": [{"name": "file:///srv/x"}]},
+                        {"selected": {"components": {"subspace": {"commit": CANDIDATE[0],
+                                                                  "repository": "https://example.com/x"}}}},
+                        {"raw": {"result": {}}}):
+            with self.subTest(planted=planted), self.assertRaises(rehearsal.Unshareable):
+                rehearsal.closed(planted, plan_spec, "plan.json")
 
 
 

@@ -2,7 +2,7 @@
 """The private upstream handoff rehearsal over file:// fixture mirrors, with the checks run locally: the real run
 needs a disposable guest with the Engineer's check group and supervisor."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -358,9 +358,82 @@ class HandoffTests(unittest.TestCase):
                 code = handoff.rehearse(args, run=lambda *a, **k: SimpleNamespace(returncode=0, stdout="t 1\n"),
                                         clock=lambda: 0, prepare=lambda *_: {}, owner=self.owner)
             self.assertEqual(code, 1, f"the handoff passed with its {name} disagreeing")
-            reported = errors.getvalue() + out.getvalue()
+            shared = errors.getvalue() + out.getvalue()
+            self.assertIn("failed: verify: Failure", shared)  # the shared outcome names the check and class only
+            private = max((self.root / "evidence-private").iterdir(), key=lambda path: path.stat().st_mtime_ns)
+            reported = (private / "failure-verify.txt").read_text()  # the reason, in the private diagnostics
             self.assertIn(f"{name} disagree" if name in ("merge commit", "fork main", "selected") else f"{name}: ",
                           reported)
+
+    def shared_text(self):
+        [out] = [path for path in (self.root / "evidence").iterdir() if path.is_dir()] if (self.root / "evidence").exists() \
+            else [None]
+        return "".join(path.read_text() for path in sorted(out.iterdir())), out
+
+    def run_rehearsal(self, **patches):
+        def run(*argv, timeout, capture):
+            return SimpleNamespace(returncode=0, stdout="tool 1.0\n")
+
+        output, errors = StringIO(), StringIO()
+        with patch("engineer_acceptance_update.require_disposable"), redirect_stdout(output), redirect_stderr(errors), \
+                patch.multiple(handoff, **patches) if patches else nullcontext():
+            code = handoff.rehearse(self.args, run=run, clock=lambda: 0, prepare=self.prepare, owner=self.owner)
+        return code, output.getvalue() + errors.getvalue()
+
+    def test_r7_a_passing_run_shares_only_the_closed_projection(self):
+        code, printed = self.run_rehearsal()
+        self.assertEqual(code, 0, printed)
+        shared, out = self.shared_text()
+        for leak in ("file://", "https://", str(self.root), "Integrate upstream", "Upstream-Base", "refs/heads"):
+            self.assertNotIn(leak, shared + printed.split("Evidence:")[0])
+        evidence = json.loads((out / "handoff.json").read_text())
+        [pull] = evidence["pulls"]
+        self.assertEqual((evidence["checksPassed"], evidence["checksRun"]), (1, 1))  # the guests' 15/15 here
+        self.assertEqual({pull["mergeCommit"], evidence["fork"]["main"], evidence["integrate"]["mergedCommit"]},
+                         {evidence["integrate"]["mergedCommit"]})
+        self.assertEqual((pull["state"], pull["ci"][-1]["conclusion"]), ("merged", "success"))
+        line = json.loads(printed.splitlines()[0])
+        self.assertEqual(line["mergedCommit"], evidence["integrate"]["mergedCommit"])
+
+    def test_r7_planted_urls_a_planner_result_and_an_exception_message_never_reach_the_shared_output(self):
+        real = handoff.handoff
+        secret = "https://user:password@example.com/private.git"
+
+        def planted(*args, **kwargs):
+            summary = real(*args, **kwargs)
+            summary["pulls"][0]["state"] = secret  # a URL where a name belongs: refused, not shared
+            return summary
+
+        code, printed = self.run_rehearsal(handoff=planted)
+        shared, _ = self.shared_text()
+        self.assertEqual(code, 1)
+        self.assertNotIn("example.com", shared + printed)
+        self.assertIn("handoff: Unshareable", shared)
+        for path in list((self.root / "evidence").iterdir()):
+            __import__("shutil").rmtree(path)
+
+        def raising(*_args, **_kwargs):
+            raise RuntimeError(f"planner said {{'result': {{'repository': '{secret}'}}}} at /srv/private/path")
+
+        code, printed = self.run_rehearsal(handoff=raising)
+        shared, _ = self.shared_text()
+        self.assertEqual(code, 1)
+        for leak in ("example.com", "password", "/srv/private", "planner said"):
+            self.assertNotIn(leak, shared + printed)
+        self.assertIn("handoff: RuntimeError", shared)
+        [private] = list((self.root / "evidence-private").iterdir())[-1:]
+        self.assertIn("/srv/private/path", (private / "failure-handoff.txt").read_text())
+
+    def test_r7_a_field_outside_the_projection_is_refused_not_dropped(self):
+        from engineer_rehearse_update import Unshareable, closed
+
+        _, spec, _ = handoff.handoff_specs()
+        with self.assertRaisesRegex(Unshareable, r"handoff.json.raw is not a shareable field"):
+            closed({"runs": 1, "raw": {"result": {}}}, spec, "handoff.json")
+        for planted in ({"fork": {"head": "file:///srv/fork.git"}}, {"reviews": [{"number": 1, "ci": "https://x.y/z"}]},
+                        {"pulls": [{"number": 1, "state": "user:password@example.com"}]}):
+            with self.subTest(planted=planted), self.assertRaises(Unshareable):
+                closed(planted, spec, "handoff.json")
 
     def upstream_with(self, files):
         """A one-commit upstream holding files {path: (mode, content)}, links included: its URL and commit."""

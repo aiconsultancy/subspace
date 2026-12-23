@@ -36,7 +36,9 @@ the Engineer's uid, gid and exact groups, and then makes the fork and the local 
 through integrate, with its source cache in a temporary directory under the scratch, as check_installation does. Its
 checks and privileged commands escalate through sudo -n, as in production, so a guest whose Engineer has no sudo rule
 fails up front. The child may import from the root-owned source archive, which must be readable by the Engineer. It
-writes only its own state and scratch; root writes inputs.json, handoff.json and the evidence from its JSON result.
+writes only its own state and scratch; root writes inputs.json, handoff.json and the evidence from its JSON result,
+as the same closed projection as the update rehearsal's (SHAs, counts, check names and states; never a URL, path,
+pull request text or exception text), with the full records in the private diagnostics.
 
 The candidate is rarely a tagged release, so name a synthetic release tag for it (--synthetic-release-tag, matching
 the stable pattern subspace-desktop-vX.Y.Z and newer than every other such tag in the mirror). Create that tag only in
@@ -620,6 +622,62 @@ def integrate_step(summary):
     return next((step for step in summary.get("steps", []) if step["name"] == "integrate:subspace"), {})
 
 
+def handoff_specs():
+    """The handoff's closed shareable projection: inputs, handoff.json and the summary line."""
+    from engineer_rehearse_update import (COMMITS, COUNT, FLAG, INTEGER, NAME, RESOLUTIONS, SECONDS, SHA, STEPS,
+                                          label_spec, optional)
+
+    label = label_spec(LABEL)
+    inputs = {"rehearsal": label, "installed": COMMITS, "candidate": COMMITS,
+              "syntheticReleaseTag": label["syntheticReleaseTag"]}
+    integrate = {"state": optional(NAME), "attempts": optional(COUNT), "mergedCommit": optional(SHA),
+                 "testedHead": optional(SHA), "upstreamBase": optional(SHA), "incorporatedUpstream": optional(SHA),
+                 "intendedUpstream": optional(SHA), "pullRequest": optional(COUNT), "repairs": optional(COUNT),
+                 "incorporationVerified": optional(FLAG), "testedTreeMatches": optional(FLAG),
+                 "checks": [{"run": COUNT, "failed": COUNT}]}
+    ci = {"conclusion": NAME, "head": optional(SHA),
+          "checks": [{"name": NAME, "exitCode": optional(INTEGER), "durationSeconds": optional(SECONDS)}]}
+    pull = {"number": COUNT, "state": NAME, "mergeCommit": optional(SHA), "testedHead": optional(SHA), "ci": [ci]}
+    shared = {"rehearsal": label, "plan": optional(COUNT), "state": optional(NAME), "steps": STEPS,
+              "integrate": integrate, "pulls": [pull],
+              "reviews": [{"number": COUNT, "ci": NAME, "merged": optional(SHA)}],
+              "fork": {"head": SHA, "main": optional(SHA)}, "resolutions": RESOLUTIONS, "runs": COUNT,
+              "checksPassed": COUNT, "checksRun": COUNT}
+    line = {"rehearsal": label, "plan": optional(COUNT), "integrate": optional(NAME), "pulls": COUNT,
+            "mergedCommit": optional(SHA)}
+    return inputs, shared, line
+
+
+def shared_handoff(summary):
+    """handoff.json's projection of the internal summary: names, states, counts and commit SHAs."""
+    from engineer_rehearse_update import shared_resolutions, shared_steps
+
+    integrate = integrate_step(summary)
+    result = integrate.get("result") or {}
+    keys = ("mergedCommit", "testedHead", "upstreamBase", "incorporatedUpstream", "intendedUpstream", "pullRequest",
+            "repairs", "incorporationVerified", "testedTreeMatches")
+    main = next((line.split(" ", 1)[1] for line in (summary.get("fork") or {}).get("refs", [])
+                 if line.startswith("refs/heads/main ")), None)
+    pulls = [{"number": pull.get("number"), "state": pull.get("state"), "mergeCommit": pull.get("merge_commit_sha"),
+              "testedHead": pull.get("tested_head"),
+              "ci": [{"conclusion": run.get("conclusion"), "head": run.get("head"),
+                      "checks": [{"name": item.get("name"), "exitCode": item.get("exitCode"),
+                                  "durationSeconds": item.get("durationSeconds")} for item in run.get("checks") or []]}
+                     for run in pull.get("ci") or []]} for pull in summary.get("pulls") or []]
+    checks = [item for pull in pulls for run in pull["ci"] for item in run["checks"]]
+    return {"rehearsal": summary.get("rehearsal"), "plan": summary.get("plan"), "state": summary.get("state"),
+            "steps": shared_steps(summary),
+            "integrate": {"state": integrate.get("state"), "attempts": integrate.get("attempts"),
+                          **{key: result.get(key) for key in keys if key in result},
+                          "checks": [{"run": item.get("run"), "failed": item.get("failed")}
+                                     for item in result.get("checks") or []]},
+            "pulls": pulls, "reviews": [{"number": item.get("number"), "ci": item.get("ci"), "merged": item.get("merged")}
+                                        for item in summary.get("reviews") or []],
+            "fork": {"head": (summary.get("fork") or {}).get("head"), "main": main},
+            "resolutions": shared_resolutions(summary.get("resolutions") or []), "runs": len(summary.get("runs") or []),
+            "checksPassed": sum(1 for item in checks if item["exitCode"] == 0), "checksRun": len(checks)}
+
+
 def rehearse(args, *, run, clock, prepare, owner=engineer_identity):
     """Prove the VM disposable, then rehearse the handoff under the acceptance lock into an Evidence."""
     import json
@@ -627,8 +685,9 @@ def rehearse(args, *, run, clock, prepare, owner=engineer_identity):
     from engineer_acceptance import acceptance_lock
     from engineer_acceptance_update import require_disposable
     from engineer_evidence import Evidence, Failure, interrupt_on_termination
-    from engineer_rehearse_update import (refuse_credentials, refuse_used_state, require_engineer_scratch,
-                                          require_state_chain, synthetic_tag, versions)
+    from engineer_rehearse_update import (VERSIONS, check, closed, refuse_credentials, refuse_used_state,
+                                          require_engineer_scratch, require_state_chain, share, synthetic_tag,
+                                          versions)
 
     if not args.yes:
         sys.exit("engineer-rehearse-handoff: the rehearsal changes the VM: pass --yes")
@@ -641,24 +700,30 @@ def rehearse(args, *, run, clock, prepare, owner=engineer_identity):
         require_disposable(args.marker)
         with interrupt_on_termination(), acceptance_lock(args.lock), \
                 Evidence(args.out, "rehearse-handoff", run, clock) as evidence:
-            evidence.write("inputs.json", {"rehearsal": label(args), "subspaceRepository": args.subspace_repo,
-                                           "stargateRepository": args.stargate_repo,
-                                           "installed": dict(zip(("subspace", "stargate"), args.installed)),
-                                           "candidate": dict(zip(("subspace", "stargate"), args.candidate)),
-                                           "syntheticReleaseTag": synthetic_tag(args)})
-            evidence.write("versions.json", versions(evidence.run))
-            state = fresh_state(args.state, identity)
-            refuse_used_state(state)
-            try:
+            inputs_spec, handoff_spec, line_spec = handoff_specs()
+            commits = {"installed": dict(zip(("subspace", "stargate"), args.installed)),
+                       "candidate": dict(zip(("subspace", "stargate"), args.candidate))}
+            with check(evidence, "inputs"):
+                share(evidence, "inputs.json",
+                      {"rehearsal": label(args), **commits, "syntheticReleaseTag": synthetic_tag(args)}, inputs_spec,
+                      {"rehearsal": label(args), "subspaceRepository": args.subspace_repo,
+                       "stargateRepository": args.stargate_repo, **commits, "syntheticReleaseTag": synthetic_tag(args)})
+                tools = versions(evidence.run)
+                share(evidence, "versions.json", tools, VERSIONS, tools)
+            with check(evidence, "state"):
+                state = fresh_state(args.state, identity)
+                refuse_used_state(state)
+            with check(evidence, "handoff"):
                 summary = handoff(args, state, **prepare(args, state))
-            except (LookupError, RuntimeError, ValueError) as error:
-                raise Failure(str(error)) from None
-            evidence.write("handoff.json", summary)
-            integrate, found = integrate_step(summary), disagreements(summary)
-            if found:
-                raise Failure("the handoff did not complete: " + "; ".join(found))
-            print(json.dumps({"rehearsal": label(args), "plan": summary["plan"], "integrate": integrate["state"],
-                              "pulls": len(summary["pulls"])}, sort_keys=True))
+                share(evidence, "handoff.json", shared_handoff(summary), handoff_spec, summary)
+            with check(evidence, "verify"):
+                integrate, found = integrate_step(summary), disagreements(summary)
+                if found:
+                    raise Failure("the handoff did not complete: " + "; ".join(found))
+                line = {"rehearsal": label(args), "plan": summary["plan"], "integrate": integrate["state"],
+                        "pulls": len(summary["pulls"]), "mergedCommit": (integrate.get("result") or {}).get("mergedCommit")}
+                closed(line, line_spec, "summary")
+            print(json.dumps(line, sort_keys=True))
         return int(bool(evidence.failures))
     except Failure as error:
         print(f"engineer-rehearse-handoff: {error}", file=sys.stderr)
