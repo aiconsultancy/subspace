@@ -158,14 +158,18 @@ def worst(verdicts):
 
 
 def off_target(selected, published):
-    """Whether a status positively shows other pins or failing health: every selected component's running commit
-    known, and either one differs or health is reported not ok. Unknown or partial status shows nothing."""
-    try:
-        components, running, ok = selected["components"], published["components"], published["health"]["ok"]
-        known = bool(components) and all(type(running[name]["running"]) is str for name in components)
-        return known and type(ok) is bool and not running_target(selected, published)
-    except (KeyError, TypeError):
+    """Known wrong revisions and explicit health failures count even when another revision is unknown."""
+    if (published.get("health") or {}).get("ok") is False:
+        return True
+    running = published.get("components")
+    if not isinstance(running, dict):
         return False
+    for name, pin in selected["components"].items():
+        component = running.get(name)
+        revision = component.get("running") if isinstance(component, dict) else None
+        if isinstance(revision, str) and revision and revision != pin["commit"]:
+            return True
+    return False
 
 
 def owned(target, entry, run):
@@ -627,12 +631,9 @@ class Rollouts:
             return False
         completing = (expected and expected.state not in FINAL
                       and document["state"] == RolloutState.DONE.value)
-        replayable = completing and (expected.state is RolloutState.CANARY_VERIFY or self.drifted_canary(expected))
-        if admitted and completing and not replayable:
-            # Rolling completion is durable once admitted even on a lost acknowledgement.
-            admitted = self.move(expected, RolloutState.DONE, "done", "monitor")
+        # Keep the last gate replayable until the exchange accepts the terminal document.
         if admitted and self.exchange.write_rollout(self.settings.scope, document, version):
-            if replayable:
+            if completing:
                 self.complete_published(expected)
             return True
         if fresh and not claiming and expected is None:
@@ -875,8 +876,6 @@ class Rollouts:
                     self.store.confirm_shared(rollout, self.now())
                     rollout = self.store.get(rollout.id)
                 following = after(state, rollout)
-                # A canary-only rollout must still be able to halt on an expired receipt
-                # after a lost final publication. Keep that gate replayable until the write wins.
                 if following is RolloutState.DONE:
                     return rollout
                 self.move(rollout, following, following.value, "monitor" if following in FINAL else "continue")
@@ -932,7 +931,9 @@ class Rollouts:
             recorded = (target.verification or {}).get("at")
             # A takeover can import HEALTHY without the receipt. The peer must then supply
             # fresh proof before the holder can accept that result.
-            expired = receipt and (type(recorded) is not int or recorded < self.now() - self.settings.stale_seconds)
+            rolling = rollout.state is RolloutState.ROLLING or rollout.halted_in is RolloutState.ROLLING
+            expired = receipt and not rolling and (
+                type(recorded) is not int or recorded < self.now() - self.settings.stale_seconds)
             pending = Verdict.FAILED if expired else Verdict.WAITING
             status = self.fresh(fleet, rollout)
             if not status:
@@ -954,7 +955,7 @@ class Rollouts:
                 verified = verification.get("at") if isinstance(verification, dict) else None
                 if not target.deploy_key and not (isinstance(entry, dict) and entry.get("key")):
                     return Verdict.FAILED
-                if (type(verified) is int and verified < self.now() - self.settings.stale_seconds
+                if (not rolling and type(verified) is int and verified < self.now() - self.settings.stale_seconds
                         and entry.get("key") == run.get("key") == target.deploy_key
                         and run.get("attempts") == (target.verification or {}).get("attempt")):
                     return Verdict.FAILED

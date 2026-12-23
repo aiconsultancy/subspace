@@ -544,6 +544,20 @@ class ProofTest(Harness):
         self.assertEqual(a.store.get(context.rollout).state, S.ROLLING)
         return a, target, context
 
+    def test_partial_survey_still_invalidates_a_winning_check_on_known_failure(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        name = next(iter(PREVIOUS))
+        for components in ({name: {"running": PREVIOUS[name]}}, {}):
+            at = self.time
+            a.record._snapshot = lambda db: {"fleet": "fleet-a", "components": components,
+                                             "health": {"at": at, "ok": bool(components), "failing": []}}
+            self.round()
+            self.assertEqual(a.target("fleet-a").verification["unhealthyAt"], at)
+        self.assertFalse(a.record.accept_proof(a.db, settled, context))
+
     def test_lost_status_after_restart_cannot_publish_stale_success(self):
         a, _, _ = self.interrupt_completion()
         self.restart(a)
@@ -1017,7 +1031,7 @@ class ReportTest(Harness):
         self.assertEqual((b.steps(), fleet["fleet-c"].steps()), ([], []), "members report no steps")
         self.quiet()
 
-    def test_a_lost_final_publication_meeting_drift_without_a_standby_reports_nothing_until_it_is_published(self):
+    def test_a_lost_final_publication_reports_drift_before_completion(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(), standby=None)
         a, b = fleet["fleet-a"], fleet["fleet-b"]
         view = self.losing(a, "rollout", lambda document: document["state"] == S.DONE.value)
@@ -1032,15 +1046,16 @@ class ReportTest(Harness):
 
         view.write = drifting
         self.run_until(lambda: view.lost)
-        self.assertEqual(a.store.rollouts("ORDER BY id DESC LIMIT 1")[0].state, S.DONE, "done locally")
+        self.assertEqual(a.store.rollouts("ORDER BY id DESC LIMIT 1")[0].state, S.ROLLING, "completion waits for publication")
         self.assertEqual(a.steps(), ["canary started", "canary-verify", "rolling"], "done is not reported unpublished")
         for _ in range(6):
             self.round()
-        self.assertEqual((self.state(), a.steps()), (S.ROLLING.value, ["canary started", "canary-verify", "rolling"]),
+        halted = ["canary started", "canary-verify", "rolling", "rolling halted on a check"]
+        self.assertEqual((self.state(), a.steps()), (S.HALTED.value, halted),
                          "no stale or repeated report")
         b.running = {name: entry["commit"] for name, entry in SELECTED["components"].items()}
         self.run_until(lambda: self.state() == S.DONE.value)
-        self.assertEqual(a.steps(), ["canary started", "canary-verify", "rolling", "done"])
+        self.assertEqual(a.steps(), [*halted, "resumed after repair", "done"])
         self.quiet()
 
 

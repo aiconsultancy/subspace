@@ -1465,7 +1465,7 @@ class GitAcceptanceTest(GitRollout):
         coordinator.write_rollout = racing
         self.run_until(lambda: raced)
         self.assertEqual(raced, [True, True], "the race moved the file under the final write")
-        self.assertEqual(fleet["fleet-a"].local().state, S.DONE)
+        self.assertEqual(fleet["fleet-a"].local().state, S.ROLLING)
         self.assertNotEqual(self.state(), S.DONE.value)
         self.run_until(lambda: self.state() == S.DONE.value, limit=3)
         self.quiet(3)

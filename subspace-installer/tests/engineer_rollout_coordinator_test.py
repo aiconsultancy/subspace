@@ -976,6 +976,9 @@ class FinalTest(Rollout):
 
         self.exchange.write_rollout = lose_done
         self.run_until(lambda: self.document() and self.document()["lease"]["holder"] == "fleet-b")
+        # Simulate the legacy terminal holder. Current writers wait for the shared result.
+        self.assertEqual(a.local().state, S.ROLLING)
+        self.assertTrue(a.store.transition(a.local(), S.DONE))
         first = a.local()
         self.assertEqual(first.state, S.DONE)
         self.time += LEASE
