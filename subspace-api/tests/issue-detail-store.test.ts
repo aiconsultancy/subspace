@@ -23,7 +23,7 @@ type Outcome<A> = { readonly value: A } | { readonly error: unknown };
 type Detail = Effect.Success<ReturnType<typeof issueDetailSqlite>>;
 type Relations = Effect.Success<ReturnType<typeof listRelationsSqlite>>;
 type Children = { readonly identifiers: readonly string[]; readonly nextCursor: string | null };
-type RelationQuery = { readonly limit?: number; readonly cursor?: string };
+type RelationQuery = Parameters<typeof listRelationsSqlite>[3];
 
 type Backend = {
   readonly detail: (viewer: Viewer, id: string) => Promise<Outcome<Detail>>;
@@ -514,6 +514,36 @@ function defineScenarios(getBackend: () => Backend) {
       explicitChoice: false,
     });
   }, 20000);
+
+  test("relation direction is relative to the requested issue and archives are opt-out", async () => {
+    const { relations } = getBackend();
+    for (const kind of [
+      "blocks",
+      "blockedBy",
+      "duplicateOf",
+      "duplicatedBy",
+      "relatedTo",
+    ] as const) {
+      const expected = linkedKinds.filter((item) => item.kind === kind);
+      expect(value(await relations(local, DETAIL, { kind })).items.map(linkView)).toEqual(expected);
+    }
+    const active = value(await relations(local, DETAIL, { includeArchived: false }));
+    expect(active.items.map(linkView)).toEqual(
+      linkedKinds.filter(({ id }) => id !== DUPLICATE_TARGET),
+    );
+    const first = value(await relations(local, DETAIL, { kind: "blocks", limit: 1 }));
+    const cursor = first.nextCursor!;
+    expect(cursor).toBeString();
+    const next = value(
+      await relations(local, "OLD-2", { cursor, kind: "blocks", includeArchived: true }),
+    );
+    expect(next.items.map(linkView)).toEqual(linkedKinds.slice(2, 3));
+    expect(next.nextCursor).toBeNull();
+    expect(statusOf(await relations(local, DETAIL, { cursor, kind: "blockedBy" }))).toBe(400);
+    expect(
+      statusOf(await relations(local, DETAIL, { cursor, kind: "blocks", includeArchived: false })),
+    ).toBe(400);
+  });
 
   test("relation pages keep directed kinds, key order and cursors", async () => {
     const { relations } = getBackend();

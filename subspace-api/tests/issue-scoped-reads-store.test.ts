@@ -171,7 +171,10 @@ type Reads = {
   readonly list: () => Effect.Effect<readonly string[], unknown>;
   readonly detail: (reference: string) => Effect.Effect<Detail, unknown>;
   readonly relations: (reference: string) => Effect.Effect<readonly string[], unknown>;
-  readonly relationPage: (cursor?: string) => Effect.Effect<
+  readonly relationPage: (
+    cursor?: string,
+    kind?: "duplicateOf",
+  ) => Effect.Effect<
     {
       readonly items: readonly {
         readonly identifier: string;
@@ -264,6 +267,10 @@ function expectScopedReads(reads: Reads) {
     expect(parent.relations).toEqual({ items: [], nextCursor: null });
     expect(parent.pullRequestSummary?.total).toBe(1);
     expect(yield* reads.relations(ids.visibleIssue)).toEqual([]);
+    expect(yield* reads.relationPage(undefined, "duplicateOf")).toEqual({
+      items: [],
+      nextCursor: null,
+    });
     for (const reference of [ids.hiddenParent, "CLOSED-3", uuid(999)]) {
       expect(yield* Effect.flip(reads.relations(reference))).toMatchObject({
         status: 404,
@@ -286,6 +293,9 @@ function expectOrganisationReads(reads: Reads) {
       parent: { identifier: "CLOSED-3" },
     });
     expect(yield* reads.relations(ids.visibleIssue)).toEqual(["CLOSED-3"]);
+    expect((yield* reads.relationPage(undefined, "duplicateOf")).items).toMatchObject([
+      { identifier: "CLOSED-3" },
+    ]);
     expect((yield* reads.detail(ids.visibleIssue)).duplicateOf).toMatchObject({
       id: ids.hiddenParent,
       identifier: "CLOSED-3",
@@ -332,8 +342,8 @@ describe("scoped issue reads on SQLite", () => {
               Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
             ),
           detail: (reference) => getIssueSqlite(db, grace, reference),
-          relationPage: (cursor) =>
-            listRelationsSqlite(db, grace, ids.visibleIssue, { limit: 1, cursor }),
+          relationPage: (cursor, kind) =>
+            listRelationsSqlite(db, grace, ids.visibleIssue, { limit: 1, cursor, kind }),
           relations: (reference) =>
             listRelationsSqlite(db, grace, reference, {}).pipe(
               Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
@@ -448,8 +458,8 @@ describe.skipIf(!testDatabase)("scoped issue reads on PostgreSQL", () => {
                 Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
               ),
             detail: (reference) => onPostgres(getIssue(grace, reference)),
-            relationPage: (cursor) =>
-              onPostgres(listRelations(grace, ids.visibleIssue, { limit: 1, cursor })),
+            relationPage: (cursor, kind) =>
+              onPostgres(listRelations(grace, ids.visibleIssue, { limit: 1, cursor, kind })),
             relations: (reference) =>
               onPostgres(listRelations(grace, reference, {})).pipe(
                 Effect.map(({ items }) => items.map(({ identifier }) => identifier)),

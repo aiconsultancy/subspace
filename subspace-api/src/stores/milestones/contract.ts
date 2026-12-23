@@ -4,6 +4,7 @@ import type { Member } from "../../identity";
 import type { milestones, users } from "../../schema";
 import type { AuditFields } from "../audit/contract";
 import type { IssueActivity } from "../issue-activity/activity";
+import type { PlanningAnchor } from "../planning-page";
 import type { ProjectReads } from "../project-access/contract";
 
 export type MilestoneRow = typeof milestones.$inferSelect;
@@ -37,7 +38,26 @@ export type MilestoneUpdate = {
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
 /** The reads a milestone list and every write's preconditions make. */
+export type MilestoneFilter = {
+  milestoneId: string | undefined;
+  from: string | undefined;
+  through: string | undefined;
+  byDate: boolean;
+  after: PlanningAnchor | undefined;
+  limit: number;
+};
+
 export type MilestoneReads = ProjectReads & {
+  /** Project-wide status and manual order must not depend on the selected page. */
+  readonly statusRows: (
+    organisationId: string,
+    projectId: string,
+  ) => Query<readonly Pick<MilestoneRow, "id" | "targetDate" | "completedAt">[]>;
+  readonly pageRows: (
+    organisationId: string,
+    projectId: string,
+    filter: MilestoneFilter,
+  ) => Query<readonly MilestoneRow[]>;
   /** The project's milestones, or only the one `milestoneId` names, in no particular order. */
   readonly listRows: (
     organisationId: string,

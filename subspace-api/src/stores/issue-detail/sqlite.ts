@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import { issueRelations, issueSubscriptions, issues, projects } from "../../db/sqlite-schema";
+import type { RelationQuery } from "../../issue-contract";
 import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../../initiative-policy";
 import { cursorAnchor } from "../../paging";
@@ -13,6 +14,7 @@ import { readIssueSqlite, readableIssuesSqlite } from "../issue-list/references"
 import { issueCursorScope } from "../issue-page/cursor";
 import { issuePageSqlite, joinedIssuesSqlite } from "../issue-page/sqlite";
 import { selectLinkedRelationsSqlite } from "../issue-relations/sqlite";
+import { relationFilters } from "../issue-relations/selection";
 import { duplicateTargetQuery } from "../issue-relations/query";
 import { issueSnapshotSqlite } from "../issue-snapshot/sqlite";
 import { issueRowsByIdSqlite } from "../issue-summary/sqlite";
@@ -118,14 +120,16 @@ function relationPageSqlite(
   member: Member,
   policy: InitiativePolicy | null,
   issueId: string,
-  query: { readonly limit?: number; readonly cursor?: string },
+  query: typeof RelationQuery.Type,
 ) {
   return Effect.gen(function* () {
     const org = member.organisationId;
-    const scope = { org, relations: issueId };
+    const filters = relationFilters(query);
+    const scope = { org, relations: issueId, ...filters };
     const anchor = yield* cursorAnchor(scope, query.cursor);
     const limit = query.limit ?? 50;
     const linked = yield* selectLinkedRelationsSqlite(tx, {
+      ...filters,
       organisationId: org,
       issueId,
       anchor,
@@ -143,7 +147,7 @@ export function listRelationsSqlite(
   db: SqliteDatabase,
   member: Member,
   reference: string,
-  query: { readonly limit?: number; readonly cursor?: string },
+  query: typeof RelationQuery.Type,
 ) {
   return sqliteReadSnapshot(
     db.transaction((tx) =>

@@ -1,4 +1,4 @@
-import type { ActivityReferences } from "../src/issue-contract";
+import type { ActivityQuery, ActivityReferences } from "../src/issue-contract";
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
@@ -155,7 +155,7 @@ type Harness = {
   readonly timeline: (
     who: Who,
     issue: IssueName,
-    query: CommentQuery,
+    query: typeof ActivityQuery.Type,
   ) => Effect.Effect<Timeline, unknown>;
   /** Inserts a decision row, which a timeline reference names. */
   readonly insertDecision: (decisionId: string) => Effect.Effect<void, unknown>;
@@ -1075,6 +1075,9 @@ for (const engine of engines)
           });
         expect(yield* progress()).toEqual([]);
         expect(yield* referencedPeople()).not.toContain(h.fx.people.crew);
+        const filtered = yield* h.timeline("guest", "subject", { kind: "comment.edited" });
+        expect(filtered.items).toEqual([]);
+        expect(filtered.references.people).toEqual([]);
         yield* h.create("captain", "subject", comment("Review?", { needsAttention: true }));
         expect(yield* h.notices()).toEqual([`${h.fx.people.guest}:issueCommentAdded`]);
       }),

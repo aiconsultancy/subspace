@@ -74,7 +74,7 @@ export type IssueCommentReadStore = {
   ) => Effect.Effect<readonly CommentMedia[], EffectDrizzleQueryError | MediaProblem>;
   readonly timeline: (
     issueId: string,
-    page?: { readonly after?: InboxCursorAnchor; readonly limit?: number },
+    page?: { readonly after?: InboxCursorAnchor; readonly limit?: number; readonly kind?: string },
   ) => Query<readonly CommentTimelineEntry[]>;
   readonly timelineContext: (
     projectId: string,

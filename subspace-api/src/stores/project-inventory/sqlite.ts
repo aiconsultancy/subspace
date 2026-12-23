@@ -1,7 +1,9 @@
+import { directorySearch, sqliteRawLiteralSearch } from "../../db/literal-search";
 import { and, eq } from "drizzle-orm";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { cycles, states, users } from "../../db/sqlite-schema";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
+import { cycleQuery } from "./cycles";
 import type { InventoryFilters, ProjectInventory } from "./policy";
 
 export function projectInventorySqlite(
@@ -23,21 +25,25 @@ export function projectInventorySqlite(
         })
         .from(states)
         .where(and(eq(states.organisationId, org), eq(states.projectId, projectId))),
-    users: (org) =>
+    users: (org, q) =>
       db
         .select()
         .from(users)
-        .where(and(eq(users.organisationId, org), eq(users.active, true))),
-    cycles: (org, projectId) =>
-      db
-        .select()
-        .from(cycles)
         .where(
           and(
-            eq(cycles.organisationId, org),
-            projectId ? eq(cycles.projectId, projectId) : undefined,
-            filters.cycle,
+            eq(users.organisationId, org),
+            eq(users.active, true),
+            directorySearch(users, sqliteRawLiteralSearch, q),
           ),
         ),
+    cycles: (org, filter) => {
+      const query = cycleQuery(cycles, org, filters.cycle, filter);
+      return db
+        .select()
+        .from(cycles)
+        .where(query.where)
+        .orderBy(query.order, cycles.id)
+        .limit(filter.limit + 1);
+    },
   };
 }

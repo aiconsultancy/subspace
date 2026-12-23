@@ -234,6 +234,26 @@ still matches and uses the saved rank if the issue leaves the list.
 
 ## Planning and activity reads
 
+Use the same filters and sort on each page. The matching MCP list tools
+accept the same new filters.
+
+- `GET /api/v1/issue-cycles` accepts a positive `number` and
+  `state=current|upcoming|closed` (`finished` also means closed). Without a
+  state, cycles keep start-date order. Upcoming cycles use ascending
+  numbers and the other states use descending numbers.
+- For project milestones, `sort=order` keeps manual order. Use `sort=date`
+  for ascending dates with undated work last. Supply `from` and `through`
+  together as inclusive calendar dates in `YYYY-MM-DD` form. Totals and
+  the next milestone still describe the whole project.
+- Use `kind` on issue activity for an exact event such as `issue.created`.
+  On issue relations, choose `blocks`, `blockedBy`, `relatedTo`,
+  `duplicateOf` or `duplicatedBy` from the requested issue's perspective.
+  Set `includeArchived=false` to omit archived targets.
+- Use `q` on `/api/v1/labels` for a literal name search and on
+  `/api/v1/users` for display name or email. Searches ignore case and
+  respect existing visibility. Labels default to active. An explicit
+  `state=active` or `state=archived` takes precedence over `includeArchived`.
+
 `GET /api/v1/projects/{project}/milestones` includes the project-wide
 `totalCount` and `doneCount` on each page, plus `today` and `timeZone` (UTC).
 Progress counts `canceled` and `duplicate` separately from work remaining.

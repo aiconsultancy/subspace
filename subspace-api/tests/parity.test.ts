@@ -1788,6 +1788,16 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
     expect(list.items.findIndex(({ id }) => id === second.id)).toBeLessThan(
       list.items.findIndex(({ id }) => id === first.id),
     );
+    const dates = { sort: "date", from: "2026-12-01", through: "2026-12-02" };
+    const ordered = await call<Page<Versioned>>(200, milestones + "?" + new URLSearchParams(dates));
+    expect(ordered.items.map(({ id }) => id)).toEqual([first.id, second.id]);
+    const selected = await tool<Page<Versioned>>("subspace_list_milestones", {
+      project: "PAR",
+      ...dates,
+    });
+    expect(selected.structuredContent.items.map(({ id }) => id)).toEqual([first.id, second.id]);
+    for (const invalid of ["sort=bad", "from=2026-02-29&through=2026-03-01", "through=2026-12-02"])
+      await call(400, milestones + "?" + invalid);
     await call(204, `${milestones}/${second.id}`, "admin", "DELETE", { version: moved.version });
     expect(await call(200, `/issues/${issue.id}`)).toMatchObject({
       milestoneId: null,
@@ -2214,6 +2224,15 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
     );
     const current = cycles.items.find(({ state }) => state === "current")!;
     expect(cycles.items.map(({ state }) => state)).toEqual(["current", "upcoming"]);
+    const query = { project: "PAR", state: "current", number: 1 };
+    const filtered = await call<Page<typeof current>>(
+      200,
+      "/issue-cycles?project=PAR&state=current&number=1",
+    );
+    expect(filtered.items).toEqual([current]);
+    expect((await tool("subspace_list_cycles", query)).structuredContent).toMatchObject(filtered);
+    for (const invalid of ["state=unknown", "number=0", "number=2147483648", "number=1.5"])
+      await call(400, "/issue-cycles?" + invalid);
     const path = `/issue-cycles/${current.id}`;
     const issue = await createIssue("Cycle assignment fixture");
     await call(404, path, "other");

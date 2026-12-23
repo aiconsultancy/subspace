@@ -10803,6 +10803,9 @@ export interface operations {
                 cursor?: string;
                 milestoneId?: string;
                 includeContent?: "true" | "false";
+                sort?: "order" | "date";
+                from?: string;
+                through?: string;
             };
             header?: never;
             path: {
@@ -11004,6 +11007,8 @@ export interface operations {
                 limit?: string;
                 cursor?: string;
                 project?: string;
+                state?: "current" | "upcoming" | "closed" | "finished";
+                number?: string;
             };
             header?: never;
             path?: never;
@@ -11102,6 +11107,7 @@ export interface operations {
             query?: {
                 limit?: string;
                 cursor?: string;
+                q?: string;
                 kind?: "human" | "agent";
                 view?: "initiativeAccess";
                 project?: string;
@@ -11206,6 +11212,8 @@ export interface operations {
                 limit?: string;
                 cursor?: string;
                 includeArchived?: "true" | "false";
+                state?: "active" | "archived";
+                q?: string;
             };
             header?: never;
             path?: never;
@@ -16364,6 +16372,8 @@ export interface operations {
             query?: {
                 limit?: string;
                 cursor?: string;
+                kind?: "blocks" | "blockedBy" | "relatedTo" | "duplicateOf" | "duplicatedBy";
+                includeArchived?: "true" | "false";
             };
             header?: never;
             path: {
@@ -16688,6 +16698,7 @@ export interface operations {
                 limit?: string;
                 cursor?: string;
                 before?: string;
+                kind?: string;
             };
             header?: never;
             path: {

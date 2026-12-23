@@ -5,7 +5,7 @@ import { sqliteReferenceIds } from "../../db/reference-ids";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
-import type { CommentInput, StatusComment } from "../../issue-contract";
+import type { ActivityQuery, CommentInput, StatusComment } from "../../issue-contract";
 import { scopeWorkReferencesWith } from "../../work-references";
 import {
   lookupReadableIssueSqlite,
@@ -90,7 +90,7 @@ export function sqliteIssueCommentReadStore(
         .select({ event: sqlite.issueActivity, actor: sqlite.users })
         .from(sqlite.issueActivity)
         .leftJoin(sqlite.users, query.actorJoin)
-        .where(query.timeline(issueId, page?.after))
+        .where(query.timeline(issueId, page?.after, page?.kind))
         .orderBy(...query.timelineOrder);
       return page?.limit === undefined ? base : base.limit(page.limit);
     },
@@ -205,7 +205,7 @@ export function issueTimelineSqlite(
   db: SqliteDatabase,
   member: Member,
   reference: string,
-  query: CommentQuery,
+  query: typeof ActivityQuery.Type,
 ) {
   return sqliteReadSnapshot(
     db.transaction((tx) =>

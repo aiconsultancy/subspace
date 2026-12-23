@@ -1,4 +1,4 @@
-import { and, eq, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, or, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { LinkedRelationQuery } from "./selection";
@@ -16,6 +16,25 @@ export const duplicateTargetQuery = (
     and ${eq(issueRelations.sourceId, issueId)}
   limit 1
 `;
+
+/** Filter the stored direction directly so each engine can use the source or target index. */
+function relationEdge(table: LinkedRelationTables["issueRelations"], query: LinkedRelationQuery) {
+  const outgoing = eq(table.sourceId, query.issueId);
+  const incoming = eq(table.targetId, query.issueId);
+  switch (query.kind) {
+    case "blockedBy":
+      return and(incoming, eq(table.kind, "blocks"));
+    case "duplicatedBy":
+      return and(incoming, eq(table.kind, "duplicateOf"));
+    case "blocks":
+    case "duplicateOf":
+      return and(outgoing, eq(table.kind, query.kind));
+    case "relatedTo":
+      return and(or(outgoing, incoming), eq(table.kind, "relatedTo"));
+    case undefined:
+      return or(outgoing, incoming);
+  }
+}
 
 /**
  * The native collation applies to both ordering and continuation within the caller's snapshot.
@@ -40,8 +59,9 @@ export function linkedRelationQuery(
     inner join ${issues} on ${and(eq(issues.organisationId, query.organisationId), eq(issues.id, otherId))}
     where ${and(
       eq(issueRelations.organisationId, query.organisationId),
-      or(outgoing, eq(issueRelations.targetId, query.issueId)),
+      relationEdge(issueRelations, query),
       query.visible,
+      query.includeArchived === false ? isNull(issues.archivedAt) : undefined,
       query.anchor === undefined ? undefined : sql`${key} > ${query.anchor}`,
     )}
     order by ${key}
