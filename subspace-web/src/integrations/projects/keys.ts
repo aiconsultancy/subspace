@@ -1,3 +1,5 @@
+import { projectReads } from "./read-keys.ts";
+
 /**
  * Query keys for projects. The directory is one key of its own: the live
  * stream depends on it, so `app/services.ts` watches exactly that key.
@@ -6,12 +8,11 @@
  * under `perProject`.
  */
 export const projectKeys = {
-  directory: ["projects", "directory"] as const,
-  perProject: ["projects", "project"] as const,
-  project: (projectKey: string) =>
-    ["projects", "project", projectKey.toUpperCase()] as const,
-  detail: (projectKey: string) =>
-    [...projectKeys.project(projectKey), "detail"] as const,
+  ...projectReads,
+  reviews: (reference: string) =>
+    [...projectReads.project(reference), "review-requirements"] as const,
+  candidates: (reference: string) =>
+    [...projectReads.project(reference), "approval-candidates"] as const,
   progress: (projectKey: string) =>
     [...projectKeys.project(projectKey), "progress"] as const,
   attachments: (projectKey: string) =>

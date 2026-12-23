@@ -30,3 +30,18 @@ export type WorkflowUpdate =
 
 export type DeleteState =
   operations["workflow.deleteState"]["parameters"]["query"];
+
+export type ReviewRequirements =
+  operations["reviews.requirements"]["responses"][200]["content"]["application/json"]["kinds"];
+
+export type ApprovalCandidate =
+  operations["projects.approvalCandidates"]["responses"][200]["content"]["application/json"]["items"][number];
+
+export type DocumentType =
+  operations["projectDocuments.types"]["responses"][200]["content"]["application/json"]["items"][number];
+
+export type EditDocumentType =
+  operations["projectDocuments.editType"]["requestBody"]["content"]["application/json"];
+
+export type CreateDocumentType =
+  operations["projectDocuments.createType"]["requestBody"]["content"]["application/json"];
