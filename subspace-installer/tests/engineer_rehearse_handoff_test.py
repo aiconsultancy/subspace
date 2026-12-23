@@ -575,6 +575,67 @@ class HandoffTests(unittest.TestCase):
                 self.assertIn("reaped", events)
                 self.assertNotIn("kill", events[events.index("reaped"):], events)
 
+    def test_r7_a_double_forked_session_leaves_nothing_alive_on_every_path(self):
+        import signal
+        import time
+
+        escaped = self.root / "escaped"
+
+        def escape(then):
+            def work():
+                first = os.fork()
+                if first == 0:  # into a session of its own, then a grandchild that outlives its parent
+                    os.setsid()
+                    grandchild = os.fork()
+                    if grandchild == 0:
+                        os.execvp("sleep", ["sleep", "60"])
+                    escaped.write_text(str(grandchild))
+                    os._exit(0)
+                os.waitpid(first, 0)
+                return then()
+
+            return work
+
+        def interrupt(*_):
+            raise RuntimeError("the parent fails while it waits")
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, interrupt))
+        for path, then, raised in (("normal", lambda: {"ok": True}, None),
+                                   ("non-zero exit", lambda: (_ for _ in ()).throw(SystemExit(3)), RuntimeError),
+                                   ("stop", lambda: time.sleep(60), RuntimeError)):
+            escaped.unlink(missing_ok=True)
+            with self.subTest(path=path), redirect_stderr(StringIO()):
+                if path == "stop":
+                    signal.setitimer(signal.ITIMER_REAL, 1.0)
+                if raised:
+                    with self.assertRaises(raised):
+                        handoff.as_engineer(None, self.root, escape(then))
+                else:
+                    handoff.as_engineer(None, self.root, escape(then))
+                sleeper = int(escaped.read_text())
+                alive = self.alive(sleeper)
+                if alive:
+                    os.kill(sleeper, 9)
+                self.assertFalse(alive, "a double-forked session outlived as_engineer")
+                self.assertEqual(handoff.children(), [])
+
+    @staticmethod
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        with open(f"/proc/{pid}/stat") as stat_file:  # an unreaped zombie is not running
+            return stat_file.read().rsplit(")", 1)[1].split()[0] != "Z"
+
+    def test_r7_a_parent_that_cannot_be_a_subreaper_refuses_to_run(self):
+        forked = []
+        with patch.object(handoff, "subreaper", return_value=False), \
+                patch("os.fork", side_effect=lambda: forked.append(1) or 0), \
+                self.assertRaisesRegex(RuntimeError, "child subreaper.*the guest needs"):
+            handoff.as_engineer(None, self.root, lambda: {})
+        self.assertEqual(forked, [])
+
     def test_r6_a_non_zero_child_exit_leaves_no_process_from_its_group(self):
         import subprocess
 

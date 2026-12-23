@@ -252,7 +252,11 @@ def as_engineer(engineer, state, work):
     escapes between the first signal and the kill. After the child exits, zero or not, its group is killed while the
     exited child still holds its id, then the child is reaped; a recorded signal is raised only after that. The
     handlers kill only while the child is live: that flag is cleared with stop signals blocked immediately before
-    every reap, so no handler can signal a reaped (and perhaps reused) pid or group."""
+    every reap, so no handler can signal a reaped (and perhaps reused) pid or group. The parent is a child subreaper
+    from before the fork (it refuses to run if it cannot be), so a descendant that leaves the group, such as one
+    double-forked into its own session, is re-parented to it; teardown kills and reaps every descendant until none
+    is left before this returns or raises, so the caller releases the acceptance lock only after complete
+    teardown."""
     import json
     import resource
     import signal
@@ -260,12 +264,16 @@ def as_engineer(engineer, state, work):
 
     from engineer_model import ENGINEER_PATH
 
+    if not subreaper(True):
+        raise RuntimeError(f"the rehearsal cannot make itself a child subreaper (PR_SET_CHILD_SUBREAPER) or list its "
+                           f"children (/proc/self/task/*/children), so it cannot tear the planner down: {NEEDS}")
     previous = signal.pthread_sigmask(signal.SIG_BLOCK, [getattr(signal, name) for name in STOP_SIGNALS])
     try:
         read, write = os.pipe()
         pid = os.fork()
     except BaseException:
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        subreaper(False)
         raise
     if pid == 0:
         code = 1
@@ -312,10 +320,9 @@ def as_engineer(engineer, state, work):
         with os.fdopen(read, "rb") as pipe:
             data = pipe.read()
         os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)  # exited, not yet reaped: its id is still its own
-        kill_group(pid)  # whatever it left running in its group goes with it, zero exit or not
         signal.pthread_sigmask(signal.SIG_BLOCK, stopping)
-        gone()
-        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        status = teardown(pid, gone)  # zero exit or not
+        code = os.waitstatus_to_exitcode(status) if status is not None else -1
     except BaseException:
         stop(pid, gone)
         raise
@@ -323,6 +330,7 @@ def as_engineer(engineer, state, work):
         signal.pthread_sigmask(signal.SIG_BLOCK, stopping)
         for number, handler in handlers.items():
             signal.signal(number, handler)
+        subreaper(False)
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
     if recorded:
         raise KeyboardInterrupt(f"stopped by signal {recorded[0]}, once the planner child was reaped")
@@ -347,24 +355,87 @@ def kill_group(pid):
             pass
 
 
+def subreaper(on):
+    """Make this process a child subreaper (PR_SET_CHILD_SUBREAPER, prctl 36), or stop being one. Whether that
+    worked and this kernel lists each task's children (/proc/self/task/*/children), which teardown needs."""
+    import ctypes
+
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(36, 1 if on else 0, 0, 0, 0) != 0:
+            return False
+    except (AttributeError, OSError):
+        return False
+    return not on or os.path.exists(f"/proc/self/task/{os.getpid()}/children")
+
+
+def children(pid="self"):
+    """The direct children of pid (every task's), from /proc; [] for one that is gone."""
+    found = []
+    try:
+        tasks = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        return found
+    for task in tasks:
+        try:
+            with open(f"/proc/{pid}/task/{task}/children") as listed:
+                found.extend(int(child) for child in listed.read().split())
+        except OSError:
+            pass
+    return found
+
+
+def descendants():
+    """Every descendant of this process listed now, children first."""
+    found, queue = [], children()
+    while queue:
+        pid = queue.pop(0)
+        if pid not in found:
+            found.append(pid)
+            queue.extend(children(pid))
+    return found
+
+
+def teardown(pid, gone, passes=10_000):
+    """With stop signals blocked: kill the planner's group, clear the live flag (gone) before the first reap, then
+    kill every listed descendant and reap this process's children, by pid, until none is listed. The planner's wait
+    status, or None if something else reaped it. Only children are reaped, by pid, so no other wait is taken."""
+    import signal
+
+    kill_group(pid)
+    gone()
+    status = None
+    for _ in range(passes):
+        direct = children()
+        if not direct:
+            return status
+        for descendant in descendants():
+            try:
+                os.kill(descendant, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        for child in direct:
+            while True:
+                try:
+                    _, found = os.waitpid(child, 0)
+                except InterruptedError:
+                    continue
+                except ChildProcessError:
+                    break
+                if child == pid:
+                    status = found
+                break
+    raise RuntimeError("the planner's descendants could not all be torn down")
+
+
 def stop(pid, gone=lambda: None):
-    """Kill the child's process group and the child itself (which may not have its own group yet), then reap it.
-    Stop signals stay blocked throughout, so a second one surfaces only once the child is reaped; gone() runs,
-    blocked, just before the reap."""
+    """Tear the planner down (teardown) with stop signals blocked throughout, so a second one surfaces only once
+    every descendant is reaped."""
     import signal
 
     previous = signal.pthread_sigmask(signal.SIG_BLOCK, [getattr(signal, name) for name in STOP_SIGNALS])
     try:
-        kill_group(pid)
-        gone()
-        while True:
-            try:
-                os.waitpid(pid, 0)
-            except InterruptedError:
-                continue
-            except ChildProcessError:
-                pass
-            break
+        teardown(pid, gone)
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
