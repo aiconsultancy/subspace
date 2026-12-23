@@ -111,7 +111,10 @@ class Fleet:
         self.held = None
 
     def env(self, officer, policy="flock", extra=None):
-        return {**os.environ, "FLEET_JOB_STATE": str(self.root), "FLEET_JOB_OFFICER": officer,
+        """The officer's environment, without the job this suite may itself run in (FLEET_JOB_ID and _EVENTS), so
+        it runs nested in fleet-job as it does directly."""
+        inherited = {key: value for key, value in os.environ.items() if key not in ("FLEET_JOB_ID", "FLEET_JOB_EVENTS")}
+        return {**inherited, "FLEET_JOB_STATE": str(self.root), "FLEET_JOB_OFFICER": officer,
                 "FLEET_JOB_FLEET_LOCK": str(self.fleet_lock), "HOME": str(self.base / f"home-{officer}"),
                 "FLEET_JOB_POLICY": policy, **(extra or {})}
 
