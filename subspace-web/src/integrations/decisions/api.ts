@@ -2,6 +2,7 @@ import { collectPages } from "@/lib/api/pages.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
+  ApprovalTarget,
   ChangeAnswerBody,
   DecisionFilters,
   DecisionQuery,
@@ -54,9 +55,18 @@ export async function fetchDecisionPage(
   filters: DecisionFilters,
   cursor: string | undefined,
 ) {
+  return readDecisionPage(api, listQuery(filters, cursor));
+}
+
+async function readDecisionPage(
+  api: ApiClient,
+  query: DecisionQuery,
+  signal?: AbortSignal,
+) {
   return api.unwrap(
     api.client.GET("/api/v1/decisions", {
-      params: { query: listQuery(filters, cursor) },
+      params: { query },
+      signal: signal ?? null,
     }),
   );
 }
@@ -73,12 +83,72 @@ export async function fetchDecisionCounts(
 }
 
 /** One decision by its identifier (`D-00042-PLAT`) or UUID. */
-export async function fetchDecision(api: ApiClient, reference: string) {
+export async function fetchDecision(
+  api: ApiClient,
+  reference: string,
+  signal?: AbortSignal,
+) {
   return api.unwrap(
     api.client.GET("/api/v1/decisions/{id}", {
       params: { path: { id: reference } },
+      signal: signal ?? null,
     }),
   );
+}
+
+/** An issue can have proposed design decisions even without a required approval policy.
+ * Only the detail has the target. Limit concurrent reads and recheck status on each one. */
+export async function fetchDesignProposals(
+  api: ApiClient,
+  issue: string,
+  signal: AbortSignal,
+) {
+  const { items, more } = await collectPages(
+    async (page) =>
+      readDecisionPage(api, { ...page, issue, status: ["proposed"] }, signal),
+    { limit: decisionPageSize },
+  );
+
+  const candidates = items.filter(
+    (item) => item.status === "proposed" && item.hasChoices,
+  );
+
+  const approvals: { identifier: string; target: ApprovalTarget }[] = [];
+  let incomplete = more;
+  const batchSize = 4;
+
+  async function readBatch(start: number): Promise<void> {
+    signal.throwIfAborted();
+    const batch = candidates.slice(start, start + batchSize);
+
+    if (batch.length === 0) return;
+
+    const details = await Promise.allSettled(
+      batch.map(async (item) => fetchDecision(api, item.id, signal)),
+    );
+
+    for (const [index, result] of details.entries()) {
+      if (
+        result.status === "rejected" ||
+        result.value.id !== batch[index]?.id
+      ) {
+        incomplete = true;
+        continue;
+      }
+
+      const { identifier, status, choices } = result.value;
+      const target = choices?.designApproval;
+
+      if (status === "proposed" && target?.issueId === issue)
+        approvals.push({ identifier, target });
+    }
+
+    await readBatch(start + batchSize);
+  }
+
+  await readBatch(0);
+
+  return { approvals, incomplete };
 }
 
 /** A decision's revisions, oldest first, every page up to the cap. */

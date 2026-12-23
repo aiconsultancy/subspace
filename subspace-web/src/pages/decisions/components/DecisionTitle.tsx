@@ -1,3 +1,4 @@
+import { linkedPrimaryIssue } from "@/pages/decisions/lifecycle.ts";
 import { RefText } from "@/components/content";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { DateText } from "@/components/patterns/DateText.tsx";
@@ -14,6 +15,7 @@ export interface DecisionTitleProps {
 /** The title, its sub line, and the "Decision logged." flash. */
 export function DecisionTitle({ decision, logged }: DecisionTitleProps) {
   const design = decision.choices?.designApproval;
+  const issueId = design?.issueId ?? linkedPrimaryIssue(decision)?.id;
   const proposed = decision.status === "proposed";
 
   return (
@@ -36,8 +38,13 @@ export function DecisionTitle({ decision, logged }: DecisionTitleProps) {
           <Callout tone="info">Decision logged.</Callout>
         </output>
       ) : null}
-      {design ? (
-        <DesignScreenshots issueId={design.issueId} target={design} />
+      {issueId ? (
+        <DesignScreenshots
+          key={issueId}
+          issueId={issueId}
+          target={design ?? undefined}
+          pending={proposed}
+        />
       ) : null}
     </>
   );

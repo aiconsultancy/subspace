@@ -4,6 +4,7 @@ import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
   useOnAccessChange,
+  useOnDecisionChange,
 } from "@/integrations/live/hooks.ts";
 
 import type {
@@ -52,6 +53,16 @@ export function useIssueLive(
   onAccessChange: () => void,
 ) {
   const { queryClient } = useServices();
+
+  useOnDecisionChange(() => {
+    if (!issue) return;
+    const queryKey = issueKeys.designProposals(issue.id);
+
+    // Invalidation alone joins a pending first read, which may predate the change.
+    if (queryClient.getQueryState(queryKey)?.status === "pending")
+      void queryClient.resetQueries({ queryKey });
+    else void queryClient.invalidateQueries({ queryKey });
+  });
 
   useLiveRefresh(issue ? [issue.projectKey] : [], (change) => {
     const cursor = issue?.relations.nextCursor ?? null;

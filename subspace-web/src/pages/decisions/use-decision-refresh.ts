@@ -2,6 +2,8 @@ import { decisionCommentKey } from "@/integrations/decisions/comments.ts";
 import { useServices } from "@/app/services-context.ts";
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
+import { invalidateDesignHistory } from "@/integrations/issues/design-cache.ts";
+import { linkedPrimaryIssue } from "./lifecycle.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
@@ -39,17 +41,27 @@ export function useDecisionRefresh(
       });
   };
 
-  useOnDecisionChange(refreshComments);
+  useOnDecisionChange(() => {
+    refreshComments();
+    void queryClient.invalidateQueries({
+      queryKey: decisionKeys.detail(reference),
+    });
+  });
 
   useLiveRefresh(projectKey === undefined ? [] : [projectKey], (change) => {
     if (change === null) refreshComments();
 
-    const design = decision?.choices?.designApproval;
+    const issueId =
+      decision &&
+      (decision.choices?.designApproval?.issueId ??
+        linkedPrimaryIssue(decision)?.id);
 
-    if (design && (change === null || change.issueId === design.issueId))
+    if (issueId && (change === null || change.issueId === issueId)) {
+      invalidateDesignHistory(queryClient, issueId);
       void queryClient.invalidateQueries({
-        queryKey: issueKeys.detail(design.issueId),
+        queryKey: issueKeys.detail(issueId),
       });
+    }
 
     const linked =
       change === null ||
