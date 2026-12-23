@@ -4,6 +4,8 @@ Open an initiative and choose **Initiative settings**. Update the name,
 description, status, target date or parent under **Initiative details**.
 Choose **Top level** to remove its parent. The parent picker offers active and
 planned initiatives that can hold the whole branch within five levels.
+Use [People](../initiative-people/README.md) to transfer ownership or manage
+stakeholder contacts.
 
 Administrators can save the initiative's channel text under **Channel settings**.
 Save details and channels separately. If the initiative changes while you edit,

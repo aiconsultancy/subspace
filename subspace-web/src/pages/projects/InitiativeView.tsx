@@ -62,7 +62,7 @@ export function InitiativeView({
         projects={page.projects}
         rowProgress={page.rowProgress}
         nameOf={page.nameOf}
-        admin={identity.me.isAdmin}
+        me={identity.me}
       />
     </>
   );

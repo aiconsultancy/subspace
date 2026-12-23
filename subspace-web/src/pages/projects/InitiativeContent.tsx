@@ -24,7 +24,7 @@ export interface InitiativeContentProps {
   readonly rowProgress: (projectKey: string) => RowProgress;
   readonly nameOf: (id: string) => string | undefined;
   /** Administrators see no role line or role suffixes. */
-  readonly admin: boolean;
+  readonly me: Parameters<typeof InitiativeHeader>[0]["me"];
 }
 
 /** The initiative page once its initiative and projects have loaded. */
@@ -35,11 +35,13 @@ export function InitiativeContent({
   projects,
   rowProgress,
   nameOf,
-  admin,
+  me,
 }: InitiativeContentProps) {
+  const admin = me.isAdmin;
+
   return (
     <>
-      <InitiativeHeader initiative={initiative} />
+      <InitiativeHeader initiative={initiative} me={me} />
       <InitiativeCrumbs initiative={initiative} nameOf={nameOf} />
       {admin ? null : <RoleLine initiative={initiative} nameOf={nameOf} />}
       {projects.length === 0 ? (

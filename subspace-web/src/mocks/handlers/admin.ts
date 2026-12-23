@@ -25,22 +25,26 @@ import type { FixtureTreeInitiative } from "@/mocks/fixtures/initiatives-tree.ts
 type Role = "viewer" | "contributor";
 
 interface RosterState {
-  readonly ownerId: string;
+  ownerId: string;
   version: number;
   readonly members: Map<string, Role>;
 }
 
 type EditableInitiative = {
-  -readonly [Key in keyof FixtureTreeInitiative]: FixtureTreeInitiative[Key];
+  -readonly [
+    Key in keyof FixtureTreeInitiative as Exclude<Key, "stakeholders">
+  ]: FixtureTreeInitiative[Key];
 } & {
   archived: boolean;
   description: string | null;
+  stakeholders: NonNullable<FixtureTreeInitiative["stakeholders"]>;
 };
 
 export type MockInitiativeEdit = Partial<
   Pick<
     EditableInitiative,
     | "name"
+    | "ownerId"
     | "description"
     | "status"
     | "targetDate"
@@ -55,6 +59,7 @@ function initialTree(): EditableInitiative[] {
     ...item,
     description: null,
     archived: false,
+    stakeholders: [...(item.stakeholders ?? [])],
   }));
 }
 
@@ -190,7 +195,7 @@ function initiativeDto(
     id: item.id,
     name: item.name,
     channels: item.channels,
-    stakeholders: [],
+    stakeholders: item.stakeholders,
     access:
       access && (item.archived || ancestorArchived)
         ? {
@@ -263,7 +268,19 @@ export function applyMockInitiativeEdit(
   if (!item) return;
 
   initiativeTree[index] = { ...item, ...change };
+  const roster = rosters.get(id);
+
+  if (roster && change.ownerId) roster.ownerId = change.ownerId;
   bumpMockInitiativeVersion(id);
+}
+
+export function setMockStakeholders(
+  id: string,
+  stakeholders: EditableInitiative["stakeholders"],
+) {
+  const item = initiativeTree.find((entry) => entry.id === id);
+
+  if (item) item.stakeholders = stakeholders;
 }
 
 export function bumpMockInitiativeVersion(id: string) {

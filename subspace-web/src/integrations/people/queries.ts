@@ -41,6 +41,16 @@ function humans(items: readonly UserChoice[]) {
   return items.filter((person) => person.kind === "human");
 }
 
+/** Active members in the organisation directory, as seen by the current person. */
+export function useActivePeople(kind: UserQuery["kind"]) {
+  const { api } = useServices();
+
+  return useQuery({
+    ...usersQuery(api, kind === undefined ? {} : { kind }),
+    staleTime: 0,
+  });
+}
+
 /** People and agents who can be assigned issues in a project. */
 export function useAssignable(projectKey: string | null, enabled = true) {
   const { api } = useServices();

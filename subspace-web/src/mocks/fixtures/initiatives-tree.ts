@@ -7,6 +7,8 @@
 import { initiatives } from "./initiatives.ts";
 import { initiativeIds, people } from "./people.ts";
 
+import type { Stakeholder } from "@/integrations/initiatives/types.ts";
+
 export interface FixtureTreeInitiative {
   readonly id: string;
   readonly name: string;
@@ -14,6 +16,7 @@ export interface FixtureTreeInitiative {
   readonly parentId: string | null;
   readonly status: "planned" | "active" | "completed" | "canceled";
   readonly ownerId: string;
+  readonly stakeholders?: Stakeholder[];
   readonly targetDate: string | null;
   /** The roster's version as the fixtures start it. */
   readonly version: number;
@@ -32,6 +35,24 @@ export const initiativeTree: readonly FixtureTreeInitiative[] = [
     parentId: null,
     status: "active",
     ownerId: people.ada.id,
+    stakeholders: [
+      {
+        id: "00000000-0000-4000-8000-000000000a61",
+        name: people.noor.displayName,
+        role: "Release coordinator",
+        slackHandle: "@noor",
+        teamsHandle: null,
+        userId: people.noor.id,
+      },
+      {
+        id: "00000000-0000-4000-8000-000000000a62",
+        name: "Jordan Lee",
+        role: "Customer liaison",
+        slackHandle: null,
+        teamsHandle: "jordan@example.test",
+        userId: null,
+      },
+    ],
     targetDate: "2027-03-31",
     version: 4,
   },

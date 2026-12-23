@@ -41,6 +41,7 @@ export function useInitiativeDraft<T extends object>(initiative: Initiative) {
     pending: write.isPending,
     saved: write.isSuccess,
     conflict,
+    denied: error?.kind === "forbidden" || error?.kind === "notFound",
     error: error && writeProblem(error, "initiative"),
     stale,
     edit,
