@@ -112,6 +112,36 @@ class FramingTest(Socketpair):
                 irc.send("PRIVMSG x :" + "a" * 400)
         self.assertLess(monotonic() - start, 1)
 
+    def test_a_pong_never_outlives_the_read_that_triggered_it(self):
+        irc = irc_client.IRC(self.client, deadline=monotonic() + 30)
+        self.client.setblocking(False)
+        try:
+            while True:  # Fill the buffer of a server that never reads, so the PONG write blocks.
+                self.client.send(b"x" * 4096)
+        except BlockingIOError:
+            pass
+        self.client.setblocking(True)
+        self.server.sendall(b"PING :srv\r\n")
+        start = monotonic()
+        with self.assertRaises(OSError):
+            irc.read(monotonic() + 0.3)
+        self.assertLess(monotonic() - start, 1, "the PONG is bounded by the read's cutoff, not the connection's")
+
+    def test_an_expired_deadline_never_starts_the_tls_handshake(self):
+        config = irc_client.IrcSettings("irc.example.com", 6697, True, "eng", "pw", "#room")
+        deadline = monotonic() + 0.05
+
+        def late_socket(*_args):
+            sleep(0.1)  # The TCP connect finishes just past the deadline.
+            return self.client
+
+        with unittest.mock.patch.object(irc_client, "open_socket", late_socket), \
+                unittest.mock.patch.object(irc_client.ssl.SSLSocket, "do_handshake",
+                                           side_effect=AssertionError("handshake started")), \
+                self.assertRaisesRegex(TimeoutError, "before the TLS handshake"):
+            with irc_client.server_socket(config, deadline=deadline):
+                pass
+
     def test_a_line_already_received_is_kept_past_the_deadline(self):
         self.server.sendall(b":srv NOTICE x :one\r\n:srv NOTICE x :two\r\n")
         self.assertEqual(self.irc.read(monotonic() + 1).args, "x :one")

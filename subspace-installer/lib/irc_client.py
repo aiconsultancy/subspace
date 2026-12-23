@@ -115,16 +115,18 @@ class IRC:
         self.buffer = b""  # Bytes received after the last complete line.
         self.caps = frozenset()
 
-    def send(self, line):
-        """Send one line; with a connection deadline, refuse to start past it and bound the write by it."""
+    def send(self, line, deadline=None):
+        """Send one line. With a connection deadline or a monotonic deadline for this write, refuse to start past the
+        earlier of the two and bound the write by it."""
         if any(char in line for char in ("\r", "\n", "\0")):
             raise IrcError("IRC command contains a line break or NUL.")
         payload = (line + "\r\n").encode()
         if len(payload) > LINE_LIMIT:
             raise IrcError("IRC command is too long.")
-        if self.deadline is None:
+        cutoffs = [cutoff for cutoff in (deadline, self.deadline) if cutoff is not None]
+        if not cutoffs:
             return self.sock.sendall(payload)
-        if (remaining := self.deadline - monotonic()) <= 0:
+        if (remaining := min(cutoffs) - monotonic()) <= 0:
             raise IrcError("IRC deadline passed before sending.")
         self.sock.settimeout(remaining)
         try:
@@ -166,7 +168,7 @@ class IRC:
                     raise IrcError("IRC sent an oversized line.")
                 line = parse_line(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
                 if line.verb == "PING":
-                    self.send(f"PONG {line.args}")
+                    self.send(f"PONG {line.args}", deadline)  # Never outliving this read's cutoff.
                 elif line.verb == "ERROR":
                     raise IrcError("IRC closed the connection.")
                 else:
@@ -288,7 +290,9 @@ def server_socket(config: IrcSettings, timeout=TIMEOUT, deadline=None):
             context.load_verify_locations(cafile=config.ca_file)
         with context.wrap_socket(sock, server_hostname=config.host, do_handshake_on_connect=False) as secure:
             if deadline is not None:
-                secure.settimeout(max(0.001, deadline - monotonic()))
+                if (remaining := deadline - monotonic()) <= 0:
+                    raise TimeoutError("The IRC deadline passed before the TLS handshake.")
+                secure.settimeout(remaining)
             secure.do_handshake()
             yield secure
 
