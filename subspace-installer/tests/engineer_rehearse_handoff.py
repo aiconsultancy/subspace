@@ -13,7 +13,9 @@ integrate step (engineer_integrate.Integrator through Production.integrate): the
 mirrors, is merged into the fork on the engineer/upstream-subspace-... branch, checked with the installer's and the
 fork's checks, and pushed to the fork. The pull request lifecycle is a stand-in: a local forge (LocalForge, served
 through the real Forge client, LocalTransport) behind Production's forge_resolver seam, with a synthetic token, which
-the rehearsal reviews by running the fork's checks and merging. The rehearsal ends once integrate has selected the
+the rehearsal reviews by running the fork's checks and merging. The fork keeps that forge's logical GitHub URL
+everywhere the planner records it, so the integrator runs production's own fork identity check (remote_key) unpatched;
+only the Git runner serves that URL from the local bare fork (the transport stand-in, labelled in the evidence). The rehearsal ends once integrate has selected the
 merged fork commit; effective and the pair test are the main rehearsal's (engineer_rehearse_update.py).
 
 Scratch is the Engineer's own update scratch, engineer_model.UPDATE_SCRATCH (/var/lib/subspace-fleet/engineer/pairs,
@@ -49,7 +51,9 @@ import sys
 
 SIBLING = "engineer_rehearse_update.py"
 SCOPE = "subspace+stargate"
-LABEL = {"standIns": ["release-catalogue", "baseline", "forge (pull request lifecycle)"],
+FORK_URL = "https://github.com/example-org/subspace.git"  # the fork's logical URL, as LocalTransport names it
+LABEL = {"standIns": ["release-catalogue", "baseline", "forge (pull request lifecycle)",
+                      "transport (the fork's GitHub URL is served from a local bare repository)"],
          "skipped": ["effective", "decide", "pair-test", "deploy-repo"]}
 RUNS = 16
 NEEDS = ("the guest needs the ss-fleet-engineer account and check group, the Engineer's sudoers rule, file:// mirrors "
@@ -369,9 +373,12 @@ def handoff(args, state, *, cache_for, check_runner, check_group, verify_scratch
     from engineer_update_fixture import LocalForge, LocalTransport
 
     def engineer_part():
-        fork, head = make_fork(state, args.subspace_repo, args.installed[0])
-        local = LocalForge(state / "forge", {fork: state / "private-fork.git"})
-        return plan(args, state, fork, head, local, LocalTransport(local, fork), cache_for=cache_for,
+        path, head = make_fork(state, args.subspace_repo, args.installed[0])
+        # The fork keeps its logical GitHub URL everywhere the planner and forge see it; only the Git runner
+        # serves that URL from the local bare repository (served_from).
+        local = LocalForge(state / "forge", {FORK_URL: state / "private-fork.git"})
+        transport = LocalTransport(local, FORK_URL)
+        return plan(args, state, FORK_URL, head, local, transport, path, cache_for=cache_for,
                     check_runner=check_runner, check_group=check_group, verify_scratch=verify_scratch, clock=clock)
 
     if engineer is not None:
@@ -379,12 +386,20 @@ def handoff(args, state, *, cache_for, check_runner, check_group, verify_scratch
     return as_engineer(engineer, state, engineer_part)
 
 
-def plan(args, state, fork, head, local, transport, *, cache_for, check_runner, check_group, verify_scratch, clock):
+def served_from(runner, url, path):
+    """runner, with url (the fork's logical GitHub URL) replaced by the local bare fork at path in every Git
+    argument: the stand-in transport. The URL the planner records and the integrator checks stays url."""
+    def serve(argv, *rest, **kwargs):
+        return runner([path if arg == url else arg for arg in argv], *rest, **kwargs)
+
+    return serve
+
+
+def plan(args, state, fork, head, local, transport, path, *, cache_for, check_runner, check_group, verify_scratch, clock):
     """The Engineer's part: the planner, from release resolution through integrate, and the fork's refs."""
     from contextlib import ExitStack, closing
     from dataclasses import replace
     import sqlite3
-    from unittest.mock import patch
 
     from engineer_integrate import Integrator
     from engineer_inventory_fixture import GitTagCatalogue
@@ -392,17 +407,13 @@ def plan(args, state, fork, head, local, transport, *, cache_for, check_runner, 
     from engineer_rehearse_update import mirror_resolve, plan_evidence
     import engineer_update_runner as runner
     from engineer_updates import Baseline, Outcome, check
-    from git_source import remote_key
 
     # transport: the real Forge client over the local forge, with a synthetic token; it never reaches a network.
     found, reviews, results, summary = [], [], [], {}
     with ExitStack() as stack, closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
         work = stack.enter_context(verify_scratch.scratch.tempdir("engineer-update-"))  # as check_installation
         (work / "sources").mkdir(mode=0o700)
-        cache = cache_for(work / "sources", transport.runner)
-        # The forge names the fork as GitHub would (example-org/subspace); the integrator proves it is the plan's.
-        stack.enter_context(patch("engineer_integrate.remote_key",
-                                  side_effect=lambda url: remote_key(fork if url == transport.push_url else url)))
+        cache = cache_for(work / "sources", served_from(transport.runner, fork, path))
         production = runner.Production(cache, None, None, verify_scratch.scratch, state, SCOPE, catalogue=None,
                                        forge_resolver=lambda _repository: transport, check_group=check_group,
                                        check_runner=check_runner,
@@ -497,7 +508,7 @@ def guest(args, state):
         return scratch
 
     verify.scratch = scratch
-    return {"cache_for": lambda root, launch: SourceCache(root, launch, schemes=("file",), temporary=True),
+    return {"cache_for": lambda root, launch: SourceCache(root, launch, schemes=("https", "file"), temporary=True),
             "check_runner": None,  # Production's own: run_check under the Engineer's supervisor
             "check_group": check_group_id(), "verify_scratch": verify, "clock": time.time, "engineer": engineer}
 

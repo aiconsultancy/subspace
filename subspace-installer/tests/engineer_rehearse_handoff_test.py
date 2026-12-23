@@ -65,7 +65,7 @@ class HandoffTests(unittest.TestCase):
             return self.scratch
 
         verify.scratch = self.scratch
-        return {"cache_for": lambda root, launch: SourceCache(root, launch, schemes=("file",), temporary=True),
+        return {"cache_for": lambda root, launch: SourceCache(root, launch, schemes=("https", "file"), temporary=True),
                 "check_runner": lambda spec, worktree, *, private_copy: run_check_locally(spec, worktree),
                 "check_group": os.getgid(), "verify_scratch": verify, "clock": lambda: 1_000_000, "engineer": None}
 
@@ -251,6 +251,24 @@ class HandoffTests(unittest.TestCase):
             self.assertIn("could be replaced by another account", str(refused.exception))
             self.assertEqual(disposable.call_count, 0)
             self.assertFalse(os.path.lexists(args.state) or self.args.out.exists())
+
+    def test_r4_the_integrator_runs_productions_own_fork_identity_check(self):
+        import engineer_integrate
+        import git_source
+
+        state, seen = self.root / "state", self.root / "identity-seen"
+        state.mkdir()
+        original = engineer_integrate.ForgePublication.__init__
+
+        def recording(publication, *args, **kwargs):  # in the child: record what the identity check will call
+            with seen.open("a") as out:
+                out.write(f"{engineer_integrate.remote_key is git_source.remote_key}\n")
+            return original(publication, *args, **kwargs)
+
+        with patch.object(engineer_integrate.ForgePublication, "__init__", recording):
+            evidence = handoff.handoff(self.args, state, **self.prepare(self.args, state))
+        self.assertEqual(handoff.integrate_step(evidence)["state"], "done")
+        self.assertEqual(set(seen.read_text().split()), {"True"}, "the integrator's remote_key was patched")
 
     def upstream_with(self, files):
         """A one-commit upstream holding files {path: (mode, content)}, links included: its URL and commit."""
