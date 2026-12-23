@@ -114,6 +114,10 @@ class FakeDeploy:
                     "checks": [{"name": "api", "ok": self.compatible}]})
         return copy.deepcopy(row)
 
+    def proof_request(self, db, key, consumer, attempt):
+        """No proof is ever handed to the fake: as engineer_rollout_deploy.DeployRecord.proof_request without one."""
+        return None
+
     def receipt_identity(self, db, key):
         """Who the deploy for key is, as engineer_rollout_deploy.DeployRecord.receipt_identity gives it."""
         row = self.rows.get(key)

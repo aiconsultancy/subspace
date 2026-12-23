@@ -155,6 +155,17 @@ def worst(verdicts):
     return next((verdict for verdict in (Verdict.FAILED, Verdict.WAITING) if verdict in verdicts), Verdict.PASSED)
 
 
+def off_target(selected, published):
+    """Whether a status positively shows other pins or failing health: every selected component's running commit
+    known, and either one differs or health is reported not ok. Unknown or partial status shows nothing."""
+    try:
+        components, running, ok = selected["components"], published["components"], published["health"]["ok"]
+        known = bool(components) and all(type(running[name]["running"]) is str for name in components)
+        return known and type(ok) is bool and not running_target(selected, published)
+    except (KeyError, TypeError):
+        return False
+
+
 def passed(state):
     return {TargetState.HEALTHY: Verdict.PASSED, TargetState.SKIPPED: Verdict.PASSED,
             TargetState.FAILED: Verdict.FAILED}.get(state, Verdict.WAITING)
@@ -377,13 +388,15 @@ class Rollouts:
                     self.db, plan.id, document["targetDigest"], components=turns[name], rollout=document["key"],
                     authorised=lambda: self.exchange.authorise_turn(self.settings.scope, document)
                     and self.still_ready(rollout.plan, rollout.target_digest))
-                if admission is None:
-                    return {}
+                if admission is None or not self.own_plan(rollout, name, admission[1], plan):
+                    return {}  # Refused, or A's deploy for that key belongs to another plan: never STARTED.
                 _, key, _ = admission
                 self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
             target = self.store.target(rollout.id, name)
+            if name == self.settings.fleet and name in canary and target.deploy_key:
+                target = self.after_request(rollout, target, local, snapshot)
             run = (self.deploy.get(self.db, key=target.deploy_key, consumer=(rollout.id, rollout.key))
-                   if target.deploy_key and self.own_plan(rollout, name, target, plan) else None)
+                   if target.deploy_key and self.own_plan(rollout, name, target.deploy_key, plan) else None)
             if name == self.settings.fleet and name in canary:
                 target = self.recovered(rollout, target, local, snapshot)
             if run is None and name == self.settings.fleet and target.deploy_key:
@@ -440,19 +453,37 @@ class Rollouts:
                 check = {"healthy": False, "at": self.now()}
         return {"checkRun": run_id, "checkNow": check if names is None else relayed(check, names)}
 
-    def own_plan(self, rollout, name, target, plan):
-        """Whether target's deploy, found by its key, was made for this rollout's own READY plan. A done deploy of
-        another plan with the same selection (the key omits the plan) never stands in for this one: it is noted once
-        as a local status for the operator, and the target shows no run, so nothing advances on it."""
-        found = self.deploy.receipt_identity(self.db, target.deploy_key)
+    def own_plan(self, rollout, name, key, plan):
+        """Whether A's deploy for key (the one submit admitted, or the target's) was made for this rollout's own READY
+        plan. A deploy of another plan with the same selection (the key omits the plan) never stands in for this
+        one: it is noted once as a local status for the operator (an incompatible receipt binding), the target is
+        never STARTED on it, and shows no run, so nothing advances on it."""
+        found = self.deploy.receipt_identity(self.db, key)
         other = found.get("plan") if isinstance(found, dict) else found
-        key, reason = f"rollout {rollout.key} {name}", None
+        status, reason = f"rollout {rollout.key} {name}", None
         if found is not None and other != plan.id:
-            reason = (f"{name}: its deploy {str(target.deploy_key)[:12]} was made for plan {other}, not plan {plan.id};"
-                      " it is never reused for this plan and needs a new rollout or operator action")
-        if self.store.journal.status(key) != reason:
-            self.store.journal.set_status(key, reason)
+            reason = (f"{name}: incompatible receipt binding: deploy {str(key)[:12]} was made for plan {other}, "
+                      f"not plan {plan.id}; it is never reused for this plan and needs a new rollout or operator action")
+        if self.store.journal.status(status) != reason:
+            self.store.journal.set_status(status, reason)
         return reason is None
+
+    def after_request(self, rollout, target, local, snapshot):
+        """target, noting locally a fresh, fully known observation of other pins (or of failing health) made after the
+        check behind the proof held for this rollout and attempt was requested, before that proof is shown: however
+        late it arrives, and though it predates the proof's settlement, the proof no longer answers it. Never
+        relayed; the private cutoff only moves forward."""
+        seen = target.verification or {}
+        requested = self.deploy.proof_request(self.db, target.deploy_key, (rollout.id, rollout.key),
+                                              seen.get("attempt"))
+        health = snapshot.get("health") if isinstance(snapshot.get("health"), dict) else {}
+        observed, cutoff = health.get("at"), seen.get("unhealthyAt")
+        if (type(requested) is not int or type(observed) is not int or not self.recent(observed)
+                or observed <= requested or type(cutoff) is int and observed <= cutoff
+                or not off_target(local, snapshot)
+                or not self.store.note_verification(target, rollout.id, {**seen, "unhealthyAt": observed})):
+            return target
+        return self.store.target(rollout.id, target.name)
 
     def recovered(self, rollout, target, local, snapshot):
         """target, noting locally (once per drift) a fresh observation of its plan's pins after a canary's drift: the

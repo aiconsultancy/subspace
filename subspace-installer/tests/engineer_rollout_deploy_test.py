@@ -429,7 +429,8 @@ class ProofTest(Harness):
         self.round()
         later = a.target("fleet-a")
         self.assertEqual((later.state, later.verification["attempt"]), (TargetState.FAILED, context.attempt))
-        self.assertGreater(later.verification["driftAt"], settled.verdict.at)
+        # Seen after the proof's check was requested: kept as the cutoff before the proof is shown again.
+        self.assertGreater(later.verification["unhealthyAt"], context.request.requested)
         a.running = running  # a healthy survey again: the earlier proof never comes back
         for _ in range(5):
             self.round()
@@ -437,7 +438,7 @@ class ProofTest(Harness):
         self.assertIsNone(self.shown(a, target.deploy_key))
         self.assertFalse(a.record.accept_proof(a.db, settled, context))
         self.assertFalse(a.record.accept_proof(a.db, settled, context._replace(drift=later.verification["driftAt"])),
-                         "a check requested before the later drift does not answer it")
+                         "a check requested before the later observation does not answer it")
 
     def test_the_receipt_identity_names_the_done_deploy_and_shows_none_of_its_success(self):
         a, target = self.drifted()
@@ -507,8 +508,9 @@ class ProofTest(Harness):
             self.assertNotIn((exchange.read_rollout(other).document or {}).get("state"),
                              (S.ROLLING.value, S.SHARED.value, S.COMPAT.value, S.DONE.value))
         second = ticking["fleet-a"].store.rollouts("WHERE scope=? ORDER BY id DESC LIMIT 1", other)[0]
-        self.assertEqual(ticking["fleet-a"].store.target(second.id, "fleet-a").deploy_key, target.deploy_key,
-                         "the other scope reads the same fleet deploy")
+        # Its plan is another (a plan has one scope), so the shared deploy is refused before it starts at all; the
+        # same-plan consumer binding is covered by the test above.
+        self.assertIsNone(ticking["fleet-a"].store.target(second.id, "fleet-a").deploy_key, "never STARTED on it")
         self.assertEqual([len(self.all_rows(name)) for name in ("fleet-b", "fleet-c")], [0, 0], "nobody released")
         self.assertEqual(self.shown(a, target.deploy_key, consumer=(context.rollout, context.rollout_key)),
                          settled.verdict.at, "the proof stays with the rollout it was taken for")
@@ -570,7 +572,10 @@ class ProofTest(Harness):
             self.assertIsNone(run.get("run"), "the other plan's done receipt is never shown")
         second = ticking["fleet-a"].store.rollouts("WHERE scope=? ORDER BY id DESC LIMIT 1", other)[0]
         reason = ticking["fleet-a"].store.journal.status(f"rollout {second.key} fleet-a")
-        self.assertIn(f"made for plan {a.plan.id}, not plan {second.plan}", reason)
+        self.assertIn(f"incompatible receipt binding: deploy {deploys.deploy_key('fleet-a', 'fleet', DIGEST)[:12]} "
+                      f"was made for plan {a.plan.id}, not plan {second.plan}", reason)
+        canary = ticking["fleet-a"].store.target(second.id, "fleet-a")
+        self.assertEqual((canary.state, canary.deploy_key), (TargetState.PENDING, None), "never STARTED on it")
         self.assertEqual({name: self.all_rows(name) for name in fleet}, rows, "nothing is deployed again")
         self.assertEqual(self.row(a, deploys.deploy_key("fleet-a", "fleet", DIGEST)), done, "the receipt is kept")
 

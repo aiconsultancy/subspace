@@ -1231,6 +1231,62 @@ class GitAcceptanceTest(GitRollout):
         self.assertEqual(self.deploy_row(a.db, original["id"]), row, "the done row is never rewritten")
         self.assertEqual(a.db.execute("SELECT count(*) FROM deploys").fetchone()[0], deploys)
 
+    def test_a_negative_survey_sampled_before_settlement_but_delivered_after_handoff_ends_the_proof(self):
+        a = self.fleets(shared=())["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST)
+        a.deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        a.deploy.running = dict(TARGET)
+        local = a.local()
+        target = a.store.target(local.id, "fleet-a")
+        original, done, row = self.done_row(a, target)
+        identity, submissions = self.rollout_identity(), {name: list(self.submits(name)) for name in self.fleet}
+        deploys = a.db.execute("SELECT count(*) FROM deploys").fetchone()[0]
+        proofs = WinningProofs(a.name, self.clock, a.rollouts.settings.stale_seconds)
+        get = a.deploy.get
+        a.deploy.get = lambda db, key=None, id=None, consumer=None: proofs.project(
+            db, get(db, key=key, id=id), consumer)
+        a.deploy.proof_request = lambda db, key, consumer, attempt: proofs.requested(key, consumer, attempt)
+
+        def context(request):
+            return ProofContext(local.id, local.key, original["id"], target.deploy_key, target.verification["attempt"],
+                                target.verification["driftAt"], Held(a.plan.id, DIGEST), request)
+
+        recheck, _, request = self.recheck(a, original, target, done)
+        # Healthy samples just after the request; the fleet is then seen off its pins; the result is settled later.
+        sampled, negative = request.requested + 1, {"at": request.requested + 5}
+        self.time = request.requested + 10
+        won = recheck(sampled=lambda pins, at: dict.fromkeys(pins, sampled))
+        proof = self.committed_proof(won)
+        self.assertIsInstance(proof, Proof)
+        self.assertLess(request.requested, negative["at"])
+        self.assertLess(negative["at"], proof.at, "sampled before the settlement")
+        self.assertTrue(proofs.accept(a.db, won, context(request)), "a genuine handoff")
+        # Only now does the member receive that survey: other pins, sampled at negative["at"].
+        snapshot = a.deploy.snapshot
+        a.deploy.snapshot = lambda db: {**snapshot(db), "components": {
+            name: {"running": commit} for name, commit in PREVIOUS.items()},
+            "health": {"at": negative["at"], "ok": True, "failing": []}}
+        self.round()
+        a.deploy.snapshot = snapshot
+        self.assertEqual(a.store.target(local.id, "fleet-a").verification["unhealthyAt"], negative["at"])
+        self.assertNotIn("unhealthyAt", self.document()["failedAttempts"]["fleet-a"], "never relayed")
+        for _ in range(4):  # the survey turns healthy again: the old proof still releases nobody
+            self.round()
+        self.assertIn(self.state(), (S.HALTED.value, S.CANARY_VERIFY.value))
+        self.assertEqual(self.rollout_identity(), identity)
+        self.assertEqual({name: list(self.submits(name)) for name in self.fleet}, submissions)
+        self.assertFalse(proofs.accept(a.db, won, context(request)), "the old result answers nothing now")
+        recheck, _, request = self.recheck(a, original, a.store.target(local.id, "fleet-a"), done)
+        later = recheck()
+        self.assertIsInstance(self.committed_proof(later), Proof)
+        self.assertTrue(proofs.accept(a.db, later, context(request)))
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.rollout_identity(), identity)
+        self.assertEqual(self.submits("fleet-a"), submissions["fleet-a"], "the canary is never deployed again")
+        self.assertEqual(self.deploy_row(a.db, original["id"]), row, "the done row is never rewritten")
+        self.assertEqual(a.db.execute("SELECT count(*) FROM deploys").fetchone()[0], deploys)
+
     @staticmethod
     def deploy_row(db, deploy):
         """Every column of the deploys row, as SQLite holds it."""

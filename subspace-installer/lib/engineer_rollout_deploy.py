@@ -181,6 +181,14 @@ class WinningProofs:
     def discard(self):
         self._proofs.clear()
 
+    def requested(self, key, consumer, attempt):
+        """When the check behind the proof held for key, consumer (its rollout id and key) and attempt was
+        requested, or None. Local only, for the member's own drift cutoff."""
+        if type(consumer) is not tuple or len(consumer) != 2:
+            return None
+        held = self._proofs.get((*consumer, key))
+        return held[0].request.requested if held is not None and held[0].attempt == attempt else None
+
     def accept(self, db, result, context):
         """The Handoff for result as the committing proof for context (the module docstring)."""
         if (self.fleet is None or not well_formed(context) or type(result) is not Settled
@@ -278,6 +286,10 @@ class DeployRecord:
     def accept_proof(self, db, result, context):
         """Stream A's in-process handoff of one lock-held recheck (the module docstring): a Handoff."""
         return self.proofs.accept(db, result, context)
+
+    def proof_request(self, db, key, consumer, attempt):
+        """WinningProofs.requested: local to the member, never published."""
+        return self.proofs.requested(key, consumer, attempt)
 
     def discard_proofs(self):
         """Forget every proof taken: the supervisor that handed them over no longer owns the installation."""
