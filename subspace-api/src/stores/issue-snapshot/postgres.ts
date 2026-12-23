@@ -14,6 +14,7 @@ import {
   issueLabels,
   issueRelations,
   issues,
+  issueWorkedBy,
   labels,
   projectRepositories,
   pullRequestLinks,
@@ -96,7 +97,12 @@ function readPostgresIssueFacts(
     const heads = yield* db
       .selectDistinctOn([issueActivity.issueId])
       .from(issueActivity)
-      .where(facts.headFilter(ids))
+      .where(
+        and(
+          facts.headFilter(ids),
+          sql`(${issueActivity.kind} <> 'comment.created' or ${issueActivity.data}->>'imported' is null)`,
+        ),
+      )
       .orderBy(asc(issueActivity.issueId), desc(issueActivity.createdAt), desc(issueActivity.id));
     const projectByIssue = new Map(rows.map(({ issue }) => [issue.id, issue.projectId]));
     const safeActivity = yield* scopeWorkReferences(
@@ -122,6 +128,11 @@ function readPostgresIssueFacts(
       .innerJoin(pullRequests, facts.pulls.join)
       .where(facts.pulls.filter(ids, policy !== null));
     return {
+      workers: yield* db
+        .select()
+        .from(issueWorkedBy)
+        .where(facts.workerFilter(issueWorkedBy, ids))
+        .orderBy(asc(issueWorkedBy.createdAt), asc(issueWorkedBy.userId)),
       labels: labelRows,
       comments: counting,
       todos: todoStats,
@@ -190,7 +201,11 @@ export function issueSnapshotPostgres(
       snapshotPolicy === undefined ? yield* scopedInitiativePolicy(db, member) : snapshotPolicy;
     const visible = policy ? readableProjectIds(member, policy) : undefined;
     const facts = yield* readPostgresIssueFacts(db, member, policy, rows, ids, visible);
-    const members = yield* mentionPeople(db, member, snapshotPeopleIds(rows, facts.heads, detail));
+    const members = yield* mentionPeople(
+      db,
+      member,
+      snapshotPeopleIds(rows, facts.heads, detail, facts.workers),
+    );
     const progress = yield* readPostgresIssueProgress(db, organisationId, ids, visible);
     return assembleIssueSnapshot(facts, members, progress);
   });

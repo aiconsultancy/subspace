@@ -92,6 +92,12 @@ export function headRowsQuery(db: SqliteReader, facts: SnapshotQueries, batch: r
               and(
                 eq(other.organisationId, sqlite.issueActivity.organisationId),
                 eq(other.issueId, sqlite.issueActivity.issueId),
+                // Keep the ordered lookup on the covering head index. Only candidates
+                // for the latest entry need a primary-key check for import bookkeeping.
+                sql`not exists (select 1 from ${sqlite.issueActivity} as imported
+                   where imported.id = ${other.id} and imported.organisation_id = ${other.organisationId}
+                   and imported.kind = 'comment.created'
+                   and imported.data->>'imported' is not null)`,
               ),
             )
             .orderBy(desc(other.createdAt), desc(other.id))
@@ -162,6 +168,13 @@ function readSqliteIssueFacts(
       heads.map(({ data, issueId }) => ({ data, projectId: projectByIssue.get(issueId) ?? null })),
     );
     return {
+      workers: yield* forBatches(ids, (batch) =>
+        db
+          .select()
+          .from(sqlite.issueWorkedBy)
+          .where(facts.workerFilter(sqlite.issueWorkedBy, batch))
+          .orderBy(asc(sqlite.issueWorkedBy.createdAt), asc(sqlite.issueWorkedBy.userId)),
+      ),
       labels: yield* forBatches(ids, (batch) => labelRows(db, facts, batch)),
       comments: yield* forBatches(ids, (batch) => commentRows(db, facts, batch)),
       todos: yield* forBatches(ids, (batch) => todoRows(db, facts, batch)),
@@ -275,7 +288,7 @@ export function issueSnapshotSqlite(
     const members = yield* mentionPeopleSqlite(
       db,
       organisationId,
-      snapshotPeopleIds(rows, facts.heads, detail),
+      snapshotPeopleIds(rows, facts.heads, detail, facts.workers),
     );
     const visible = policy ? readableProjectIdsSqlite(member, policy) : undefined;
     const progress = yield* readSqliteIssueProgress(db, organisationId, ids, visible);

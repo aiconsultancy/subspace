@@ -232,7 +232,11 @@ function appendSqliteIssueActivity(
     const progress =
       (activity.kind === "comment.created" || activity.kind === "comment.edited") &&
       (data.commentKind === "update" || data.commentKind === "status");
-    if (inboxKinds.has(activity.kind) && !progress) {
+    if (
+      inboxKinds.has(activity.kind) &&
+      !progress &&
+      !(activity.kind === "comment.created" && data.imported === true)
+    ) {
       const assigneeId = Object.hasOwn(data, "previousAssigneeId") ? issue.assigneeId : null;
       const subscribers = new Set<string>();
       if (

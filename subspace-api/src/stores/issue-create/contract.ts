@@ -72,6 +72,7 @@ export type IssueCreateStore = ProjectReads & {
   ) => Effect.Effect<unknown, EffectDrizzleQueryError | MediaProblem>;
   readonly relations: IssueRelationWriteStore;
   readonly mentionPeople: (ids: readonly string[]) => Query<readonly Member[]>;
+  readonly addWorker: (issueId: string, userId: string) => Query<boolean>;
   readonly recordActivity: (
     actor: Member,
     issueId: string,

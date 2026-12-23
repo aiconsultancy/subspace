@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { withCrew } from "../../crew";
 import { estimatePoints } from "../../estimates";
 import type { Member } from "../../identity";
+import { importSource } from "../../issue-provenance";
 import type { NewIssue } from "../../issue-contract";
 import { validatedMentionsWith } from "../../mentions";
 import { problem } from "../../problems";
@@ -138,6 +139,8 @@ export function createIssueWith(
   idempotencyKey?: string,
 ) {
   return Effect.gen(function* () {
+    const { isImport, provenance: source, ...fields } = payload;
+    const provenance = yield* importSource(member, isImport, source);
     if (idempotencyKey !== undefined) {
       const existing = yield* store.creation(member.id, idempotencyKey);
       if (existing) {
@@ -153,7 +156,7 @@ export function createIssueWith(
       subIssuePosition,
       relations,
       ...editable
-    } = payload;
+    } = fields;
     const actor = yield* withCrew(member, payload.relayedCrew);
     const { project } = yield* readProjectForWriteWith(store, member, projectId);
     if (project.archivedAt)
@@ -182,7 +185,7 @@ export function createIssueWith(
       (yield* hasFrontendLabelWith(store.frontend, labelIds ?? []))
     )
       return yield* Effect.fail(problem(409, frontendDesignApprovalRequired));
-    yield* activePeopleWith(store, editable, project);
+    const assignsAgent = yield* activePeopleWith(store, editable, project);
     yield* planningRefsWith(store, project.id, editable);
     const placement = yield* issuePlacement(store, member, {
       projectId: project.id,
@@ -206,6 +209,7 @@ export function createIssueWith(
       stateId,
       cycleJoinedAt: editable.cycleId ? new Date() : null,
       createdById: member.id,
+      provenance,
       idempotencyKey,
     });
     if (!issue) return yield* Effect.fail(problem(500, "The issue could not be created."));
@@ -225,12 +229,16 @@ export function createIssueWith(
       (ids) => store.mentionPeople(ids),
       editable.description,
     );
+    const worker =
+      assignsAgent && issue.assigneeId && (yield* store.addWorker(issue.id, issue.assigneeId));
     yield* store.recordActivity(actor, issue.id, "issue.created", {
+      ...(worker && { workedBy: issue.assigneeId }),
+      ...(provenance && { imported: true }),
       projectId: project.id,
       ...(placement.parentId && { parentId: placement.parentId }),
       ...(labels?.length && { labelIds: labels }),
       ...relationActivity,
-      mentionUserIds,
+      mentionUserIds: provenance ? [] : mentionUserIds,
       ...(issue.assigneeId && { previousAssigneeId: null }),
     });
     yield* refreshTrackerStates(store.trackers(actor), [issue.id, issue.parentId]);

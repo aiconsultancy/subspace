@@ -68,7 +68,14 @@ export function issueDto(row: SummaryRow, snapshot: IssueSnapshot) {
     lastActivityAt: dateTime(issue.lastActivityAt),
     lastActivity: event ? activityDto(event, actor) : null,
     relayedCrew: issue.relayedCrew,
-    provenance: null,
+    provenance: issue.provenance,
+    workedBy: (snapshot.workersByIssue.get(issue.id) ?? []).map(
+      ({ userId, createdAt, reason }) => ({
+        person: person(snapshot.membersById.get(userId))!,
+        addedAt: dateTime(createdAt),
+        reason,
+      }),
+    ),
     cycle: row.cycle,
     cycleId: issue.cycleId,
     pullRequestSummary: pulls

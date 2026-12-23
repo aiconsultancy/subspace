@@ -78,6 +78,7 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
         isNull(comments.deletedAt),
         sql`not ${commentRootIsArchived(comments)}`,
       ),
+    workerFilter: (workers: Scoped, ids: readonly string[]) => issueScope(workers, ids),
     todoFilter: (ids: readonly string[]) => issueScope(todos, ids),
     headFilter: (ids: readonly string[]) => issueScope(issueActivity, ids),
     blocked: {

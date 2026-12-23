@@ -19,7 +19,7 @@ export function commentQueries(
   { comments, users, issueActivity }: Tables,
   org: string,
   timelineMilliseconds = sql`${issueActivity.createdAt}`,
-  commentMilliseconds = sql`${comments.createdAt}`,
+  commentMilliseconds = sql`coalesce(${comments.originalCreatedAt}, ${comments.createdAt})`,
 ) {
   const organisation = eq(comments.organisationId, org);
   const issue = (issueId: string) => and(organisation, eq(comments.issueId, issueId));

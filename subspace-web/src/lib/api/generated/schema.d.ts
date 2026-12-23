@@ -4303,7 +4303,7 @@ export interface components {
             archivedAt?: string | null;
             replyCount: number;
             hasReplies: boolean;
-            provenance: null;
+            provenance: components["schemas"]["CommentProvenance"] | null;
             relayedCrew: {
                 name: string;
                 model: string;
@@ -4318,6 +4318,13 @@ export interface components {
                 role: string | null;
                 reason: string | null;
             }[];
+        };
+        CommentProvenance: {
+            userId?: unknown;
+            sourceSystem: string;
+            originalUrl?: string | null;
+            originalCreatedAt?: string | null;
+            originalAuthorDisplayName?: string | null;
         };
         ActivityReferences: {
             issues: {
@@ -4445,7 +4452,13 @@ export interface components {
                 name: string;
                 model: string;
             } | null;
-            provenance: null;
+            workedBy: {
+                person: components["schemas"]["Person"];
+                addedAt: string;
+                /** @enum {string} */
+                reason: "assigned" | "backfilled";
+            }[];
+            provenance: components["schemas"]["IssueProvenance"] | null;
             cycle: components["schemas"]["CycleSummary"] | null;
             cycleId: string | null;
             pullRequestSummary: {
@@ -4555,7 +4568,13 @@ export interface components {
                 name: string;
                 model: string;
             } | null;
-            provenance: null;
+            workedBy: {
+                person: components["schemas"]["Person"];
+                addedAt: string;
+                /** @enum {string} */
+                reason: "assigned" | "backfilled";
+            }[];
+            provenance: components["schemas"]["IssueProvenance"] | null;
             cycle: components["schemas"]["CycleSummary"] | null;
             cycleId: string | null;
             pullRequestSummary: {
@@ -4576,6 +4595,17 @@ export interface components {
             number: number;
             /** @enum {string} */
             state: "current" | "upcoming" | "closed";
+        };
+        IssueProvenance: {
+            userId?: unknown;
+            sourceSystem: string;
+            originalUrl?: string | null;
+            originalCreatedAt?: string | null;
+            originalIdentifier: string;
+            originalCreatorName?: string | null;
+            originalStartedAt?: string | null;
+            originalCompletedAt?: string | null;
+            originalCanceledAt?: string | null;
         };
         ActivityHead: {
             kind: string;
@@ -4642,7 +4672,13 @@ export interface components {
                 name: string;
                 model: string;
             } | null;
-            provenance: null;
+            workedBy: {
+                person: components["schemas"]["Person"];
+                addedAt: string;
+                /** @enum {string} */
+                reason: "assigned" | "backfilled";
+            }[];
+            provenance: components["schemas"]["IssueProvenance"] | null;
             cycle: components["schemas"]["CycleSummary"] | null;
             cycleId: string | null;
             pullRequestSummary: {
@@ -4682,6 +4718,8 @@ export interface components {
             after?: unknown;
         };
         IdempotentIssue: {
+            isImport?: boolean;
+            provenance?: components["schemas"]["IssueProvenance"];
             relations?: {
                 blocks?: string[] | null;
                 blockedBy?: string[] | null;
@@ -4690,6 +4728,9 @@ export interface components {
             } | null;
             /** Format: uuid */
             projectId: string;
+            workedBy?: unknown;
+            createdBy?: unknown;
+            createdById?: unknown;
             projectPosition?: components["schemas"]["IssuePosition"] | null;
             subIssuePosition?: components["schemas"]["IssuePosition"] | null;
             relayedCrew?: {
@@ -13291,7 +13332,13 @@ export interface operations {
                                 name: string;
                                 model: string;
                             } | null;
-                            provenance: null;
+                            workedBy: {
+                                person: components["schemas"]["Person"];
+                                addedAt: string;
+                                /** @enum {string} */
+                                reason: "assigned" | "backfilled";
+                            }[];
+                            provenance: components["schemas"]["IssueProvenance"] | null;
                             cycle: components["schemas"]["CycleSummary"] | null;
                             cycleId: string | null;
                             pullRequestSummary: {
@@ -13462,7 +13509,13 @@ export interface operations {
                                 name: string;
                                 model: string;
                             } | null;
-                            provenance: null;
+                            workedBy: {
+                                person: components["schemas"]["Person"];
+                                addedAt: string;
+                                /** @enum {string} */
+                                reason: "assigned" | "backfilled";
+                            }[];
+                            provenance: components["schemas"]["IssueProvenance"] | null;
                             cycle: components["schemas"]["CycleSummary"] | null;
                             cycleId: string | null;
                             pullRequestSummary: {
@@ -14718,6 +14771,8 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    isImport?: boolean;
+                    provenance?: components["schemas"]["IssueProvenance"];
                     relations?: {
                         blocks?: string[] | null;
                         blockedBy?: string[] | null;
@@ -14726,6 +14781,9 @@ export interface operations {
                     } | null;
                     /** Format: uuid */
                     projectId: string;
+                    workedBy?: unknown;
+                    createdBy?: unknown;
+                    createdById?: unknown;
                     projectPosition?: components["schemas"]["IssuePosition"] | null;
                     subIssuePosition?: components["schemas"]["IssuePosition"] | null;
                     relayedCrew?: {
@@ -15169,6 +15227,8 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    isImport?: unknown;
+                    provenance?: unknown;
                     primaryFleetDispatch?: true | null;
                     relations?: {
                         add?: {
@@ -15186,6 +15246,9 @@ export interface operations {
                     assignUnassignedChildren?: boolean | null;
                     moveOpenChildren?: boolean | null;
                     version: number;
+                    workedBy?: unknown;
+                    createdBy?: unknown;
+                    createdById?: unknown;
                     projectPosition?: components["schemas"]["IssuePosition"] | null;
                     subIssuePosition?: components["schemas"]["IssuePosition"] | null;
                     relayedCrew?: {
@@ -15922,6 +15985,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    actualAuthor?: unknown;
+                    authorId?: unknown;
+                    isImport?: boolean;
+                    provenance?: components["schemas"]["CommentProvenance"];
                     needsAttention?: boolean;
                     relayedCrew?: {
                         name: string;
@@ -16028,6 +16095,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    actualAuthor?: unknown;
+                    authorId?: unknown;
+                    isImport?: unknown;
+                    provenance?: unknown;
                     relayedCrew?: {
                         name: string;
                         model: string;
@@ -16883,6 +16954,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    actualAuthor?: unknown;
+                    authorId?: unknown;
+                    isImport?: unknown;
+                    provenance?: unknown;
                     relayedCrew?: {
                         name: string;
                         model: string;

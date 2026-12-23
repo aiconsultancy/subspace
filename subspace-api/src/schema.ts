@@ -926,6 +926,7 @@ export const issues = pgTable(
     stateId: uuid("state_id").notNull(),
     assigneeId: uuid("assignee_id"),
     readyForAgents: boolean("ready_for_agents").default(false).notNull(),
+    provenance: jsonb("provenance").$type<import("./issue-provenance").IssueProvenance>(),
     fleetOffer: jsonb("fleet_offer").$type<import("./issue-contract").FleetOfferTurn>(),
     ownerId: uuid("owner_id"),
     createdById: uuid("created_by_id").notNull(),
@@ -1033,6 +1034,29 @@ export const issues = pgTable(
   ],
 );
 
+export const issueWorkedBy = pgTable(
+  "issue_worked_by",
+  {
+    organisationId: organisationId(),
+    issueId: uuid("issue_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    createdAt: createdAt(),
+    reason: text("reason", { enum: ["assigned", "backfilled"] }).notNull(),
+  },
+  (table) => [
+    check("issue_worked_by_reason", sql`${table.reason} in ('assigned','backfilled')`),
+    primaryKey({ columns: [table.organisationId, table.issueId, table.userId] }),
+    foreignKey({
+      columns: [table.organisationId, table.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.organisationId, table.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
 export const issueLabels = pgTable(
   "issue_labels",
   {
@@ -1059,6 +1083,8 @@ export const comments = pgTable(
     id: id(),
     organisationId: organisationId(),
     issueId: uuid("issue_id").notNull(),
+    provenance: jsonb("provenance").$type<import("./issue-provenance").CommentProvenance>(),
+    originalCreatedAt: timestamp("original_created_at", { withTimezone: true }),
     parentCommentId: uuid("parent_comment_id"),
     authorId: uuid("author_id").notNull(),
     kind: text("kind", { enum: commentKinds }).notNull().default("comment"),

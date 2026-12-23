@@ -9,6 +9,7 @@ import type {
   ResolveComment,
   StatusComment,
 } from "../../issue-contract";
+import { importSource, type CommentProvenance } from "../../issue-provenance";
 import { validatedMentionsWith } from "../../mentions";
 import {
   ascendingTimeKey,
@@ -52,7 +53,15 @@ export type CommentQuery = RootFilters & {
 };
 
 export const commentKey = ({ comment }: Pick<CommentRecord, "comment">) =>
-  ascendingTimeKey(comment.createdAt, comment.id);
+  ascendingTimeKey(comment.originalCreatedAt ?? comment.createdAt, comment.id);
+
+function commentSource(row: CommentRow) {
+  const provenance = row.deletedAt ? null : row.provenance;
+  return {
+    provenance,
+    displayCreatedAt: provenance?.originalCreatedAt ?? dateTime(row.createdAt),
+  };
+}
 
 function requireIssue(store: Pick<IssueCommentReadStore, "issueByReference">, reference: string) {
   return Effect.gen(function* () {
@@ -86,7 +95,7 @@ export function commentDtoWith(
       version: row.version,
       actualAuthor: person(author)!,
       createdAt: dateTime(row.createdAt),
-      displayCreatedAt: dateTime(row.createdAt),
+      ...commentSource(row),
       editedAt: dateTimeOrNull(row.editedAt),
       deletedAt: dateTimeOrNull(row.deletedAt),
       archivedAt: dateTimeOrNull(archivedAt),
@@ -95,7 +104,6 @@ export function commentDtoWith(
       resolvedAt: dateTimeOrNull(row.resolvedAt),
       replyCount: replies,
       hasReplies: replies > 0,
-      provenance: null,
       relayedCrew: row.relayedCrew,
       media,
     };
@@ -302,7 +310,7 @@ export function issueTimelineWith(
               version: row.version,
               actualAuthor: person(author)!,
               createdAt: dateTime(row.createdAt),
-              displayCreatedAt: dateTime(row.createdAt),
+              ...commentSource(row),
               editedAt: dateTimeOrNull(row.editedAt),
               deletedAt: dateTimeOrNull(row.deletedAt),
               archivedAt: dateTimeOrNull(row.archivedAt),
@@ -311,7 +319,6 @@ export function issueTimelineWith(
               resolvedAt: dateTimeOrNull(row.resolvedAt),
               replyCount: 0,
               hasReplies: false,
-              provenance: null,
               relayedCrew: row.relayedCrew,
               media,
             },
@@ -321,10 +328,12 @@ export function issueTimelineWith(
     );
     const items = pagedItems.map(({ event, actor }, index) => {
       const commentId = timelineCommentId(event);
+      const comment = commentId ? (commentsById.get(commentId.toLowerCase()) ?? null) : null;
+      const original = event.kind === "comment.created" && comment?.provenance?.originalCreatedAt;
       return {
         ...activityDto({ ...event, data: data[index]! }, actor),
-        displayAt: dateTime(event.createdAt),
-        comment: commentId ? (commentsById.get(commentId.toLowerCase()) ?? null) : null,
+        displayAt: original || dateTime(event.createdAt),
+        comment,
       };
     });
     return { nextCursor, items, references };
@@ -361,6 +370,7 @@ export function createCommentWith(
       reference,
       payload.relayedCrew,
     );
+    const provenance = yield* importSource(member, payload.isImport, payload.provenance);
     let parentAuthor: string | undefined;
     if (payload.parentCommentId) {
       const parent = yield* store.rootComment(issue.id, payload.parentCommentId);
@@ -370,18 +380,24 @@ export function createCommentWith(
       parentAuthor = parent.authorId;
     }
     const needsAttention = payload.needsAttention === true;
-    return yield* insertCommentWith(store, actor, issue, {
-      body: payload.body,
-      parentCommentId: payload.parentCommentId ?? null,
-      kind: yield* classifyComment(
-        store.mentionPeople,
-        member,
-        payload.body,
+    return yield* insertCommentWith(
+      store,
+      actor,
+      issue,
+      {
+        body: payload.body,
+        parentCommentId: payload.parentCommentId ?? null,
+        kind: yield* classifyComment(
+          store.mentionPeople,
+          member,
+          payload.body,
+          needsAttention,
+          parentAuthor,
+        ),
         needsAttention,
-        parentAuthor,
-      ),
-      needsAttention,
-    });
+      },
+      provenance,
+    );
   });
 }
 
@@ -430,10 +446,15 @@ function insertCommentWith(
   actor: Member,
   issue: CommentIssue,
   fields: Pick<CommentRow, "body" | "parentCommentId" | "kind" | "needsAttention">,
+  provenance: CommentProvenance | null = null,
 ) {
   return Effect.gen(function* () {
     const row = yield* store.insertComment({
       ...fields,
+      provenance,
+      originalCreatedAt: provenance?.originalCreatedAt
+        ? new Date(provenance.originalCreatedAt)
+        : null,
       relayedCrew: actor.relayedCrew,
       body: fields.body.trim(),
       organisationId: actor.organisationId,
@@ -441,13 +462,18 @@ function insertCommentWith(
       authorId: actor.id,
     });
     if (!row) return yield* Effect.fail(problem(500, "The comment could not be created."));
-    yield* store.touchIssue(issue.id);
+    const mentionUserIds = yield* validatedMentionsWith(
+      (ids) => store.mentionPeople(ids),
+      row.body,
+    );
+    if (!provenance) yield* store.touchIssue(issue.id);
     yield* store.recordActivity(
       issueActivityInput(actor, issue.id, "comment.created", {
         commentId: row.id,
         commentKind: row.kind,
         needsAttention: row.needsAttention,
-        mentionUserIds: yield* validatedMentionsWith((ids) => store.mentionPeople(ids), row.body),
+        ...(provenance && { imported: true }),
+        mentionUserIds: provenance ? [] : mentionUserIds,
       }),
     );
     yield* store.media(issue.id, row.body, true);
@@ -458,7 +484,11 @@ function insertCommentWith(
         entityId: row.id,
         projectId: issue.projectId,
         summary: "Replied to an issue comment.",
-        changes: { issueId: issue.id, parentCommentId: row.parentCommentId, imported: false },
+        changes: {
+          issueId: issue.id,
+          parentCommentId: row.parentCommentId,
+          imported: Boolean(provenance),
+        },
       });
     }
     return yield* commentDtoWith(store, row, actor, 0);
