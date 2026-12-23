@@ -1,7 +1,10 @@
 import { roleNames } from "@/integrations/identity/identity.ts";
 
-import type { AdminInitiative, PersonRow } from "@/integrations/admin/types.ts";
-import type { Project } from "@/integrations/projects/types.ts";
+import type {
+  AdminInitiative,
+  MembershipRole,
+  PersonRow,
+} from "@/integrations/admin/types.ts";
 
 /** Match the server's nearest grant, checking ownership before membership at each level. */
 function inheritedRole(person: PersonRow, chain: readonly AdminInitiative[]) {
@@ -22,17 +25,11 @@ function inheritedRole(person: PersonRow, chain: readonly AdminInitiative[]) {
 /** One active person's project role and the grant visible after a direct role is removed. */
 export function projectAccess(
   person: PersonRow,
-  project: Pick<Project, "id">,
+  grant: MembershipRole | undefined,
   chain: readonly AdminInitiative[],
   scoped: boolean,
 ) {
-  const grant = person.projectMemberships?.find(
-    ({ projectId }) => projectId === project.id,
-  );
-
-  const direct = grant
-    ? `${roleNames[grant.role]} · Direct project role`
-    : null;
+  const direct = grant ? `${roleNames[grant]} · Direct project role` : null;
 
   const inherited = inheritedRole(person, chain);
   const admin = person.isAdmin === true;
@@ -42,6 +39,12 @@ export function projectAccess(
     return {
       role: universal ? "Administrator" : "Organisation access",
       note: [direct, inherited].filter(Boolean).join(" · "),
+    };
+
+  if (chain.length === 0 && direct)
+    return {
+      role: "No scoped membership",
+      note: admin ? `${direct} · Administrator with Entra sign-in` : direct,
     };
 
   const role = direct ?? inherited;
@@ -58,3 +61,5 @@ export function projectAccess(
       .join(" · "),
   };
 }
+
+export type ProjectAccess = NonNullable<ReturnType<typeof projectAccess>>;

@@ -1,9 +1,9 @@
 import { people } from "@/mocks/fixtures/people.ts";
-import type { MembershipRole } from "@/integrations/admin/types.ts";
 import { workflows as seeds } from "@/mocks/fixtures/issues.ts";
 import { projects as initial } from "@/mocks/fixtures/projects.ts";
 import { emitLive, onMockReset } from "@/mocks/state.ts";
 
+import type { MembershipRole } from "@/integrations/admin/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
 export const projects = [...initial];

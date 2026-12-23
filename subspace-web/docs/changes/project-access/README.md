@@ -10,7 +10,9 @@ shows the nearest initiative role that would apply, or **No membership**
 when there is none. At each level ownership grants Contributor access
 before the membership at that level is considered. Organisation-wide
 access and administrator access are shown separately from saved roles.
-Archived projects only allow direct role removal.
+Archived projects only allow direct role removal. For an archived project
+outside an initiative, saved roles do not confer scoped access. A missing
+initiative record instead produces a warning and hides the role list.
 
 Choose **Change** on a row to open the existing access editor with that
 project selected. Choose **Use initiative access** to remove a direct role.

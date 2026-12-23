@@ -59,6 +59,27 @@ function pagePeople() {
   );
 }
 
+function archivedPlacement(initiativeId: string | null) {
+  const project = projects.find((item) => item.key === "PLAT");
+
+  if (!project) throw new Error("Missing PLAT fixture");
+  server.use(
+    http.get("*/api/v1/projects", () =>
+      HttpResponse.json({
+        items: [
+          {
+            ...project,
+            initiativeId,
+            archived: true,
+            access: { canManageMembers: false },
+          },
+        ],
+        nextCursor: null,
+      }),
+    ),
+  );
+}
+
 describe("project access in People", () => {
   it("shows direct, inherited and overlapping roles", async () => {
     const { container } = await roster();
@@ -135,6 +156,62 @@ describe("project access in People", () => {
     expect(
       screen.queryByRole("button", { name: "Load more people" }),
     ).toBeNull();
+  });
+
+  it("allows removal of saved grants on archived unplaced projects", async () => {
+    archivedPlacement(null);
+    const user = userEvent.setup();
+    await renderApp("/admin/people", { persona: "project-admin" });
+
+    const selector = await screen.findByRole("combobox", {
+      name: "Filter by project",
+    });
+
+    await user.selectOptions(
+      selector,
+      await screen.findByRole("option", { name: /Platform API.*Archived/u }),
+    );
+
+    const row = await screen.findByRole("row", {
+      name: /Tom Okafor.*No scoped membership.*Viewer/u,
+    });
+
+    await user.click(
+      within(row).getByRole("button", { name: "Change access for Tom Okafor" }),
+    );
+
+    const role = await screen.findByRole("combobox", {
+      name: "Direct project role",
+    });
+
+    expect(
+      within(role).queryByRole("option", { name: "Contributor" }),
+    ).toBeNull();
+    await user.selectOptions(role, "");
+    await within(screen.getByRole("dialog")).findByText(
+      "Direct access removed from Platform API.",
+    );
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("row", { name: /Tom Okafor/u })).toBeNull();
+  });
+
+  it("does not treat an unavailable initiative as an unplaced project", async () => {
+    archivedPlacement("unavailable");
+    const user = userEvent.setup();
+    await renderApp("/admin/people", { persona: "project-admin" });
+
+    const selector = await screen.findByRole("combobox", {
+      name: "Filter by project",
+    });
+
+    await user.selectOptions(
+      selector,
+      await screen.findByRole("option", { name: /Platform API.*Archived/u }),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "initiative chain is unavailable",
+    );
+    expect(screen.queryByRole("table")).toBeNull();
   });
 
   it("does not offer the roster to a non-administrator", async () => {

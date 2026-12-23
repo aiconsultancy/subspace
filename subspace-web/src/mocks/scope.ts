@@ -23,6 +23,12 @@ export function signedInPerson() {
   return personaPeople[mockState().persona];
 }
 
+export function hasProjectAdminTools() {
+  const person = signedInPerson();
+
+  return person.isAdmin && person.projectMembershipRoles === true;
+}
+
 export function accessMode() {
   return mockState().api === "accessContract" ? "scoped" : "organisation";
 }
@@ -159,7 +165,7 @@ export function readableProjects(): Project[] {
 
     if (access) return [{ ...project, access }];
 
-    if (mockState().persona === "project-admin")
+    if (hasProjectAdminTools())
       return [
         {
           ...project,

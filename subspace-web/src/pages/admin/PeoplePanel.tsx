@@ -1,60 +1,30 @@
-import { useProjectDirectory } from "@/integrations/projects/directory.ts";
-import { projectAccess } from "./project-access.ts";
-import { sortByName } from "@/integrations/identity/identity.ts";
 import { panelFrameClass } from "@/components/patterns/classes.ts";
 import { Button } from "@/components/ui/button.tsx";
 import { Input, NativeSelect } from "@/components/ui/input.tsx";
 
-import { PeopleTable } from "./PeopleTable.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
+
+import { PeopleTable } from "./PeopleTable.tsx";
+import { useProjectAccessView } from "./use-project-access-view.ts";
 
 import type { PeoplePageState } from "./use-people-page.ts";
 
 /** The People panel: its count, the filter and the table. */
 export function PeoplePanel({ page }: { readonly page: PeoplePageState }) {
-  const { scoped, canInspect, initiativeIndex, rows, projectId } = page;
-  const directory = useProjectDirectory();
+  const {
+    projects,
+    selected,
+    incomplete,
+    access,
+    shown,
+    count,
+    loading,
+    refreshFailed,
+  } = useProjectAccessView(page);
 
-  const projects = canInspect
-    ? sortByName(
-        (directory.data ?? []).filter(
-          (project) =>
-            project.access?.canManageMembers === true || project.archived,
-        ),
-      )
-    : [];
-
-  const selected = projects.find((project) => project.id === projectId);
-
-  const chain = selected?.initiativeId
-    ? initiativeIndex.chainOf(selected.initiativeId)
-    : [];
-
-  const incomplete =
-    selected !== undefined &&
-    (chain.at(-1)?.parentId !== null ||
-      rows.some(
-        (person) => !person.projectMemberships || !person.initiativeMemberships,
-      ));
-
-  const access =
-    selected && !incomplete
-      ? new Map(
-          rows.flatMap((person) => {
-            const role = projectAccess(person, selected, chain, scoped);
-
-            return role ? [[person.id, role] as const] : [];
-          }),
-        )
-      : null;
-
-  const members =
-    access === null ? rows : rows.filter((person) => access.has(person.id));
-
-  const shown =
-    access === null
-      ? page.shown
-      : page.shown.filter((person) => access.has(person.id));
+  const rule = page.scoped
+    ? "A direct project role replaces the nearest initiative role."
+    : "Everyone has organisation access. Saved roles apply in scoped mode.";
 
   return (
     <section aria-labelledby="people-h" className={panelFrameClass}>
@@ -62,7 +32,7 @@ export function PeoplePanel({ page }: { readonly page: PeoplePageState }) {
         <h2 id="people-h" className="text-heading font-semibold text-strong">
           People{" "}
           <span className="font-normal text-muted-foreground tabular-nums">
-            {incomplete ? "—" : members.length}
+            {incomplete ? "—" : count}
             {page.morePeople ? "+" : null}
           </span>
         </h2>
@@ -95,21 +65,23 @@ export function PeoplePanel({ page }: { readonly page: PeoplePageState }) {
           }}
         />
       </div>
-      <RefreshNotice
-        failed={page.refreshFailed || (page.canInspect && directory.isError)}
-      />
-      {incomplete ? (
+      <RefreshNotice failed={refreshFailed} />
+      {loading ? (
+        <output className="px-5">Loading saved project roles…</output>
+      ) : null}
+      {incomplete && !loading ? (
         <p role="alert" className="px-5 py-3">
           The full membership or initiative chain is unavailable. Choose another
           project or refresh the page.
         </p>
-      ) : (
+      ) : null}
+      {incomplete ? null : (
         <>
           {selected ? (
             <p className="px-5 pb-3 text-muted-foreground text-sm">
-              {page.scoped
-                ? "A direct project role replaces the nearest initiative role."
-                : "Everyone has organisation access. Saved roles apply in scoped mode."}
+              {selected.initiativeId === null
+                ? "Saved grants do not give scoped access until the project belongs to an initiative."
+                : rule}
               {selected.archived
                 ? " This project is archived. You can only remove direct roles."
                 : null}

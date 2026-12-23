@@ -19,18 +19,23 @@ function target(id: string) {
   );
 }
 
-function change(id: string, userId: string, version: unknown, role: unknown) {
+function change(
+  id: string,
+  userId: string,
+  version: unknown,
+  role: MembershipRole | null,
+) {
   const project = target(id);
 
   if (project instanceof Response) return project;
+
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1)
+    return problem(400, "Send a project version.");
 
   if (version !== project.version)
     return problem(409, "The project version is stale.", {
       currentVersion: project.version,
     });
-
-  if (role !== null && role !== "viewer" && role !== "contributor")
-    return problem(400, "Choose viewer or contributor.");
 
   if (role !== null && (project.archived || !project.initiativeId))
     return problem(409, "Choose an active project placed on an initiative.");
@@ -98,7 +103,10 @@ export const handlers = [
     mockRoute(async ({ params, request }) => {
       const body: unknown = await request.json();
 
-      if (!isRecord(body) || typeof body["role"] !== "string")
+      if (
+        !isRecord(body) ||
+        (body["role"] !== "viewer" && body["role"] !== "contributor")
+      )
         return problem(400, "Send a role and project version.");
 
       return change(params.id, params.userId, body["version"], body["role"]);

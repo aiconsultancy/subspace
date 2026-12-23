@@ -83,10 +83,10 @@ export function usePeoplePage() {
     projectId,
     handleSelectProject: setProjectId,
     morePeople: people.hasNextPage,
-    loadingMore: people.isFetching,
+    loadingMore: people.isFetchingNextPage,
     moreFailed: people.isFetchNextPageError,
     handleLoadMore: () => {
-      void people.fetchNextPage();
+      void people.fetchNextPage({ cancelRefetch: false });
     },
     shown: rows.filter((person) => matches(person, filter)),
     candidates: rows.filter((person) => !readOnlyAdminIds.has(person.id)),
@@ -124,7 +124,9 @@ export function usePeoplePage() {
       change.show(person);
     },
     handleCloseChange: () => {
-      change.hide(projectId && notice ? noticeRef : null);
+      // Removing a direct-only role can remove the button that opened the drawer.
+      const mayLoseOpener = projectId !== "" && notice !== null;
+      change.hide(mayLoseOpener ? noticeRef : null);
     },
     handleGranted: (result: GrantResult) => {
       setNotice(result.message);

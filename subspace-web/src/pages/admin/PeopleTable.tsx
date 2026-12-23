@@ -15,14 +15,12 @@ import {
   scrollRegionClass,
 } from "./styles.ts";
 
+import type { ProjectAccess } from "./project-access.ts";
 import type { InitiativeIndex } from "./roster.ts";
 import type { InitiativeName, PersonRow } from "@/integrations/admin/types.ts";
 
 export interface PeopleTableProps {
-  readonly projectAccess: ReadonlyMap<
-    string,
-    { readonly role: string; readonly note: string }
-  > | null;
+  readonly projectAccess: ReadonlyMap<string, ProjectAccess> | null;
   readonly people: readonly PersonRow[];
   readonly initiatives: readonly InitiativeName[] | InitiativeIndex;
   /** Administrators in the organisation's roster. */

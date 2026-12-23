@@ -13,7 +13,11 @@ import { isRecord } from "@/lib/is-record.ts";
 import { initiativeTree as fixtureTree } from "@/mocks/fixtures/initiatives-tree.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
-import { initiativeAccess, signedInPerson } from "@/mocks/scope.ts";
+import {
+  hasProjectAdminTools,
+  initiativeAccess,
+  signedInPerson,
+} from "@/mocks/scope.ts";
 import { emitLive, mockState, onMockReset } from "@/mocks/state.ts";
 
 import { directRoles, projects } from "./project-store.ts";
@@ -313,7 +317,7 @@ function personRow(person: FixturePerson): PersonRow {
     isAdmin: person.isAdmin,
     isAdminForAllSignIns: person.isAdmin,
     initiativeMemberships: memberships,
-    ...(mockState().persona === "project-admin" && {
+    ...(hasProjectAdminTools() && {
       projectMemberships: directRoles(person.id),
     }),
     ownedInitiativeIds: owned,

@@ -30,6 +30,12 @@ describe("mock project memberships", () => {
     ).toBe(409);
   });
 
+  it("rejects a missing version before comparing versions", async () => {
+    const { member } = await setup();
+    expect((await send("PUT", member, { role: "viewer" })).status).toBe(400);
+    expect((await request(member, { method: "DELETE" })).status).toBe(400);
+  });
+
   it("refuses non-administrators", async () => {
     const { path, member, grant } = await setup();
     setPersona("viewer");
