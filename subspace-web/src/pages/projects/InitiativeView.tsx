@@ -1,8 +1,9 @@
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { apiErrorFor, toApiError } from "@/lib/api/errors.ts";
+import { toApiError } from "@/lib/api/errors.ts";
 
 import { InitiativeContent } from "./InitiativeContent.tsx";
 import { listDescription } from "./initiative-view.ts";
@@ -43,7 +44,7 @@ export function InitiativeView({
       </>
     );
 
-  if (!page.loaded)
+  if (!page.loaded || !page.initiative)
     return (
       <>
         {header}
@@ -51,23 +52,18 @@ export function InitiativeView({
       </>
     );
 
-  if (!page.initiative)
-    return (
-      <>
-        {header}
-        <ProblemState error={apiErrorFor(404, null)} what="initiative" />
-      </>
-    );
-
   return (
-    <InitiativeContent
-      initiative={page.initiative}
-      initiatives={page.initiatives}
-      allProjects={page.allProjects}
-      projects={page.projects}
-      rowProgress={page.rowProgress}
-      nameOf={page.nameOf}
-      admin={identity.me.isAdmin}
-    />
+    <>
+      <RefreshNotice failed={page.refreshFailed} />
+      <InitiativeContent
+        initiative={page.initiative}
+        initiatives={page.initiatives}
+        allProjects={page.allProjects}
+        projects={page.projects}
+        rowProgress={page.rowProgress}
+        nameOf={page.nameOf}
+        admin={identity.me.isAdmin}
+      />
+    </>
   );
 }

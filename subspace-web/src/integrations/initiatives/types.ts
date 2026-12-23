@@ -4,6 +4,14 @@ import type { components, operations } from "@/lib/api/generated/schema.d.ts";
 /** One initiative as `GET /initiatives` lists it. */
 export type Initiative = components["schemas"]["Initiative"];
 
+export type InitiativeDetail = components["schemas"]["InitiativeDetail"];
+
+export type InitiativeUpdate =
+  operations["initiatives.updateInitiative"]["requestBody"]["content"]["application/json"];
+
+export type ChannelUpdate =
+  operations["initiatives.configureChannels"]["requestBody"]["content"]["application/json"];
+
 /** `GET /initiatives/{id}/daily-updates`. */
 export type DailyUpdatePage =
   operations["planning.listInitiativeDailyUpdates"]["responses"][200]["content"]["application/json"];

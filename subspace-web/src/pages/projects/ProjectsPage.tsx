@@ -2,6 +2,7 @@ import { getRouteApi } from "@tanstack/react-router";
 
 import { InitiativeView } from "./InitiativeView.tsx";
 import { ProjectListView } from "./ProjectListView.tsx";
+import { ArchivedInitiatives } from "./initiative-settings/ArchivedInitiatives.tsx";
 
 const route = getRouteApi("/_shell/projects/");
 
@@ -14,7 +15,10 @@ export function ProjectsPage() {
   const title = route.useLoaderData().title;
 
   return initiative === undefined ? (
-    <ProjectListView tabTitle={title} />
+    <>
+      <ProjectListView tabTitle={title} />
+      <ArchivedInitiatives />
+    </>
   ) : (
     <InitiativeView
       key={initiative}
