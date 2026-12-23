@@ -125,7 +125,15 @@ class RehearsalTests(unittest.TestCase):
         self.assertEqual(evidence["selected"]["deployment"], {"repository": DEPLOYMENT[0], "commit": DEPLOYMENT[1]})
         self.assertIn("deploy-repo", evidence["rehearsal"]["standIns"])
         deploy = next(step for step in evidence["steps"] if step["name"] == "deploy-repo")
-        self.assertEqual(deploy["result"]["standIn"], "stand-in, not rehearsed")
+        self.assertEqual(deploy["result"]["standIn"], rehearsal.UNPROVEN)
+
+    def test_r4_an_unmerged_deployment_commit_is_not_called_merged(self):
+        # PinnedCache's store holds the commit and its pins but no branch at all: nothing proves it merged.
+        args = arguments(deployment=DEPLOYMENT)
+        step = rehearsal.deployment_stand_in(PinnedCache(dict(zip(("subspace", "stargate"), CANDIDATE))), args)
+        outcome = step(None, None, None)
+        result = getattr(outcome, "result", None) or getattr(outcome, "value", None) or outcome
+        self.assertIn("reachability from the default branch not proven", json.dumps(result, default=str))
 
     def test_the_deployment_stand_in_refuses_other_pins_or_a_missing_commit(self):
         args = arguments(deployment=DEPLOYMENT)

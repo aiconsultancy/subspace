@@ -17,7 +17,8 @@ Three seams are stand-ins, and the evidence says so (rehearsal.standIns): the re
 tag as published, as the GitHub Releases API would say; the baseline is the named installed commits rather than a
 survey of an installed fleet; and,
 with --deployment, deploy-repo selects an already-merged deployment commit whose pins.json pins exactly the
-candidate, rather than opening and following a forge pull request. integrate is skipped: a fork base is refused.
+candidate, rather than opening and following a forge pull request. Its pins are checked; its reachability from the
+deployment repository's default branch is not proven, and its evidence says so. integrate is skipped: a fork base is refused.
 A question is answered locally (--answer). The journal is a fresh state directory of its own, never a fleet's.
 Shareable evidence goes to /root/engineer-acceptance/: the plan, its selection and digest, each step and the pair
 receipts, the inputs and the tool versions. A rehearsal READY is not a production READY.
@@ -223,6 +224,9 @@ def mirror_resolve(cache, args, catalogue, found):
     return resolve
 
 
+UNPROVEN = "stand-in, not rehearsed: pins checked; reachability from the default branch not proven"
+
+
 def deployment_stand_in(cache, args):
     """deploy-repo's stand-in: select the named, already-merged deployment commit, once it is proved to exist in its
     repository and to pin exactly the candidate's two commits (pins.json). Never opens a pull request."""
@@ -247,7 +251,7 @@ def deployment_stand_in(cache, args):
             return Outcome.blocked({"action": "the deployment commit must pin exactly the candidate", "pins": pins,
                                     "standIn": "stand-in, not rehearsed"}, operator=True)
         chosen = {"deployment": {"repository": repository, "commit": commit}}
-        return done({"standIn": "stand-in, not rehearsed", "pins": pins}, selected=chosen)
+        return done({"standIn": UNPROVEN, "pins": pins}, selected=chosen)
 
     return step
 
