@@ -221,6 +221,8 @@ const item = (readyForAgents: boolean) => ({
   identifier: "EXA-1",
   projectId: "00000000-0000-4000-8000-000000000011",
   projectKey: "EXA",
+  projectRank: 1024,
+  subIssueRank: null,
   type: "issue",
   title: "Example issue",
   summary: null,
