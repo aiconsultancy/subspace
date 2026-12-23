@@ -295,6 +295,39 @@ class HandoffTests(unittest.TestCase):
             cache.remote_tags("https://github.com/example-org/other.git")
         self.assertFalse(any("https://github.com/example-org/other.git" in arg for argv in calls[1:] for arg in argv))
 
+    def test_r5_a_second_stop_signal_during_the_kill_still_reaps_the_child_first(self):
+        import signal
+        import subprocess
+
+        from engineer_evidence import interrupt_on_termination
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            child = subprocess.Popen(["sleep", "60"], start_new_session=True)
+            real_killpg = os.killpg
+
+            def killpg(pgid, number):
+                os.kill(os.getpid(), sig)  # a second stop signal, landing during the kill
+                return real_killpg(pgid, number)
+
+            previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+            self.addCleanup(signal.signal, signal.SIGINT, previous)
+            with self.subTest(signal=sig.name), interrupt_on_termination(), patch("os.killpg", killpg):
+                try:
+                    handoff.stop(child.pid)
+                except KeyboardInterrupt:
+                    pass  # it may surface, once the child is reaped
+                reaped = True
+                try:
+                    reaped = os.waitpid(child.pid, os.WNOHANG) != (0, 0)
+                except ChildProcessError:
+                    reaped = True
+                if not reaped:
+                    child.kill()
+                    child.wait()
+                self.assertTrue(reaped, "stop() let the second signal out before the child was reaped")
+                with self.assertRaises(ChildProcessError):  # nothing is left to reap
+                    os.waitpid(child.pid, os.WNOHANG)
+
     def upstream_with(self, files):
         """A one-commit upstream holding files {path: (mode, content)}, links included: its URL and commit."""
         import subprocess

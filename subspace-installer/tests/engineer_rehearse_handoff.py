@@ -278,25 +278,27 @@ STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP")  # blocked across the fork; resol
 
 
 def stop(pid):
-    """Kill the child's process group and the child itself (which may not have its own group yet), then reap it,
-    whatever interrupts this."""
+    """Kill the child's process group and the child itself (which may not have its own group yet), then reap it.
+    Stop signals stay blocked throughout, so a second one surfaces only once the child is reaped."""
     import signal
 
-    for kill, target in ((os.killpg, pid), (os.kill, pid)):
-        try:
-            kill(target, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-    while True:
-        try:
-            os.waitpid(pid, 0)
-        except InterruptedError:
-            continue
-        except ChildProcessError:
-            return
-        except KeyboardInterrupt:
-            continue  # a second stop signal: still reap before the lock goes
-        return
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, [getattr(signal, name) for name in STOP_SIGNALS])
+    try:
+        for kill, target in ((os.killpg, pid), (os.kill, pid)):
+            try:
+                kill(target, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        while True:
+            try:
+                os.waitpid(pid, 0)
+            except InterruptedError:
+                continue
+            except ChildProcessError:
+                pass
+            break
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def engineer_identity():
