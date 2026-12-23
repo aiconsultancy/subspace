@@ -1,4 +1,4 @@
-import { issueRanks } from "../issue-page/ranks";
+import { issuePlacement } from "../issue-page/ranks";
 import { Effect } from "effect";
 import { withCrew } from "../../crew";
 import { estimatePoints } from "../../estimates";
@@ -13,7 +13,6 @@ import { hasFrontendLabelWith, requireHumanApprovalsWith } from "../human-approv
 import {
   activePeopleWith,
   isTerminalState,
-  linkParentWith,
   planningRefsWith,
   readyForAgentsAfter,
   validateStateWith,
@@ -261,23 +260,18 @@ export function editIssueWith(
         yield* requireHumanApprovalsWith(store.approvals, issue, project, labelIds);
     }
     yield* planningRefsWith(store, issue.projectId, editable);
-    const parent = yield* linkParentWith(store, member, parentId, issue.id);
-    if (subIssuePosition && parent === undefined && issue.parentId)
-      yield* linkParentWith(store, member, issue.parentId, issue.id);
-    const ranks = yield* issueRanks(
-      store,
-      member,
-      project.id,
-      parent,
+    const placement = yield* issuePlacement(store, member, {
+      projectId: project.id,
+      parentId,
       projectPosition,
       subIssuePosition,
-      issue,
-    );
+      moving: issue,
+    });
     const updated = yield* store.updateIssue(
       issue.id,
       {
         ...editable,
-        ...ranks,
+        ...placement,
         ...(tracker && { stateId: undefined }),
         ...(editable.cycleId !== undefined && editable.cycleId !== issue.cycleId
           ? { cycleJoinedAt: editable.cycleId ? new Date() : null }
@@ -285,7 +279,6 @@ export function editIssueWith(
         ...(!tracker && state ? datesForState(state, issue) : {}),
         readyForAgents: ready.readyForAgents,
         fleetOffer: issue.readyForAgents && ready.readyForAgents ? undefined : null,
-        parentId: parent,
         version: version + 1,
       },
       version,
@@ -318,7 +311,10 @@ export function editIssueWith(
     if (ready.changed && !fields.includes("readyForAgents")) fields.push("readyForAgents");
     yield* store.recordActivity(actor, issue.id, "issue.changed", {
       fields,
-      ...(parent !== undefined && { parentId: parent, previousParentId: issue.parentId }),
+      ...(placement.parentId !== undefined && {
+        parentId: placement.parentId,
+        previousParentId: issue.parentId,
+      }),
       ...(labels && { labelIds: labels }),
       ...relationActivity,
       ...(issue.assigneeId !== updated.assigneeId ? { previousAssigneeId: issue.assigneeId } : {}),

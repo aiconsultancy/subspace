@@ -1,15 +1,15 @@
 import { Effect } from "effect";
+import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { issuePriorityOrder } from "../../issue-order";
 import type { Member } from "../../identity";
 import type { IssueFilter } from "../../issue-filter";
 import { cursorAfter, cursorAnchor } from "../../paging";
 import { problem } from "../../problems";
 import { isUuid } from "../../validation";
 
-export type IssueOrder = NonNullable<IssueFilter["order"]>;
-
 const orderFields = {
-  manual: ["projectRank"],
-  siblings: ["subIssueRank"],
+  projectRank: ["projectRank"],
+  subIssueRank: ["subIssueRank"],
   priority: ["priority", "dueDay", "oldest"],
   activity: ["lastActivityAt", "createdAt"],
   created: ["createdAt"],
@@ -17,11 +17,32 @@ const orderFields = {
 
 export type IssueScope = ReturnType<typeof issueCursorScope>;
 
-export const manualRank = (scope: IssueScope) =>
-  scope.parent && scope.parent !== "none" ? "subIssueRank" : "projectRank";
+function effectiveOrder({ order, parent }: IssueFilter): keyof typeof orderFields {
+  if (order !== "manual") return order ?? "created";
+  return parent && parent !== "none" ? "subIssueRank" : "projectRank";
+}
 
-export const issueSortFields = (order: IssueOrder, scope: IssueScope) =>
-  orderFields[order === "manual" && manualRank(scope) === "subIssueRank" ? "siblings" : order];
+export function issueOrderKeys(
+  issues: Record<
+    "projectRank" | "subIssueRank" | "priority" | "createdAt" | "lastActivityAt",
+    SQLWrapper
+  >,
+  dueDay: SQL,
+  oldest: SQLWrapper,
+  descending: (column: SQLWrapper) => SQL,
+) {
+  return {
+    projectRank: sql`${issues.projectRank}`,
+    subIssueRank: sql`${issues.subIssueRank}`,
+    dueDay,
+    oldest: sql`${oldest}`,
+    priority: issuePriorityOrder(issues.priority),
+    createdAt: descending(issues.createdAt),
+    lastActivityAt: descending(issues.lastActivityAt),
+  };
+}
+
+export const issueSortFields = (scope: IssueScope) => orderFields[scope.order];
 
 export function issueCursorScope(
   member: Pick<Member, "organisationId" | "id">,
@@ -34,24 +55,38 @@ export function issueCursorScope(
     ...filters,
     ...(filters.order === "manual" || filters.order === "priority" ? { sortVersion: 2 } : {}),
     ...(parentFor ? { parentFor } : {}),
-    order: filters.order ?? "created",
+    order: effectiveOrder(filters),
     includeArchived: Boolean(filters.includeArchived),
   };
 }
 
-export const issuePagePosition = (scope: IssueScope, order: IssueOrder, cursor?: string) =>
-  Effect.flatMap(cursorAnchor(scope, cursor), (anchor) => {
-    if (anchor === undefined) return Effect.succeed(undefined);
+export function issuePagePosition<E>(
+  scope: IssueScope,
+  cursor: string | undefined,
+  readAnchor: (
+    id: string,
+  ) => Effect.Effect<readonly { issue: Pick<IssueKey, "projectRank" | "subIssueRank"> }[], E>,
+) {
+  return Effect.gen(function* () {
+    const anchor = yield* cursorAnchor(scope, cursor);
+    if (anchor === undefined) return;
     const fields = anchor.split(":");
     const id = fields.pop();
-    const sort = issueSortFields(order, scope);
+    const sort = issueSortFields(scope);
     if (
       fields.length !== sort.length ||
       !id ||
       !isUuid(id) ||
       fields.some((field) => !/^-?\d{1,16}$/u.test(field) || !Number.isSafeInteger(Number(field)))
     )
-      return Effect.fail(problem(400, "The cursor position is invalid."));
+      return yield* Effect.fail(problem(400, "The cursor position is invalid."));
+
+    // Compaction can shift the anchor. If it left the visible list, use its saved key.
+    if (scope.order === "projectRank" || scope.order === "subIssueRank") {
+      const [row] = yield* readAnchor(id);
+      const rank = row?.issue[scope.order] ?? Number(fields[0]);
+      return { id, numbers: [rank] };
+    }
 
     const numbers = fields.map((value, index) => {
       const field = sort[index];
@@ -59,8 +94,9 @@ export const issuePagePosition = (scope: IssueScope, order: IssueOrder, cursor?:
         ? Number(value) - Number.MAX_SAFE_INTEGER
         : Number(value);
     });
-    return Effect.succeed({ numbers, id });
+    return { numbers, id };
   });
+}
 
 type IssueKey = {
   id: string;
@@ -72,8 +108,8 @@ type IssueKey = {
   lastActivityAt: Date;
 };
 
-function issueCursorKey(issue: IssueKey, order: IssueOrder, scope: IssueScope) {
-  const fields = issueSortFields(order, scope).map((field) => {
+function issueCursorKey(issue: IssueKey, scope: IssueScope) {
+  const fields = issueSortFields(scope).map((field) => {
     if (field === "projectRank" || field === "subIssueRank") return String(issue[field]);
     if (field === "oldest") return String(issue.createdAt.valueOf());
     if (field === "dueDay")
@@ -87,13 +123,12 @@ function issueCursorKey(issue: IssueKey, order: IssueOrder, scope: IssueScope) {
 export function finishIssuePage<T extends { issue: IssueKey }>(
   selected: T[],
   scope: IssueScope,
-  order: IssueOrder,
   limit: number,
 ) {
   const items = selected.slice(0, limit);
   const nextCursor =
     selected.length > limit
-      ? cursorAfter(scope, issueCursorKey(items[limit - 1]!.issue, order, scope))
+      ? cursorAfter(scope, issueCursorKey(items[limit - 1]!.issue, scope))
       : null;
   return { items, nextCursor };
 }

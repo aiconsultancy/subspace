@@ -261,7 +261,6 @@ test("SQLite issue pages keep stable ties, scope and continuations", () =>
               rows.owner.organisationId,
               undefined,
               issueCursorScope(rows.owner, { order }),
-              order,
               1,
               cursor,
             ).pipe(
@@ -366,7 +365,6 @@ test("SQLite parent candidates exclude a moving issue, its descendants and broke
           organisationId,
           sql`not ${invalidParentSqlite(organisationId, sqlite.issues.id, movingId)}`,
           issueCursorScope(rows.owner, { order: "manual" }),
-          "manual",
         ).pipe(Effect.map(({ items }) => items.map(({ issue }) => issue.identifier)));
       expect(yield* candidates()).toEqual(["OWN-1", "OWN-2", "OWN-7"]);
       expect(yield* candidates(rows.issues[0]!.id)).toEqual(["OWN-7"]);

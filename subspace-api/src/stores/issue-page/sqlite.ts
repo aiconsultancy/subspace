@@ -8,20 +8,16 @@ import {
   finishIssuePage,
   issuePagePosition,
   issueSortFields,
-  manualRank,
+  issueOrderKeys,
   type IssueScope,
-  type IssueOrder,
 } from "./cursor";
 
-const keys = {
-  projectRank: issues.projectRank,
-  subIssueRank: issues.subIssueRank,
-  dueDay: issueDueOrderSqlite(issues.dueDate),
-  oldest: issues.createdAt,
-  priority: sql`coalesce(nullif(${issues.priority}, 0), 5)`,
-  createdAt: sql`(-${issues.createdAt})`,
-  lastActivityAt: sql`(-${issues.lastActivityAt})`,
-};
+const keys = issueOrderKeys(
+  issues,
+  issueDueOrderSqlite(issues.dueDate),
+  issues.createdAt,
+  (column) => sql`(-${column})`,
+);
 
 export function issueJoinsSqlite(organisationId: string) {
   return issueJoins({ issues, projects, states, cycles }, organisationId);
@@ -42,25 +38,15 @@ export function issuePageSqlite(
   organisationId: string,
   where: SQL | undefined,
   scope: IssueScope,
-  order: IssueOrder = "created",
   limit = 50,
   cursor?: string,
 ) {
   return Effect.gen(function* () {
-    const position = yield* issuePagePosition(scope, order, cursor);
-    const columns = [...issueSortFields(order, scope).map((field) => keys[field]), issues.id];
-    // A compaction may have shifted the anchor. A removed or hidden row keeps its saved key.
-    if (position && order === "manual") {
-      const [anchor] = yield* joinedIssuesSqlite(db, organisationId).where(
-        and(
-          eq(issues.organisationId, organisationId),
-          where,
-          eq(issues.id, position.id.toLowerCase()),
-        ),
-      );
-      const rank = anchor?.issue[manualRank(scope)];
-      if (rank != null) position.numbers[0] = rank;
-    }
+    const scoped = and(eq(issues.organisationId, organisationId), where);
+    const position = yield* issuePagePosition(scope, cursor, (id) =>
+      joinedIssuesSqlite(db, organisationId).where(and(scoped, eq(issues.id, id.toLowerCase()))),
+    );
+    const columns = [...issueSortFields(scope).map((field) => keys[field]), issues.id];
     const after = position
       ? sql`(${sql.join(columns, sql`, `)}) > (${sql.join(
           [...position.numbers, position.id.toLowerCase()].map((value) => sql`${value}`),
@@ -68,9 +54,9 @@ export function issuePageSqlite(
         )})`
       : undefined;
     const selected = yield* joinedIssuesSqlite(db, organisationId)
-      .where(and(eq(issues.organisationId, organisationId), where, after))
+      .where(and(scoped, after))
       .orderBy(...columns)
       .limit(limit + 1);
-    return finishIssuePage(selected, scope, order, limit);
+    return finishIssuePage(selected, scope, limit);
   });
 }

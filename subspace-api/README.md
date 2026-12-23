@@ -217,9 +217,10 @@ while keeping its project position, send the following body.
 
 New issues and issues joining another list go last unless positioned.
 Detaching a child clears its sibling rank. Sibling moves require write
-access to the parent as well as the child. Read the issue again after a
-409 conflict. Ranks are server-managed and can change when space runs out
-between neighbours. Use issue keys or IDs for moves.
+access to the parent as well as the child. If a 409 reports a stale version,
+read the issue again. If it reports the list's position limit, stop retrying.
+The server can renumber ranks when space runs out between neighbours.
+Use issue keys or IDs for moves.
 
 `order=priority` places urgent work first and unprioritised work last.
 Within each priority, the earliest due date comes first, followed by

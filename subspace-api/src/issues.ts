@@ -20,7 +20,7 @@ import {
   type NewIssue,
 } from "./issue-contract";
 import { issueConditions, type IssueFilter } from "./issue-filter";
-import { issueDueOrder, issuePriorityOrder, issueTimeOrder } from "./issue-order";
+import { issueDueOrder, issueOldestOrder, issueTimeOrder } from "./issue-order";
 import { lockInitiativeWrites } from "./organisation-lock";
 import { byKey, cursorAnchor } from "./paging";
 import { problem } from "./problems";
@@ -78,7 +78,7 @@ import {
   issueCursorScope,
   issuePagePosition,
   issueSortFields,
-  manualRank,
+  issueOrderKeys,
   type IssueScope,
 } from "./stores/issue-page/cursor";
 import { invalidParentPostgres } from "./stores/issue-parent/postgres";
@@ -152,7 +152,6 @@ export function detailFrom(db: Db, member: Member, id: string) {
       db,
       and(inOrg(member), readable, eq(issues.parentId, id), isNull(issues.archivedAt)),
       issueCursorScope(member, filters),
-      filters.order,
     );
     const snapshot = yield* issueSnapshotPostgres(db, member, [row, ...result.items], row);
     const [subscription] = yield* db
@@ -221,38 +220,19 @@ export const getIssue = (member: Member, reference: string) =>
     sqlite: ({ db }) => getIssueSqlite(db, member, reference),
   });
 
-const issueOrderKeys = {
-  projectRank: issues.projectRank,
-  subIssueRank: issues.subIssueRank,
-  dueDay: issueDueOrder(issues.dueDate),
-  oldest: sql`(-${issueTimeOrder(issues.createdAt)})`,
-  priority: issuePriorityOrder(issues.priority),
-  createdAt: issueTimeOrder(issues.createdAt),
-  lastActivityAt: issueTimeOrder(issues.lastActivityAt),
-};
+const orderKeys = issueOrderKeys(
+  issues,
+  issueDueOrder(issues.dueDate),
+  issueOldestOrder(issues.createdAt),
+  issueTimeOrder,
+);
 
-function issuePage(
-  db: Db,
-  where: SQL | undefined,
-  scope: IssueScope,
-  order: IssueFilter["order"] = "created",
-  limit = 50,
-  cursor?: string,
-) {
+function issuePage(db: Db, where: SQL | undefined, scope: IssueScope, limit = 50, cursor?: string) {
   return Effect.gen(function* () {
-    const position = yield* issuePagePosition(scope, order, cursor);
-    const keys = [
-      ...issueSortFields(order, scope).map((field) => issueOrderKeys[field]),
-      issues.id,
-    ];
-    // A compaction may have shifted the anchor. A removed or hidden row keeps its saved key.
-    if (position && order === "manual") {
-      const [anchor] = yield* joinedIssues(db, scope.org).where(
-        and(where, eq(issues.id, position.id)),
-      );
-      const rank = anchor?.issue[manualRank(scope)];
-      if (rank != null) position.numbers[0] = rank;
-    }
+    const position = yield* issuePagePosition(scope, cursor, (id) =>
+      joinedIssues(db, scope.org).where(and(where, eq(issues.id, id))),
+    );
+    const keys = [...issueSortFields(scope).map((field) => orderKeys[field]), issues.id];
     const after = position
       ? sql`(${sql.join(keys, sql`, `)}) > (${sql.join(
           [...position.numbers.map((value) => sql`${value}::bigint`), sql`${position.id}::uuid`],
@@ -263,7 +243,7 @@ function issuePage(
       .where(and(where, after))
       .orderBy(...keys)
       .limit(limit + 1);
-    return finishIssuePage(selected, scope, order, limit);
+    return finishIssuePage(selected, scope, limit);
   });
 }
 
@@ -293,7 +273,6 @@ export const listIssuesPostgres = (db: Db, member: Member, query: typeof IssueQu
                 : undefined,
             ),
             issueCursorScope(member, filters, parentFor),
-            filters.order,
             limit,
             cursor,
           );
@@ -394,7 +373,6 @@ const groupIssuesPostgres = (db: Db, member: Member, query: typeof GroupQuery.Ty
                 tx,
                 and(where, stateId ? eq(states.id, stateId) : eq(states.type, stateType)),
                 issueCursorScope(member, continuation),
-                filters.order,
                 limitPerGroup ?? 25,
               );
               return { stateId, stateType, count, ...result };

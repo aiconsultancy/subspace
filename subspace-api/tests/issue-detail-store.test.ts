@@ -574,7 +574,6 @@ function sqliteBackend(): Promise<Backend> {
                     viewer.organisationId,
                     and(eq(sqlite.issues.parentId, parent), isNull(sqlite.issues.archivedAt)),
                     issueCursorScope(viewer, { parent, order: "manual" }),
-                    "manual",
                     50,
                     cursor,
                   ),

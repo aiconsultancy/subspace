@@ -7,7 +7,7 @@ WITH positions AS (
 )
 UPDATE issues SET sub_issue_rank = positions.rank FROM positions WHERE issues.id = positions.id;--> statement-breakpoint
 DROP INDEX "issues_priority_order_idx";--> statement-breakpoint
-CREATE INDEX "issues_priority_order_idx" ON "issues" ("organisation_id",coalesce(nullif("priority", 0), 5),coalesce("due_date" - date '1970-01-01', 4000000),(-(-floor(extract(epoch from ("created_at" at time zone 'UTC')) * 1000)::bigint)),"id");--> statement-breakpoint
+CREATE INDEX "issues_priority_order_idx" ON "issues" ("organisation_id",coalesce(nullif("priority", 0), 5),coalesce("due_date" - date '1970-01-01', 4000000),(floor(extract(epoch from ("created_at" at time zone 'UTC')) * 1000)::bigint),"id");--> statement-breakpoint
 DROP INDEX "issues_manual_order_idx";--> statement-breakpoint
 CREATE INDEX "issues_manual_order_idx" ON "issues" ("organisation_id","project_rank","id");--> statement-breakpoint
 DROP INDEX "issues_parent_order_idx";--> statement-breakpoint

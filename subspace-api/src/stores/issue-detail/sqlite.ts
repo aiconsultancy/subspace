@@ -64,7 +64,6 @@ export function issueDetailSqlite(tx: SqliteIssueTransaction, member: Member, id
       org,
       and(readable, eq(issues.parentId, issueId), isNull(issues.archivedAt)),
       issueCursorScope(member, filters),
-      filters.order,
     );
     const snapshot = yield* issueSnapshotSqlite(tx, member, [row, ...children.items], row);
     const todos = sqliteTodoReadStore(tx);

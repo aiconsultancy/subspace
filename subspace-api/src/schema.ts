@@ -22,7 +22,13 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import { issueDueOrder, issuePriorityOrder, issueTimeOrder, rankStep } from "./issue-order";
+import {
+  issueDueOrder,
+  issueOldestOrder,
+  issuePriorityOrder,
+  issueTimeOrder,
+  rankStep,
+} from "./issue-order";
 import { issueEvidenceSources } from "./issue-evidence-sources";
 import { notificationTypes } from "./notification-types";
 
@@ -958,7 +964,7 @@ export const issues = pgTable(
       table.organisationId,
       issuePriorityOrder(table.priority),
       issueDueOrder(table.dueDate),
-      sql`(-${issueTimeOrder(table.createdAt)})`,
+      issueOldestOrder(table.createdAt),
       table.id,
     ),
     index("issues_activity_order_idx").on(

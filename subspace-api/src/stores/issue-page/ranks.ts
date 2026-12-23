@@ -6,7 +6,8 @@ import type { IssuePosition } from "../../issue-contract";
 import { rankStep } from "../../issue-order";
 import { problem } from "../../problems";
 import type { IssueCreateStore } from "../issue-create/contract";
-import { readIssueProjectWith } from "../project-access/policy";
+import type { ProjectReads } from "../project-access/contract";
+import { readIssueProjectForWriteWith, readIssueProjectWith } from "../project-access/policy";
 
 type Place = { end: "first" | "last" } | { side: "before" | "after"; anchor: string };
 
@@ -65,55 +66,87 @@ export function allocateRankWith(
           (right === undefined || rank < right)
         )
           return rank;
+        if (attempt > 0) break;
         // Re-spacing changes neither issue versions nor timestamps.
         yield* run(sql`with positions as (
           select id, row_number() over (order by ${column}, id) * ${rankStep} as rank
           from issues where ${where}
         ) update issues set ${column} = positions.rank from positions where issues.id = positions.id`);
       }
-      return yield* Effect.fail(problem(409, "There is no space left in this list."));
+      return yield* Effect.fail(
+        problem(
+          409,
+          "This list has reached its position limit. Retrying the move will not make space.",
+        ),
+      );
     });
 }
 
-type Position = typeof IssuePosition.Type;
+type PlacementStore = ProjectReads &
+  Pick<IssueCreateStore, "issue" | "allocateRank" | "blockedParent">;
+type Placement = {
+  projectId: string;
+  parentId?: string | null;
+  projectPosition?: typeof IssuePosition.Type;
+  subIssuePosition?: typeof IssuePosition.Type;
+  moving?: { id: string; parentId: string | null };
+};
 
-export function issueRanks(
-  store: Pick<
-    IssueCreateStore,
-    "issue" | "allocateRank" | "scopedPolicy" | "projectLookup" | "requireProjectWrite"
-  >,
+function resolvePosition(
+  store: PlacementStore,
   member: Member,
   projectId: string,
-  parent: string | null | undefined,
-  projectPosition?: Position,
-  subIssuePosition?: Position,
-  moving?: { id: string; parentId: string | null },
+  position?: typeof IssuePosition.Type,
 ) {
-  function resolve(position?: Position) {
-    return Effect.gen(function* () {
-      if (!position) return;
-      if (position.at !== undefined) return { end: position.at };
-      const side = position.before !== undefined ? "before" : "after";
-      const anchor = yield* store.issue(position.before ?? position.after);
-      if (!anchor) return yield* Effect.fail(problem(404, "Issue not found."));
-      yield* readIssueProjectWith(store, member, anchor.projectId);
-      return { side, anchor: anchor.id } as const;
-    });
-  }
   return Effect.gen(function* () {
-    const parentId = parent === undefined ? moving?.parentId : parent;
-    if (subIssuePosition && !parentId)
+    if (!position) return;
+    if (position.at !== undefined) return { end: position.at };
+    const side = position.before !== undefined ? "before" : "after";
+    const anchor = yield* store.issue(position.before ?? position.after);
+    if (!anchor) return yield* Effect.fail(problem(404, "Issue not found."));
+    if (anchor.projectId !== projectId)
+      yield* readIssueProjectWith(store, member, anchor.projectId);
+    return { side, anchor: anchor.id } as const;
+  });
+}
+
+/** The issue's project is already authorised. A new parent or a sibling move
+ * also needs write access to the parent, which can belong to another project. */
+export function issuePlacement(store: PlacementStore, member: Member, input: Placement) {
+  return Effect.gen(function* () {
+    const { projectId, parentId, projectPosition, subIssuePosition, moving } = input;
+    let parent = parentId === undefined ? moving?.parentId : parentId;
+    if (subIssuePosition && !parent)
       return yield* Effect.fail(problem(400, "Only a child issue has a sibling position."));
+    if (parent && (parentId !== undefined || subIssuePosition)) {
+      const row = yield* store.issue(parent);
+      if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
+      if (row.projectId !== projectId) yield* readIssueProjectForWriteWith(store, member, row);
+      if (yield* store.blockedParent(row.id, moving?.id)) {
+        const detail = "The parent is archived or would create a cycle.";
+        return yield* Effect.fail({ ...problem(409, detail), errors: { parentId: [detail] } });
+      }
+      parent = row.id;
+    }
+
     const projectRank =
       !moving || projectPosition
-        ? yield* store.allocateRank({ projectId }, yield* resolve(projectPosition), moving?.id)
+        ? yield* store.allocateRank(
+            { projectId },
+            yield* resolvePosition(store, member, projectId, projectPosition),
+            moving?.id,
+          )
         : undefined;
-    const subIssueRank =
-      parentId === moving?.parentId && !subIssuePosition
-        ? undefined
-        : parentId
-          ? yield* store.allocateRank({ parentId }, yield* resolve(subIssuePosition), moving?.id)
-          : null;
-    return { projectRank, subIssueRank };
+    let subIssueRank: number | null | undefined;
+    if (parent !== moving?.parentId || subIssuePosition) {
+      subIssueRank = parent
+        ? yield* store.allocateRank(
+            { parentId: parent },
+            yield* resolvePosition(store, member, projectId, subIssuePosition),
+            moving?.id,
+          )
+        : null;
+    }
+    return { parentId: parentId === undefined ? undefined : parent, projectRank, subIssueRank };
   });
 }
