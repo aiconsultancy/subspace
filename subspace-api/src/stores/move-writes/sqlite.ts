@@ -1,3 +1,4 @@
+import { allocateRankWith } from "../issue-page/ranks";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import * as sqlite from "../../db/sqlite-schema";
@@ -35,6 +36,7 @@ export function moveWritesSqlite(
 ): MoveWriteStore {
   const org = canonical(member.organisationId);
   return {
+    allocateRank: allocateRankWith(org, (query) => tx.all(query)),
     plan: movePlanningSqlite(tx),
     fleet: fleetOwnershipSqlite(tx),
     approvals: humanApprovalReadsSqlite(tx, member),

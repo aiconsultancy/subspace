@@ -66,7 +66,6 @@ export function listIssuesSqlite(
               : undefined,
           ),
           issueCursorScope(member, filters, parentFor),
-          filters.order,
           limit,
           cursor,
         );
@@ -134,7 +133,6 @@ export function groupIssuesSqlite(
                   stateId ? eq(sqlite.states.id, stateId) : eq(sqlite.states.type, stateType),
                 ),
                 issueCursorScope(member, continuation),
-                filters.order,
                 limitPerGroup ?? 25,
               );
               return { stateId, stateType, count, ...result };

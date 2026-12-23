@@ -1264,6 +1264,15 @@ describe("PostgreSQL schema conformance", () => {
           .sort();
       }
       if (name === "issues") {
+        // SQLite already stores created_at in milliseconds. PostgreSQL extracts that
+        // sort key in the priority index so cursors have the same precision.
+        layout.indexes = layout.indexes
+          .map((index) =>
+            index === "index:full:organisation_id,expression,expression,expression,id"
+              ? "index:full:organisation_id,expression,expression,created_at,id"
+              : index,
+          )
+          .sort();
         layout.columns = [
           ...layout.columns,
           "description_key:false:",

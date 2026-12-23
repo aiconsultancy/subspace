@@ -4414,6 +4414,8 @@ export interface components {
             labels: components["schemas"]["Label"][];
             milestoneId: string | null;
             parentId: string | null;
+            projectRank: number;
+            subIssueRank: number | null;
             blocked: boolean;
             archivedAt: string | null;
             createdAt: string;
@@ -4522,6 +4524,8 @@ export interface components {
             labels: components["schemas"]["Label"][];
             milestoneId: string | null;
             parentId: string | null;
+            projectRank: number;
+            subIssueRank: number | null;
             blocked: boolean;
             archivedAt: string | null;
             createdAt: string;
@@ -4607,6 +4611,8 @@ export interface components {
             labels: components["schemas"]["Label"][];
             milestoneId: string | null;
             parentId: string | null;
+            projectRank: number;
+            subIssueRank: number | null;
             blocked: boolean;
             archivedAt: string | null;
             createdAt: string;
@@ -4660,6 +4666,21 @@ export interface components {
             state: components["schemas"]["StateSummary"];
             archived: boolean;
         };
+        /** @description Choose one neighbour by issue key or UUID, or one end of the list. */
+        IssuePosition: {
+            before: string;
+            after?: unknown;
+            at?: unknown;
+        } | {
+            after: string;
+            before?: unknown;
+            at?: unknown;
+        } | {
+            /** @enum {string} */
+            at: "first" | "last";
+            before?: unknown;
+            after?: unknown;
+        };
         IdempotentIssue: {
             relations?: {
                 blocks?: string[] | null;
@@ -4669,6 +4690,8 @@ export interface components {
             } | null;
             /** Format: uuid */
             projectId: string;
+            projectPosition?: components["schemas"]["IssuePosition"] | null;
+            subIssuePosition?: components["schemas"]["IssuePosition"] | null;
             relayedCrew?: {
                 name: string;
                 model: string;
@@ -13237,6 +13260,8 @@ export interface operations {
                             labels: components["schemas"]["Label"][];
                             milestoneId: string | null;
                             parentId: string | null;
+                            projectRank: number;
+                            subIssueRank: number | null;
                             blocked: boolean;
                             archivedAt: string | null;
                             createdAt: string;
@@ -13406,6 +13431,8 @@ export interface operations {
                             labels: components["schemas"]["Label"][];
                             milestoneId: string | null;
                             parentId: string | null;
+                            projectRank: number;
+                            subIssueRank: number | null;
                             blocked: boolean;
                             archivedAt: string | null;
                             createdAt: string;
@@ -14699,6 +14726,8 @@ export interface operations {
                     } | null;
                     /** Format: uuid */
                     projectId: string;
+                    projectPosition?: components["schemas"]["IssuePosition"] | null;
+                    subIssuePosition?: components["schemas"]["IssuePosition"] | null;
                     relayedCrew?: {
                         name: string;
                         model: string;
@@ -15157,6 +15186,8 @@ export interface operations {
                     assignUnassignedChildren?: boolean | null;
                     moveOpenChildren?: boolean | null;
                     version: number;
+                    projectPosition?: components["schemas"]["IssuePosition"] | null;
+                    subIssuePosition?: components["schemas"]["IssuePosition"] | null;
                     relayedCrew?: {
                         name: string;
                         model: string;

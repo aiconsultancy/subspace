@@ -676,7 +676,12 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
   });
 
   test("issue SQL continuations preserve cursor order across all four sort modes", async () => {
-    type Row = Issue & { priority: number; createdAt: string; lastActivityAt: string };
+    type Row = Issue & {
+      projectRank: number;
+      priority: number;
+      createdAt: string;
+      lastActivityAt: string;
+    };
     const search = "Cursor fixture %_";
     const fixtures: Row[] = [];
     for (const priority of [2, 1, 0, 1]) {
@@ -689,6 +694,10 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
         }),
       );
     }
+    await json(400, `/issues/${fixtures[0]!.id}`, admin, "PATCH", {
+      version: fixtures[0]!.version,
+      projectPosition: { at: "first", before: fixtures[1]!.id },
+    });
     await createIssue("Cursor fixture should not match the literal punctuation");
     await json(201, `/issues/${fixtures[0]!.id}/comments`, admin, "POST", {
       body: "Refresh activity order",
@@ -699,13 +708,15 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id);
     const millisecondsKey = (time: string) =>
       String(Number.MAX_SAFE_INTEGER - Date.parse(time)).padStart(16, "0");
-    const numeric = ({ identifier }: Row) => Number(identifier.split("-").at(-1));
     const orders = {
       created,
-      priority: (a: Row, b: Row) => (a.priority || 5) - (b.priority || 5) || created(a, b),
+      priority: (a: Row, b: Row) =>
+        (a.priority || 5) - (b.priority || 5) ||
+        Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
+        a.id.localeCompare(b.id),
       activity: (a: Row, b: Row) =>
         Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt) || created(a, b),
-      manual: (a: Row, b: Row) => numeric(a) - numeric(b),
+      manual: (a: Row, b: Row) => a.projectRank - b.projectRank,
     };
     for (const order of Object.keys(orders) as (keyof typeof orders)[]) {
       const query = `/issues?project=${key}&q=${encodeURIComponent(search)}&order=${order}&limit=1`;
@@ -724,9 +735,9 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
           order === "activity"
             ? `${millisecondsKey(row.lastActivityAt)}:${tie}`
             : order === "priority"
-              ? `${row.priority || 5}:${tie}`
+              ? `${row.priority || 5}:4000000:${Date.parse(row.createdAt)}:${row.id}`
               : order === "manual"
-                ? `${String(numeric(row)).padStart(12, "0")}:${row.id}`
+                ? `${row.projectRank}:${row.id}`
                 : tie;
         const [, anchor] = JSON.parse(Buffer.from(cursor!, "base64url").toString("utf8"));
         expect(anchor).toBe(expectedAnchor);

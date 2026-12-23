@@ -22,7 +22,13 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import { issuePriorityOrder, issueTimeOrder } from "./issue-order";
+import {
+  issueDueOrder,
+  issueOldestOrder,
+  issuePriorityOrder,
+  issueTimeOrder,
+  rankStep,
+} from "./issue-order";
 import { issueEvidenceSources } from "./issue-evidence-sources";
 import { notificationTypes } from "./notification-types";
 
@@ -910,6 +916,8 @@ export const issues = pgTable(
     organisationId: organisationId(),
     projectId: uuid("project_id").notNull(),
     number: integer().notNull(),
+    projectRank: bigint("project_rank", { mode: "number" }).notNull().default(rankStep),
+    subIssueRank: bigint("sub_issue_rank", { mode: "number" }),
     identifier: text().notNull(),
     type: text({ enum: issueTypes }).default("issue").notNull(),
     title: text().notNull(),
@@ -955,7 +963,8 @@ export const issues = pgTable(
     index("issues_priority_order_idx").on(
       table.organisationId,
       issuePriorityOrder(table.priority),
-      issueTimeOrder(table.createdAt),
+      issueDueOrder(table.dueDate),
+      issueOldestOrder(table.createdAt),
       table.id,
     ),
     index("issues_activity_order_idx").on(
@@ -965,7 +974,13 @@ export const issues = pgTable(
       table.id,
     ),
     index("issues_activity_since_idx").on(table.organisationId, table.lastActivityAt),
-    index("issues_manual_order_idx").on(table.organisationId, table.number, table.id),
+    index("issues_manual_order_idx").on(table.organisationId, table.projectRank, table.id),
+    index("issues_project_order_idx").on(
+      table.organisationId,
+      table.projectId,
+      table.projectRank,
+      table.id,
+    ),
     // Supports the dispatcher's poll for ready, unassigned and unarchived issues.
     index("issues_ready_for_agents_idx")
       .on(table.organisationId)
@@ -975,7 +990,7 @@ export const issues = pgTable(
     index("issues_parent_order_idx").on(
       table.organisationId,
       table.parentId,
-      table.number,
+      table.subIssueRank,
       table.id,
     ),
     foreignKey({

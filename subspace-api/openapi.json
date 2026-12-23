@@ -15147,6 +15147,23 @@
                               }
                             ]
                           },
+                          "projectRank": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "subIssueRank": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "blocked": {
                             "type": "boolean"
                           },
@@ -15452,6 +15469,8 @@
                           "labels",
                           "milestoneId",
                           "parentId",
+                          "projectRank",
+                          "subIssueRank",
                           "blocked",
                           "archivedAt",
                           "createdAt",
@@ -15758,6 +15777,23 @@
                               }
                             ]
                           },
+                          "projectRank": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "subIssueRank": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "blocked": {
                             "type": "boolean"
                           },
@@ -16028,6 +16064,8 @@
                           "labels",
                           "milestoneId",
                           "parentId",
+                          "projectRank",
+                          "subIssueRank",
                           "blocked",
                           "archivedAt",
                           "createdAt",
@@ -22570,6 +22608,26 @@
                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
                     "format": "uuid"
                   },
+                  "projectPosition": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/IssuePosition"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "subIssuePosition": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/IssuePosition"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "relayedCrew": {
                     "anyOf": [
                       {
@@ -23868,6 +23926,26 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 2147483647
+                  },
+                  "projectPosition": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/IssuePosition"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "subIssuePosition": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/IssuePosition"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "relayedCrew": {
                     "anyOf": [
@@ -64618,6 +64696,23 @@
               }
             ]
           },
+          "projectRank": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "subIssueRank": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "blocked": {
             "type": "boolean"
           },
@@ -65185,6 +65280,8 @@
           "labels",
           "milestoneId",
           "parentId",
+          "projectRank",
+          "subIssueRank",
           "blocked",
           "archivedAt",
           "createdAt",
@@ -65339,6 +65436,23 @@
                 "type": "string",
                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
                 "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "projectRank": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "subIssueRank": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
               },
               {
                 "type": "null"
@@ -65615,6 +65729,8 @@
           "labels",
           "milestoneId",
           "parentId",
+          "projectRank",
+          "subIssueRank",
           "blocked",
           "archivedAt",
           "createdAt",
@@ -65843,6 +65959,23 @@
                 "type": "string",
                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
                 "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "projectRank": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "subIssueRank": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
               },
               {
                 "type": "null"
@@ -66109,6 +66242,8 @@
           "labels",
           "milestoneId",
           "parentId",
+          "projectRank",
+          "subIssueRank",
           "blocked",
           "archivedAt",
           "createdAt",
@@ -66179,6 +66314,73 @@
           "archived"
         ],
         "additionalProperties": false
+      },
+      "IssuePosition": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "before": {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              "after": {
+                "not": {}
+              },
+              "at": {
+                "not": {}
+              }
+            },
+            "required": [
+              "before"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "after": {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              "before": {
+                "not": {}
+              },
+              "at": {
+                "not": {}
+              }
+            },
+            "required": [
+              "after"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "at": {
+                "type": "string",
+                "enum": [
+                  "first",
+                  "last"
+                ]
+              },
+              "before": {
+                "not": {}
+              },
+              "after": {
+                "not": {}
+              }
+            },
+            "required": [
+              "at"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "description": "Choose one neighbour by issue key or UUID, or one end of the list."
       },
       "IdempotentIssue": {
         "type": "object",
@@ -66263,6 +66465,26 @@
             "type": "string",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
             "format": "uuid"
+          },
+          "projectPosition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssuePosition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subIssuePosition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssuePosition"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "relayedCrew": {
             "anyOf": [

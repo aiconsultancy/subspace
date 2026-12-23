@@ -83,6 +83,8 @@ export const IssueFields = Schema.Struct({
   labels: Schema.Array(Label),
   milestoneId: Schema.NullOr(Uuid),
   parentId: Schema.NullOr(Uuid),
+  projectRank: Schema.Int,
+  subIssueRank: Schema.NullOr(Schema.Int),
   blocked: Schema.Boolean,
   archivedAt: Schema.NullOr(Timestamp),
   createdAt: Timestamp,
@@ -143,7 +145,20 @@ export const IssueDetail = Schema.Struct({
   subscription: IssueSubscriptionState,
   humanApproval: Schema.optional(HumanApprovalStatus),
 }).annotate({ identifier: "IssueDetail" });
+// HTTP normally ignores extra fields. Keep these options mutually exclusive on every transport.
+const absent = Schema.optionalKey(Schema.Never);
+export const IssuePosition = Schema.Union([
+  Schema.Struct({ before: Ref, after: absent, at: absent }),
+  Schema.Struct({ after: Ref, before: absent, at: absent }),
+  Schema.Struct({ at: Schema.Literals(["first", "last"]), before: absent, after: absent }),
+]).annotate({
+  identifier: "IssuePosition",
+  description: "Choose one neighbour by issue key or UUID, or one end of the list.",
+});
+
 const editable = {
+  projectPosition: Schema.optional(IssuePosition),
+  subIssuePosition: Schema.optional(IssuePosition),
   relayedCrew: OptionalRelay,
   type: Schema.optional(IssueType),
   description: Schema.optional(Schema.NullOr(Paragraph(50_000))),

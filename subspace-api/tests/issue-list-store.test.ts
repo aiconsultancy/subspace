@@ -88,6 +88,8 @@ function issue(
     projectId,
     stateId,
     number,
+    projectRank: number,
+    subIssueRank: fields.parentId ? number : null,
     identifier: `${key}-${number}`,
     createdById: ids.ada,
     createdAt: at(number),
@@ -300,6 +302,7 @@ function fixture() {
       }),
       issue(otherId(101), ids.org, "ALT", 101, ids.alt, ids.states.altDoing, {
         title: "Alt login page",
+        projectRank: 15, // Shares OWN-15's rank but has a larger UUID.
         summary: "Login in alt project",
         assigneeId: ids.ada,
         priority: 1,
@@ -1070,6 +1073,12 @@ function exercise(engine: Engine, names: ReadonlyMap<string, string>) {
       } while (cursor !== undefined);
       expect(paged).toEqual(everything);
     }
+
+    const tied = yield* engine.list({ order: "manual", limit: 14 });
+    expect(identifiers(tied).at(-1)).toBe("OWN-15");
+    expect(
+      identifiers(yield* engine.list({ order: "manual", cursor: tied.nextCursor!, limit: 1 })),
+    ).toEqual(["ALT-101"]);
 
     const first = yield* engine.list({ order: "manual", limit: 3 });
     results["first manual page"] = identifiers(first);
