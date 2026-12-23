@@ -1,0 +1,111 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "43661412-0ff9-42ad-bc75-6191f83d77d6",
+  "prevIds": [
+    "f522e582-b5d5-4d68-a8d0-12c65e8c3216"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "decision_comments",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.decision_comments.kind",
+        "n|col|public.decision_comments.kind",
+        "e|col|public.decision_comments.kind"
+      ],
+      "reads": [
+        "n|tbl|public.decision_comments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "decision_comments",
+        "needs_attention"
+      ],
+      "writes": [
+        "s|col|public.decision_comments.needs_attention",
+        "n|col|public.decision_comments.needs_attention",
+        "e|col|public.decision_comments.needs_attention"
+      ],
+      "reads": [
+        "n|tbl|public.decision_comments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_comments"
+      ],
+      "writes": [
+        "s|ck|public.decision_comments.decision_comments_kind",
+        "n|ck|public.decision_comments.decision_comments_kind",
+        "e|ck|public.decision_comments.decision_comments_kind",
+        "n|con|public.decision_comments.decision_comments_kind"
+      ],
+      "reads": [
+        "n|tbl|public.decision_comments",
+        "n|sch|public",
+        "n|col|public.decision_comments.kind",
+        "n|col|public.decision_comments.needs_attention"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'comment'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "needs_attention",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "decision_comments_kind",
+        "value": "\"kind\" in ('comment','update') and (\"kind\" <> 'update' or not \"needs_attention\")",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

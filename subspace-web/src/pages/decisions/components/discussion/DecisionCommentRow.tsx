@@ -45,6 +45,11 @@ export function DecisionCommentRow({
             </time>
           }
         />
+        {comment.needsAttention && deletedAt === null ? (
+          <span className="rounded bg-muted px-2 py-0.5 text-[13px] font-semibold text-warning">
+            Needs attention
+          </span>
+        ) : null}
         {deletedAt === null ? (
           <div className="flex items-center gap-1">
             {canEdit ? (

@@ -137,7 +137,7 @@ export function useConversation(
             decisionKeys,
           }),
     moreActivity: (activity.data?.nextCursor ?? null) !== null,
-    threads: threads.data,
+    threads: archive.active,
     problem:
       (threads.data === undefined || activity.data === undefined) &&
       failed !== null

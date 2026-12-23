@@ -19,6 +19,27 @@ type CommentState = {
 
 type ReadPeople<E> = (ids: string[]) => Effect.Effect<readonly Member[], E>;
 
+export function classifyComment<E>(
+  readPeople: ReadPeople<E>,
+  author: Member,
+  body: string,
+  needsAttention: boolean,
+  parentAuthor?: string,
+) {
+  return Effect.gen(function* () {
+    if (!author.agentRank || needsAttention) return "comment" as const;
+    const ids = markdownMentions(body).map(({ userId }) => userId);
+    if (parentAuthor) ids.push(parentAuthor);
+    if (!ids.length) return "update" as const;
+    const people = yield* readPeople(ids);
+    // A project-scoped service cannot look up other people. Keep an
+    // unresolvable reply visible instead of assuming it is agent traffic.
+    if (parentAuthor && !people.some((person) => person.id === parentAuthor))
+      return "comment" as const;
+    return people.some((person) => !person.agentRank) ? ("comment" as const) : ("update" as const);
+  });
+}
+
 function planCommentChange(
   comment: CommentState,
   actorId: string,

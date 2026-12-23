@@ -475,15 +475,15 @@ test.describe("comments on the issue page by keyboard", () => {
     await expect(comment).toContainText("Nginx too.");
   });
 
-  test("shows people's comments first, and everyone's on request", async ({
-    page,
-  }) => {
+  test("opens on all comments and filters by people", async ({ page }) => {
     await openIssue(page);
 
     const activity = page.getByRole("region", { name: "Activity" });
     const whose = activity.getByRole("group", { name: "Whose comments" });
     const agentNote = activity.getByText(/sends a keepalive/u);
 
+    await expect(agentNote).toBeVisible();
+    await whose.getByRole("button", { name: /^People/u }).press("Enter");
     await expect(
       whose.getByRole("button", { name: /^People/u }),
     ).toHaveAttribute("aria-pressed", "true");
@@ -724,4 +724,27 @@ test("archives and restores a conversation entirely by keyboard", async ({
   await expect(
     panel.getByRole("button", { name: /^People\s*2$/u }),
   ).toBeVisible();
+});
+
+test("keeps status replies visible and opens routine updates by keyboard", async ({
+  page,
+}) => {
+  await openIssue(page, "PLAT-3");
+  const panel = page.getByRole("region", { name: "Activity" });
+  const status = panel.getByRole("region", { name: "Status threads" });
+  await expect(status).toContainText("1 reply");
+  await expect(status).toContainText("Needs attention · 1");
+  const toggle = panel.getByRole("button", { name: /3 routine updates/u });
+
+  const update = panel.getByText("Paused the test connection for one minute.", {
+    exact: true,
+  });
+
+  await expect(update).toBeHidden();
+  await toggle.press("Enter");
+  await expect(update).toBeVisible();
+  await toggle.press("Space");
+  await expect(update).toBeHidden();
+  await expect(toggle).toBeFocused();
+  await expectNoViolations(page);
 });

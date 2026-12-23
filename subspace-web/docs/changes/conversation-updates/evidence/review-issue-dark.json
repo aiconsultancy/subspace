@@ -1,0 +1,12 @@
+{
+  "title": "Issue status and routine updates",
+  "crop": [231, 220, 1098, 870],
+  "panels": [
+    {
+      "image": "issue-dark-before.png"
+    },
+    {
+      "image": "issue-dark-after.png"
+    }
+  ]
+}

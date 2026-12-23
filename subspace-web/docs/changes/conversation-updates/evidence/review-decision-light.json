@@ -1,0 +1,12 @@
+{
+  "title": "Routine decision updates and questions",
+  "crop": [231, 284, 1098, 850],
+  "panels": [
+    {
+      "image": "decision-light-before.png"
+    },
+    {
+      "image": "decision-light-after.png"
+    }
+  ]
+}

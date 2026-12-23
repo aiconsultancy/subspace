@@ -1,3 +1,4 @@
+import { StatusSummary } from "./StatusSummary.tsx";
 import { CommentArticle } from "./CommentArticle.tsx";
 import { CommentForm } from "./CommentForm.tsx";
 
@@ -6,6 +7,7 @@ import type { Thread } from "@/integrations/issues/api.ts";
 
 export interface CommentThreadProps {
   readonly thread: Thread;
+  readonly hidden: boolean;
   readonly conversation: Conversation;
   readonly canDiscuss: boolean;
   readonly userId: string;
@@ -14,15 +16,21 @@ export interface CommentThreadProps {
 /** A root comment, whether it is resolved, its replies and the reply form. */
 export function CommentThread({
   thread,
+  hidden,
   conversation,
   canDiscuss,
   userId,
 }: CommentThreadProps) {
   const { root, replies } = thread;
+  const status = root.kind === "status" && root.deletedAt === null;
   const resolver = root.resolvedBy?.displayName ?? null;
 
   return (
-    <li className="flex flex-col gap-2.5 border-b border-line py-3">
+    <li
+      hidden={hidden}
+      className="flex flex-col gap-2.5 border-b border-line py-3"
+    >
+      {status ? <StatusSummary thread={thread} /> : null}
       <CommentArticle
         comment={root}
         thread={thread}
@@ -50,6 +58,11 @@ export function CommentThread({
           ))}
         </ol>
       )}
+      {root.replyCount > replies.length ? (
+        <p className="text-[13px] text-muted-foreground">
+          Only part of this thread is shown.
+        </p>
+      ) : null}
       {canDiscuss &&
       !conversation.archive.archived &&
       conversation.replyTo === root.id ? (

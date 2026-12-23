@@ -301,16 +301,19 @@ Use **New tracker** to create a tracker in a project where you can edit.
 Project, view and filter choices in the address are restored when you
 return with the browser's Back button.
 
-## Issue comments: newest or oldest first
+## Issue and decision comments
 
-An issue's comments open newest first: the thread started most recently is
-at the top, and the comment box sits under the Comments header, so a new
-comment appears directly under it. **Newest first | Oldest first**, at the
-right edge of the header (the whose-comments filter follows the heading),
-switches; oldest first puts the box under the threads. Replies in a thread stay oldest first either way. The choice is
-saved in this browser under `localStorage` `subspace.comments.order`
-(`newest` or `oldest`; newest until one is chosen). Details:
-[the change record](docs/changes/comment-order/README.md).
+**All** opens the discussion with routine agent updates grouped together.
+Expand an update summary to read the individual posts. **People** and
+**Agents** narrow the discussion. On issues, **Current status** shows
+each author's status with reply and attention counts. See
+[status threads and routine updates](docs/changes/conversation-updates/README.md).
+
+Choose **Newest first** or **Oldest first** to order threads. Replies
+always run oldest first. The browser remembers the order in
+`localStorage` under `subspace.comments.order`. The comment box goes
+above the threads for newest first and below for oldest first. See
+[comment order](docs/changes/comment-order/README.md).
 
 To move a conversation out of **Active**, choose **Archive thread** on
 its first comment. In **Archived**, use **Restore thread** to bring it

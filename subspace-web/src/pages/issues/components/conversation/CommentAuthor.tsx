@@ -15,8 +15,20 @@ export function CommentAuthor({ comment }: { readonly comment: Comment }) {
         decorative
       />
       <strong className="font-semibold">{author.displayName}</strong>
+      {comment.needsAttention && comment.deletedAt === null ? (
+        <span className="rounded bg-muted px-2 py-0.5 font-semibold text-warning">
+          Needs attention
+        </span>
+      ) : null}
       <span className="text-muted-foreground">
-        <DateText value={comment.displayCreatedAt} format="datetime" />
+        <DateText
+          value={
+            comment.kind === "status"
+              ? (comment.editedAt ?? comment.displayCreatedAt)
+              : comment.displayCreatedAt
+          }
+          format="datetime"
+        />
       </span>
       {comment.editedAt === null ? null : (
         <span className="text-muted-foreground">edited</span>

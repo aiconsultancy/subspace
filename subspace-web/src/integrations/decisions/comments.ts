@@ -16,7 +16,8 @@ export type DecisionCommentWrite =
     }
   | { readonly action: "delete"; readonly comment: DecisionComment };
 
-const commentKey = (id: string) => ["decisions", "comments", id] as const;
+export const decisionCommentKey = (id: string) =>
+  ["decisions", "comments", id] as const;
 
 /** Decision roots or one thread's replies, through the same bounded paging reader. */
 export function useDecisionComments(
@@ -27,7 +28,7 @@ export function useDecisionComments(
   const { api } = useServices();
 
   return useQuery({
-    queryKey: [...commentKey(id), root],
+    queryKey: [...decisionCommentKey(id), root],
     enabled,
     queryFn: async ({ signal }) =>
       collectPages(async (query) => {
@@ -54,7 +55,7 @@ export function useDecisionComment(id: string, commentId: string | undefined) {
   const { api } = useServices();
 
   return useQuery({
-    queryKey: [...commentKey(id), "item", commentId],
+    queryKey: [...decisionCommentKey(id), "item", commentId],
     enabled: commentId !== undefined,
     queryFn: async ({ signal }) =>
       api.unwrap(
@@ -105,6 +106,6 @@ export function useWriteDecisionComment(id: string) {
       );
     },
     onSettled: async () =>
-      queryClient.invalidateQueries({ queryKey: commentKey(id) }),
+      queryClient.invalidateQueries({ queryKey: decisionCommentKey(id) }),
   });
 }

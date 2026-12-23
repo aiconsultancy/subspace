@@ -1,4 +1,4 @@
-import { commentKinds } from "../comment-kinds";
+import { commentKinds, discussionKinds } from "../comment-kinds";
 import type { ApprovalProgress, HumanApprovalRules } from "../human-approval-rules";
 import { sql } from "drizzle-orm";
 import {
@@ -2119,6 +2119,8 @@ export const decisionComments = sqliteTable(
     decisionId: uuid("decision_id").notNull(),
     parentCommentId: uuid("parent_comment_id"),
     authorUserId: uuid("author_user_id").notNull(),
+    kind: text("kind", { enum: discussionKinds }).notNull().default("comment"),
+    needsAttention: bool("needs_attention").notNull().default(false),
     body: text("body").notNull(),
     version: integer("version").default(1).notNull(),
     createdAt: createdAt(),
@@ -2134,6 +2136,11 @@ export const decisionComments = sqliteTable(
       t.decisionId,
       t.authorUserId,
       t.parentCommentId,
+    ),
+    boolCheck("decision_comments", t.needsAttention),
+    check(
+      "decision_comments_kind",
+      sql`${t.kind} in ('comment','update') and (${t.kind} <> 'update' or not ${t.needsAttention})`,
     ),
     unique().on(t.organisationId, t.decisionId, t.id),
     foreignKey({

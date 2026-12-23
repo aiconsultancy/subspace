@@ -3812,6 +3812,9 @@ export interface components {
             lastObservedAt: string;
         };
         DecisionComment: {
+            /** @enum {string} */
+            kind: "comment" | "update";
+            needsAttention: boolean;
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -20846,6 +20849,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    needsAttention?: boolean;
                     body: string;
                     parentCommentId?: string | null;
                 };
@@ -21146,6 +21150,7 @@ export interface operations {
                 "application/json": {
                     version: number;
                     body: string;
+                    needsAttention?: boolean;
                 };
             };
         };

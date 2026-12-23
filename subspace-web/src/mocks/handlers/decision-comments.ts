@@ -5,6 +5,7 @@ import {
   decisionThreadId,
   linkedDecision,
 } from "@/mocks/fixtures/notifications.ts";
+import { decisionId } from "@/mocks/fixtures/decisions.ts";
 import { people } from "@/mocks/fixtures/people.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
@@ -48,6 +49,42 @@ function comments(id: string) {
         ]
       : [];
 
+  if (id === decisionId(41)) {
+    const { id: userId, displayName } = people.lynx;
+
+    const updates = [
+      "Started the restart test.",
+      "Restarted both test servers.",
+      "All sessions survived the restart.",
+    ];
+
+    for (const [index, body] of updates.entries())
+      items.push({
+        ...fixtureComment(
+          `00000000-0000-4000-8000-00000000091${String(index)}`,
+          null,
+          body,
+          0,
+        ),
+        decisionId: id,
+        kind: "update",
+        authorUserId: userId,
+        author: { userId, displayName, kind: "agent", available: true },
+      });
+    items.push({
+      ...fixtureComment(
+        "00000000-0000-4000-8000-000000000914",
+        null,
+        "Should we include the retry results in the design?",
+        0,
+      ),
+      decisionId: id,
+      needsAttention: true,
+      authorUserId: userId,
+      author: { userId, displayName, kind: "agent", available: true },
+    });
+  }
+
   store.set(id, items);
 
   return items;
@@ -64,6 +101,8 @@ function fixtureComment(
   return {
     id,
     decisionId: linkedDecision,
+    kind: "comment",
+    needsAttention: false,
     parentCommentId,
     body,
     replyCount,
@@ -161,6 +200,8 @@ export const handlers = [
       const item: DecisionComment = {
         id: crypto.randomUUID(),
         decisionId: decision.id,
+        kind: "comment",
+        needsAttention: body["needsAttention"] === true,
         parentCommentId: root?.id ?? null,
         authorUserId: id,
         author: { userId: id, displayName, kind: "human", available: true },

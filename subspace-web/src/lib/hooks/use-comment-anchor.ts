@@ -4,7 +4,9 @@ import { useCallback } from "react";
 export function useTargetComment() {
   return useLocation({
     select: ({ hash }) =>
-      /^comment-[\da-f-]{36}$/iu.test(hash) ? hash.slice(8) : undefined,
+      /^comment-[\da-f-]{36}$/iu.test(hash)
+        ? hash.slice(8).toLowerCase()
+        : undefined,
   });
 }
 

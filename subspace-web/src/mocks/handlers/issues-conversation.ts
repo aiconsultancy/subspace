@@ -112,6 +112,8 @@ function addComment(
     return problem(409, "Restore this thread before replying.");
 
   const comment: CommentRecord = {
+    kind: "comment",
+    needsAttention: body["needsAttention"] === true,
     id: nextId(),
     issueId: issue.id,
     parentCommentId: parentId,
@@ -161,6 +163,9 @@ function editComment(
   if (invalid) return invalid;
 
   comment.body = String(body["body"]);
+
+  if (typeof body["needsAttention"] === "boolean")
+    comment.needsAttention = body["needsAttention"];
   comment.version += 1;
   comment.editedAt = new Date().toISOString();
   liveChange(issue, "issueCommentEdited");
@@ -327,6 +332,34 @@ function setTodo(
 }
 
 export const handlers = [
+  http.get(
+    "*/api/v1/issue-comments/:commentId/location",
+    mockRoute(({ params }) => {
+      const rows = issueStore().comments;
+      const target = rows.find((row) => row.id === params["commentId"]);
+
+      if (!target || !findIssue(target.issueId))
+        return problem(404, "Comment not found.");
+
+      const root = rows.find(
+        (row) => row.id === (target.parentCommentId ?? target.id),
+      );
+
+      if (!root) return problem(404, "Comment not found.");
+
+      return HttpResponse.json({
+        issueId: target.issueId,
+        requestedCommentId: target.id,
+        root: commentOf(root),
+        replies: rows
+          .filter((row) => row.parentCommentId === root.id)
+          .map((row) => commentOf(row)),
+        beforeCursor: null,
+        afterCursor: null,
+      });
+    }),
+  ),
+
   http.get(
     "*/api/v1/issues/:reference/comments",
     mockRoute(({ params, request }) => {

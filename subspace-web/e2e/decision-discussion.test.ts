@@ -17,6 +17,7 @@ test("shares the comment order and keeps replies oldest first", async ({
   await submit.click();
   await panel.getByText("Second root.", { exact: true }).waitFor();
 
+  await panel.getByRole("button", { name: /^People/u }).click();
   const roots = panel.getByRole("article");
 
   await expect(roots.first()).toContainText("Second root.");
@@ -43,4 +44,27 @@ test("shares the comment order and keeps replies oldest first", async ({
   expect(
     await page.evaluate(() => localStorage.getItem("subspace.comments.order")),
   ).toBe("oldest");
+});
+
+test("expands the linked agent update and allows keyboard collapse", async ({
+  page,
+}) => {
+  await page.goto(
+    "/decisions/D-00041-PLAT?as=admin&latency=0#comment-00000000-0000-4000-8000-000000000910",
+  );
+  const panel = page.getByRole("region", { name: "Comments", exact: true });
+
+  const update = panel
+    .getByRole("article")
+    .filter({ hasText: "Started the restart test." });
+
+  await expect(update).toBeFocused();
+  const toggle = panel.getByRole("button", { name: /3 routine updates/u });
+  await toggle.press("Space");
+  await expect(update).toBeHidden();
+  await expect(
+    panel.getByText("Needs attention", { exact: true }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: /^People/u }).press("Enter");
+  await expect(panel.getByText("No threads match this filter.")).toBeVisible();
 });

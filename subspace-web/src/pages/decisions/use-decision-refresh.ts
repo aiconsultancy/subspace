@@ -1,3 +1,4 @@
+import { decisionCommentKey } from "@/integrations/decisions/comments.ts";
 import { useServices } from "@/app/services-context.ts";
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
@@ -5,6 +6,7 @@ import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
   useOnAccessChange,
+  useOnDecisionChange,
 } from "@/integrations/live/hooks.ts";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
@@ -30,7 +32,18 @@ export function useDecisionRefresh(
       });
   };
 
+  const refreshComments = () => {
+    if (decision)
+      void queryClient.invalidateQueries({
+        queryKey: decisionCommentKey(decision.id),
+      });
+  };
+
+  useOnDecisionChange(refreshComments);
+
   useLiveRefresh(projectKey === undefined ? [] : [projectKey], (change) => {
+    if (change === null) refreshComments();
+
     const design = decision?.choices?.designApproval;
 
     if (design && (change === null || change.issueId === design.issueId))

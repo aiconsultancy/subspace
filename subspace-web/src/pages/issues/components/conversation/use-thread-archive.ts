@@ -3,7 +3,10 @@ import { useRef, useState } from "react";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { issueThreadArchiveFeature } from "@/integrations/identity/types.ts";
 import { useSetThreadArchive } from "@/integrations/issues/mutations.ts";
-import { useThreads } from "@/integrations/issues/queries.ts";
+import {
+  useCommentLocation,
+  useThreads,
+} from "@/integrations/issues/queries.ts";
 import { toApiError, unlessGone } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 import { useTargetComment } from "@/lib/hooks/use-comment-anchor.ts";
@@ -37,7 +40,17 @@ export function useThreadArchive(
   const supported = me.features.includes(issueThreadArchiveFeature);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const target = useTargetComment();
-  const [selection, setSelection] = useState<View>();
+
+  const [choice, setChoice] = useState<{
+    target: string | undefined;
+    view: View;
+  }>();
+
+  const selection = choice?.target === target ? choice?.view : undefined;
+
+  const setSelection = (view: View) => {
+    setChoice({ target, view });
+  };
 
   const lookup =
     selection === undefined &&
@@ -51,7 +64,22 @@ export function useThreadArchive(
     true,
   );
 
-  const threads = unlessGone(query.data, query.error);
+  const loaded = unlessGone(query.data, query.error);
+
+  const missing =
+    lookup &&
+    (!supported || loaded !== undefined) &&
+    !findComment(loaded, target);
+
+  const location = useCommentLocation(issue, missing ? target : undefined);
+
+  const linked = missing
+    ? unlessGone(location.data, location.error)
+    : undefined;
+
+  const threads = linked?.root.archivedAt
+    ? includeLinked(loaded, linked)
+    : loaded;
 
   const archived =
     supported &&
@@ -65,6 +93,10 @@ export function useThreadArchive(
     supported,
     archived,
     headingRef,
+    active:
+      linked && !linked.root.archivedAt
+        ? includeLinked(active, linked)
+        : active,
     threads,
     query,
     canChange: supported && me.kind === "human",
@@ -93,4 +125,20 @@ export function useThreadArchive(
       );
     },
   };
+}
+
+function includeLinked(threads: readonly Thread[] | undefined, linked: Thread) {
+  const prior = threads?.find((thread) => thread.root.id === linked.root.id);
+
+  if (!prior) return [...(threads ?? []), linked];
+  const ids = new Set(prior.replies.map((reply) => reply.id));
+
+  const replies = [
+    ...prior.replies,
+    ...linked.replies.filter((reply) => !ids.has(reply.id)),
+  ];
+
+  return threads?.map((thread) =>
+    thread === prior ? { root: linked.root, replies } : thread,
+  );
 }
