@@ -2870,3 +2870,20 @@ export const serviceIdentitySwitch = sqliteTable(
     boolCheck("service_identity_switch", t.enabled),
   ],
 );
+
+/** Evidence fingerprints and accepted provider messages scoped to one organisation. */
+export const teamsReviewReceipts = sqliteTable(
+  "teams_review_receipts",
+  {
+    organisationId: organisationId(),
+    key: text("receipt_key").notNull(),
+    decisionId: uuid("decision_id").notNull(),
+    digest: text("digest").notNull(),
+    requestMessageId: text("request_message_id"),
+    replyMessageId: text("reply_message_id"),
+  },
+  (t) => [
+    ...canonicalUuids("teams_review_receipts", t.organisationId, t.decisionId),
+    primaryKey({ columns: [t.organisationId, t.key] }),
+  ],
+);

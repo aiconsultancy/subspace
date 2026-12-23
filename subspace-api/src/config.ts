@@ -1,3 +1,4 @@
+import { teamsDesignConfig } from "./teams-design-config";
 import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Redacted } from "effect";
@@ -562,6 +563,10 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
       total: integerSetting(env, "SSE_MAX_STREAMS", 256, 1, 10_000),
     },
     github: githubConfig(env),
+    teamsDesignRelay: teamsDesignConfig(
+      env.TEAMS_DESIGN_RELAY,
+      adminRole ? "lowerOfBoth" : "provisioned",
+    ),
     projectChatRelay: projectChatRelayConfig(
       env.PROJECT_CHAT_RELAY,
       adminRole ? "lowerOfBoth" : "provisioned",

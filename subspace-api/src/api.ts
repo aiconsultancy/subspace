@@ -1,3 +1,4 @@
+import { teamsDesignGroup, teamsDesignHandlers } from "./teams-design";
 import { purgeChannelHistory } from "./stores/channel-status";
 import {
   channelStatusEndpoints,
@@ -537,6 +538,7 @@ const api = HttpApi.make("subspace")
     githubGroup,
     githubEventGroup,
     slackDecisionGroup,
+    teamsDesignGroup,
     projectChatGroup,
     chatTopicsGroup,
     todoGroup,
@@ -1021,6 +1023,7 @@ function routes(
       }),
     ),
     HttpApiBuilder.group(api, "linkedIdentities", linkedIdentityHandlers(verify)),
+    HttpApiBuilder.group(api, "teamsDesign", teamsDesignHandlers(options.teamsDesignRelay)),
     HttpApiBuilder.group(api, "projectChat", projectChatHandlers(options.projectChatRelay)),
     HttpApiBuilder.group(api, "chatTopics", chatTopicsHandlers),
     HttpApiBuilder.group(
