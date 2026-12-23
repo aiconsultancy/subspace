@@ -25,7 +25,7 @@ export const IssueEvidenceImage = Schema.Struct({
   idempotencyKey: Schema.optional(IdempotencyKey),
 }).annotate({ identifier: "IssueEvidenceImage" });
 
-const MediaRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+export const MediaRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /** The original uploaded screenshot and the entry's media snapshot at this revision. */
 export const IssueEvidenceImageUpload = Schema.Struct({
@@ -103,6 +103,7 @@ export const AddIssueEvidence = Schema.Struct({
 
 export const EditIssueEvidence = Schema.Struct({
   version: Version,
+  expectedMediaRevision: Schema.optionalKey(MediaRevision),
   title: Schema.optional(Title),
   note: Schema.optional(Note),
   pullRequestUrl: Schema.optional(PullRequestUrl),
@@ -116,3 +117,8 @@ export const RemoveIssueEvidence = Schema.Struct({ version: Version, relayedCrew
 export type IssueEvidenceAdd = Omit<typeof AddIssueEvidence.Type, "relayedCrew">;
 /** An edit names the version it read and any fields to change; `null` clears an optional field. */
 export type IssueEvidenceEdit = Omit<typeof EditIssueEvidence.Type, "relayedCrew">;
+/** A write may check the entry version, the screenshot revision, or both. */
+export type EvidencePreconditions = {
+  readonly version?: number | undefined;
+  readonly expectedMediaRevision?: number | undefined;
+};

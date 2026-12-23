@@ -50,6 +50,7 @@ export const Missing = problemSchema(404, {});
 export const Conflict = problemSchema(409, {
   memberId: Schema.optional(Uuid),
   currentRevision: Schema.optional(Schema.Int),
+  currentMediaRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export const Gone = problemSchema(410, {});
 export const TooManyRequests = problemSchema(429, {});

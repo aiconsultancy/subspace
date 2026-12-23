@@ -378,6 +378,7 @@ describe("requests on the agent listener", () => {
           "issueThreadArchive",
           "fleetOfferRotation",
           "projectEvidence",
+          "projectEvidenceMediaPrecondition",
           "globalSearch",
         ],
         initiativeAccessMode: "organisation",

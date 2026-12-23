@@ -539,15 +539,15 @@ needs the same access as the issue's to-dos, and an archived issue or project
 refuses every change with 409. An agent can change only the entries it added
 and their screenshots. A person with write access can change any entry.
 
-| Route under `/api/v1`                                                    | What it does                                                                                                                                                                      |
-| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /issues/{reference}/evidence`                                       | Lists live entries, newest first, each with its screenshots in upload order.                                                                                                      |
-| `POST /issues/{reference}/evidence`                                      | Adds an entry from `title`, with optional `note`, `pullRequestUrl` (starting with `https://`), `commitSha` (7 to 64 hexadecimal characters) and `relayedCrew`. Returns 201.       |
-| `PATCH /issues/{reference}/evidence/{evidenceId}`                        | Changes any of those fields. Send the entry's `version`. A stale version returns 409 with `currentVersion`, and `null` clears an optional field.                                  |
-| `POST /issues/{reference}/evidence/{evidenceId}/remove`                  | Removes the entry, given its `version`. The record stays for the audit trail, but neither it nor its screenshots are listed or served again.                                      |
-| `POST /issues/{reference}/evidence/{evidenceId}/images`                  | Adds one screenshot as the multipart part `file`: a PNG, JPEG, GIF or WebP image of at most 10 MiB. It takes no version, so several can upload at once. A thirteenth returns 409. |
-| `GET /issues/{reference}/evidence/{evidenceId}/images/{mediaId}`         | Serves a screenshot with the same headers and checks as an issue image. Each screenshot's `url` names this route.                                                                 |
-| `POST /issues/{reference}/evidence/{evidenceId}/images/{mediaId}/remove` | Removes one screenshot and returns the entry.                                                                                                                                     |
+| Route under `/api/v1`                                                    | What it does                                                                                                                                                                |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /issues/{reference}/evidence`                                       | Lists live entries, newest first, each with its screenshots in upload order.                                                                                                |
+| `POST /issues/{reference}/evidence`                                      | Adds an entry from `title`, with optional `note`, `pullRequestUrl` (starting with `https://`), `commitSha` (7 to 64 hexadecimal characters) and `relayedCrew`. Returns 201. |
+| `PATCH /issues/{reference}/evidence/{evidenceId}`                        | Changes any of those fields. Send the entry's `version`. A stale version returns 409 with `currentVersion`, and `null` clears an optional field.                            |
+| `POST /issues/{reference}/evidence/{evidenceId}/remove`                  | Removes the entry, given its `version`. The record stays for the audit trail, but neither it nor its screenshots are listed or served again.                                |
+| `POST /issues/{reference}/evidence/{evidenceId}/images`                  | Adds one screenshot as the multipart part `file`, a PNG, JPEG, GIF or WebP image of at most 10 MiB. A thirteenth returns 409.                                               |
+| `GET /issues/{reference}/evidence/{evidenceId}/images/{mediaId}`         | Serves a screenshot with the same headers and checks as an issue image. Each screenshot's `url` names this route.                                                           |
+| `POST /issues/{reference}/evidence/{evidenceId}/images/{mediaId}/remove` | Removes one screenshot and returns the entry.                                                                                                                               |
 
 Every change, screenshots included, records issue activity
 (`evidence.added`, `evidence.edited` or `evidence.removed`, holding IDs
@@ -568,6 +568,17 @@ It records no further activity or screenshot slot. The uploader can read the
 key on their own screenshots to recognise an upload before its reply arrives.
 Entries and upload replies carry the complete media collection and its
 `mediaRevision`.
+
+When `GET /api/v1/me` or `subspace_whoami` lists
+`projectEvidenceMediaPrecondition` in `features`, pass the observed
+`mediaRevision` as `expectedMediaRevision` if an entry edit or screenshot
+upload depends on that collection. A mismatch returns 409 with
+`currentMediaRevision`. Re-read the evidence before retrying.
+On multipart uploads, send `expectedMediaRevision` and `version` as optional
+decimal text fields beside `file`. A stale `version` returns 409 with
+`currentVersion`. A keyed upload that already succeeded can replay with its
+original `expectedMediaRevision` if any supplied `version` still matches.
+With both fields omitted, uploads can proceed concurrently.
 
 Evidence screenshots are not attachments. They are uploads of their own kind,
 tied to their entry, and the two never mix:
@@ -1665,13 +1676,13 @@ Clients can check for `issueThreadArchive` in the `/api/v1/me` feature list.
 
 ### Issue and project evidence tools
 
-| Tool                             | What to pass                                                                                                                          |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `subspace_list_issue_evidence`   | `issue` (key or UUID), with optional `cursor` and `limit`.                                                                            |
-| `subspace_add_issue_evidence`    | `issue` and `title`, with optional `note`, `pullRequestUrl`, `commitSha`, `uploads` and `relayedCrew`.                                |
-| `subspace_update_issue_evidence` | `issue`, `evidenceId` and `version`, plus changed text fields, `addUploads` or `removeMediaIds`.                                      |
-| `subspace_remove_issue_evidence` | `issue`, `evidenceId` and `version`. Removes the entry and its screenshots.                                                           |
-| `subspace_list_project_evidence` | `project` (key or UUID), with the [Project evidence](#project-evidence) filters, `cursor` and `limit`. Returns the same JSON as REST. |
+| Tool                             | What to pass                                                                                                                                                      |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `subspace_list_issue_evidence`   | `issue` (key or UUID), with optional `cursor` and `limit`.                                                                                                        |
+| `subspace_add_issue_evidence`    | `issue` and `title`, with optional `note`, `pullRequestUrl`, `commitSha`, `uploads` and `relayedCrew`.                                                            |
+| `subspace_update_issue_evidence` | `issue`, `evidenceId` and `version`, plus changed text fields, `addUploads` or `removeMediaIds`. Pass `expectedMediaRevision` to check the screenshot collection. |
+| `subspace_remove_issue_evidence` | `issue`, `evidenceId` and `version`. Removes the entry and its screenshots.                                                                                       |
+| `subspace_list_project_evidence` | `project` (key or UUID), with the [Project evidence](#project-evidence) filters, `cursor` and `limit`. Returns the same JSON as REST.                             |
 
 Use readable chat upload references (`UPL-…`) in `uploads` and
 `addUploads`. Each accepts up to 12 references. The server checks every

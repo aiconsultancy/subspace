@@ -6,13 +6,16 @@ import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import { imageTypes, maxImageBytes, validContent } from "./file-validation";
 import { CurrentMember, type Member } from "./identity";
+import { Version } from "./initiative-contract";
 import {
   AddIssueEvidence,
   EditIssueEvidence,
+  type EvidencePreconditions,
   IssueEvidence,
   type IssueEvidenceAdd,
   type IssueEvidenceEdit,
   IssueEvidenceImageUpload,
+  MediaRevision,
   RemoveIssueEvidence,
 } from "./issue-evidence-model";
 import {
@@ -309,7 +312,7 @@ export function editEvidenceFromUploads(
           reference,
           evidenceId,
           files,
-          input.version,
+          input,
           removals,
           idempotencyKey,
         ),
@@ -325,6 +328,7 @@ export const addEvidenceImage = (
   evidenceId: string,
   file: UploadedFile,
   idempotencyKey?: string,
+  preconditions: EvidencePreconditions = {},
 ) =>
   Effect.gen(function* () {
     const bytes = yield* uploadedBytes(file, imageTypes, maxImageBytes);
@@ -341,11 +345,19 @@ export const addEvidenceImage = (
               evidenceId,
               reserved,
               idempotencyKey,
+              preconditions,
             ),
           ),
         publish: (row) =>
           writeIssueEvidenceWith((store) =>
-            publishIssueEvidenceImage(store, member, row.issueId!, row.evidenceId!, row.id),
+            publishIssueEvidenceImage(
+              store,
+              member,
+              row.issueId!,
+              row.evidenceId!,
+              row.id,
+              preconditions,
+            ),
           ),
         cleanup,
       },
@@ -379,10 +391,15 @@ export const viewEvidenceImage = (member: Member, mediaId: string) =>
 const params = { reference: Ref };
 const entryParams = { ...params, evidenceId: Uuid };
 const imageParams = { ...entryParams, mediaId: Uuid };
+const DecimalField = Schema.String.check(Schema.isPattern(/^[0-9]+$/u)).pipe(
+  Schema.decodeTo(Schema.NumberFromString),
+);
 const evidenceImageFile = Schema.Struct({
   file: Multipart.SingleFileSchema,
   idempotencyKey: Schema.optionalKey(IdempotencyKey),
-}).pipe(HttpApiSchema.asMultipart({ maxParts: 2, maxFileSize: maxImageBytes }));
+  version: Schema.optionalKey(DecimalField.pipe(Schema.decodeTo(Version))),
+  expectedMediaRevision: Schema.optionalKey(DecimalField.pipe(Schema.decodeTo(MediaRevision))),
+}).pipe(HttpApiSchema.asMultipart({ maxParts: 4, maxFileSize: maxImageBytes }));
 
 export const issueEvidenceGroup = HttpApiGroup.make("issueEvidence")
   .add(
@@ -488,18 +505,21 @@ export const issueEvidenceHandlers = (
         ),
       ),
     )
-    .handle("uploadIssueEvidenceImage", ({ params, payload }) =>
-      handleDb(
-        Effect.flatMap(CurrentMember, (member) =>
-          addEvidenceImage(
-            member,
-            params.reference,
-            params.evidenceId,
-            payload.file,
-            payload.idempotencyKey,
+    .handle(
+      "uploadIssueEvidenceImage",
+      ({ params, payload: { file, idempotencyKey, ...preconditions } }) =>
+        handleDb(
+          Effect.flatMap(CurrentMember, (member) =>
+            addEvidenceImage(
+              member,
+              params.reference,
+              params.evidenceId,
+              file,
+              idempotencyKey,
+              preconditions,
+            ),
           ),
         ),
-      ),
     )
     .handle("issueEvidenceImageBytes", ({ params }) =>
       handleDb(
