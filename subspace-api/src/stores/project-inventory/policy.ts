@@ -18,6 +18,11 @@ type CycleRow = typeof cycles.$inferSelect;
 type UserRow = typeof users.$inferSelect;
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 type Page = { cursor?: string; limit?: number };
+export type UserListQuery = Page & {
+  project?: string;
+  decisionAssignees?: "true";
+  kind?: ReturnType<typeof memberKind>;
+};
 
 export type ProjectInventory = {
   readonly project: (org: string, reference: string) => Query<ProjectLookup | null>;
@@ -60,12 +65,18 @@ export function projectStatesWith(
   });
 }
 
-function pageUsers(rows: readonly UserRow[], org: string, query: Page, project?: string) {
+function pageUsers(rows: readonly UserRow[], org: string, query: UserListQuery, project?: string) {
   return Effect.gen(function* () {
     const key = (row: UserRow) => `${row.displayName.toLowerCase()}:${row.id}`;
     const result = yield* page(
       [...rows].sort(byKey(key)),
-      { org, resource: "users", project },
+      {
+        org,
+        resource: "users",
+        project,
+        kind: query.kind,
+        decisionAssignees: query.decisionAssignees,
+      },
       key,
       query.limit,
       query.cursor,
@@ -86,7 +97,7 @@ function pageUsers(rows: readonly UserRow[], org: string, query: Page, project?:
 export function listUsersInScopeWith(
   inventory: ProjectInventory,
   member: Member,
-  query: Page & { project?: string; decisionAssignees?: "true" },
+  query: UserListQuery,
   authorisation: ReturnType<typeof initiativeAuthorisation>,
 ) {
   return Effect.gen(function* () {
@@ -110,9 +121,11 @@ export function listUsersInScopeWith(
       return yield* pageUsers([], org, query, project.id);
     if (scope?.waiting && !project) return yield* Effect.fail(waitingForInitiative());
     const users = yield* inventory.users(org);
-    const rows = query.decisionAssignees
-      ? users.filter((person) => !person.agentRank && person.active)
-      : users;
+    const rows = users.filter(
+      (person) =>
+        (!query.kind || memberKind(person) === query.kind) &&
+        (!query.decisionAssignees || (!person.agentRank && person.active)),
+    );
     if (!scope) return yield* pageUsers(rows, org, query, project?.id);
     const allowed = yield* authorisation.usersInScope(
       org,

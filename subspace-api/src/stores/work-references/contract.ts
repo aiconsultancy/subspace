@@ -8,6 +8,7 @@ type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 /** The identifiers one event payload names, grouped by the kind of record each one is. */
 export type WorkReferenceRequest = {
   readonly projects: readonly string[];
+  readonly issues: readonly string[];
   readonly documents: readonly string[];
   readonly decisions: readonly string[];
   readonly states: readonly string[];
@@ -20,6 +21,7 @@ export type WorkReferenceRequest = {
 /** The requested records the caller's scope shows. Repositories are kept with the project that maps them. */
 export type VisibleWorkReferences = {
   readonly projects: readonly string[];
+  readonly issues: readonly string[];
   readonly documents: readonly string[];
   readonly decisions: readonly string[];
   readonly states: readonly string[];

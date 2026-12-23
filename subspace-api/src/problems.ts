@@ -47,7 +47,10 @@ export const BearerUnauthorised = problemSchema(401, {}).annotate({
 });
 export const Forbidden = problemSchema(403, {});
 export const Missing = problemSchema(404, {});
-export const Conflict = problemSchema(409, { memberId: Schema.optional(Uuid) });
+export const Conflict = problemSchema(409, {
+  memberId: Schema.optional(Uuid),
+  currentRevision: Schema.optional(Schema.Int),
+});
 export const Gone = problemSchema(410, {});
 export const TooManyRequests = problemSchema(429, {});
 export const InternalError = problemSchema(500, {});
@@ -63,12 +66,23 @@ export const endpointErrors = [
   InternalError,
 ] as const;
 
+function problemDetails<Status extends ProblemStatus>(status: Status, detail: string) {
+  return { type: "about:blank", title: titles[status], status, detail, errors: {} };
+}
+
+/** Only a stale edit has a revision the client can use to recover. */
+export function documentConflict(currentRevision?: number) {
+  return currentRevision === undefined
+    ? problemDetails(409, "Unarchive the document before editing.")
+    : { ...problem(409, "The document revision is stale.", currentRevision), currentRevision };
+}
+
 export function problem<Status extends ProblemStatus>(
   status: Status,
   detail: string,
   currentVersion?: number,
 ) {
-  return { type: "about:blank", title: titles[status], status, detail, currentVersion, errors: {} };
+  return { ...problemDetails(status, detail), currentVersion };
 }
 
 /** A change made against an older version of a resource (409), naming the current one. */

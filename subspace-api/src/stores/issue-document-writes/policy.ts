@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { approvalType } from "../../document-approval-policy";
 import type { Member } from "../../identity";
-import { problem } from "../../problems";
+import { documentConflict, problem } from "../../problems";
 import { readTypeWith } from "../../project-documents/types";
 import { docDto, requireDocument } from "../document-reads/policy";
 import {
@@ -192,11 +192,9 @@ export function changeDocumentWith(
       );
       return docDto({ doc: saved!, rev, author });
     }
-    if (doc.archivedAt || doc.currentRevision !== change.baseRevision) {
-      return yield* Effect.fail(
-        problem(409, "The document is archived or its revision is stale.", doc.currentRevision),
-      );
-    }
+    if (doc.archivedAt) return yield* Effect.fail(documentConflict());
+    if (doc.currentRevision !== change.baseRevision)
+      return yield* Effect.fail(documentConflict(doc.currentRevision));
     const title = change.title ?? rev.title;
     const content = change.content ?? rev.content;
     if (title === rev.title && content === rev.content) return docDto({ doc, rev, author });

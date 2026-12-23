@@ -34,7 +34,8 @@ export type MilestoneWrite = {
   readonly remove?: boolean | undefined;
 };
 
-const milestoneKey = (row: MilestoneRow) => `${String(row.sortOrder).padStart(10, "0")}:${row.id}`;
+const milestoneKey = (row: Pick<MilestoneRow, "id" | "sortOrder">) =>
+  `${String(row.sortOrder).padStart(10, "0")}:${row.id}`;
 
 /** Run inside the caller's write lock, so the project and its milestones do not change under it. */
 function writableProject(store: ProjectReads, member: Member, reference: string) {
@@ -85,16 +86,10 @@ export function listMilestonesWith(
   return Effect.gen(function* () {
     const organisationId = member.organisationId;
     const { project } = yield* readProjectWith(store, member, reference);
-    const rows = [...(yield* store.listRows(organisationId, project.id, query.milestoneId))].sort(
+    const rows = [...(yield* store.listRows(organisationId, project.id, undefined))].sort(
       byKey(milestoneKey),
     );
-    const result = yield* page(
-      rows,
-      { project: project.id, milestoneId: query.milestoneId },
-      milestoneKey,
-      query.limit,
-      query.cursor,
-    );
+    const day = today();
     const people = new Map((yield* store.people(organisationId)).map((entry) => [entry.id, entry]));
     const progress = yield* milestoneProgressFor(
       store,
@@ -102,23 +97,34 @@ export function listMilestonesWith(
       project.id,
       rows.map((row) => row.id),
     );
-    const next = rows.find(
-      (row) =>
-        !row.completedAt &&
-        (!row.targetDate || row.targetDate >= today()) &&
-        milestoneDto(row, undefined, false, progress.get(row.id)).status !== "done",
+    const milestones = rows.map((row) =>
+      milestoneDto(
+        row,
+        row.completedById ? people.get(row.completedById) : undefined,
+        query.includeContent !== false,
+        progress.get(row.id),
+        false,
+        day,
+      ),
+    );
+    const next = milestones.find((row) => row.status === "unstarted")?.id;
+    const requested = query.milestoneId?.toLowerCase();
+    const result = yield* page(
+      requested ? milestones.filter((row) => row.id === requested) : milestones,
+      { project: project.id, milestoneId: query.milestoneId },
+      milestoneKey,
+      query.limit,
+      query.cursor,
     );
     return {
       ...result,
       items: result.items.map((row) =>
-        milestoneDto(
-          row,
-          row.completedById ? people.get(row.completedById) : undefined,
-          query.includeContent !== false,
-          progress.get(row.id),
-          next?.id === row.id,
-        ),
+        row.id === next ? { ...row, status: "next" as const } : row,
       ),
+      totalCount: milestones.length,
+      doneCount: milestones.filter((row) => row.status === "done").length,
+      today: day,
+      timeZone: "UTC" as const,
     };
   });
 }

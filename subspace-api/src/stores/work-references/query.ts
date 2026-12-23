@@ -10,6 +10,7 @@ import {
 } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
+import type { ReferenceIds } from "../../db/reference-ids";
 import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { WorkReferenceStore } from "./contract";
@@ -26,6 +27,7 @@ type ProjectReferenceTable = ReferenceTable & { readonly projectId: Column };
 
 interface WorkReferenceTables {
   readonly projects: ReferenceTable;
+  readonly issues: ReferenceTable;
   readonly issueDocuments: ReferenceTable & {
     readonly issueId: Column;
     readonly originalProjectId: Column;
@@ -51,6 +53,7 @@ export function workReferenceStore(
   tables: WorkReferenceTables,
   read: Read,
   scope: Scope,
+  referenceIds: ReferenceIds,
 ): WorkReferenceStore {
   return {
     visible: (member, policy, request) => {
@@ -75,6 +78,7 @@ export function workReferenceStore(
           : Effect.succeed([]);
       const {
         projects,
+        issues,
         issueDocuments,
         decisions,
         states,
@@ -84,6 +88,12 @@ export function workReferenceStore(
       } = tables;
       return Effect.all({
         projects: visibleIds(projects, request.projects, projects.id),
+        issues: request.issues.length
+          ? read<{ id: string }>(sql`
+              SELECT ${issues.id} AS id FROM ${issues}
+              WHERE ${and(referenceIds(issues.id, request.issues), inArray(issues.id, ids.issues))}
+            `).pipe(Effect.map((rows) => rows.map(({ id }) => id)))
+          : Effect.succeed([]),
         documents: visibleIds(
           issueDocuments,
           request.documents,
