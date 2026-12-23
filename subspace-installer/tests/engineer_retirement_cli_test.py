@@ -56,6 +56,7 @@ class Commands(unittest.TestCase):
         new = replace(old, commit="b" * 40)
         handoff = replace(self.handoff, deployment=old, desired_deployment=new)
         port = replace(self.port, compatible=lambda deployment, pins: deployment == new)
+        self.assertNotEqual(Revisions(self.pins, old), Revisions(self.pins, new))
         self.assertFalse(port.needed(handoff, Revisions(self.pins, new)))
         self.assertTrue(port.needed(handoff, Revisions(self.pins, old)))
 

@@ -337,7 +337,9 @@ class Tick(unittest.TestCase):
         deploy_id = self.applying()
         new = apply.DeploymentRevision("example.com/site", "a" * 40)
         old = replace(new, commit="b" * 40)
-        handoff = replace(self.guard.handoff(self.get(deploy_id)), deployment=old, desired_deployment=new)
+        pins = dict.fromkeys(COMPONENTS, "a" * 40)
+        handoff = replace(self.guard.handoff(self.get(deploy_id)), deployment=old, desired_deployment=new,
+                          previous=pins)
         calls = []
         data = dict(available=True, identities=1, enabled=True, active=1, activeKeys=1, receipt=None)
 
@@ -356,10 +358,15 @@ class Tick(unittest.TestCase):
             yield "1" * 64, "2" * 64, run
 
         port = cli.RetirementCLI(bind, lambda deployment, _: deployment == new)
-        result = retirement.retire_once(self.db, deploy_id, port, handoff, "d" * 32, PREVIOUS,
-                                        self.guard.token, self.clock, restore=True, check=lambda: retirement.Result.READY)
-        self.assertIs(result, retirement.Result.READY)
-        self.assertEqual(calls, ["retirement-status", "retire", "retirement-status"])
+        for restore in (False, True):
+            calls.clear()
+            result = retirement.retire_once(self.db, deploy_id, port, handoff, "d" * 32, pins,
+                                            self.guard.token, self.clock, restore=restore,
+                                            check=lambda: retirement.Result.READY)
+            self.assertIs(result, retirement.Result.READY)
+            expected = ["retirement-status", "retire", "retirement-status"] if restore else ["retirement-status"]
+            self.assertEqual(calls, expected)
+            self.assertEqual(data["enabled"], not restore)
 
     def test_restore_cannot_reuse_apply_evidence_and_checks_the_lease_without_a_pause(self):
         deploy_id = self.applying()

@@ -22,20 +22,11 @@ if TYPE_CHECKING:
     from engineer_deploy_apply import DeploymentRevision, Handoff
 
 
-@dataclass(frozen=True, eq=False)
-class Revisions(Mapping):
+@dataclass(frozen=True)
+class Revisions:
     """The immutable component map plus the deployment selected by the same apply or restore."""
     pins: Mapping[str, str | Prior]
     deployment: "DeploymentRevision | None"
-
-    def __getitem__(self, key):
-        return self.pins[key]
-
-    def __iter__(self):
-        return iter(self.pins)
-
-    def __len__(self):
-        return len(self.pins)
 
 
 @dataclass(frozen=True)
