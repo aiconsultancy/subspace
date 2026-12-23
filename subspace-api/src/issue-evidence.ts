@@ -4,7 +4,7 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { withCrew } from "./crew";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
-import { imageTypes, validContent } from "./file-validation";
+import { imageTypes, maxImageBytes, validContent } from "./file-validation";
 import { CurrentMember, type Member } from "./identity";
 import {
   AddIssueEvidence,
@@ -19,7 +19,6 @@ import {
   chatUploadFile,
   type ChatUploadSource,
   readChatUploadSource,
-  maxImageBytes,
   readBytes,
   storeReservedFile,
   uploadedBytes,

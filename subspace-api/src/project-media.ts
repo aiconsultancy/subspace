@@ -1,9 +1,8 @@
 import { Effect } from "effect";
-import { imageTypes, issueFileTypes } from "./file-validation";
+import { imageTypes, issueFileTypes, maxIssueBytes } from "./file-validation";
 import { type Member } from "./identity";
 import {
   canonicalBase64,
-  maxIssueBytes,
   readBytes,
   storeReservedFile,
   type UploadedFile,
@@ -11,7 +10,7 @@ import {
   viewableImage,
   withStores,
 } from "./media";
-import type { ProjectAttachmentInput, ProjectAttachmentQuery } from "./media-contract";
+import type { AttachmentInput, ProjectAttachmentQuery } from "./media-contract";
 import { ascendingTimeKey, byKey, descendingTimeKey, page } from "./paging";
 import { problem } from "./problems";
 import { person } from "./projects";
@@ -237,7 +236,7 @@ export const createProjectAttachmentWith = (
   writes: MediaWriteStore,
   member: Member,
   reference: string,
-  input: typeof ProjectAttachmentInput.Type,
+  input: AttachmentInput,
 ) =>
   Effect.gen(function* () {
     const bytes = yield* canonicalBase64(input.base64);
@@ -252,7 +251,7 @@ export const createProjectAttachmentWith = (
 export const createProjectAttachment = (
   member: Member,
   reference: string,
-  input: typeof ProjectAttachmentInput.Type,
+  input: AttachmentInput,
 ) => withStores(({ writes }) => createProjectAttachmentWith(writes, member, reference, input));
 
 export const deleteProjectAttachmentWith = (

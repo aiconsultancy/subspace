@@ -22,6 +22,7 @@ export type IssueForMediaRemoval = {
   organisationId: string;
   description: string | null;
   archivedAt: Date | null;
+  projectArchived?: boolean;
 };
 
 const media = issueMediaQueries(
@@ -45,7 +46,7 @@ export function mediaRemovalWith<E>(
   linkedMedia: (ids: readonly string[]) => Effect.Effect<readonly { id: string }[], E>,
 ) {
   return Effect.gen(function* () {
-    if (issue.archivedAt) return (_id: string): "archived" => "archived";
+    if (issue.archivedAt || issue.projectArchived) return (_id: string): "archived" => "archived";
     const rows = ids.length ? yield* linkedMedia(ids) : [];
     const linked = new Set(rows.map(({ id }) => id));
     return (id: string): "linked" | "available" => (linked.has(id) ? "linked" : "available");

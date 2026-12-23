@@ -1,6 +1,8 @@
 import { decisionTools } from "./mcp-decision-tools";
 import { evidenceTools } from "./mcp-evidence-tools";
 import { onBehalfMarker, tool } from "./mcp-tool";
+import type { largeUploadTools } from "./mcp-limits";
+import { issueMediaTools } from "./mcp-issue-media-tools";
 import { viewEvidenceImage } from "./issue-evidence";
 import { changeProjectMember, listProjectMembers } from "./project-members";
 import {
@@ -29,13 +31,12 @@ import {
   chatUpload,
   readChatUpload,
   deleteChat,
-  listAttachments,
   attachChatUpload,
 } from "./media";
 import {
   ChatUploadId,
   ChatUploadInput,
-  ProjectAttachmentInput,
+  attachmentFields,
   ProjectAttachmentQuery,
 } from "./media-contract";
 import {
@@ -417,12 +418,7 @@ export const mcpTools = {
     Schema.Struct({ ...issue, ...DocumentQuery.fields }),
     (member, { issue, ...query }) => listDocuments(member, issue, query),
   ),
-  subspace_list_attachments: tool(
-    "List issue files and images, including their media UUIDs.",
-    true,
-    Schema.Struct({ ...issue, ...PageQuery }),
-    (member, { issue, ...query }) => listAttachments(member, issue, query),
-  ),
+  ...issueMediaTools,
   subspace_list_project_attachments: tool(
     "List a project's own files, newest first, with their ATT references and UUIDs. Filter by uploadedBy (a user UUID, or me) to find a file someone just uploaded. Issue attachments are listed per issue.",
     true,
@@ -449,7 +445,7 @@ export const mcpTools = {
   subspace_create_project_attachment: tool(
     "Attach a file of at most 10,000,000 bytes to a project you can edit, as canonical base64. The same size limit applies to POST /api/v1/projects/{reference}/attachments. The name's extension and content type must match the bytes. Returns the attachment with its ATT reference. Retrying with the same name, type and bytes returns the file already added; while that first copy is still saving, the retry fails with 409, so retry again shortly.",
     false,
-    Schema.Struct({ ...project, ...ProjectAttachmentInput.fields }),
+    Schema.Struct({ ...project, ...attachmentFields("subspace_create_project_attachment") }),
     (member, { project, ...input }) => createProjectAttachment(member, project, input),
   ),
   subspace_delete_project_attachment: tool(
@@ -915,6 +911,6 @@ export const mcpTools = {
     view: ["model", "app"],
   }),
   [answerTool]: tool(answerDescription, false, AnswerInput, answerDecision, { view: ["app"] }),
-} as const;
+} as const satisfies Record<string, unknown> & Record<keyof typeof largeUploadTools, unknown>;
 
 export const ToolName = Line(100);

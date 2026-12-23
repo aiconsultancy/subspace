@@ -7,7 +7,7 @@ import {
   projectAttachmentReferencePrefix,
   shortReferencePattern,
 } from "./short-reference";
-import { maxMcpProjectFileBase64 } from "./mcp-limits";
+import { largeUploadTools } from "./mcp-limits";
 import { Line, PageQuery, Timestamp, Uuid } from "./validation";
 
 export const ChatUploadId = Schema.String.check(
@@ -53,6 +53,19 @@ export const Attachment = Schema.Struct({
   publicFileId: Schema.String,
   removal: Schema.optionalKey(Schema.Literals(["available", "linked", "archived"])),
 }).annotate({ identifier: "Attachment" });
+/** Shared MCP fields for issue and project files. Inline issue images have their own types and byte limit. */
+export function attachmentFields(name: keyof typeof largeUploadTools) {
+  return {
+    fileName: Line(200),
+    contentType: Schema.Literals(
+      name === "subspace_upload_issue_image" ? imageTypes : issueFileTypes,
+    ),
+    base64: Schema.String.check(Schema.isMinLength(4), Schema.isMaxLength(largeUploadTools[name])),
+  };
+}
+
+export type AttachmentInput = Schema.Struct.Type<ReturnType<typeof attachmentFields>>;
+
 /** A project attachment's short reference, for example to paste into chat. */
 export const ProjectAttachmentReference = Schema.String.check(
   Schema.isPattern(shortReferencePattern(projectAttachmentReferencePrefix)),
@@ -72,12 +85,6 @@ export const ProjectAttachmentQuery = Schema.Struct({
   uploadedBy: Schema.optional(Schema.Union([Uuid, Schema.Literal("me")])),
   /** Newest first unless `oldest`. */
   order: Schema.optional(Schema.Literals(["newest", "oldest"])),
-});
-/** A project file sent through MCP as base64, which must fit in one MCP request. */
-export const ProjectAttachmentInput = Schema.Struct({
-  fileName: Line(200),
-  contentType: Schema.Literals(issueFileTypes),
-  base64: Schema.String.check(Schema.isMinLength(4), Schema.isMaxLength(maxMcpProjectFileBase64)),
 });
 export const ResolveInput = Schema.Struct({
   references: Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(

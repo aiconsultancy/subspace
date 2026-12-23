@@ -4,6 +4,7 @@ import { projects, uploads, users } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
+import { projectIdScope } from "../project-lookup/query";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { mediaRemovalSqlite } from "../issue-media/sqlite";
 import type { MediaReadStore, MediaRow } from "./contract";
@@ -87,11 +88,19 @@ export function mediaReadStoreSqlite(db: SqliteDatabase): MediaReadStore {
         db.transaction((tx) =>
           Effect.gen(function* () {
             const issue = yield* readableIssueSqlite(tx, member, reference);
-            const rows: readonly MediaRow[] = issue
+            const rows = issue
               ? yield* tx
-                  .select({ upload: uploads, uploader: users })
+                  .select({
+                    upload: uploads,
+                    uploader: users,
+                    projectArchivedAt: projects.archivedAt,
+                  })
                   .from(uploads)
                   .innerJoin(users, uploaderJoin(uploads, users))
+                  .innerJoin(
+                    projects,
+                    projectIdScope(projects, member.organisationId, issue.projectId),
+                  )
                   .where(issueMediaFilter(uploads, member.organisationId, issue.id, filter))
               : [];
             return yield* read({

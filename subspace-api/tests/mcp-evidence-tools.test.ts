@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import { type IssueEvidence, issueEvidenceImageMaximum } from "../src/issue-evidence-model";
-import { maxImageBytes } from "../src/media";
+import { maxImageBytes } from "../src/file-validation";
 import type { Attachment, ChatUpload } from "../src/media-contract";
 import type { ProjectEvidence } from "../src/project-evidence-model";
 import type { ProjectState } from "../src/projects";

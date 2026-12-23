@@ -1,4 +1,10 @@
-import { maxMcpProjectFileBase64, maxMcpRequestBytes } from "./mcp-limits";
+import { largeUploadTools, maxMcpRequestBytes } from "./mcp-limits";
+
+const maxPayloadLength = Math.max(...Object.values(largeUploadTools));
+
+function isLargeUpload(name: unknown): name is keyof typeof largeUploadTools {
+  return typeof name === "string" && Object.hasOwn(largeUploadTools, name);
+}
 
 /**
  * Allow one large string in an upload envelope. Keep all other JSON inside
@@ -28,7 +34,7 @@ export function largeUploadString(json: string, bytes: number): string | null {
   }
   if (
     payloadLength === 0 ||
-    payloadLength > maxMcpProjectFileBase64 ||
+    payloadLength > maxPayloadLength ||
     bytes - payloadLength > maxMcpRequestBytes
   )
     return null;
@@ -36,8 +42,14 @@ export function largeUploadString(json: string, bytes: number): string | null {
   return /^[A-Za-z0-9+/]+={0,2}$/u.test(payload) ? payload : null;
 }
 
-export function matchesUploadInput(input: unknown, base64: string) {
+/** Only the named tool's own base64 argument can exceed the normal request budget. */
+export function matchesUploadInput(name: unknown, input: unknown, base64: string) {
   return (
-    typeof input === "object" && input !== null && "base64" in input && input.base64 === base64
+    isLargeUpload(name) &&
+    base64.length <= largeUploadTools[name] &&
+    typeof input === "object" &&
+    input !== null &&
+    "base64" in input &&
+    input.base64 === base64
   );
 }

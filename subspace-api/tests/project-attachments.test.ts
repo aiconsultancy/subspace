@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProjectAttachment } from "../src/media-contract";
 import { projectAttachmentId, projectAttachmentReference } from "../src/project-media";
-import { maxIssueBytes } from "../src/media";
-import { maxMcpProjectUploadRequestBytes } from "../src/mcp-limits";
+import { maxIssueBytes } from "../src/file-validation";
+import { maxMcpUploadRequestBytes } from "../src/mcp-limits";
 import { projectAttachmentReferencePrefix } from "../src/short-reference";
 import { storage } from "../src/storage";
 import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";
@@ -454,7 +454,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect(result).toMatchObject({ isError: false, content: [{ text: "true" }] });
       });
 
-      test("larger MCP uploads are reserved for the project file tool", async () => {
+      test("the project file tool allows large uploads with bounded metadata and chat keeps its limit", async () => {
         const base64 = Buffer.alloc(512_000, 65).toString("base64");
         const response = await api.call("/mcp", who("admin").token, "POST", {
           jsonrpc: "2.0",
@@ -557,7 +557,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
                 project: "PAF",
                 fileName: "large.txt",
                 contentType: "text/plain",
-                base64: Buffer.alloc(maxMcpProjectUploadRequestBytes, 97).toString("base64"),
+                base64: Buffer.alloc(maxMcpUploadRequestBytes, 97).toString("base64"),
               },
             },
           },

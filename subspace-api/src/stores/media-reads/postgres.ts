@@ -5,6 +5,7 @@ import { scopedInitiativePolicy } from "../../initiative-policy";
 import { mediaRemoval } from "../../issue-media";
 import { projects, uploads, users } from "../../schema";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
+import { projectIdScope } from "../project-lookup/query";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { MediaReadStore, MediaRow } from "./contract";
 import {
@@ -69,11 +70,12 @@ export function mediaReadStorePostgres(db: EffectPgDatabase): MediaReadStore {
     issueMedia: (member, reference, filter, read) =>
       Effect.gen(function* () {
         const issue = yield* readableIssuePostgres(db, member, reference);
-        const rows: readonly MediaRow[] = issue
+        const rows = issue
           ? yield* db
-              .select({ upload: uploads, uploader: users })
+              .select({ upload: uploads, uploader: users, projectArchivedAt: projects.archivedAt })
               .from(uploads)
               .innerJoin(users, uploaderJoin(uploads, users))
+              .innerJoin(projects, projectIdScope(projects, member.organisationId, issue.projectId))
               .where(issueMediaFilter(uploads, member.organisationId, issue.id, filter))
           : [];
         return yield* read({
