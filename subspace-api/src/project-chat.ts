@@ -5,7 +5,7 @@ import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, Unauthorised } from "./problems";
 import { type ChatRelay, Envelope, Topic, verifiedChat } from "./project-chat-relay";
-import { chatTopics, projectChatAccess } from "./stores/project-members/chat";
+import { getChatTopics, setChatTopics, projectChatAccess } from "./stores/project-members/chat";
 import type { ProjectRosterStore } from "./stores/project-members/contract";
 import { projectRosterStorePostgres } from "./stores/project-members/postgres";
 import { projectRosterStoreSqlite } from "./stores/project-members/sqlite";
@@ -45,14 +45,14 @@ export const chatTopicsHandlers = (
     .handle("getChatTopics", ({ params }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          withRoster((store) => chatTopics(store, member, params)),
+          withRoster((store) => getChatTopics(store, member, params)),
         ),
       ),
     )
     .handle("setChatTopics", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          withRoster((store) => chatTopics(store, member, params, payload)),
+          withRoster((store) => setChatTopics(store, member, params, payload)),
         ),
       ),
     );

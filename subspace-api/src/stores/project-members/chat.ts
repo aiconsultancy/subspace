@@ -4,6 +4,7 @@ import { problem } from "../../problems";
 import { canEditProjectWork, projectGrant } from "../initiative-access/policy";
 import { requireActiveBranch, requireInitiativeAdministrator } from "../initiative-members/policy";
 import type { ProjectRosterEdits, ProjectRosterStore } from "./contract";
+import { maxProjectVersion, projectOf } from "./policy";
 
 type Target = { organisationId: string; projectId: string; userId: string };
 
@@ -64,27 +65,45 @@ export function projectChatAccess(
   );
 }
 
-/** These grants are separate from membership. Even a current grant cannot make a project visible. */
-export function chatTopics(
-  store: ProjectRosterStore,
-  member: Member,
-  params: { projectId: string; userId: string },
-  change?: { version: number; topics: readonly string[] },
-) {
-  const { organisationId } = member;
-  const projectId = params.projectId.toLowerCase(),
-    userId = params.userId.toLowerCase();
+type TopicTarget = Pick<Target, "projectId" | "userId">;
+
+function topicProject(edits: ProjectRosterEdits, member: Member, params: TopicTarget) {
+  return Effect.gen(function* () {
+    yield* requireInitiativeAdministrator(edits, member);
+    return yield* projectOf(edits, member.organisationId, params.projectId.toLowerCase());
+  });
+}
+
+export function getChatTopics(store: ProjectRosterStore, member: Member, params: TopicTarget) {
   return store.transaction(
     (edits) =>
       Effect.gen(function* () {
-        yield* requireInitiativeAdministrator(edits, member);
-        const project = yield* edits.project(organisationId, projectId);
-        if (!project) return yield* Effect.fail(problem(404, "Project not found."));
-        const { version } = project;
-        if (change && change.version !== version)
+        const { id, version } = yield* topicProject(edits, member, params);
+        const topics = yield* edits.topics(member.organisationId, id, params.userId.toLowerCase());
+        return { version, topics };
+      }),
+    member.organisationId,
+    "read",
+  );
+}
+
+/** These grants are separate from membership. Even a current grant cannot make a project visible. */
+export function setChatTopics(
+  store: ProjectRosterStore,
+  member: Member,
+  params: TopicTarget,
+  change: { version: number; topics: readonly string[] },
+) {
+  const { organisationId } = member;
+  const userId = params.userId.toLowerCase();
+  return store.transaction(
+    (edits) =>
+      Effect.gen(function* () {
+        const project = yield* topicProject(edits, member, params);
+        const { id: projectId, version } = project;
+        if (change.version !== version)
           return yield* Effect.fail(problem(409, "The project version is stale.", version));
         const current = yield* edits.topics(organisationId, projectId, userId);
-        if (!change) return { version, topics: current };
         const topics = [...new Set(change.topics)].sort();
         if (topics.length) {
           yield* requireActiveProject(edits, organisationId, project);
@@ -93,7 +112,7 @@ export function chatTopics(
         }
         if (topics.length === current.length && topics.every((v, i) => v === current[i]))
           return { version, topics };
-        if (version === 2147483647)
+        if (version === maxProjectVersion)
           return yield* Effect.fail(problem(409, "The project version limit is reached.", version));
         yield* edits.setTopics(organisationId, projectId, userId, topics);
         yield* edits.setVersion(organisationId, projectId, version + 1);
@@ -108,6 +127,6 @@ export function chatTopics(
         return { version: version + 1, topics };
       }),
     organisationId,
-    change ? "write" : "read",
+    "write",
   );
 }

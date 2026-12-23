@@ -40,13 +40,23 @@ export function rosterQueries<S extends RosterTables>(tables: S) {
 
   const membershipScope = projectMembershipScope(tables);
 
+  const topicScope = (organisationId: string, projectId: string, userId: string) =>
+    and(
+      eq(chat.organisationId, organisationId),
+      eq(chat.projectId, projectId),
+      eq(chat.userId, userId),
+    );
+
   return {
-    topicScope: (organisationId: string, projectId: string, userId: string) =>
-      and(
-        eq(chat.organisationId, organisationId),
-        eq(chat.projectId, projectId),
-        eq(chat.userId, userId),
-      ),
+    topicScope,
+    topicFields: { topics: column(chat, "topics") },
+    setTopics: (organisationId: string, projectId: string, userId: string, topics: string[]) =>
+      topics.length === 0
+        ? sql`delete from ${chat} where ${topicScope(organisationId, projectId, userId)}`
+        : sql`insert into ${chat} (organisation_id,project_id,user_id,topics)
+            values (${sql.param(organisationId, chat.organisationId)}, ${sql.param(projectId, chat.projectId)},
+              ${sql.param(userId, chat.userId)}, ${sql.param(topics, chat.topics)})
+            on conflict (organisation_id,project_id,user_id) do update set topics = excluded.topics`,
     actorFields: {
       role: column(users, "role"),
       tokenRole: column(users, "tokenRole"),

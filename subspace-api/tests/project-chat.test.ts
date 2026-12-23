@@ -86,7 +86,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
     let admin: Person, viewer: Person, writer: Person, waiting: Person;
     let projectId: string;
     let execute: (sql: string) => Promise<void>;
-    const topicsPath = (person: Person) => `/api/v1/projects/${projectId}/chat-topics/${person.id}`;
+    const topicsPath = (person: Pick<Person, "id">) =>
+      `/api/v1/projects/${projectId}/chat-topics/${person.id}`;
     async function call(
       status: number,
       url: string,
@@ -201,6 +202,20 @@ for (const engine of ["sqlite", "postgres"] as const) {
           (await api.call(path, secret, "POST", envelope(override))).status,
           JSON.stringify(override),
         ).toBe(403);
+    });
+
+    test("an active agent cannot receive advice grants", async () => {
+      const id = crypto.randomUUID();
+      const columns = engine === "sqlite" ? ",agent_name_key" : "";
+      const name = engine === "sqlite" ? ",'pilot'" : "";
+      await execute(`insert into users (id, organisation_id, subject, display_name, agent_rank,
+        agent_fleet, agent_model, registered_by_id${columns})
+        select '${id}', organisation_id, 'pilot', 'Pilot', 'captain', 'north', 'example', id${name}
+        from users where id = '${admin.id}'`);
+      const url = topicsPath({ id });
+      const { version } = await call(200, url);
+      await call(400, url, admin.token, "PUT", { version, topics: ["design"] });
+      expect(await call(200, url)).toEqual({ version, topics: [] });
     });
 
     test("reads, advice and orders have distinct requirements and every repeat checks current grants", async () => {

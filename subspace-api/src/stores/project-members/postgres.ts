@@ -20,28 +20,14 @@ export function projectRosterEditsPostgres(
     scopedPolicy: postgresInitiativeAuthorisation(tx).scoped,
     topics: (organisationId, projectId, userId) =>
       tx
-        .select({ topics: projectChatTopics.topics })
+        .select(query.topicFields)
         .from(projectChatTopics)
         .where(query.topicScope(organisationId, projectId, userId))
         .pipe(Effect.map(([row]) => row?.topics ?? [])),
     setTopics: (organisationId, projectId, userId, topics) =>
-      topics.length === 0
-        ? tx
-            .delete(projectChatTopics)
-            .where(query.topicScope(organisationId, projectId, userId))
-            .pipe(Effect.asVoid)
-        : tx
-            .insert(projectChatTopics)
-            .values({ organisationId, projectId, userId, topics })
-            .onConflictDoUpdate({
-              target: [
-                projectChatTopics.organisationId,
-                projectChatTopics.projectId,
-                projectChatTopics.userId,
-              ],
-              set: { topics },
-            })
-            .pipe(Effect.asVoid),
+      tx
+        .execute(query.setTopics(organisationId, projectId, userId, topics), "objects")
+        .pipe(Effect.asVoid),
     actor: (organisationId, userId) =>
       tx
         .select(query.actorFields)

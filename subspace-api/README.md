@@ -1445,7 +1445,10 @@ the generation, app, tenant and conversation fields above, `actorId`,
 otherwise `null`).
 
 A successful check returns `{"outcome":"allowed","project":"NAV","canWrite":false}`
-for a viewer on NAV. Each request reads current permissions, even if repeated.
+for a viewer on NAV. The signed `requestId` identifies the message. A caller
+with both the bearer credential and a signed envelope can repeat the check
+within 60 seconds of `observedAt` while the source event is still fresh.
+Every repeat reads current permissions, including revocations.
 Never cache a positive result. The check issues no credential, performs no
 action and supplies no conversation handler. An action service must still
 verify the actor and run its own permission checks at the point of use.
