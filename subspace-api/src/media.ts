@@ -110,7 +110,7 @@ const imageDto = (row: Row, member: Member) => ({
   issueId: row.issueId!,
   uploadedBy: person(member)!,
   createdAt: dateTime(row.createdAt),
-  relayedCrew: null,
+  relayedCrew: row.relayedCrew,
 });
 
 type ChatSourceReads = Pick<MediaReadStore, "readableIssue" | "scopedAccess">;

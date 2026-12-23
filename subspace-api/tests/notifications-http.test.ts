@@ -93,6 +93,36 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await dispose?.();
       });
 
+      test("refuses human crew attribution before changing personal state through REST or MCP", async () => {
+        const relayedCrew = { name: "Tern", model: "example-model" };
+        const view = {
+          name: "My work",
+          visibility: "personal",
+          definition: { version: 2, tab: "all" },
+          relayedCrew,
+        };
+        const issue = await request<Issue>(201, "/issues", alex, "POST", {
+          projectId,
+          title: "Review notes",
+          summary: "Check the latest draft",
+        });
+        await request(400, "/issue-views", alex, "POST", view);
+        await request(400, "/notifications/read-all", alex, "POST", { relayedCrew });
+        await request(400, `/issues/${issue.id}/subscription`, alex, "PUT", {
+          subscribed: false,
+          relayedCrew,
+        });
+        for (const [name, args] of [
+          ["subspace_create_issue_view", view],
+          ["subspace_mark_all_notifications_read", { relayedCrew }],
+          ["subspace_set_issue_subscription", { issue: issue.id, subscribed: false, relayedCrew }],
+        ] as const) {
+          const result = await tool(alex, name, args);
+          expect(result.isError).toBe(true);
+          expect(JSON.stringify(result.content)).toContain("Only a captain");
+        }
+      });
+
       test("creates one assignment notice and reassigns without notifying the old assignee again", async () => {
         const create = (assigneeId: string, description?: string) =>
           request<Issue>(201, "/issues", alex, "POST", {

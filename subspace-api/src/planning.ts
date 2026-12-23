@@ -1,3 +1,4 @@
+import { OptionalRelay } from "./crew";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { onBackend } from "./db/selected";
@@ -34,7 +35,7 @@ import {
 } from "./stores/project-updates/sqlite";
 import { PageQuery, pageOf, Paragraph, Ref, Timestamp, Uuid } from "./validation";
 
-const VersionInput = Schema.Struct({ version: Version });
+const VersionInput = Schema.Struct({ version: Version, relayedCrew: OptionalRelay });
 
 export function changeLabel(member: Member, id: string, input: typeof LabelInput.Type) {
   return onBackend({
@@ -51,6 +52,7 @@ export function changeLabel(member: Member, id: string, input: typeof LabelInput
 }
 
 export const MilestoneChange = Schema.Struct({
+  relayedCrew: OptionalRelay,
   version: Version,
   name: Schema.optional(Milestone.fields.name),
   description: Schema.optional(Schema.NullOr(Paragraph(50_000))),
@@ -97,8 +99,13 @@ const Save = Schema.Struct({
   mentionOutcome: Schema.Null,
 });
 const body = Paragraph(50_000).check(Schema.isPattern(/\S/u));
-export const ProjectUpdateInput = Schema.Struct({ body, health: ProjectHealth });
+export const ProjectUpdateInput = Schema.Struct({
+  body,
+  health: ProjectHealth,
+  relayedCrew: OptionalRelay,
+});
 export const ProjectUpdateEdit = Schema.Struct({
+  relayedCrew: OptionalRelay,
   version: Version,
   body: Schema.optional(body),
   health: Schema.optional(ProjectHealth),
@@ -265,6 +272,7 @@ export const planningHandlers = (
             changeProjectUpdate(member, params.reference, {
               id: params.id,
               remove: payload.version,
+              relayedCrew: payload.relayedCrew,
             }),
           ),
         ),

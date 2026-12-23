@@ -1,9 +1,11 @@
+import { NoRelay } from "./crew";
 import { Schema } from "effect";
 import { Repo, RepositoryQuery, SetRepos, setProjectFleetCheckout, setRepos } from "./github";
 import { repositoryProjects } from "./github-projects";
 import {
   ChannelChanges,
   CreateInitiative,
+  InitiativeVersion,
   InitiativeFleetAssignments,
   InitiativeProjectsQuery,
   InitiativeQuery,
@@ -31,8 +33,13 @@ import { deleteState, DeleteState } from "./workflow";
 
 const initiativeField = { initiativeId: Uuid };
 const projectField = { project: Ref };
-const initiativeVersion = Schema.Struct({ ...initiativeField, version: Version });
-const projectRepository = Schema.Struct({ ...projectField, repository: Repo, version: Version });
+const initiativeVersion = Schema.Struct({ ...initiativeField, ...InitiativeVersion.fields });
+const projectRepository = Schema.Struct({
+  ...projectField,
+  repository: Repo,
+  version: Version,
+  relayedCrew: NoRelay,
+});
 const initiativeSettings =
   "Requires a human organisation administrator in scoped mode. In organisation mode the initiative owner can also make this change.";
 
@@ -77,15 +84,15 @@ export const managementTools = {
     `Archive an initiative at its current version. Its branch becomes read-only. ${initiativeSettings}`,
     false,
     initiativeVersion,
-    (member, { initiativeId, version }) =>
-      updateInitiative(member, initiativeId, { version, archived: true }),
+    (member, { initiativeId, ...input }) =>
+      updateInitiative(member, initiativeId, { ...input, archived: true }),
   ),
   subspace_unarchive_initiative: tool(
     `Restore an initiative at its current version. Restore archived ancestors first. ${initiativeSettings}`,
     false,
     initiativeVersion,
-    (member, { initiativeId, version }) =>
-      updateInitiative(member, initiativeId, { version, archived: false }),
+    (member, { initiativeId, ...input }) =>
+      updateInitiative(member, initiativeId, { ...input, archived: false }),
   ),
   subspace_update_initiative_channel_configuration: tool(
     "Set channel text or change direct membership at the current initiative version. Requires a human organisation administrator.",

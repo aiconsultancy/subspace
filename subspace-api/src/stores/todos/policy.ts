@@ -35,8 +35,8 @@ export function todoItemDtos(rows: readonly TodoRow[], profiles: readonly Scoped
     createdBy: person(byId.get(row.createdById))!,
     updatedBy: row.updatedById ? person(byId.get(row.updatedById)) : null,
     doneBy: row.doneById ? person(byId.get(row.doneById)) : null,
-    relayedCrew: null,
-    updatedRelayedCrew: null,
+    relayedCrew: row.relayedCrew,
+    updatedRelayedCrew: row.updatedRelayedCrew,
     version: row.version,
     createdAt: dateTime(row.createdAt),
     updatedAt: dateTime(row.updatedAt),
@@ -90,7 +90,11 @@ export function addTodos(store: TodoStore, member: Member, reference: string, in
       organisationId,
       issue.id,
       member.id,
-      entries.map(({ text }, index) => ({ text, position: position + index })),
+      entries.map(({ text }, index) => ({
+        text,
+        position: position + index,
+        relayedCrew: member.relayedCrew ?? null,
+      })),
     );
     for (const row of saved)
       yield* recordIssueActivity(store, member, issue.id, "item.created", { todoId: row.id });
@@ -127,6 +131,7 @@ export function editTodo(
     const updated = yield* store.update(organisationId, issue.id, todoId, {
       version: row.version + 1,
       updatedById: member.id,
+      updatedRelayedCrew: member.relayedCrew ?? null,
       text,
       completion: changedDone
         ? { doneAt: done ? new Date() : null, doneById: done ? member.id : null }
@@ -173,6 +178,7 @@ export function reorderTodos(
         todoId: id,
         position,
         changedById: moved ? member.id : null,
+        updatedRelayedCrew: member.relayedCrew ?? null,
       });
     }
     yield* recordIssueActivity(store, member, issue.id, "item.moved", { todoIds: [...requested] });

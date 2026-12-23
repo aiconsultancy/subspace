@@ -18,7 +18,10 @@ import type {
 } from "./contract";
 
 type Settings = typeof CycleSettings.Type;
-export type CycleSettingsChange = Settings & { readonly version: number };
+export type CycleSettingsChange = Settings & {
+  readonly version: number;
+  readonly relayedCrew?: null;
+};
 export type CycleListQuery = { readonly limit?: number; readonly cursor?: string };
 type CycleSkip = {
   readonly id: string;
@@ -306,7 +309,7 @@ export function reconcileCyclesWith(
       return yield* Effect.fail(problem(409, "Unarchive the project before scheduling cycles."));
     let active = project;
     if (input) {
-      const { version, ...cycleSettings } = input;
+      const { version, relayedCrew: _relay, ...cycleSettings } = input;
       if (actor.agentRank || (actor.role !== "admin" && actor.id !== project.leadId))
         return yield* Effect.fail(
           problem(403, "Cycle settings require the human project lead or an administrator."),

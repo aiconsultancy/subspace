@@ -1491,6 +1491,7 @@ export const uploads = sqliteTable(
     chatSourceVerified: bool("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
+    relayedCrew: json<{ name: string; model: string }>("relayed_crew"),
     idempotencyKey: text("idempotency_key"),
     kind: text({ enum: uploadKinds }).notNull(),
     state: text({ enum: uploadStates }).notNull().default("pending"),
@@ -1550,6 +1551,7 @@ export const uploads = sqliteTable(
     enumCheck("uploads", t.kind, uploadKinds),
     enumCheck("uploads", t.state, uploadStates),
     boolCheck("uploads", t.chatSourceVerified),
+    jsonCheck("uploads", t.relayedCrew, "object"),
     check(
       "upload_ownership",
       sql`(
@@ -1915,6 +1917,8 @@ export const todos = sqliteTable(
     doneById: uuid("done_by_id"),
     createdById: uuid("created_by_id").notNull(),
     updatedById: uuid("updated_by_id"),
+    relayedCrew: json<{ name: string; model: string }>("relayed_crew"),
+    updatedRelayedCrew: json<{ name: string; model: string }>("updated_relayed_crew"),
     version: integer().notNull().default(1),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -1930,6 +1934,8 @@ export const todos = sqliteTable(
       t.updatedById,
       t.doneById,
     ),
+    jsonCheck("issue_todos", t.relayedCrew, "object"),
+    jsonCheck("issue_todos", t.updatedRelayedCrew, "object"),
     unique().on(t.organisationId, t.issueId, t.position),
     foreignKey({
       columns: [t.organisationId, t.issueId],

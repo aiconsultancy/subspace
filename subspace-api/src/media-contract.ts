@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { HttpApiSchema } from "effect/http-api";
 import { chatTypes, fileTypes, imageTypes, issueFileTypes } from "./file-validation";
+import { OptionalRelay, RelayedCrew } from "./crew";
 import { Person } from "./projects";
 import {
   chatUploadReferencePrefix,
@@ -41,10 +42,11 @@ export const Image = Schema.Struct({
   markdownReference: Schema.optionalKey(Schema.String),
   uploadedBy: Person,
   createdAt: Timestamp,
-  relayedCrew: Schema.Null,
+  relayedCrew: Schema.NullOr(RelayedCrew),
 }).annotate({ identifier: "Image" });
 export const Attachment = Schema.Struct({
   mediaId: Uuid,
+  relayedCrew: Schema.optionalKey(RelayedCrew),
   version: Schema.Int,
   kind: Schema.Literals(["file", "image"]),
   ...fields,
@@ -56,6 +58,7 @@ export const Attachment = Schema.Struct({
 /** Shared MCP fields for issue and project files. Inline issue images have their own types and byte limit. */
 export function attachmentFields(name: keyof typeof largeUploadTools) {
   return {
+    relayedCrew: OptionalRelay,
     fileName: Line(200),
     contentType: Schema.Literals(
       name === "subspace_upload_issue_image" ? imageTypes : issueFileTypes,
@@ -77,6 +80,7 @@ export const ProjectAttachment = Schema.Struct({
   ...fields,
   uploadedBy: Person,
   createdAt: Timestamp,
+  relayedCrew: Schema.optionalKey(RelayedCrew),
   removal: Schema.Literals(["available", "archived"]),
 }).annotate({ identifier: "ProjectAttachment" });
 export const ProjectAttachmentQuery = Schema.Struct({

@@ -1,7 +1,8 @@
+import { withCrew } from "../../crew";
 import { Effect } from "effect";
 import { directFleetIds } from "../../initiative-access";
 import type { Member } from "../../identity";
-import type { ChannelChanges, CreateInitiative, UpdateInitiative } from "../../initiative-contract";
+import type { ChannelChanges, CreateInitiative, InitiativeEdit } from "../../initiative-contract";
 import { problem } from "../../problems";
 import { requireReparentOwnershipWith } from "../fleet-ownership/policy";
 import { membershipAudit } from "../initiative-members/policy";
@@ -58,7 +59,7 @@ export function createInitiativeWith(
       (edits) =>
         Effect.gen(function* () {
           yield* edits.requireAdmin(member);
-          const { channelConfiguration, ...fields } = payload;
+          const { channelConfiguration, relayedCrew: _relay, ...fields } = payload;
           const ownerId = fields.ownerId.toLowerCase();
           const rows = yield* edits.rows(organisationId);
           if (!allowedParent(rows, fields.parentId ?? null))
@@ -105,7 +106,7 @@ export function updateInitiativeWith(
   store: InitiativeWriteStore,
   member: Member,
   id: string,
-  payload: typeof UpdateInitiative.Type | { version: number; archived: boolean },
+  payload: InitiativeEdit,
 ) {
   const organisationId = member.organisationId;
   return store.transaction(
@@ -128,7 +129,8 @@ export function updateInitiativeWith(
             ),
           );
         }
-        const { version, ...fields } = payload;
+        const { version, relayedCrew, ...fields } = payload;
+        const actor = yield* withCrew(member, relayedCrew);
         const changes: InitiativeChanges =
           "ownerId" in fields && fields.ownerId
             ? { ...fields, ownerId: fields.ownerId.toLowerCase() }
@@ -170,12 +172,24 @@ export function updateInitiativeWith(
         }
         yield* edits.updateInitiative(organisationId, id, changes);
         if ("ownerId" in changes && changes.ownerId && changes.ownerId !== row.ownerId)
-          yield* edits.audit(member, {
+          yield* edits.audit(actor, {
             action: "initiative.ownerChanged",
             entityType: "initiative",
             entityId: id,
             summary: "Initiative owner changed.",
             changes: { from: row.ownerId, to: changes.ownerId, version: row.version + 1 },
+          });
+        else if (relayedCrew)
+          yield* edits.audit(actor, {
+            action: "initiative.updated",
+            entityType: "initiative",
+            entityId: id,
+            summary: "Changed an initiative.",
+            changes: {
+              fields: Object.keys(changes),
+              ...("archived" in changes && { archived: changes.archived }),
+              version: row.version + 1,
+            },
           });
         return yield* edits.read(member, id);
       }),

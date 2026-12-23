@@ -41,6 +41,7 @@ export type NewUpload = {
   readonly organisationId: string;
   readonly kind: StoredKind;
   readonly uploadedById: string;
+  readonly relayedCrew: UploadRow["relayedCrew"];
   readonly issueId: string | null;
   readonly projectId: string | null;
   readonly fileName: string;

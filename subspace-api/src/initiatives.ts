@@ -7,7 +7,7 @@ import {
   type ChannelChanges,
   type CreateInitiative,
   type InitiativeQuery,
-  type UpdateInitiative,
+  type InitiativeEdit,
 } from "./initiative-contract";
 import { initiativeFleets, initiatives } from "./schema";
 import {
@@ -68,11 +68,7 @@ export const createInitiative = (member: Member, payload: typeof CreateInitiativ
     sqlite: (activity) => createInitiativeWith(initiativeWritesSqlite(activity), member, payload),
   });
 
-export const updateInitiative = (
-  member: Member,
-  id: string,
-  payload: typeof UpdateInitiative.Type | { version: number; archived: boolean },
-) =>
+export const updateInitiative = (member: Member, id: string, payload: InitiativeEdit) =>
   onBackend({
     postgres: (db) => updateInitiativeWith(initiativeWritesPostgres(db), member, id, payload),
     sqlite: (activity) =>

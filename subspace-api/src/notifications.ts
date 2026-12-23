@@ -1,6 +1,7 @@
 import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
-import { CurrentMember } from "./identity";
+import { OptionalRelay, withCrew } from "./crew";
+import { CurrentMember, type Member } from "./identity";
 import { IssueSubscriptionState } from "./issue-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { notificationFromValues, notificationTypes } from "./notification-types";
@@ -47,18 +48,22 @@ const filterFields = {
   important: Schema.optionalKey(Schema.Boolean),
 };
 const types = Schema.Array(NotificationType).check(Schema.isMinLength(1));
-export const NotificationFilterBody = Schema.Struct({
+const filterBody = Schema.Struct({
   types: Schema.optionalKey(types),
   ...filterFields,
 });
 
+export const NotificationFilterBody = Schema.Struct({
+  ...filterBody.fields,
+  relayedCrew: OptionalRelay,
+});
 const listFields = {
   ...PageQuery,
   unreadOnly: Schema.optional(Schema.Boolean),
 };
 export const NotificationQuery = Schema.Struct({
   ...listFields,
-  ...NotificationFilterBody.fields,
+  ...filterBody.fields,
 });
 
 const FilterQuery = {
@@ -285,8 +290,13 @@ export const listNotifications = (member: AuditActor, query: typeof Notification
 export const markNotification = (member: AuditActor, id: string, read: boolean) =>
   Effect.flatMap(Notifications, (store) => markNotificationWith(store, member, id, read));
 
-export const markAllNotifications = (member: AuditActor, filters: NotificationFilters = {}) =>
-  Effect.flatMap(Notifications, (store) => markAllNotificationsWith(store, member, filters));
+export const markAllNotifications = (
+  member: Member,
+  { relayedCrew, ...filters }: typeof NotificationFilterBody.Type = {},
+) =>
+  Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
+    Effect.flatMap(Notifications, (store) => markAllNotificationsWith(store, actor, filters)),
+  );
 
 export function unreadCountsWith(
   store: NotificationReads,
@@ -307,9 +317,16 @@ export function unreadCountsWith(
 const unreadCounts = (member: AuditActor, filters: NotificationFilters) =>
   Effect.flatMap(Notifications, (store) => unreadCountsWith(store, member, filters));
 
-export const chooseSubscription = (member: AuditActor, reference: string, subscribed: boolean) =>
-  Effect.flatMap(Notifications, (store) =>
-    chooseSubscriptionWith(store, member, reference, subscribed),
+export const chooseSubscription = (
+  member: Member,
+  reference: string,
+  subscribed: boolean,
+  relayedCrew?: Member["relayedCrew"],
+) =>
+  Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
+    Effect.flatMap(Notifications, (store) =>
+      chooseSubscriptionWith(store, actor, reference, subscribed),
+    ),
   );
 
 export const listSubscribers = (
@@ -363,7 +380,7 @@ export const notificationsGroup = HttpApiGroup.make("notifications")
     }),
     HttpApiEndpoint.put("subscribe", "/issues/:reference/subscription", {
       params: issueParams,
-      payload: Schema.Struct({ subscribed: Schema.Boolean }),
+      payload: Schema.Struct({ subscribed: Schema.Boolean, relayedCrew: OptionalRelay }),
       success: Subscription,
       error: endpointErrors,
     }),
@@ -409,7 +426,7 @@ export const notificationHandlers = (
     .handle("subscribe", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          chooseSubscription(member, params.reference, payload.subscribed),
+          chooseSubscription(member, params.reference, payload.subscribed, payload.relayedCrew),
         ),
       ),
     );

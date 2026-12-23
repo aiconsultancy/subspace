@@ -3780,6 +3780,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "type": "null"
+                  },
                   "name": {
                     "type": "string",
                     "minLength": 1,
@@ -4139,6 +4142,41 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "name": {
                     "anyOf": [
                       {
@@ -4221,11 +4259,6 @@
                         "type": "null"
                       }
                     ]
-                  },
-                  "version": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 2147483647
                   }
                 },
                 "required": [
@@ -4364,6 +4397,36 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 2147483647
+                  },
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -4502,6 +4565,36 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 2147483647
+                  },
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -9766,6 +9859,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "type": "null"
+                  },
                   "initiativeId": {
                     "anyOf": [
                       {
@@ -10416,6 +10512,36 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "name": {
                     "type": "string",
                     "minLength": 1,
@@ -12561,6 +12687,36 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "version": {
                     "type": "integer",
                     "minimum": 1,
@@ -12768,6 +12924,36 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 2147483647
+                  },
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -13403,6 +13589,36 @@
                       "atRisk",
                       "offTrack"
                     ]
+                  },
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -13715,6 +13931,36 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "version": {
                     "type": "integer",
                     "minimum": 1,
@@ -13885,6 +14131,36 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 2147483647
+                  },
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -14065,6 +14341,9 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 2147483647
+                  },
+                  "relayedCrew": {
+                    "type": "null"
                   },
                   "enabled": {
                     "type": "boolean"
@@ -14946,6 +15225,36 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "issues": {
                     "type": "array",
                     "items": {
@@ -18550,6 +18859,36 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "name": {
                     "type": "string",
                     "minLength": 1,
@@ -21261,6 +21600,36 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "version": {
                     "type": "integer",
                     "minimum": 1,
@@ -21860,6 +22229,36 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 2147483647
+                  },
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -29193,6 +29592,16 @@
                   "file": {
                     "type": "string",
                     "format": "binary"
+                  },
+                  "relayedCrewName": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "minLength": 1
+                  },
+                  "relayedCrewModel": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "minLength": 1
                   }
                 },
                 "required": [
@@ -29485,6 +29894,16 @@
                   "file": {
                     "type": "string",
                     "format": "binary"
+                  },
+                  "relayedCrewName": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "minLength": 1
+                  },
+                  "relayedCrewModel": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "minLength": 1
                   }
                 },
                 "required": [
@@ -29779,6 +30198,56 @@
               }
             }
           }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "relayedCrew": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string",
+                                "maxLength": 200,
+                                "minLength": 1
+                              },
+                              "model": {
+                                "type": "string",
+                                "maxLength": 100,
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "model"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "required": false
         }
       }
     },
@@ -30334,6 +30803,56 @@
               }
             }
           }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "relayedCrew": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string",
+                                "maxLength": 200,
+                                "minLength": 1
+                              },
+                              "model": {
+                                "type": "string",
+                                "maxLength": 100,
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "model"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "required": false
         }
       }
     },
@@ -30451,6 +30970,56 @@
               }
             }
           }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "relayedCrew": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string",
+                                "maxLength": 200,
+                                "minLength": 1
+                              },
+                              "model": {
+                                "type": "string",
+                                "maxLength": 100,
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "model"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "required": false
         }
       }
     },
@@ -30568,6 +31137,56 @@
               }
             }
           }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "relayedCrew": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string",
+                                "maxLength": 200,
+                                "minLength": 1
+                              },
+                              "model": {
+                                "type": "string",
+                                "maxLength": 100,
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "model"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "required": false
         }
       }
     },
@@ -30882,6 +31501,16 @@
                   "file": {
                     "type": "string",
                     "format": "binary"
+                  },
+                  "relayedCrewName": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "minLength": 1
+                  },
+                  "relayedCrewModel": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "minLength": 1
                   }
                 },
                 "required": [
@@ -31144,6 +31773,56 @@
               }
             }
           }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "relayedCrew": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string",
+                                "maxLength": 200,
+                                "minLength": 1
+                              },
+                              "model": {
+                                "type": "string",
+                                "maxLength": 100,
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "model"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "required": false
         }
       }
     },
@@ -44624,6 +45303,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "type": "null"
+                  },
                   "repository": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9-]{1,39}\\/[A-Za-z0-9_.-]{1,100}$"
@@ -44828,6 +45510,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "type": "null"
+                  },
                   "repository": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9-]{1,39}\\/[A-Za-z0-9_.-]{1,100}$"
@@ -45032,6 +45717,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "type": "null"
+                  },
                   "version": {
                     "type": "integer",
                     "minimum": 1,
@@ -45468,6 +46156,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "type": "null"
+                  },
                   "version": {
                     "type": "integer",
                     "minimum": 1,
@@ -47319,6 +48010,36 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "text": {
                     "anyOf": [
                       {
@@ -47493,6 +48214,36 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "version": {
                     "type": "integer",
                     "minimum": 1,
@@ -47665,6 +48416,36 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 2147483647
+                  },
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -47822,6 +48603,36 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "todoIds": {
                     "type": "array",
                     "items": {
@@ -58297,6 +59108,36 @@
                   },
                   "important": {
                     "type": "boolean"
+                  },
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -59104,6 +59945,36 @@
                 "properties": {
                   "subscribed": {
                     "type": "boolean"
+                  },
+                  "relayedCrew": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "minLength": 1
+                          },
+                          "model": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "model"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -61760,10 +62631,58 @@
             ]
           },
           "relayedCrew": {
-            "type": "null"
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "minLength": 1
+                  },
+                  "model": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "name",
+                  "model"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "updatedRelayedCrew": {
-            "type": "null"
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "minLength": 1
+                  },
+                  "model": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "name",
+                  "model"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "version": {
             "type": "integer",
@@ -64859,6 +65778,26 @@
           "createdAt": {
             "type": "string"
           },
+          "relayedCrew": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              "model": {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              }
+            },
+            "required": [
+              "name",
+              "model"
+            ],
+            "additionalProperties": false
+          },
           "removal": {
             "type": "string",
             "enum": [
@@ -64889,6 +65828,26 @@
             "type": "string",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
             "format": "uuid"
+          },
+          "relayedCrew": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              "model": {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              }
+            },
+            "required": [
+              "name",
+              "model"
+            ],
+            "additionalProperties": false
           },
           "version": {
             "type": "integer",
@@ -64995,7 +65954,31 @@
             "type": "string"
           },
           "relayedCrew": {
-            "type": "null"
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "minLength": 1
+                  },
+                  "model": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "name",
+                  "model"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

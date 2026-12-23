@@ -1,0 +1,115 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "79a26e0a-e6b1-4d8d-bf4b-54193036ce79",
+  "prevIds": [
+    "008b9a14-e308-4ac8-9f7b-2586284440c8"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "issue_todos",
+        "relayed_crew"
+      ],
+      "writes": [
+        "s|col|public.issue_todos.relayed_crew",
+        "n|col|public.issue_todos.relayed_crew",
+        "e|col|public.issue_todos.relayed_crew"
+      ],
+      "reads": [
+        "n|tbl|public.issue_todos",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "issue_todos",
+        "updated_relayed_crew"
+      ],
+      "writes": [
+        "s|col|public.issue_todos.updated_relayed_crew",
+        "n|col|public.issue_todos.updated_relayed_crew",
+        "e|col|public.issue_todos.updated_relayed_crew"
+      ],
+      "reads": [
+        "n|tbl|public.issue_todos",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "uploads",
+        "relayed_crew"
+      ],
+      "writes": [
+        "s|col|public.uploads.relayed_crew",
+        "n|col|public.uploads.relayed_crew",
+        "e|col|public.uploads.relayed_crew"
+      ],
+      "reads": [
+        "n|tbl|public.uploads",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_todos",
+        "name": "relayed_crew",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_todos",
+        "name": "updated_relayed_crew",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "uploads",
+        "name": "relayed_crew",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

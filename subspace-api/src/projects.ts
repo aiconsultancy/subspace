@@ -1,3 +1,4 @@
+import { NoRelay, OptionalRelay } from "./crew";
 import {
   ApprovalRuleMode,
   HumanApprovalRules,
@@ -116,6 +117,7 @@ const projectInput = {
 };
 
 export const ProjectAssignment = Schema.Struct({
+  relayedCrew: NoRelay,
   initiativeId: Schema.NullOr(Uuid),
   version: Version,
 });
@@ -265,6 +267,7 @@ export const MilestonePage = Schema.Struct({
   timeZone: Schema.Literal("UTC"),
 }).annotate({ identifier: "MilestonePage" });
 export const MilestoneInput = Schema.Struct({
+  relayedCrew: OptionalRelay,
   name: Name,
   description: Schema.optional(Schema.NullOr(Paragraph(50_000))),
   targetDate: Schema.optional(Schema.NullOr(DateOnly)),

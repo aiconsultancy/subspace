@@ -1,3 +1,4 @@
+import { OptionalRelay, withCrew } from "./crew";
 import { DateTime, Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { onBackend } from "./db/selected";
@@ -75,11 +76,13 @@ const Definition = Schema.Struct({
   subIssues: Schema.optional(Schema.Literal("nested")),
 });
 export const NewView = Schema.Struct({
+  relayedCrew: OptionalRelay,
   name: Name,
   visibility: Visibility,
   definition: Definition,
 });
 export const EditView = Schema.Struct({
+  relayedCrew: OptionalRelay,
   version: Version,
   name: Schema.optional(Name),
   visibility: Schema.optional(Visibility),
@@ -461,14 +464,21 @@ function validateDefinition(
   });
 }
 
+function viewFields<T extends typeof NewView.Type | typeof EditView.Type>(input: T) {
+  const { relayedCrew: _relay, ...fields } = input;
+  return fields;
+}
+
 export type ViewChange =
   | { create: typeof NewView.Type }
   | { id: string; edit: typeof EditView.Type }
-  | { id: string; remove: number };
-export function changeViewWith(store: IssueViewStore, member: Member, change: ViewChange) {
+  | { id: string; remove: number; relayedCrew?: Member["relayedCrew"] };
+export function changeViewWith(store: IssueViewStore, caller: Member, change: ViewChange) {
   return store.transaction(
     (tx) =>
       Effect.gen(function* () {
+        const input = "create" in change ? change.create : "edit" in change ? change.edit : change;
+        const member = yield* withCrew(caller, input.relayedCrew);
         const policy = yield* tx.scope(member);
         if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
         const [old] = "id" in change ? yield* tx.entries(member, policy, change.id) : [];
@@ -505,9 +515,9 @@ export function changeViewWith(store: IssueViewStore, member: Member, change: Vi
           return yield* Effect.fail(problem(409, "You already have a view with that name."));
         const row =
           "create" in change
-            ? yield* tx.insert(member.organisationId, member.id, change.create)
+            ? yield* tx.insert(member.organisationId, member.id, viewFields(change.create))
             : yield* tx.update(member.organisationId, change.id, {
-                ...change.edit,
+                ...viewFields(change.edit),
                 version: old!.row.version + 1,
               });
         if (!row) return yield* Effect.fail(problem(500, "The issue view could not be saved."));
@@ -517,7 +527,7 @@ export function changeViewWith(store: IssueViewStore, member: Member, change: Vi
           displayName: member.displayName,
         });
       }),
-    member.organisationId,
+    caller.organisationId,
   );
 }
 
@@ -589,7 +599,7 @@ export const viewGroup = HttpApiGroup.make("views")
     }),
     HttpApiEndpoint.delete("remove", "/issue-views/:id", {
       params,
-      payload: Schema.Struct({ version: Version }),
+      payload: Schema.Struct({ version: Version, relayedCrew: OptionalRelay }),
       success: HttpApiSchema.NoContent,
       error: endpointErrors,
     }),
@@ -621,7 +631,13 @@ export const viewHandlers = (
     .handle("remove", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          Effect.asVoid(changeView(member, { id: params.id, remove: payload.version })),
+          Effect.asVoid(
+            changeView(member, {
+              id: params.id,
+              remove: payload.version,
+              relayedCrew: payload.relayedCrew,
+            }),
+          ),
         ),
       ),
     );
