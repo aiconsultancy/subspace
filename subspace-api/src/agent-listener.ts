@@ -54,6 +54,12 @@ export const agentListenerOmits = ["githubWebhook"] as const;
 export const adminOnlyTools: ReadonlySet<string> = new Set([
   "subspace_create_fleet",
   "subspace_update_fleet",
+  "subspace_create_initiative",
+  "subspace_update_initiative_channel_configuration",
+  "subspace_set_initiative_fleets",
+  "subspace_set_initiative_repository",
+  "subspace_remove_initiative_repository",
+  "subspace_set_project_fleet_checkout",
   "subspace_list_initiative_members",
   "subspace_set_initiative_member",
   "subspace_remove_initiative_member",

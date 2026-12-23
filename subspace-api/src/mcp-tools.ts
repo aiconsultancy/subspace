@@ -1,5 +1,6 @@
 import { decisionTools } from "./mcp-decision-tools";
 import { evidenceTools } from "./mcp-evidence-tools";
+import { managementTools } from "./mcp-management-tools";
 import { onBehalfMarker, tool } from "./mcp-tool";
 import { viewEvidenceImage } from "./issue-evidence";
 import { changeProjectMember, listProjectMembers } from "./project-members";
@@ -698,6 +699,7 @@ export const mcpTools = {
     Schema.Struct({}),
     (member) => Effect.map(memberInitiatives(member), ({ items }) => ({ items, nextCursor: null })),
   ),
+  ...managementTools,
   subspace_list_initiative_members: tool(
     "List direct memberships of an initiative. Requires a human organisation administrator.",
     true,

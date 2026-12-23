@@ -150,6 +150,11 @@ export const InitiativeQuery = Schema.Struct({
   assignable: Schema.optional(Schema.Boolean),
 });
 
+export const InitiativeProjectsQuery = Schema.Struct({
+  ...PageQuery,
+  scope: Schema.optional(Schema.Literals(["all", "direct"])),
+});
+
 export const CreateInitiative = Schema.Struct({
   name: Name,
   ownerId: Uuid,

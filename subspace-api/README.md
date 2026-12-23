@@ -1475,6 +1475,45 @@ Overlap polling windows and deduplicate by reply ID. A transaction can commit
 after a poll with an event timestamp inside the window that poll just read.
 See the [issue reply audit change record](docs/changes/issue-reply-audit/README.md).
 
+### Initiative and repository management
+
+`subspace_list_initiatives` still reports your member initiatives, like
+`GET /api/v1/me/initiatives`. Use `subspace_list_initiative_catalogue` for the
+readable directory, with search, archive filters and cursor paging.
+`subspace_get_initiative` reads one initiative by `initiativeId`, including
+its channel text and current version. `subspace_list_initiative_projects`
+lists its projects and accepts `scope: "direct"` to omit sub-initiatives.
+
+- Use `subspace_create_initiative`, `subspace_update_initiative`,
+  `subspace_archive_initiative` and `subspace_unarchive_initiative` for
+  lifecycle changes. Restore an archived ancestor before restoring a child.
+- Use `subspace_update_initiative_channel_configuration` for channel text
+  and `subspace_set_initiative_fleets` to replace the assigned fleet list.
+  The first fleet is primary. Use `subspace_set_project_initiative` with
+  the project key or UUID and `initiativeId` to change project placement.
+- Read the initiative catalogue with `subspace_list_initiative_repositories`.
+  Use `subspace_set_initiative_repository` to add a repository or change its
+  checkout policy. Unlink it from projects before using
+  `subspace_remove_initiative_repository`.
+- Use `subspace_list_repository_projects` to find projects linked to an
+  `owner/repository` name. `subspace_add_project_repository` and
+  `subspace_remove_project_repository` change a single mapping.
+  `subspace_set_project_repositories` still replaces the whole mapping.
+  `subspace_set_project_fleet_checkout` sets the enabled subset of a project's
+  mapped repositories. On a placed project, this changes checkout policy in
+  the initiative's catalogue.
+- Use `subspace_delete_issue_status` with the project, `stateId` and current
+  project `version`. If issues use it, supply a `replacementStateId` from the
+  same project. Keep the default and at least one state of each type.
+  `subspace_replace_issue_statuses` continues to require every existing state.
+
+All management tools use the REST scope and permission checks. Administrator
+tools are hidden on the agent listener. Give the current initiative or project
+`version` when changing an existing record, including single repository mapping changes. After
+a version conflict, read the current record and review the change before trying
+again. The existing initiative and project membership list, set and remove tools
+continue to manage direct grants for human organisation administrators.
+
 ### Issue comments and progress
 
 Use `PUT /api/v1/issues/{reference}/comments/status` or

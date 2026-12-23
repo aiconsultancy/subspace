@@ -150,7 +150,7 @@ type Db = (typeof Database)["Service"];
 type Link = typeof pullRequestLinks.$inferSelect;
 
 const SingleRepo = Schema.Struct({ repository: Repo, version: Schema.optional(Version) });
-const RepositoryQuery = Schema.Struct({
+export const RepositoryQuery = Schema.Struct({
   repository: Repo,
   ...PageQuery,
   includeArchived: Schema.optional(Schema.Boolean),
@@ -173,6 +173,12 @@ export const setRepos = (member: Member, ref: string, payload: RepositoryChange)
   Effect.flatMap(GithubIntegration, (integration) =>
     readSettings((store) => setRepositoriesWith(store, integration, member, ref, payload)),
   );
+
+export const setProjectFleetCheckout = (
+  member: Member,
+  ref: string,
+  payload: typeof SetRepos.Type,
+) => readSettings((store) => setFleetCheckoutWith(store, member, ref, payload));
 
 function visible(tokens: Token[]): string {
   return tokens
@@ -464,7 +470,7 @@ export const githubHandlers = (
     .handle("setFleetCheckout", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          readSettings((store) => setFleetCheckoutWith(store, member, params.reference, payload)),
+          setProjectFleetCheckout(member, params.reference, payload),
         ),
       ),
     )
