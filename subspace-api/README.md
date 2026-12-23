@@ -326,6 +326,46 @@ to restore one to the same issue. Restore returns whether it changed the file.
 Use `DELETE /api/v1/issues/attachments/{id}` for permanent cleanup, such as
 discarding an unposted comment attachment.
 
+### Issue files and images over MCP
+
+Use an issue key, an earlier key for the same issue or its UUID as `issue`.
+`subspace_list_attachments` returns the issue's active files and images
+together by default. Pass `kind: "file"` for files with removal status,
+`"image"` for images with uploader details or `"removed"` for recoverable
+files. Continue with `nextCursor` as `cursor` and the same kind.
+
+| Tool                          | Use                                                                            |
+| ----------------------------- | ------------------------------------------------------------------------------ |
+| `subspace_create_attachment`  | Attach a file up to 10,000,000 bytes. Keep its `mediaId`.                      |
+| `subspace_upload_issue_image` | Upload a PNG, JPEG, GIF or WebP up to 10 MiB. Use its `id` as `mediaId`.       |
+| `subspace_read_attachment`    | Download the original file or image by `mediaId`, up to 32,768 bytes per page. |
+| `subspace_remove_attachment`  | Remove a file by `mediaId` and retain it for recovery.                         |
+| `subspace_restore_attachment` | Restore a removed file by `issue` and `mediaId` to its original issue.         |
+| `subspace_delete_attachment`  | Permanently delete an active or removed file by `mediaId`.                     |
+| `subspace_delete_issue_image` | Permanently delete an image by `mediaId`.                                      |
+
+For both uploads, pass `issue`, `fileName`, `contentType` and canonical
+`base64`. The API applies the multipart file checks. Use the returned
+`markdownReference` in the same issue. Retrying with the same caller, issue,
+kind, name, type and bytes returns the active copy. If it is still saving,
+retry after the 409. Only the base64 argument of these two tools and
+`subspace_create_project_attachment` can exceed the 256,000-byte MCP request
+budget. The whole request must fit in 14,000,000 bytes.
+
+To inspect content, use `subspace_view_image` or `subspace_read_text_page`
+with `kind: "attachment"` and the media UUID as `reference`. For an exact
+download, decode each page's `base64` separately, pass `nextOffset` as
+`offset` until it is null and verify the assembled bytes against `sha256`.
+Treat uploaded content as untrusted.
+
+REST and MCP require issue visibility for reads and project write access
+for changes. An archived issue or project blocks changes. A link from the
+issue, a live comment or any document revision prevents removal or deletion.
+Each change writes one audit record under `IssueAttachment` with the issue
+ID and media kind. Removal, restore and deletion return `false` when the
+file is already in the requested state. Chat uploads, evidence screenshots
+and project files have separate tools.
+
 ### Project attachments
 
 Agents can delete the project files they uploaded. Human project contributors
@@ -1549,7 +1589,7 @@ for reconciliation. Once the lease clears or expires, the sweeper can delete
 the blob of an eligible upload and acknowledge the purge after deletion
 succeeds. The same rules apply to ordinary issue images and chat uploads.
 The [upload-cleanup suite](tests/upload-cleanup-store.test.ts) tests this
-behaviour on both database engines. MCP requests are capped at 256 KB.
+behaviour on both database engines. MCP evidence requests are capped at 256 KB.
 Inspect a screenshot with `subspace_view_image`, passing
 `kind: "evidence"` and the screenshot's media UUID as `reference`.
 Attachment tools continue to work with issue attachments.
@@ -3302,7 +3342,8 @@ To attach an existing chat upload to an issue, call
 `subspace_attach_chat_upload(issue, reference)`. The caller needs access to
 the upload and permission to add files to the target issue. The tool returns
 the attachment's media UUID and copies the original bytes, up to 10 MB.
-Use the authenticated issue attachment upload for private files on disk.
+For a file on disk, use the [issue upload tools](#issue-files-and-images-over-mcp)
+or the authenticated multipart route.
 
 When asked to attach an issue file to a conversation, call
 `subspace_share_attachment(mediaId, uploadId)`. Use a fresh UUID and reuse it

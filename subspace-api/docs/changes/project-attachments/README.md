@@ -37,7 +37,8 @@ it was issued with.
 
 The upload route and `subspace_create_project_attachment` accept files up to
 10,000,000 bytes. The MCP upload request has room for base64 encoding and
-JSON. Other MCP tools still use the standard 256,000-byte request limit.
+JSON. The [issue upload tools](../../../README.md#issue-files-and-images-over-mcp)
+also accept large requests. Other tools keep the 256,000-byte request limit.
 
 An agent's upload through MCP that repeats the same name, type and bytes
 returns the file it already added, so a retry after a lost response makes no

@@ -1,4 +1,4 @@
-import { maxMcpProjectFileBase64, maxMcpRequestBytes } from "./mcp-limits";
+import { maxMcpFileBase64, maxMcpImageBase64, maxMcpRequestBytes } from "./mcp-limits";
 
 /**
  * Allow one large string in an upload envelope. Keep all other JSON inside
@@ -28,7 +28,7 @@ export function largeUploadString(json: string, bytes: number): string | null {
   }
   if (
     payloadLength === 0 ||
-    payloadLength > maxMcpProjectFileBase64 ||
+    payloadLength > maxMcpImageBase64 ||
     bytes - payloadLength > maxMcpRequestBytes
   )
     return null;
@@ -36,8 +36,22 @@ export function largeUploadString(json: string, bytes: number): string | null {
   return /^[A-Za-z0-9+/]+={0,2}$/u.test(payload) ? payload : null;
 }
 
-export function matchesUploadInput(input: unknown, base64: string) {
-  return (
-    typeof input === "object" && input !== null && "base64" in input && input.base64 === base64
-  );
+/** Only the named tool's own base64 argument can exceed the normal request budget. */
+export function matchesUploadInput(name: unknown, input: unknown, base64: string) {
+  if (
+    typeof input !== "object" ||
+    input === null ||
+    !("base64" in input) ||
+    input.base64 !== base64
+  )
+    return false;
+  switch (name) {
+    case "subspace_create_project_attachment":
+    case "subspace_create_attachment":
+      return base64.length <= maxMcpFileBase64;
+    case "subspace_upload_issue_image":
+      return base64.length <= maxMcpImageBase64;
+    default:
+      return false;
+  }
 }

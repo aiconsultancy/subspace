@@ -16,6 +16,24 @@ function writableIssue(ops: MediaWriteOps, member: Member, reference: string) {
   });
 }
 
+const summaries = {
+  "issue.attachmentAdded": "Issue attachment added.",
+  "issue.attachmentRemoved": "Issue attachment removed.",
+  "issue.attachmentRestored": "Issue attachment restored.",
+  "issue.attachmentDeleted": "Issue attachment deleted.",
+} as const;
+
+function issueMediaAudit(action: keyof typeof summaries, row: UploadRow, projectId: string) {
+  return {
+    action,
+    entityType: "IssueAttachment",
+    entityId: row.id,
+    projectId,
+    summary: summaries[action],
+    changes: { issueId: row.issueId, kind: row.kind },
+  };
+}
+
 export function reserveIssueMedia(
   ops: MediaWriteOps,
   member: Member,
@@ -80,7 +98,10 @@ export function publishIssueMedia(ops: MediaWriteOps, member: Member, row: Uploa
       return yield* Effect.fail(
         problem(409, "Unarchive the issue and project before uploading files."),
       );
-    return yield* ops.markReady(row);
+    const ready = yield* ops.markReady(row);
+    if (ready)
+      yield* ops.audit(member, issueMediaAudit("issue.attachmentAdded", ready, issue.projectId));
+    return ready;
   });
 }
 
@@ -97,8 +118,10 @@ export function removeIssueMedia(
     const row = yield* ops.lockUpload(scope);
     if (!row || row.state === "pending")
       return yield* Effect.fail(problem(404, "Issue file not found."));
-    const { issue } = yield* writableIssue(ops, member, row.issueId!);
+    const { issue, project } = yield* writableIssue(ops, member, row.issueId!);
     if (row.state === "deleted" || (recoverable && row.state === "removed")) return false;
+    if (project.archivedAt)
+      return yield* Effect.fail(problem(409, "Unarchive the project before deleting issue files."));
     const removal = (yield* ops.removal(issue, [row.id]))(row.id);
     if (removal === "archived")
       return yield* Effect.fail(problem(409, "Unarchive the issue before deleting its files."));
@@ -107,6 +130,8 @@ export function removeIssueMedia(
         problem(409, "The file is referenced by an issue, comment or document."),
       );
     yield* ops.setState(scope, recoverable ? "removed" : "deleted");
+    const action = recoverable ? "issue.attachmentRemoved" : "issue.attachmentDeleted";
+    yield* ops.audit(member, issueMediaAudit(action, row, issue.projectId));
     return true;
   });
 }
@@ -119,7 +144,7 @@ export function restoreIssueMedia(
 ) {
   return Effect.gen(function* () {
     yield* ops.lockIssues(member.organisationId);
-    const { issue } = yield* writableIssue(ops, member, reference);
+    const { issue, project } = yield* writableIssue(ops, member, reference);
     const scope: UploadScope = {
       organisationId: member.organisationId,
       id,
@@ -132,7 +157,12 @@ export function restoreIssueMedia(
     if (row.state === "ready") return false;
     if (issue.archivedAt)
       return yield* Effect.fail(problem(409, "Unarchive the issue before restoring attachments."));
+    if (project.archivedAt)
+      return yield* Effect.fail(
+        problem(409, "Unarchive the project before restoring issue files."),
+      );
     yield* ops.setState(scope, "ready");
+    yield* ops.audit(member, issueMediaAudit("issue.attachmentRestored", row, issue.projectId));
     return true;
   });
 }

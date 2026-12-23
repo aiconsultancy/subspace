@@ -15,7 +15,7 @@ import {
   viewToolMeta,
 } from "./mcp-apps";
 import { isSession, newSession, sessionHeader } from "./mcp-sessions";
-import { maxMcpProjectUploadRequestBytes, maxMcpRequestBytes } from "./mcp-limits";
+import { maxMcpUploadRequestBytes, maxMcpRequestBytes } from "./mcp-limits";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
 import { largeUploadString, matchesUploadInput } from "./mcp-upload-request";
 import { BearerAuth } from "./middleware";
@@ -140,16 +140,16 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
       return rpcError(null, -32600, "Use application/json.", 415);
     }
     const length = Number(request.headers["content-length"]);
-    if (length > maxMcpProjectUploadRequestBytes) return oversized();
+    if (length > maxMcpUploadRequestBytes) return oversized();
     if (Number.isSafeInteger(length) && length <= maxMcpRequestBytes)
       return yield* dispatch(request, hidden, maxMcpRequestBytes);
 
     // Keep a slot for the full lifetime of a potentially large request, including tool dispatch.
     const response = yield* largeRequestSlots.withPermitsIfAvailable(1)(
-      dispatch(request, hidden, maxMcpProjectUploadRequestBytes),
+      dispatch(request, hidden, maxMcpUploadRequestBytes),
     );
     return Option.getOrElse(response, () =>
-      rpcError(null, -32600, "Project attachment uploads are busy. Try again shortly.", 503).pipe(
+      rpcError(null, -32600, "Attachment uploads are busy. Try again shortly.", 503).pipe(
         HttpServerResponse.setHeader("Retry-After", "1"),
       ),
     );
@@ -191,9 +191,7 @@ function dispatch(
     const { method, id, params } = decoded.success;
     if (
       upload !== null &&
-      (method !== "tools/call" ||
-        params?.name !== "subspace_create_project_attachment" ||
-        !matchesUploadInput(params.arguments, upload))
+      (method !== "tools/call" || !matchesUploadInput(params?.name, params?.arguments, upload))
     )
       return oversized();
     const views = yield* McpViews;

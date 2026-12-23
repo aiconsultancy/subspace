@@ -7,7 +7,7 @@ import {
   projectAttachmentReferencePrefix,
   shortReferencePattern,
 } from "./short-reference";
-import { maxMcpProjectFileBase64 } from "./mcp-limits";
+import { maxMcpFileBase64 } from "./mcp-limits";
 import { Line, PageQuery, Timestamp, Uuid } from "./validation";
 
 export const ChatUploadId = Schema.String.check(
@@ -73,11 +73,11 @@ export const ProjectAttachmentQuery = Schema.Struct({
   /** Newest first unless `oldest`. */
   order: Schema.optional(Schema.Literals(["newest", "oldest"])),
 });
-/** A project file sent through MCP as base64, which must fit in one MCP request. */
-export const ProjectAttachmentInput = Schema.Struct({
+/** An issue or project file sent through MCP as base64, which must fit in one MCP request. */
+export const AttachmentInput = Schema.Struct({
   fileName: Line(200),
   contentType: Schema.Literals(issueFileTypes),
-  base64: Schema.String.check(Schema.isMinLength(4), Schema.isMaxLength(maxMcpProjectFileBase64)),
+  base64: Schema.String.check(Schema.isMinLength(4), Schema.isMaxLength(maxMcpFileBase64)),
 });
 export const ResolveInput = Schema.Struct({
   references: Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(
