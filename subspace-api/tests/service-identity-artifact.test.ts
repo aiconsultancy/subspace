@@ -14,10 +14,8 @@
  *   twelve activating forms, upserts among them, are recognised and match none of them;
  * - the recognised writes of `service_agents` are exactly the two service identity stores' insert
  *   of a new row and update of its assignee;
- * - no shipped code outside its own module names the enrolment policy, and only that module calls
- *   `store.enrol(`;
- * - the restoration names appear only in the two service identity stores, their contract and the
- *   policy;
+ * - only the reviewed adapters wire the guarded enrolment and restoration policies, and
+ *   no shipped caller uses those store operations;
  * - the reactivation mark names appear only in the two credential stores, the schemas and their
  *   migrations, and only the two credential stores contain a recognised `agent_credentials` insert;
  * - the command refuses `enable` before it reads a database.
@@ -221,7 +219,7 @@ describe("service activation remains inaccessible to routes (a tripwire)", () =>
     ).toEqual({
       "src/stores/service-agents/postgres.ts": [
         ".update(serviceAgents) .set({ assigneeId }) .where( and(eq(serviceAgents.organisationId, organisationId), eq(serviceAgents.userId, userId)), ), ),",
-        ".insert(serviceAgents).values(row); return yield* initialServiceCredential(tx, lease, credentialEditsPostgres)( row.userId, certificate, label, actor, );",
+        ".insert(serviceAgents).values(row), ),",
       ],
       "src/stores/service-agents/sqlite.ts": [
         ".update(sqlite.serviceAgents) .set({ assigneeId: canonical(assigneeId) }) .where( and( eq(sqlite.serviceAgents.organisationId, canonical(organisationId)), eq(sqlite.serviceAgents.userId, canonical(userId)), ), ), ),",
@@ -235,6 +233,13 @@ describe("service activation remains inaccessible to routes (a tripwire)", () =>
       shipped()
         .flatMap(({ path, text }) => [...text.matchAll(pattern)].map(() => path))
         .sort();
+    expect(references(/\binitialServiceCredential\b/gu)).toEqual([
+      "src/stores/credential-management/policy.ts",
+      "src/stores/service-agents/postgres.ts",
+      "src/stores/service-agents/postgres.ts",
+      "src/stores/service-agents/sqlite.ts",
+      "src/stores/service-agents/sqlite.ts",
+    ]);
     for (const operation of [/\benrolServiceAgent\b/gu, /\brestoreServiceAgent\b/gu]) {
       expect(references(operation)).toEqual([
         "src/stores/service-agents/contract.ts",

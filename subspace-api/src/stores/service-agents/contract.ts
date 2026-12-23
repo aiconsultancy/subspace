@@ -66,6 +66,7 @@ export interface Restoration {
   label?: string;
 }
 
+type Prepared = ReturnType<typeof import("./policy").prepareEnrolment>;
 type Enrolled = ReturnType<typeof import("./policy").enrolLocked>;
 type Restored = ReturnType<typeof import("./policy").restoreLocked>;
 
@@ -83,7 +84,7 @@ export interface ServiceAgentStore {
     payload: import("./policy").ServiceEnrolment,
   ) => Effect.Effect<
     Effect.Success<Enrolled>,
-    Effect.Error<Enrolled> | SqlError | EffectDrizzleQueryError
+    Effect.Error<Prepared> | Effect.Error<Enrolled> | SqlError | EffectDrizzleQueryError
   >;
 
   /**

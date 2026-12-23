@@ -1,4 +1,4 @@
-import type { IssueServiceKey } from "../service-agents/contract";
+import type { Confinement, IssueServiceKey } from "../service-agents/contract";
 import { requireServiceWrite, type ServiceWrite } from "../service-switch/guard";
 import { Effect } from "effect";
 import {
@@ -146,12 +146,23 @@ export function initialServiceCredential<T extends Parameters<typeof requireServ
   tx: T,
   lease: ServiceWrite,
   credentials: (transaction: T) => CredentialEdits,
-): IssueServiceKey<string> {
-  return (userId, certificate, label, actor) =>
+  insert: (
+    transaction: T,
+    row: Confinement,
+  ) => Effect.Effect<unknown, import("drizzle-orm/effect-core/errors").EffectDrizzleQueryError>,
+): IssueServiceKey<Confinement> {
+  return (row, certificate, label, actor) =>
     Effect.gen(function* () {
       yield* requireServiceWrite(tx, actor.organisationId, lease);
+      if (row.organisationId !== actor.organisationId || row.createdById !== actor.id)
+        return yield* Effect.fail(serviceIdentitiesDisabled());
+      yield* insert(tx, row);
       const edits = credentials(tx);
-      if (!(yield* edits.isServiceAgent(actor.organisationId, userId)))
+      const userId = row.userId;
+      if (
+        !(yield* edits.isServiceAgent(actor.organisationId, userId)) ||
+        (yield* edits.listCredentials(actor.organisationId, userId)).length !== 0
+      )
         return yield* Effect.fail(serviceIdentitiesDisabled());
       return yield* issueServiceKey(
         edits,
