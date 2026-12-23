@@ -48,3 +48,6 @@ export type EditDocumentType =
 
 export type CreateDocumentType =
   operations["projectDocuments.createType"]["requestBody"]["content"]["application/json"];
+
+export type CycleUpdate =
+  operations["cycles.settings"]["requestBody"]["content"]["application/json"];

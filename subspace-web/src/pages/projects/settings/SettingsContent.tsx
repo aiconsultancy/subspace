@@ -4,8 +4,8 @@ import { ProjectRepositories } from "@/pages/projects/components/ProjectReposito
 import { ApprovalSettings } from "./approvals/ApprovalSettings.tsx";
 import { ArchiveSettings } from "./ArchiveSettings.tsx";
 import { DetailSettings } from "./DetailSettings.tsx";
-import { EstimateSettings } from "./EstimateSettings.tsx";
 import { PlacementSettings } from "./PlacementSettings.tsx";
+import { PlanningSettings } from "./PlanningSettings.tsx";
 import { useSettingsAccess } from "./use-settings-access.ts";
 import { WorkflowSettings } from "./WorkflowSettings.tsx";
 
@@ -32,9 +32,7 @@ export function SettingsContent({ project }: { readonly project: Project }) {
       {canAssign ? <PlacementSettings project={project} /> : null}
       <DetailSettings project={project} editable={editable} />
       <WorkflowSettings project={project} editable={editable} />
-      <div id="estimates">
-        <EstimateSettings project={project} editable={editable} />
-      </div>
+      <PlanningSettings project={project} editable={editable} />
       <ApprovalSettings project={project} editable={editable} />
       {initiative?.fleetIds === undefined ? null : (
         <ProjectRepositories

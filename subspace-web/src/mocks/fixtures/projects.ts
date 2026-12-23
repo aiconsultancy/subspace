@@ -33,7 +33,7 @@ function project(
       enabled: false,
       lengthWeeks: 2,
       startDay: "monday",
-      cyclesAhead: 1,
+      cyclesAhead: 2,
       carryOver: true,
     },
     requireFrontendDesignApproval: false,
