@@ -135,6 +135,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect((await put(member.id, "Stale", current.version)).status).toBe(409);
       });
 
+      test("refuses an exhausted version without attributing the failure to the name", async () => {
+        const target = await signedInPerson(tenant, api, "Finley");
+        await rows(`update users set version = 2147483647 where id = '${target.id}' returning id`);
+        const response = await put(target.id, "NewHandle", 2147483647);
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({
+          currentVersion: 2147483647,
+          detail: "The member version limit is reached.",
+        });
+      });
+
       test("changes the agent nick and username together", async () => {
         const agent = crypto.randomUUID();
         const columns = engine === "sqlite" ? ",agent_name_key" : "";

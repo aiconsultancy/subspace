@@ -6,6 +6,7 @@ import { Version } from "./initiative-contract";
 import { BearerAuth, ValidationErrors, versionedApi } from "./middleware";
 import { organisationTransaction } from "./organisation-lock";
 import { endpointErrors, problem } from "./problems";
+import type { AuditFields } from "./stores/audit/contract";
 import { recordAuditPostgres } from "./stores/audit/postgres";
 import { recordAuditSqlite } from "./stores/audit/sqlite";
 import type { UsernameEdits } from "./stores/usernames/contract";
@@ -39,7 +40,12 @@ export function administerUsername(member: Member, reference: string, input?: ty
     const reserved = yield* ReservedUsernames;
     const userId = reference.toLowerCase();
     const org = member.organisationId;
-    const run = (edits: UsernameEdits) =>
+    // Both adapters serialise changes before reading either account. PostgreSQL takes
+    // the organisation lock first, including when two administrators rename each other.
+    const run = (
+      edits: UsernameEdits,
+      audit: (fields: AuditFields) => ReturnType<UsernameEdits["audit"]>,
+    ) =>
       Effect.gen(function* () {
         const current = yield* edits.recordOf(org, { userId: member.id });
         if (
@@ -68,41 +74,32 @@ export function administerUsername(member: Member, reference: string, input?: ty
         if (isReservedUsername(name, reserved))
           return yield* Effect.fail(problem(400, "That username is reserved."));
         if (name === username) return { userId, username, version };
-        yield* applyUsername(edits, org, record, name, {}).pipe(
+        if (version === 2147483647)
+          return yield* Effect.fail(problem(409, "The member version limit is reached.", version));
+        const audited: UsernameEdits = {
+          ...edits,
+          audit: (_, fields) =>
+            audit({ ...fields, entityType: "Member", summary: "Changed a username." }),
+        };
+        yield* applyUsername(audited, org, record, name, {}).pipe(
           Effect.mapError((e) =>
             e instanceof UsernameRefused ? problem(409, "That username is unavailable.") : e,
           ),
         );
-        return { userId, username: input.username, version: version + 1 };
+        return { userId, username: name, version: version + 1 };
       });
     return yield* onBackend({
       postgres: (db) =>
         organisationTransaction(db, org, (tx) =>
-          run({
-            ...usernameEditsPostgres(tx),
-            audit: (_, fields) =>
-              Effect.asVoid(
-                recordAuditPostgres(tx, member, {
-                  ...fields,
-                  entityType: "Member",
-                  summary: "Changed a username.",
-                }),
-              ),
-          }),
+          run(usernameEditsPostgres(tx), (fields) =>
+            Effect.asVoid(recordAuditPostgres(tx, member, fields)),
+          ),
         ),
       sqlite: (activity) =>
         activity.db.transaction((tx) =>
-          run({
-            ...usernameEditsSqlite(tx),
-            audit: (_, fields) =>
-              Effect.asVoid(
-                recordAuditSqlite(tx, member, {
-                  ...fields,
-                  entityType: "Member",
-                  summary: "Changed a username.",
-                }),
-              ),
-          }),
+          run(usernameEditsSqlite(tx), (fields) =>
+            Effect.asVoid(recordAuditSqlite(tx, member, fields)),
+          ),
         ),
     });
   });
