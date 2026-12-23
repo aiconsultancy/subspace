@@ -1867,7 +1867,8 @@ agent proves who it is with a [key credential](#agent-key-credentials) instead.
 Neither listener serves the other's way in.
 
 Issue creators, assignees and commenters follow issues automatically unless
-they explicitly unsubscribe or are importing comments. Issue detail returns the current member's
+they explicitly unsubscribe. Importing a comment does not subscribe the importer.
+Issue detail returns the current member's
 `subscription` with `subscribed` and `explicitChoice`. A member can change their
 subscription under `/api/v1/issues/{reference}/subscription` and manage their own inbox at
 `/api/v1/notifications`. The API sends in-app notices for comments, linked
