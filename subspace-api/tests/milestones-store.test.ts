@@ -49,7 +49,14 @@ type Milestone = {
   readonly completedAt: string | null;
   readonly completedBy: { readonly userId: string } | null;
 };
-type Page = { readonly items: readonly Milestone[]; readonly nextCursor: string | null };
+type Page = {
+  readonly items: readonly Milestone[];
+  readonly nextCursor: string | null;
+  readonly totalCount: number;
+  readonly doneCount: number;
+  readonly today: string;
+  readonly timeZone: string;
+};
 type Published = { readonly action: string; readonly unlinked: boolean | null };
 type MilestoneSeed = {
   readonly name: string;
@@ -559,14 +566,32 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
           stateId: b.states.open,
           milestoneId: later,
         });
+        yield* b.seedIssue({
+          projectId: web,
+          number: 7,
+          stateId: b.states.canceled,
+          milestoneId: launch,
+        });
 
         const listed = yield* b.list(admin, "WEB");
         expect(listed.items.map(({ id }) => id)).toEqual([launch, later]);
+        expect(listed).toMatchObject({
+          totalCount: 2,
+          doneCount: 0,
+          today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+          timeZone: "UTC",
+        });
+        expect(yield* b.list(admin, "WEB", { milestoneId: later, limit: 1 })).toMatchObject({
+          items: [{ id: later, status: "unstarted" }],
+          totalCount: 2,
+          doneCount: 0,
+          nextCursor: null,
+        });
         expect(listed.items[0]).toMatchObject({
           name: "Launch",
           description: "Ship it",
           contentIncluded: true,
-          issueProgress: { total: 2, done: 1 },
+          issueProgress: { total: 2, done: 1, canceled: 2, duplicate: 1 },
           status: "next",
           completionSource: null,
           version: 1,
@@ -678,6 +703,11 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
           milestoneId: shipped,
         });
         const manual = yield* b.seedMilestone({ name: "Manual", projectId: web, sortOrder: 2 });
+        expect(yield* b.list(admin, "WEB", { milestoneId: manual, limit: 1 })).toMatchObject({
+          items: [{ id: manual }],
+          totalCount: 2,
+          doneCount: 1,
+        });
 
         expect(
           yield* b.change(admin, "WEB", shipped, { version: 1, completed: true }),

@@ -4,10 +4,7 @@ import type { InboxCursorAnchor } from "../../paging";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
 
-type Tables = Pick<
-  typeof postgres | typeof sqlite,
-  "comments" | "users" | "issueActivity" | "decisions"
->;
+type Tables = Pick<typeof postgres | typeof sqlite, "comments" | "users" | "issueActivity">;
 
 /** Matches a root and every reply to that root, using the same scope as the foreign key. */
 export function commentRootIsArchived(comments: Tables["comments"]) {
@@ -19,7 +16,7 @@ export function commentRootIsArchived(comments: Tables["comments"]) {
 }
 
 export function commentQueries(
-  { comments, users, issueActivity, decisions }: Tables,
+  { comments, users, issueActivity }: Tables,
   org: string,
   timelineMilliseconds = sql`${issueActivity.createdAt}`,
   commentMilliseconds = sql`${comments.createdAt}`,
@@ -97,7 +94,5 @@ export function commentQueries(
           : undefined,
       );
     },
-    decisionRefs: (ids: readonly string[]) =>
-      and(eq(decisions.organisationId, org), inArray(decisions.id, ids)),
   };
 }

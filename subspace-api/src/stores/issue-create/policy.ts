@@ -140,6 +140,7 @@ export function writeLabelsWith(
         );
     }
     yield* store.replaceLabels(issueId, ids);
+    return ids.map((id) => id.toLowerCase());
   });
 }
 
@@ -215,21 +216,26 @@ export function createIssueWith(
     });
     if (!issue) return yield* Effect.fail(problem(500, "The issue could not be created."));
     yield* store.media(issue.id, editable.description);
-    yield* writeLabelsWith(store, issue.id, labelIds);
-    if (relations)
-      yield* replaceIssueRelationsWith(
-        store.relations,
-        member,
-        issue,
-        relations,
-        null,
-        relations.duplicateOf,
-      );
+    const labels = yield* writeLabelsWith(store, issue.id, labelIds);
+    const relationActivity = relations
+      ? yield* replaceIssueRelationsWith(
+          store.relations,
+          member,
+          issue,
+          relations,
+          null,
+          relations.duplicateOf,
+        )
+      : {};
     const mentionUserIds = yield* validatedMentionsWith(
       (ids) => store.mentionPeople(ids),
       editable.description,
     );
     yield* store.recordActivity(actor, issue.id, "issue.created", {
+      projectId: project.id,
+      ...(parent && { parentId: parent }),
+      ...(labels?.length && { labelIds: labels }),
+      ...relationActivity,
       mentionUserIds,
       ...(issue.assigneeId && { previousAssigneeId: null }),
     });

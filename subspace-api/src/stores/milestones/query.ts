@@ -1,13 +1,14 @@
 import { and, eq, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
+import type { MilestoneProgress as Progress } from "./contract";
 
 type MilestoneTables = Pick<typeof postgres | typeof sqlite, "milestones" | "issues" | "states">;
 
-export type MilestoneProgress = { milestoneId: string; total: number; done: number };
+export type MilestoneProgress = Progress & { milestoneId: string };
 
 export const milestoneProgress = (rows: readonly MilestoneProgress[]) =>
-  new Map(rows.map(({ milestoneId, total, done }) => [milestoneId, { total, done }]));
+  new Map(rows.map(({ milestoneId, ...progress }) => [milestoneId, progress]));
 
 /** The native store passes ids already in its canonical form. */
 export function milestoneQueries<T extends MilestoneTables>(tables: T) {
@@ -31,7 +32,9 @@ export function milestoneQueries<T extends MilestoneTables>(tables: T) {
     progress: (organisationId: string, projectId: string, ids: readonly string[]) =>
       sql`select ${issues.milestoneId} as "milestoneId",
         cast(count(*) filter (where ${states.type} not in ('canceled', 'duplicate')) as integer) as total,
-        cast(count(*) filter (where ${states.type} = 'completed') as integer) as done
+        cast(count(*) filter (where ${states.type} = 'completed') as integer) as done,
+        cast(count(*) filter (where ${states.type} = 'canceled') as integer) as canceled,
+        cast(count(*) filter (where ${states.type} = 'duplicate') as integer) as duplicate
         from ${issues} inner join ${states} on ${and(
           eq(issues.organisationId, states.organisationId),
           eq(issues.projectId, states.projectId),

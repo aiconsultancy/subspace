@@ -278,16 +278,17 @@ export function editIssueWith(
       return yield* Effect.fail(problem(409, "The issue version is stale.", current.version));
     }
     yield* store.media(issue.id, editable.description);
-    yield* writeLabelsWith(store, issue.id, labelIds);
-    if (relations)
-      yield* replaceIssueRelationsWith(
-        store.relations,
-        member,
-        updated,
-        relations.add,
-        relations.remove,
-        relations.duplicateOf,
-      );
+    const labels = yield* writeLabelsWith(store, issue.id, labelIds);
+    const relationActivity = relations
+      ? yield* replaceIssueRelationsWith(
+          store.relations,
+          member,
+          updated,
+          relations.add,
+          relations.remove,
+          relations.duplicateOf,
+        )
+      : {};
     const fields = Object.keys(payload).filter(
       (field) =>
         field !== "version" &&
@@ -300,6 +301,9 @@ export function editIssueWith(
     if (ready.changed && !fields.includes("readyForAgents")) fields.push("readyForAgents");
     yield* store.recordActivity(actor, issue.id, "issue.changed", {
       fields,
+      ...(parent !== undefined && { parentId: parent, previousParentId: issue.parentId }),
+      ...(labels && { labelIds: labels }),
+      ...relationActivity,
       ...(issue.assigneeId !== updated.assigneeId ? { previousAssigneeId: issue.assigneeId } : {}),
       mentionUserIds: yield* validatedMentionsWith(
         (ids) => store.mentionPeople(ids),

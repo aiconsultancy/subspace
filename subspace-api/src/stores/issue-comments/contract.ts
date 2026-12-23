@@ -2,10 +2,11 @@ import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { commentKinds } from "../../comment-kinds";
 import type { Member } from "../../identity";
+import type { ActivityReferences } from "../../issue-contract";
 import type { mediaDescriptor } from "../../issue-media";
 import type { InboxCursorAnchor } from "../../paging";
 import type { problem } from "../../problems";
-import type { comments, decisions, issueActivity, issues, users } from "../../schema";
+import type { comments, issueActivity, issues, users } from "../../schema";
 import type { AuditFields } from "../audit/contract";
 import type { IssueActivity } from "../issue-activity/activity";
 import type { ProjectReads } from "../project-access/contract";
@@ -31,12 +32,6 @@ export type CommentIssue = Pick<typeof issues.$inferSelect, "id" | "projectId" |
 export type CommentTimelineEntry = {
   readonly event: typeof issueActivity.$inferSelect;
   readonly actor: typeof users.$inferSelect | null;
-};
-/** A decision a timeline event names. */
-export type CommentDecisionRef = {
-  readonly id: string;
-  readonly title: string;
-  readonly status: (typeof decisions.$inferSelect)["status"];
 };
 /** A managed file a comment body links to, as the DTO returns it. */
 export type CommentMedia = ReturnType<typeof mediaDescriptor>;
@@ -81,11 +76,16 @@ export type IssueCommentReadStore = {
     issueId: string,
     page?: { readonly after?: InboxCursorAnchor; readonly limit?: number },
   ) => Query<readonly CommentTimelineEntry[]>;
-  readonly visibleTimelineData: (
+  readonly timelineContext: (
     projectId: string,
     entries: readonly CommentTimelineEntry[],
-  ) => Query<readonly Record<string, unknown>[], ScopeProblem>;
-  readonly decisionRefs: (ids: readonly string[]) => Query<readonly CommentDecisionRef[]>;
+  ) => Query<
+    {
+      data: readonly Record<string, unknown>[];
+      references: typeof ActivityReferences.Type;
+    },
+    ScopeProblem
+  >;
 };
 
 /**

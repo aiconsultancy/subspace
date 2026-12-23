@@ -1,3 +1,4 @@
+import { sqliteReferenceIds } from "../../db/reference-ids";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as tables from "../../db/sqlite-schema";
 import { readableIssueIdsSqlite, readableProjectIdsSqlite } from "../initiative-access/sqlite";
@@ -11,5 +12,6 @@ export function sqliteWorkReferenceStore(db: Pick<SqliteDatabase, "all">) {
       projects: readableProjectIdsSqlite(member, policy),
       issues: readableIssueIdsSqlite(member, policy),
     }),
+    sqliteReferenceIds,
   );
 }

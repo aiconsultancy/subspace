@@ -3328,6 +3328,7 @@ export interface components {
             } | null;
             currentVersion?: number | null;
             memberId?: string | null;
+            currentRevision?: number | null;
         };
         Problem404: {
             type: string;
@@ -4315,6 +4316,41 @@ export interface components {
                 reason: string | null;
             }[];
         };
+        ActivityReferences: {
+            issues: {
+                /** Format: uuid */
+                id: string;
+                identifier: string;
+                title: string;
+                summary: string | null;
+                /** @enum {string} */
+                type: "issue" | "tracker";
+                archived: boolean;
+            }[];
+            people: components["schemas"]["Person"][];
+            labels: components["schemas"]["Label"][];
+            projects: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+            }[];
+            decisions: {
+                /** Format: uuid */
+                id: string;
+                identifier: string;
+                title: string;
+                /** @enum {string} */
+                status: "proposed" | "accepted" | "rejected" | "superseded" | "withdrawn";
+            }[];
+        };
+        Label: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            color: string;
+            /** @enum {string} */
+            state: "active" | "archived";
+        };
         ActivityEntry: {
             /** Format: uuid */
             id: string;
@@ -4540,14 +4576,6 @@ export interface components {
             actor: components["schemas"]["ActivityActor"];
             data: Record<string, never>;
         };
-        Label: {
-            /** Format: uuid */
-            id: string;
-            name: string;
-            color: string;
-            /** @enum {string} */
-            state: "active" | "archived";
-        };
         StateSummary: {
             /** Format: uuid */
             id: string;
@@ -4689,6 +4717,8 @@ export interface components {
             issueProgress?: {
                 total: number;
                 done: number;
+                canceled: number;
+                duplicate: number;
             } | null;
             completedAt: string | null;
             completedBy: components["schemas"]["Person"] | null;
@@ -4729,6 +4759,15 @@ export interface components {
             state: "current" | "upcoming" | "closed";
             startDate: string;
             endDate: string;
+        };
+        MilestonePage: {
+            items: components["schemas"]["Milestone"][];
+            nextCursor: string | null;
+            totalCount: number;
+            doneCount: number;
+            today: string;
+            /** @enum {string} */
+            timeZone: "UTC";
         };
         ProjectState: {
             /** Format: uuid */
@@ -10640,16 +10679,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Success */
+            /** @description MilestonePage */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["Milestone"][];
-                        nextCursor: string | null;
-                    };
+                    "application/json": components["schemas"]["MilestonePage"];
                 };
             };
             /** @description Problem400 */
@@ -10933,6 +10969,7 @@ export interface operations {
             query?: {
                 limit?: string;
                 cursor?: string;
+                kind?: "human" | "agent";
                 view?: "initiativeAccess";
                 project?: string;
                 decisionAssignees?: "true";
@@ -16498,15 +16535,7 @@ export interface operations {
                     "application/json": {
                         items: components["schemas"]["ActivityEntry"][];
                         nextCursor: string | null;
-                        references: {
-                            decisions: {
-                                /** Format: uuid */
-                                id: string;
-                                title: string;
-                                /** @enum {string} */
-                                status: "proposed" | "accepted" | "rejected" | "superseded" | "withdrawn";
-                            }[];
-                        };
+                        references: components["schemas"]["ActivityReferences"];
                     };
                 };
             };

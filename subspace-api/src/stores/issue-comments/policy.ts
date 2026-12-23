@@ -249,15 +249,7 @@ export function issueTimelineWith(
       last !== undefined && rows.length > limit
         ? encodeInboxCursor(scope, { createdAt: last.event.createdAt, id: last.event.id })
         : null;
-    const data = yield* store.visibleTimelineData(issue.projectId, pagedItems);
-    const ids = [
-      ...new Set(
-        data.flatMap(({ decisionId }) =>
-          typeof decisionId === "string" && isUuid(decisionId) ? [decisionId] : [],
-        ),
-      ),
-    ];
-    const decisions = ids.length ? yield* store.decisionRefs(ids) : [];
+    const { data, references } = yield* store.timelineContext(issue.projectId, pagedItems);
     const timelineCommentId = (event: {
       readonly kind: string;
       readonly data: Record<string, unknown>;
@@ -331,7 +323,7 @@ export function issueTimelineWith(
         comment: commentId ? (commentsById.get(commentId.toLowerCase()) ?? null) : null,
       };
     });
-    return { nextCursor, items, references: { decisions } };
+    return { nextCursor, items, references };
   });
 }
 
