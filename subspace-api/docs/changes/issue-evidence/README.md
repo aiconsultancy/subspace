@@ -235,9 +235,11 @@ deletion and reuse of a chat UUID after a failed discard on both engines.
 
 - Issue list and group search, Project evidence search, and decision list and
   count search now use the same case rules on each side of the comparison.
-  PostgreSQL folds both sides with `lower()`. SQLite builds the search term
-  with `sqliteComparisonKey()` and uses a literal glob for evidence title and
-  note fields, which have no stored comparison keys.
+  Both engines build the search term with `sqliteComparisonKey()`, using
+  the bundled PostgreSQL image's lowercase mapping. PostgreSQL folds ASCII
+  with `lower()` under `COLLATE "C"` and applies `translate()` to non-ASCII
+  variants of letters in the search term. SQLite uses a literal glob for
+  evidence title and note fields, which have no stored comparison keys.
 - Project evidence cursors check the group tuple against the requested
   grouping. A tracker label includes the issue number used to sort the group.
   Milestones have an empty label, and the `none` and `all` groups use their

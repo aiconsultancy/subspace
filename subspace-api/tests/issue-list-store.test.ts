@@ -218,7 +218,7 @@ function fixture() {
       own(2, ids.states.todo, {
         title: "Ångström export",
         summary: "Résumé files",
-        description: "Plain notes",
+        description: "Plain notes for İZMİR ΟΣ \u{10400}",
         assigneeId: ids.grace,
         ownerId: ids.ada,
         cycleId: ids.cycles.c4,
@@ -496,7 +496,7 @@ const listCases: { name: string; query: typeof IssueQuery.Type; expected: unknow
     expected: ["OWN-1", "OWN-9", "ALT-101", "OLD-201"],
   },
   {
-    name: "Unicode search folds the stored title",
+    name: "Unicode search folds the query and the stored title",
     query: { order: "manual", q: "ÅNGSTRÖM" },
     expected: ["OWN-2"],
   },
@@ -516,8 +516,18 @@ const listCases: { name: string; query: typeof IssueQuery.Type; expected: unknow
     expected: [],
   },
   {
-    name: "accented summary folds with JavaScript case",
+    name: "accented summary folds case",
     query: { order: "manual", q: "RÉSUMÉ" },
+    expected: ["OWN-2"],
+  },
+  {
+    name: "ASCII search matches a dotted capital I",
+    query: { order: "manual", q: "izmir" },
+    expected: ["OWN-2"],
+  },
+  {
+    name: "description search folds sigma and a supplementary character one scalar at a time",
+    query: { order: "manual", q: "οσ \u{10428}" },
     expected: ["OWN-2"],
   },
   { name: "percent is literal", query: { order: "manual", q: "%" }, expected: ["OWN-3"] },
@@ -991,6 +1001,19 @@ const groupCases: { name: string; query: typeof GroupQuery.Type; expected: unkno
       ["Done", 0, [], false],
       ["Canceled", 0, [], false],
       ["Duplicate", 1, [], false],
+    ],
+  },
+  {
+    name: "group counts and rows match a lower-case accented query",
+    query: { groupBy: "stateType", q: "ångström", order: "manual" },
+    expected: [
+      ["triage", 0, [], false],
+      ["backlog", 0, [], false],
+      ["unstarted", 1, ["OWN-2"], false],
+      ["started", 0, [], false],
+      ["completed", 0, [], false],
+      ["canceled", 0, [], false],
+      ["duplicate", 0, [], false],
     ],
   },
   {

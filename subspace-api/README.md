@@ -574,10 +574,11 @@ filters and omit the cursor.
   `open` for triage, backlog, unstarted and started issues.
 - `addedBy` defaults to `anyone` and also accepts `people` and `agents`.
   `q` finds a case-insensitive literal substring in a live entry's title or
-  note, or the issue's identifier or title. PostgreSQL applies its `lower()`
-  to the text and the search term. SQLite uses the comparison rules of the
-  bundled PostgreSQL image. Author and text filters must
-  match the same entry when the text matches only the entry.
+  note, or the issue's identifier or title. Both databases use the
+  lowercase mapping from the bundled PostgreSQL image, even when the
+  PostgreSQL server uses the `C` locale. Search preserves accents and
+  treats `%` and `_` literally. Author and text filters must match the
+  same entry when the text matches only the entry.
 
 `issuesWithEvidence`, `entries` and each row's `evidenceCount` reflect
 the filters. `issuesTotal` counts all non-archived issues in each group
@@ -600,6 +601,8 @@ uses the same `IssueEvidence` entries as the issue's own list, including
 issues with at least one live entry or `false` for issues without one. It
 combines with the other issue filters, including `includeArchived`.
 Issue search with `q` uses the same literal, case-insensitive comparison.
+For example, `ÅNGSTRÖM` matches `Ångström` in issue lists and group counts.
+`angstrom` does not match it.
 
 ## Frontend design approval
 
