@@ -476,6 +476,24 @@ class HandoffTests(unittest.TestCase):
             handoff.guard(str(installer / "tests" / "engineer_rehearse_handoff.py"))
         self.assertIn("is bytecode, not proved source", str(refused.exception))
 
+    def test_r6_a_one_slash_file_url_is_refused_and_git_starts_no_ssh(self):
+        import subprocess
+
+        ssh_ran = self.root / "ssh-ran"
+        mirror = self.root / "mirror.git"
+        handoff.git("init", "--quiet", "--bare", str(mirror))
+        args = SimpleNamespace(**{**vars(self.args), "subspace_repo": f"file:{mirror}"})
+        with self.assertRaises(SystemExit) as refused, patch("engineer_acceptance_update.require_disposable"):
+            handoff.rehearse(args, run=None, clock=lambda: 0, prepare=self.prepare, owner=self.owner)
+        self.assertIn("must be a file:// mirror", str(refused.exception))
+        probe = {"GIT_SSH_COMMAND": f"sh -c 'touch {ssh_ran}; exit 1'"}
+        with self.assertRaises(subprocess.CalledProcessError):  # and the harness's own Git refuses any transport
+            handoff.git("--git-dir", str(mirror), "fetch", f"file:{mirror}", env=probe)
+        with self.assertRaises(subprocess.CalledProcessError):
+            handoff.git("--git-dir", str(mirror), "ls-remote", "ssh://git@example.com/x.git", env=probe)
+        self.assertFalse(ssh_ran.exists())
+        handoff.git("--git-dir", str(mirror), "ls-remote", mirror.as_uri())  # file:// still works
+
     def test_without_the_disposable_marker_nothing_is_made(self):
         errors = StringIO()
         with redirect_stderr(errors):

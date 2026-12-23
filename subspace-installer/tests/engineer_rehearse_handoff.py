@@ -142,7 +142,8 @@ def git(*argv, cwd=None, stdin=None, env=None):
                  "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0",
                  "GIT_AUTHOR_NAME": "Rehearsal", "GIT_AUTHOR_EMAIL": "rehearsal@example.com",
                  "GIT_COMMITTER_NAME": "Rehearsal", "GIT_COMMITTER_EMAIL": "rehearsal@example.com", **(env or {})}
-        return subprocess.run(["git", "-c", "protocol.file.allow=always", *argv], cwd=cwd, env=clean, check=True,
+        return subprocess.run(["git", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", *argv], cwd=cwd,
+                              env=clean, check=True,
                               input=stdin, capture_output=True, text=True).stdout.strip()
 
 
@@ -384,7 +385,8 @@ def require_owned_mirrors(args, owner):
     name, uid = owner.name, owner.uid
     for repo in (args.subspace_repo, args.stargate_repo):
         parts = urlsplit(repo)
-        if parts.scheme != "file" or parts.netloc not in ("", "localhost"):
+        # Literally file://: Git reads file:/path as scp-style host:path, over ssh.
+        if not repo.startswith("file://") or parts.scheme != "file" or parts.netloc not in ("", "localhost"):
             sys.exit(f"engineer-rehearse-handoff: {repo} must be a file:// mirror owned by {name}: {NEEDS}")
         path = Path(unquote(parts.path))
         for directory in (path, *([path / ".git"] if os.path.lexists(path / ".git") else [])):
