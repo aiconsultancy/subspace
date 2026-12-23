@@ -42,6 +42,7 @@ lib/engineer_installed_pins.py lib/engineer_installed_pins.py 0644
 lib/engineer_drain.py lib/engineer_drain.py 0644
 lib/engineer_deploy_executor.py lib/engineer_deploy_executor.py 0644
 lib/engineer_retirement.py lib/engineer_retirement.py 0644
+lib/engineer_retirement_cli.py lib/engineer_retirement_cli.py 0644
 lib/engineer_deploy_apply.py lib/engineer_deploy_apply.py 0644
 lib/engineer_deploy_check.py lib/engineer_deploy_check.py 0644
 lib/engineer_deploy_proof_reader.py lib/engineer_deploy_proof_reader.py 0644
