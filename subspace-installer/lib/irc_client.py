@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import partial
 import socket
 import ssl
+import threading
 from time import monotonic
 from typing import NamedTuple
 
@@ -109,7 +110,7 @@ REGISTRATION_ERRORS = ("410", "421", "431", "432", "433", "436", "437", "461", "
 class IRC:
     def __init__(self, sock):
         self.sock = sock
-        self.stream = sock.makefile("rb")
+        self.buffer = b""  # Bytes received after the last complete line.
         self.caps = frozenset()
 
     def send(self, line):
@@ -121,20 +122,30 @@ class IRC:
         self.sock.sendall(payload)
 
     def read(self, deadline):
-        """The next server Line, answering PING, or None at the monotonic deadline. A line that is incomplete or
-        longer than IRCv3 allows (TAGS_LIMIT of tags, LINE_LIMIT for the rest), EOF and ERROR end the connection
-        (IrcError). The socket keeps TIMEOUT for other callers afterwards."""
+        """The next server Line, answering PING, or None at the monotonic deadline. Each receive waits only for the
+        time left, so a server trickling bytes cannot hold it past the deadline; a line still incomplete then is
+        dropped (IrcError). A line longer than IRCv3 allows (TAGS_LIMIT of tags, LINE_LIMIT for the rest), EOF and
+        ERROR end the connection (IrcError). The socket keeps TIMEOUT for other callers afterwards."""
         try:
-            while (remaining := deadline - monotonic()) > 0:
-                self.sock.settimeout(remaining)
-                try:
-                    raw = self.stream.readline(SERVER_LINE_LIMIT + 1)
-                except TimeoutError:
-                    return None
-                if not raw.endswith(b"\n") or len(raw) > SERVER_LINE_LIMIT:
-                    raise IrcError("IRC closed the connection or sent an incomplete or oversized line.")
+            while True:
+                end = self.buffer.find(b"\n")
+                if end < 0:
+                    if len(self.buffer) > SERVER_LINE_LIMIT:
+                        raise IrcError("IRC sent an oversized line.")
+                    if (remaining := deadline - monotonic()) <= 0:
+                        return self.cut_off()
+                    self.sock.settimeout(remaining)
+                    try:
+                        data = self.sock.recv(4096)
+                    except TimeoutError:
+                        return self.cut_off()
+                    if not data:
+                        raise IrcError("IRC closed the connection.")
+                    self.buffer += data
+                    continue
+                raw, self.buffer = self.buffer[:end + 1], self.buffer[end + 1:]
                 tagged, _, rest = raw.partition(b" ") if raw.startswith(b"@") else (b"", b"", raw)
-                if len(tagged) > TAGS_LIMIT or len(rest) > LINE_LIMIT:
+                if len(raw) > SERVER_LINE_LIMIT or len(tagged) > TAGS_LIMIT or len(rest) > LINE_LIMIT:
                     raise IrcError("IRC sent an oversized line.")
                 line = parse_line(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
                 if line.verb == "PING":
@@ -143,9 +154,15 @@ class IRC:
                     raise IrcError("IRC closed the connection.")
                 else:
                     return line
-            return None
         finally:
             self.sock.settimeout(TIMEOUT)
+
+    def cut_off(self):
+        """None at a deadline between lines; a partial line then is dropped and ends the connection."""
+        if self.buffer:
+            self.buffer = b""
+            raise IrcError("IRC line incomplete at the deadline.")
+        return None
 
     def wait(self, expected, errors=(), rejected_cap=False, deadline=None):
         """The first Line expected(verb, args, source) accepts, within TIMEOUT and the monotonic deadline if given."""
@@ -200,17 +217,60 @@ class IRC:
                   ("401", "403", "404", "411", "412", "451", "461"))
 
 
+def resolve(host_name, port_number, deadline):
+    """getaddrinfo for a TCP connection, in a thread bounded by the monotonic deadline: a late answer is refused."""
+    found = {}
+
+    def lookup():
+        try:
+            found["addresses"] = socket.getaddrinfo(host_name, port_number, type=socket.SOCK_STREAM)
+        except OSError as error:
+            found["error"] = error
+
+    worker = threading.Thread(target=lookup, daemon=True)
+    worker.start()
+    worker.join(max(0.0, deadline - monotonic()))
+    if worker.is_alive() or monotonic() >= deadline:
+        raise TimeoutError("The IRC host lookup did not finish in time.")
+    if "error" in found:
+        raise found["error"]
+    return found["addresses"]
+
+
+def open_socket(config, deadline):
+    """A TCP socket to the configured server, its lookup and each connect bounded by the monotonic deadline."""
+    error = None
+    for family, kind, proto, _, address in resolve(config.host, config.port, deadline):
+        if (remaining := deadline - monotonic()) <= 0:
+            break
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(remaining)
+            sock.connect(address)
+            return sock
+        except OSError as failed:
+            sock.close()
+            error = failed
+    raise error or TimeoutError("The IRC connection did not open in time.")
+
+
 @contextmanager
-def server_socket(config: IrcSettings, timeout=TIMEOUT):
-    """A connection to the configured server, through TLS when it is on, checked against caFile if given."""
-    with socket.create_connection((config.host, config.port), timeout=timeout) as sock:
+def server_socket(config: IrcSettings, timeout=TIMEOUT, deadline=None):
+    """A connection to the configured server, through TLS when it is on, checked against caFile if given. With a
+    monotonic deadline, the lookup, the connect and the TLS handshake all end by it; else each gets timeout."""
+    sock = (socket.create_connection((config.host, config.port), timeout=timeout) if deadline is None
+            else open_socket(config, deadline))
+    with sock:
         if not config.tls:
             yield sock
             return
         context = ssl.create_default_context()
         if config.ca_file is not None:
             context.load_verify_locations(cafile=config.ca_file)
-        with context.wrap_socket(sock, server_hostname=config.host) as secure:
+        with context.wrap_socket(sock, server_hostname=config.host, do_handshake_on_connect=False) as secure:
+            if deadline is not None:
+                secure.settimeout(max(0.001, deadline - monotonic()))
+            secure.do_handshake()
             yield secure
 
 
@@ -218,10 +278,8 @@ def server_socket(config: IrcSettings, timeout=TIMEOUT):
 def connection(config: IrcSettings, realname, *, caps=ANNOUNCE_CAPS, join=True, deadline=None):
     """A signed-in connection that has joined the configured channel unless join is False. With a monotonic deadline,
     connecting and every registration step end by it (IrcError or OSError)."""
-    timeout = TIMEOUT if deadline is None else max(0.001, min(TIMEOUT, deadline - monotonic()))
-    with server_socket(config, timeout=timeout) as sock:
+    with server_socket(config, deadline=deadline) as sock:
         irc = IRC(sock)
-        with irc.stream:
-            irc.register(config.account, config.password, config.channel if join else None, realname, caps=caps,
-                         deadline=deadline)
-            yield irc
+        irc.register(config.account, config.password, config.channel if join else None, realname, caps=caps,
+                     deadline=deadline)
+        yield irc

@@ -5,8 +5,9 @@ from pathlib import Path
 import socket
 import sys
 import threading
-from time import monotonic
+from time import monotonic, sleep
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import irc_client  # noqa: E402
@@ -48,12 +49,38 @@ class FramingTest(Socketpair):
             with self.subTest(data=data[:20]):
                 client, server = socket.socketpair()
                 irc = irc_client.IRC(client)
-                server.sendall(data)
-                server.shutdown(socket.SHUT_WR)
+
+                def write(data=data, server=server):
+                    # A concurrent writer: a socketpair's buffer may be smaller than the data (macOS).
+                    try:
+                        server.sendall(data)
+                        server.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass  # The reader refused the line and closed first.
+
+                writer = threading.Thread(target=write, daemon=True)
+                writer.start()
                 with self.assertRaises(irc_client.IrcError):
-                    irc.read(monotonic() + 1)
+                    irc.read(monotonic() + 2)
                 client.close()
+                writer.join(2)
                 server.close()
+                self.assertFalse(writer.is_alive())
+
+    def test_a_partial_line_at_the_deadline_is_dropped(self):
+        self.server.sendall(b":srv NOTICE x :par")
+        with self.assertRaisesRegex(irc_client.IrcError, "incomplete at the deadline"):
+            self.irc.read(monotonic() + 0.1)
+
+    def test_a_slow_host_lookup_is_refused_at_the_deadline(self):
+        def slow(*_args, **_kwargs):
+            sleep(1)
+            return []
+
+        start = monotonic()
+        with unittest.mock.patch.object(irc_client.socket, "getaddrinfo", slow), self.assertRaises(TimeoutError):
+            irc_client.resolve("irc.example.com", 6697, monotonic() + 0.1)
+        self.assertLess(monotonic() - start, 0.5)
 
     def test_wait_returns_the_matched_line_and_honours_a_deadline(self):
         self.server.sendall(b":srv CAP * ACK :message-tags account-tag\r\n")

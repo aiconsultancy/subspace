@@ -21,16 +21,19 @@ from irc_client import IrcError, IrcSettings, connection
 TAG = "+stargate/engineer-probe"
 # The capabilities the probe needs: SASL, tags on TAGMSG and the server's account tag on each message.
 CAPS = ("sasl", "message-tags", "account-tag")
-STATES = frozenset({"ok", "unknown", "failed"})
 REASONS = frozenset({"ok", "quota", "auth", "timeout", "provider", "network", "busy", "unsupported", "unreached",
                      "model", "nonce"})
-# What a valid answer proves: True is a round trip, False the officer down. Any other valid answer proves neither.
-OUTCOMES = {("ok", "ok"): True, ("failed", "unreached"): False, ("failed", "model"): False}
+FAILED_REASONS = frozenset({"unreached", "model"})
+# Every valid (verdict, reason) pair and what it proves: True a round trip, False the officer down (its gateway's own
+# failed answer), None neither. Any other pair, such as ok,quota, is not a valid answer and is ignored. The server's
+# ERR_NOSUCHNICK proves neither either: a nick absent from IRC is not proof that the officer's account is down unless
+# the account is bound to that one nick, which this module does not establish.
+OUTCOMES = {("ok", "ok"): True, **{("failed", reason): False for reason in FAILED_REASONS},
+            **{("unknown", reason): None for reason in REASONS - FAILED_REASONS - {"ok"}}}
 IGNORED = object()  # A line that is not a valid answer to this ask.
-ABSENT = object()  # The server said the officer's nick is not on IRC.
+ABSENT = object()  # The server said the officer's nick is not on IRC: ask again, it may come back.
 NO_SUCH_NICK = "401"
 RETRY = 5  # seconds between asks while the officer's nick is absent
-FRESH = 1  # seconds: an absence counts as down only when observed this close to the deadline
 REALNAME = "Subspace Chief Engineer"
 
 
@@ -53,9 +56,9 @@ def answer(value, nonce):
     """The outcome of one probe tag value for nonce: True, False, None for a valid answer that proves neither, or
     IGNORED for anything that is not a valid answer to this ask."""
     parts = (value or "").split(",")
-    if len(parts) != 3 or parts[1] != nonce or parts[0] not in STATES or parts[2] not in REASONS:
+    if len(parts) != 3 or parts[1] != nonce:
         return IGNORED
-    return OUTCOMES.get((parts[0], parts[2]))
+    return OUTCOMES.get((parts[0], parts[2]), IGNORED)
 
 
 def listen(irc, nick, nonce, engineer, officer, until):
@@ -91,17 +94,14 @@ def round_trip(config, officer_account, *, deadline=120, settings=None):
     nonce = secrets.token_hex(16)
     try:
         with connection(irc_config, REALNAME, caps=CAPS, join=False, deadline=end) as irc:
-            if end - monotonic() < RETRY + FRESH:
-                return None  # Registration used the budget: too little time left to observe the whole window.
             while True:
                 irc.tagmsg(nick, {TAG: f"ask,{nonce}"})
                 found = listen(irc, nick, nonce, irc_config.account, officer_account, end)
                 if found is not ABSENT:
                     return found
-                left = end - monotonic()
-                if left <= FRESH:
-                    return False  # Absent at every ask, the last one at the end of the window: the officer is down.
-                # Ask again by the end, so the window ends with a fresh observation; one too late proves nothing.
-                sleep(min(RETRY, max(0.0, left - FRESH)))
+                # The nick is absent, which proves nothing: ask again while the deadline allows, in case it returns.
+                if (left := end - monotonic()) <= 0:
+                    return None
+                sleep(min(RETRY, left))
     except (OSError, IrcError):
         return None

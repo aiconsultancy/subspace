@@ -310,16 +310,15 @@ class ProtocolTest(TestCase):
         client, server = socket.socketpair()
         with client, server:
             connection = irc_client.IRC(client)
-            with connection.stream:
-                for char in ("\r", "\n", "\0"):
-                    with self.assertRaisesRegex(irc_client.IrcError, "line break or NUL"):
-                        connection.send("PRIVMSG #test :first" + char + "second")
-                server.sendall(b":localhost 422 bot :MOTD missing\r\n:localhost 366 bot #test :End of NAMES\r\n")
-                connection.wait(lambda verb, *_: verb == "366", ("403", "473"))
-                for code in (902, 904, 905, 906):
-                    server.sendall(f":localhost {code} bot :SASL failure\r\n".encode())
-                    with self.assertRaisesRegex(irc_client.IrcError, "IRC rejected"):
-                        connection.wait(lambda verb, *_: verb == "903", (str(code),))
+            for char in ("\r", "\n", "\0"):
+                with self.assertRaisesRegex(irc_client.IrcError, "line break or NUL"):
+                    connection.send("PRIVMSG #test :first" + char + "second")
+            server.sendall(b":localhost 422 bot :MOTD missing\r\n:localhost 366 bot #test :End of NAMES\r\n")
+            connection.wait(lambda verb, *_: verb == "366", ("403", "473"))
+            for code in (902, 904, 905, 906):
+                server.sendall(f":localhost {code} bot :SASL failure\r\n".encode())
+                with self.assertRaisesRegex(irc_client.IrcError, "IRC rejected"):
+                    connection.wait(lambda verb, *_: verb == "903", (str(code),))
 
 
 class ConfigTest(TestCase):
