@@ -25,13 +25,13 @@ every call unavailable. Standard library only."""
 
 from dataclasses import dataclass
 import hashlib
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import ipaddress
 import json
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPHandler, HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from engineer_update_policy import Reason
 
@@ -199,6 +199,40 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class ReservationFailed(Exception):
+    """Carry a local callback error across urllib's network error conversion."""
+
+
+class ReserveOnConnect:
+    """A failed DNS lookup, connection or TLS handshake cannot have sent a proposal."""
+    def connect(self):
+        super().connect()
+        if self.reserve:
+            try:
+                self.reserve()
+            except (OSError, ValueError, HTTPException) as error:
+                raise ReservationFailed() from error
+
+
+class DirectHTTP(ReserveOnConnect, HTTPConnection):
+    pass
+
+
+class DirectHTTPS(ReserveOnConnect, HTTPSConnection):
+    pass
+
+
+class DirectHandler(HTTPHandler, HTTPSHandler):
+    def do_open(self, _connection, request, **kwargs):
+        def connection(host, **options):
+            transport = DirectHTTPS if request.type == "https" else DirectHTTP
+            client = transport(host, **options)
+            client.reserve = request.reserve
+            return client
+
+        return super().do_open(connection, request, **kwargs)
+
+
 class DecisionsClient:
     """The few Decisions API calls the Engineer makes, each signed with the credential's bearer token."""
 
@@ -212,10 +246,12 @@ class DecisionsClient:
         request = Request(self.base + path, method=method, data=None if body is None else json.dumps(body).encode(),
                           headers={"Accept": "application/json", "Content-Type": "application/json",
                                    "Authorization": f"Bearer {self.credential()}"})
+        send = self.open
         if before_send is not None:
-            before_send()
+            request.reserve = before_send
+            send = build_opener(ProxyHandler({}), NoRedirect(), DirectHandler()).open
         try:
-            with self.open(request, timeout=self.timeout) as response:
+            with send(request, timeout=self.timeout) as response:
                 raw = response.read(4 * 1024 * 1024 + 1)
                 if len(raw) > 4 * 1024 * 1024:
                     raise DecisionsUnavailable("Decisions API response too large")
@@ -223,6 +259,8 @@ class DecisionsClient:
                 if not isinstance(result, dict):
                     raise DecisionsUnavailable("Expected a Decisions API object")
                 return result
+        except ReservationFailed as error:
+            raise error.__cause__ from None
         except HTTPError as error:
             with error:
                 if method == "GET" and error.code == 404:
@@ -237,6 +275,10 @@ class DecisionsClient:
 
     def find(self, project_id, decision_tag):
         """The project's decision tagged decision_tag, or None."""
+        return next(self.matches(project_id, decision_tag), None)
+
+    def matches(self, project_id, decision_tag):
+        """Yield matches across bounded pages. Tags are not unique."""
         cursor = None
         for _ in range(SEARCH_PAGES):
             query = {"project": project_id, "tag": decision_tag, **({"cursor": cursor} if cursor else {})}
@@ -248,7 +290,7 @@ class DecisionsClient:
                 if not isinstance(item, dict) or not isinstance(item.get("tags"), list):
                     raise DecisionsUnavailable("Expected a tagged decision")
                 if decision_tag in item["tags"]:
-                    return item
+                    yield item
             cursor = page.get("nextCursor")
             if not cursor:
                 return None
@@ -379,7 +421,10 @@ def poll(client, decision_id, options, seen_version, *, observe=None):
     Closed once it is rejected, withdrawn or superseded. InvalidDecision for anything else: another decision's ID, a
     version that is not an integer or is older than seen_version, a status that is not one of STATUSES, a selected
     option that was not offered, or an accepted decision without one."""
-    decision = client.get(decision_id)
+    return read_detail(client.get(decision_id), decision_id, options, seen_version, observe)
+
+
+def read_detail(decision, decision_id, options, seen_version, observe=None):
     status, selected, version = decision.get("status"), decision.get("selectedOptionId"), decision.get("version")
     if decision.get("id") != decision_id:
         raise InvalidDecision("The Decisions API returned another decision")
