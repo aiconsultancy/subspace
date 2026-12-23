@@ -1,3 +1,4 @@
+import type { AllocateRank } from "../issue-page/ranks";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { SchemaError } from "effect/Schema";
@@ -35,6 +36,7 @@ export type IssueCreateStore = ProjectReads & {
     createdById: string,
     idempotencyKey: string,
   ) => Query<{ readonly id: string; readonly projectId: string } | undefined>;
+  readonly allocateRank: AllocateRank;
   readonly fleet: FleetOwnershipReads;
   readonly frontend: Pick<HumanApprovalReads, "frontendLabel">;
   readonly activeUsers: (ids: readonly string[]) => Query<readonly Member[]>;

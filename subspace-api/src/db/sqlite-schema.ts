@@ -1,3 +1,4 @@
+import { issueDueOrderSqlite, rankStep } from "../issue-order";
 import { commentKinds, discussionKinds } from "../comment-kinds";
 import type { ApprovalProgress, HumanApprovalRules } from "../human-approval-rules";
 import { sql } from "drizzle-orm";
@@ -1075,6 +1076,8 @@ export const issues = sqliteTable(
     organisationId: organisationId(),
     projectId: uuid("project_id").notNull(),
     number: integer().notNull(),
+    projectRank: integer("project_rank").notNull().default(rankStep),
+    subIssueRank: integer("sub_issue_rank"),
     identifier: text().notNull(),
     type: text({ enum: issueTypes }).notNull().default("issue"),
     title: text().notNull(),
@@ -1134,7 +1137,8 @@ export const issues = sqliteTable(
     index("issues_priority_order_idx").on(
       t.organisationId,
       priorityOrder(t.priority),
-      timeDescending(t.createdAt),
+      issueDueOrderSqlite(t.dueDate),
+      t.createdAt,
       t.id,
     ),
     index("issues_activity_order_idx").on(
@@ -1144,11 +1148,12 @@ export const issues = sqliteTable(
       t.id,
     ),
     index("issues_activity_since_idx").on(t.organisationId, t.lastActivityAt),
-    index("issues_manual_order_idx").on(t.organisationId, t.number, t.id),
+    index("issues_manual_order_idx").on(t.organisationId, t.projectRank, t.id),
+    index("issues_project_order_idx").on(t.organisationId, t.projectId, t.projectRank, t.id),
     index("issues_ready_for_agents_idx")
       .on(t.organisationId)
       .where(sql`${t.readyForAgents} and ${t.assigneeId} is null and ${t.archivedAt} is null`),
-    index("issues_parent_order_idx").on(t.organisationId, t.parentId, t.number, t.id),
+    index("issues_parent_order_idx").on(t.organisationId, t.parentId, t.subIssueRank, t.id),
     foreignKey({
       columns: [t.organisationId, t.projectId],
       foreignColumns: [projects.organisationId, projects.id],

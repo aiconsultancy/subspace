@@ -1,3 +1,4 @@
+import { allocateRankWith } from "../issue-page/ranks";
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
@@ -31,6 +32,7 @@ type Db = (typeof Database)["Service"];
 export function issueCreatePostgres(db: Db, member: Member): IssueCreateStore {
   const org = member.organisationId;
   return {
+    allocateRank: allocateRankWith(org, (query) => db.execute(query, "objects")),
     ...projectAccessPostgres(db),
     ...issueLabelQueries(
       <Row extends object>(query: SQL) => db.execute<Row>(query, "objects"),

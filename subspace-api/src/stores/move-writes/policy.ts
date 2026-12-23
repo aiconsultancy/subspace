@@ -38,7 +38,11 @@ export function moveIssueWith(
       plan.issues.map((row) => ({ identifier: row.oldIdentifier, issueId: row.id })),
     );
     for (const [index, row] of plan.issues.entries()) {
-      yield* store.moveIssue(row.id, changeFor(plan.destination.id, plan.firstNumber + index, row));
+      const projectRank = yield* store.allocateRank({ projectId: plan.destination.id });
+      yield* store.moveIssue(
+        row.id,
+        changeFor(plan.destination.id, plan.firstNumber + index, row, projectRank),
+      );
       yield* store.recordMoved(row.id, {
         oldIdentifier: row.oldIdentifier,
         newIdentifier: row.newIdentifier,
@@ -51,9 +55,15 @@ export function moveIssueWith(
   });
 }
 
-function changeFor(projectId: string, number: number, row: MoveItem): MoveChange {
+function changeFor(
+  projectId: string,
+  number: number,
+  row: MoveItem,
+  projectRank: number,
+): MoveChange {
   return {
     projectId,
+    projectRank,
     identifier: row.newIdentifier,
     number,
     stateId: row.stateId,
@@ -61,7 +71,7 @@ function changeFor(projectId: string, number: number, row: MoveItem): MoveChange
     cycleJoinedAt: null,
     milestoneId: null,
     estimate: row.estimateCleared ? null : undefined,
-    ...(row.parentDetached ? { parentId: null } : {}),
+    ...(row.parentDetached ? { parentId: null, subIssueRank: null } : {}),
     version: row.version + 1,
   };
 }

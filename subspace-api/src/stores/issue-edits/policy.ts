@@ -1,3 +1,4 @@
+import { issueRanks } from "../issue-page/ranks";
 import { Effect } from "effect";
 import { withCrew } from "../../crew";
 import { estimatePoints } from "../../estimates";
@@ -149,6 +150,8 @@ export function editIssueWith(
       primaryFleetDispatch,
       labelIds,
       parentId,
+      projectPosition,
+      subIssuePosition,
       relations,
       assignUnassignedChildren,
       moveOpenChildren,
@@ -165,6 +168,8 @@ export function editIssueWith(
       Object.keys(editable).length === 0 &&
       labelIds === undefined &&
       parentId === undefined &&
+      projectPosition === undefined &&
+      subIssuePosition === undefined &&
       relations === undefined
     ) {
       return yield* Effect.fail(problem(400, "Supply an issue field to update."));
@@ -257,10 +262,22 @@ export function editIssueWith(
     }
     yield* planningRefsWith(store, issue.projectId, editable);
     const parent = yield* linkParentWith(store, member, parentId, issue.id);
+    if (subIssuePosition && parent === undefined && issue.parentId)
+      yield* linkParentWith(store, member, issue.parentId, issue.id);
+    const ranks = yield* issueRanks(
+      store,
+      member,
+      project.id,
+      parent,
+      projectPosition,
+      subIssuePosition,
+      issue,
+    );
     const updated = yield* store.updateIssue(
       issue.id,
       {
         ...editable,
+        ...ranks,
         ...(tracker && { stateId: undefined }),
         ...(editable.cycleId !== undefined && editable.cycleId !== issue.cycleId
           ? { cycleJoinedAt: editable.cycleId ? new Date() : null }

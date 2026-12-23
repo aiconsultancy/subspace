@@ -88,6 +88,8 @@ function issue(
     projectId,
     stateId,
     number,
+    projectRank: number,
+    subIssueRank: fields.parentId ? number : null,
     identifier: `${key}-${number}`,
     createdById: ids.ada,
     createdAt: at(number),

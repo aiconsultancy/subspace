@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { and, eq, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import { EditIssue, NewIssue } from "../src/issue-contract";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
 import { sqliteReadSnapshot } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { IssueFilter } from "../src/issue-filter";
-import { listIssues } from "../src/issues";
+import { createIssue, editIssue, getIssue, listIssues } from "../src/issues";
+import type { Member } from "../src/identity";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { cursorAfter } from "../src/paging";
 import * as postgres from "../src/schema";
 import { issueCursorScope } from "../src/stores/issue-page/cursor";
@@ -34,6 +37,7 @@ function fixture() {
         leadId: ownerId,
         createdByUserId: ownerId,
         defaultStateId: stateId,
+        nextIssueNumber: 5,
       },
       state: {
         id: stateId,
@@ -51,6 +55,7 @@ function fixture() {
         stateId,
         createdById: ownerId,
         number,
+        projectRank: number,
         identifier: `${key}-${number}`,
         title: "Example issue",
         summary: "A sample issue",
@@ -107,12 +112,140 @@ function verifyPages(list: List) {
   });
 }
 
+test("REST and MCP require exactly one position", () => {
+  for (const options of [{}, { onExcessProperty: "error" }] as const) {
+    for (const position of [
+      {},
+      { at: "first", before: "OWN-2" },
+      { before: "OWN-1", after: "OWN-2" },
+      { at: "last", after: null },
+    ]) {
+      expect(
+        Schema.decodeUnknownOption(EditIssue, options)({ version: 1, projectPosition: position })
+          ._tag,
+      ).toBe("None");
+      expect(
+        Schema.decodeUnknownOption(
+          NewIssue,
+          options,
+        )({
+          projectId: crypto.randomUUID(),
+          title: "Child",
+          summary: "Example",
+          subIssuePosition: position,
+        })._tag,
+      ).toBe("None");
+    }
+  }
+});
+
+function verifyPositions(owner: Member, projectId: string) {
+  return Effect.gen(function* () {
+    const manual = (parent?: string) =>
+      listIssues(owner, { order: "manual", parent }).pipe(
+        Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
+      );
+    const first = yield* listIssues(owner, { order: "manual", limit: 1 });
+    for (const order of ["manual", "priority"] as const) {
+      // Previous releases encoded the number or the descending creation timestamp.
+      const legacy = { org: owner.organisationId, actor: owner.id, order, includeArchived: false };
+      const key = order === "manual" ? "000000000001" : "2:9005400000000000";
+      const cursor = cursorAfter(legacy, `${key}:${first.items[0]!.id}`);
+      expect(yield* Effect.flip(listIssues(owner, { order, cursor }))).toMatchObject({
+        status: 400,
+      });
+    }
+    const input = {
+      projectId,
+      title: "Work",
+      summary: "Order test",
+      parentId: "OWN-4",
+      priority: 2,
+    };
+    // Initial ranks 1 and 2 have no gap. Compact in the transaction, then resume at the live anchor.
+    const a = yield* createIssue(owner, { ...input, projectPosition: { after: "OWN-1" } });
+    expect(
+      (yield* listIssues(owner, { order: "manual", cursor: first.nextCursor!, limit: 1 })).items[0]!
+        .id,
+    ).toBe(a.id);
+    expect((yield* getIssue(owner, "OWN-1")).version).toBe(1);
+    const b = yield* createIssue(owner, {
+      ...input,
+      subIssuePosition: { before: a.id },
+      dueDate: "9999-12-31",
+    });
+    const c = yield* createIssue(owner, { ...input, dueDate: "1969-12-31" });
+    expect(yield* manual()).toEqual([
+      "OWN-1",
+      a.identifier,
+      "OWN-2",
+      "OWN-3",
+      "OWN-4",
+      b.identifier,
+      c.identifier,
+    ]);
+    expect(yield* manual(input.parentId)).toEqual([b.identifier, a.identifier, c.identifier]);
+    const priority = { order: "priority", parent: input.parentId, limit: 1 } as const;
+    const early = yield* listIssues(owner, priority);
+    const later = yield* listIssues(owner, { ...priority, cursor: early.nextCursor! });
+    const undated = yield* listIssues(owner, { ...priority, cursor: later.nextCursor! });
+    expect([early, later, undated].map((page) => page.items[0]!.id)).toEqual([c.id, b.id, a.id]);
+    const changed = yield* editIssue(owner, c.id, {
+      version: c.version,
+      projectPosition: { at: "last" },
+      subIssuePosition: { at: "first" },
+    });
+    expect((yield* getIssue(owner, input.parentId)).children!.items.map(({ id }) => id)).toEqual([
+      c.id,
+      b.id,
+      a.id,
+    ]);
+    const page = yield* listIssues(owner, { order: "manual", parent: input.parentId, limit: 1 });
+    const moved = yield* editIssue(owner, c.id, { version: changed.version, parentId: "OWN-3" });
+    expect(moved.projectRank).toBe(changed.projectRank);
+    expect(yield* manual("OWN-3")).toEqual([c.identifier]);
+    expect(
+      (yield* listIssues(owner, {
+        order: "manual",
+        parent: input.parentId,
+        cursor: page.nextCursor!,
+      })).items.map(({ id }) => id),
+    ).toEqual([b.id, a.id]);
+    expect(
+      yield* Effect.flip(
+        editIssue(owner, c.id, { version: moved.version, subIssuePosition: { after: b.id } }),
+      ),
+    ).toMatchObject({ status: 400 });
+    const detached = yield* editIssue(owner, c.id, { version: moved.version, parentId: null });
+    expect(detached.subIssueRank).toBeNull();
+    expect(
+      yield* Effect.flip(
+        editIssue(owner, c.id, { version: detached.version, subIssuePosition: { at: "first" } }),
+      ),
+    ).toMatchObject({ status: 400 });
+    const place = { before: "OWN-2" };
+    const moves = yield* Effect.all(
+      [a, b].map((row) =>
+        editIssue(owner, row.id, { version: row.version, projectPosition: place }),
+      ),
+      { concurrency: 2 },
+    );
+    expect(new Set(moves.map((row) => row.projectRank)).size).toBe(2);
+    const ordered = yield* manual();
+    expect(ordered.slice(1, 3).sort()).toEqual([a.identifier, b.identifier]);
+    expect(
+      yield* Effect.flip(editIssue(owner, a.id, { version: a.version, projectPosition: place })),
+    ).toMatchObject({ status: 409 });
+    return ordered[1]!;
+  });
+}
+
 test("SQLite issue pages keep stable ties, scope and continuations", () =>
   withSqlite((db) =>
     Effect.gen(function* () {
       const rows = fixture();
       yield* db.insert(sqlite.organisations).values(rows.organisations);
-      yield* db.insert(sqlite.users).values(rows.members);
+      const [owner] = yield* db.insert(sqlite.users).values(rows.members).returning();
       yield* db.insert(sqlite.projects).values(rows.projects);
       yield* db
         .insert(sqlite.states)
@@ -144,6 +277,15 @@ test("SQLite issue pages keep stable ties, scope and continuations", () =>
         status: 400,
         detail: "The cursor position is invalid.",
       });
+      const expectedNext = yield* verifyPositions(owner!, rows.projects[0]!.id).pipe(
+        Effect.provideService(SelectedDatabase, {
+          backend: "sqlite",
+          ...sqliteIssueActivity(db, () => Effect.void),
+        }),
+      );
+      const manual = yield* list("manual");
+      yield* db.delete(sqlite.issues).where(eq(sqlite.issues.id, rows.issues[0]!.id));
+      expect((yield* list("manual", manual.nextCursor!)).items[0]!.identifier).toBe(expectedNext);
       yield* db.delete(sqlite.issues).where(eq(sqlite.issues.id, rows.issues[1]!.id));
       expect(
         (yield* list("created", first.nextCursor!)).items.map(({ identifier }) => identifier),
@@ -164,10 +306,18 @@ describe.skipIf(!testDatabase)("PostgreSQL issue pages", () => {
           yield* db.insert(postgres.projects).values(rows.projects);
           yield* db.insert(postgres.states).values(rows.states);
           yield* db.insert(postgres.issues).values(rows.issues);
-          yield* verifyPages((order, cursor) =>
+          const list: List = (order, cursor) =>
             listIssues(owner!, { order, cursor, limit: 1 }).pipe(
               Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
-            ),
+            );
+          yield* verifyPages(list);
+          const expectedNext = yield* verifyPositions(owner!, rows.projects[0]!.id).pipe(
+            Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
+          );
+          const first = yield* list("manual");
+          yield* db.delete(postgres.issues).where(eq(postgres.issues.id, rows.issues[0]!.id));
+          expect((yield* list("manual", first.nextCursor!)).items[0]!.identifier).toBe(
+            expectedNext,
           );
         }).pipe(Effect.provide(databaseLayer(database.url))),
       );

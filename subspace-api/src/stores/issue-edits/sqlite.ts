@@ -55,6 +55,7 @@ export function issueEditsSqlite(
       );
   };
   const {
+    allocateRank,
     activeUsers,
     requirePeople,
     state,
@@ -71,6 +72,7 @@ export function issueEditsSqlite(
     fleet,
   } = issueCreateSqlite(tx, member, append);
   return {
+    allocateRank,
     activeUsers,
     requirePeople,
     state,

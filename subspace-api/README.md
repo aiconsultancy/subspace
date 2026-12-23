@@ -196,6 +196,41 @@ issues without a dedicated tracker as children by setting their `parentId` to
 the tracker's ID or issue key. Keep its title so agents can find it. Its state follows
 its children, so completing all the children can close the tracker until new work is filed.
 
+## Issue order
+
+`GET /api/v1/issues?order=manual` uses each issue's `projectRank`. Add
+`parent=APP-7` or a parent UUID to use `subIssueRank` among its children.
+The two orders are independent. With `parent=none`, top-level issues keep
+their project order. The issue UUID breaks ties across projects.
+
+On create or PATCH, use `projectPosition` for the project list and
+`subIssuePosition` for a child within its parent. Each accepts exactly one
+of `{"at":"first"}`, `{"at":"last"}`, `{"before":"APP-8"}` or
+`{"after":"APP-8"}`. A neighbour must be a different, visible issue in
+the same list. Its UUID also works. Include the current issue `version` on
+PATCH. For example, to move a child to the top of another parent's list
+while keeping its project position, send the following body.
+
+```json
+{ "version": 3, "parentId": "APP-7", "subIssuePosition": { "at": "first" } }
+```
+
+New issues and issues joining another list go last unless positioned.
+Detaching a child clears its sibling rank. Sibling moves require write
+access to the parent as well as the child. Read the issue again after a
+409 conflict. Ranks are server-managed and can change when space runs out
+between neighbours. Use issue keys or IDs for moves.
+
+`order=priority` places urgent work first and unprioritised work last.
+Within each priority, the earliest due date comes first, followed by
+undated work. Older issues win remaining ties, then the UUID.
+
+Apply `bun run db:migrate` before starting the new API. The migration
+preserves the previous issue-number order. Restart manual and priority
+pages from the beginning after upgrading. On later pages, keep the same
+filters. Manual pagination follows the last issue's current rank while it
+still matches and uses the saved rank if the issue leaves the list.
+
 ## Planning and activity reads
 
 `GET /api/v1/projects/{project}/milestones` includes the project-wide

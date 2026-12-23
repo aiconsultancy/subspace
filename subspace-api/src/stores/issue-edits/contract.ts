@@ -62,6 +62,8 @@ export type IssueChange = {
   readonly relayedCrew?: RelayedCrew | null;
   readonly readyForAgents?: boolean;
   readonly fleetOffer?: IssueEditRow["fleetOffer"];
+  readonly projectRank?: number;
+  readonly subIssueRank?: number | null;
   readonly parentId?: string | null;
   readonly startedAt?: Date | null;
   readonly completedAt?: Date | null;
@@ -78,6 +80,7 @@ export type IssueChange = {
  */
 export type IssueEditStore = Pick<
   IssueCreateStore,
+  | "allocateRank"
   | "activeUsers"
   | "requirePeople"
   | "state"

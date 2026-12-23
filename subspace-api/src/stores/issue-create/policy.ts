@@ -1,3 +1,4 @@
+import { issueRanks } from "../issue-page/ranks";
 import { Effect } from "effect";
 import { withCrew } from "../../crew";
 import { estimatePoints } from "../../estimates";
@@ -164,7 +165,15 @@ export function createIssueWith(
         return existing.id;
       }
     }
-    const { projectId, labelIds, parentId, relations, ...editable } = payload;
+    const {
+      projectId,
+      labelIds,
+      parentId,
+      projectPosition,
+      subIssuePosition,
+      relations,
+      ...editable
+    } = payload;
     const actor = yield* withCrew(member, payload.relayedCrew);
     const { project } = yield* readProjectForWriteWith(store, member, projectId);
     if (project.archivedAt)
@@ -202,6 +211,7 @@ export function createIssueWith(
     const number = counter.nextIssueNumber - 1;
     const issue = yield* store.insert({
       ...editable,
+      ...(yield* issueRanks(store, member, project.id, parent, projectPosition, subIssuePosition)),
       ...datesForState(state),
       readyForAgents: ready.readyForAgents,
       organisationId: member.organisationId,

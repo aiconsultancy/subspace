@@ -136,6 +136,8 @@ export function summaryOf(issue: IssueRecord) {
     labels: labelsOf(issue),
     milestoneId: issue.milestoneId,
     parentId: issue.parentId,
+    projectRank: issue.number,
+    subIssueRank: issue.parentId === null ? null : issue.number,
     blocked: isBlocked(issue),
     archivedAt: issue.archivedAt,
     createdAt: issue.createdAt,

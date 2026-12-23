@@ -1,3 +1,4 @@
+import { allocateRankWith } from "../issue-page/ranks";
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import * as sqlite from "../../db/sqlite-schema";
@@ -41,6 +42,7 @@ export function issueCreateSqlite(
 ): IssueCreateStore {
   const org = canonicalId(member.organisationId);
   return {
+    allocateRank: allocateRankWith(org, (query) => tx.all(query)),
     ...projectAccessSqlite(tx),
     ...issueLabelQueries(<Row extends object>(query: SQL) => tx.all<Row>(query), sqlite, org),
     creation: (createdById, idempotencyKey) =>

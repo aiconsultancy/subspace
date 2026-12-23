@@ -93,6 +93,8 @@ const issue = (id: string, number: number, fields: Partial<IssueInsert> = {}): I
   organisationId: ORG,
   projectId: PROJECT,
   number,
+  projectRank: number,
+  subIssueRank: fields.parentId ? number : null,
   identifier: `DET-${number}`,
   title: `Detail ${number}`,
   summary: "Detail fixture",
@@ -315,7 +317,10 @@ function seedPostgres(db: PgDatabase, f: Fixture) {
     yield* db.insert(postgres.states).values(f.states);
     yield* db.insert(postgres.issues).values(f.issues);
     yield* Effect.forEach(f.parents, ([child, parent]) =>
-      db.update(postgres.issues).set({ parentId: parent }).where(eq(postgres.issues.id, child)),
+      db
+        .update(postgres.issues)
+        .set({ parentId: parent, subIssueRank: postgres.issues.number })
+        .where(eq(postgres.issues.id, child)),
     );
     yield* db.insert(postgres.issueAliases).values(f.aliases);
     yield* db.insert(postgres.issueRelations).values(f.relations);
@@ -336,7 +341,10 @@ function seedSqlite(db: SqliteDatabase, f: Fixture) {
       .insert(sqlite.issues)
       .values(f.issues.map((row) => ({ ...row, ...issueTextValues(row) })));
     yield* Effect.forEach(f.parents, ([child, parent]) =>
-      db.update(sqlite.issues).set({ parentId: parent }).where(eq(sqlite.issues.id, child)),
+      db
+        .update(sqlite.issues)
+        .set({ parentId: parent, subIssueRank: sqlite.issues.number })
+        .where(eq(sqlite.issues.id, child)),
     );
     yield* db.insert(sqlite.issueAliases).values(f.aliases);
     yield* db.insert(sqlite.issueRelations).values(f.relations);
@@ -421,7 +429,7 @@ function defineScenarios(getBackend: () => Backend) {
     );
   }, 20000);
 
-  test("active children page in number order, leave archived children out and continue", async () => {
+  test("active children page in sibling order, leave archived children out and continue", async () => {
     const { detail, children } = getBackend();
     const parent = value(await detail(local, DETAIL));
     expect(parent.children.items.map(({ identifier }) => identifier)).toEqual(
