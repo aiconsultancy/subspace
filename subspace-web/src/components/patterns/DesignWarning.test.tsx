@@ -231,7 +231,7 @@ describe("Design context", { timeout: 30_000 }, () => {
         HttpResponse.json({ ...record, primaryIssueId: original.issueId }),
       ),
     );
-    const { live } = await renderLive(ordinary);
+    const { live, services } = await renderLive(ordinary);
     await screen.findByRole("button", { name: /^sessions\.png,/u });
     await user.selectOptions(
       gallery().getByRole("combobox", { name: "Design round" }),
@@ -247,7 +247,14 @@ describe("Design context", { timeout: 30_000 }, () => {
         }),
       ),
     );
-    live.decisionChanged();
+    const { body: other } = await call<DecisionDetail>(decision);
+    live.decisionChanged(other.id);
+    await waitFor(() => expect(services.queryClient.isFetching()).toBe(0));
+    expect(
+      gallery().getByRole("combobox", { name: "Design round" }),
+    ).toHaveValue("4");
+    live.decisionChanged(record.id);
+
     await waitFor(() =>
       expect(
         screen.queryByRole("region", { name: "Design screenshots" }),

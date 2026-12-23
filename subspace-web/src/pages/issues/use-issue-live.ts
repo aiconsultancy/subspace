@@ -1,5 +1,8 @@
 import { useServices } from "@/app/services-context.ts";
-import { invalidateDesignHistory } from "@/integrations/issues/design-cache.ts";
+import {
+  invalidateDesignHistory,
+  invalidateDesignProposals,
+} from "@/integrations/issues/design-cache.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
@@ -55,13 +58,7 @@ export function useIssueLive(
   const { queryClient } = useServices();
 
   useOnDecisionChange(() => {
-    if (!issue) return;
-    const queryKey = issueKeys.designProposals(issue.id);
-
-    // Invalidation alone joins a pending first read, which may predate the change.
-    if (queryClient.getQueryState(queryKey)?.status === "pending")
-      void queryClient.resetQueries({ queryKey });
-    else void queryClient.invalidateQueries({ queryKey });
+    if (issue) invalidateDesignProposals(queryClient, issue.id);
   });
 
   useLiveRefresh(issue ? [issue.projectKey] : [], (change) => {
@@ -83,7 +80,7 @@ export function useIssueLive(
       return;
 
     if (issue && (change === null || change.issueId === issue.id))
-      invalidateDesignHistory(queryClient, issue.id);
+      invalidateDesignHistory(queryClient, issue.id, "issue");
 
     void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
 

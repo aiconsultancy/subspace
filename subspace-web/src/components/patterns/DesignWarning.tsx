@@ -14,6 +14,14 @@ interface DesignWarningProps {
   readonly decision?: string;
 }
 
+function replacementNote(pinned: IssueDesign, revision: number) {
+  if (pinned.archived) return "This design is archived. ";
+
+  if (pinned.revision > revision) return "This revision has been replaced. ";
+
+  return null;
+}
+
 /** A different design never moves an approval. A revision or archive of
  * the target itself prevents approval, so do not suggest it can unblock work. */
 export function DesignWarning({
@@ -27,8 +35,7 @@ export function DesignWarning({
   );
 
   if (!pinned || pinned.revision < target.documentRevision) return null;
-  const revised = pinned.revision > target.documentRevision;
-  const changed = pinned.archived || revised;
+  const replacement = replacementNote(pinned, target.documentRevision);
 
   const newer = designs.find(
     (item) =>
@@ -38,7 +45,7 @@ export function DesignWarning({
   );
 
   // The pinned gallery already describes changes to this document.
-  if (!newer && (!decision || !changed)) return null;
+  if (!newer && (!decision || !replacement)) return null;
 
   return (
     <Callout tone={pending ? "warning" : "info"}>
@@ -54,10 +61,7 @@ export function DesignWarning({
         "This decision"
       )}{" "}
       covers only {pinned.reference} revision {target.documentRevision}.{" "}
-      {decision && pinned.archived ? "This design is archived. " : null}
-      {decision && !pinned.archived && revised
-        ? "This revision has been replaced. "
-        : null}
+      {decision ? replacement : null}
       {newer ? (
         <>
           A newer design is available at{" "}
@@ -70,7 +74,7 @@ export function DesignWarning({
             {newer.reference} revision {newer.revision}
           </Link>
           .{" "}
-          {pending && !changed
+          {pending && !replacement
             ? "Approving the earlier design can unblock frontend work."
             : null}
         </>

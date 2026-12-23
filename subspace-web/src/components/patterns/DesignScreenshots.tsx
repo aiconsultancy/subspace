@@ -8,33 +8,41 @@ import {
 import { isApiError, unlessGone } from "@/lib/api/errors.ts";
 
 import { Callout } from "./Callout.tsx";
-import { DesignWarning } from "./DesignWarning.tsx";
 import { DesignRound } from "./DesignRound.tsx";
+import { DesignWarning } from "./DesignWarning.tsx";
 import { Panel } from "./Panel.tsx";
 import { RefreshNotice } from "./RefreshNotice.tsx";
 
 import type { ApprovalTarget } from "@/integrations/decisions/types.ts";
 
-interface DesignScreenshotsProps {
-  readonly issueId: string;
-  readonly issueKey?: string;
-  readonly target?: ApprovalTarget | undefined;
-  readonly pending?: boolean;
-}
+type DesignScreenshotsProps = { readonly issueId: string } & (
+  | {
+      readonly mode: "issue";
+      readonly issueKey: string;
+      readonly approval?: never;
+    }
+  | {
+      readonly mode: "decision";
+      readonly issueKey?: never;
+      readonly approval?:
+        | { readonly target: ApprovalTarget; readonly pending: boolean }
+        | undefined;
+    }
+);
 
 interface Selection {
   readonly id: string;
   readonly revision: number | null;
 }
 
-function useDesignContext(issueId: string, onIssue: boolean) {
+function useDesignChoices(issueId: string) {
   const designs = useDesigns(issueId);
 
-  const data = isApiError(designs.error, "issueNotFound")
+  const designList = isApiError(designs.error, "issueNotFound")
     ? undefined
     : unlessGone(designs.data, designs.error);
 
-  const choices = (data?.items ?? [])
+  const choices = (designList?.items ?? [])
     .filter((item) => item.issueId === issueId && item.type === "design")
     .toSorted(
       (a, b) =>
@@ -42,24 +50,21 @@ function useDesignContext(issueId: string, onIssue: boolean) {
         Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
     );
 
-  // Only an issue checks for other pending decisions. A decision knows its own pin.
-  const checkApprovals = onIssue && choices.length > 0;
-  const proposals = useDesignProposals(issueId, checkApprovals);
+  return { designs, designList, choices };
+}
 
-  const dataForIssue =
-    checkApprovals && !isApiError(proposals.error, "issueNotFound")
+function usePendingApprovals(issueId: string, enabled: boolean) {
+  const proposals = useDesignProposals(issueId, enabled);
+
+  const proposalData =
+    enabled && !isApiError(proposals.error, "issueNotFound")
       ? unlessGone(proposals.data, proposals.error)
       : undefined;
 
-  const incomplete =
-    checkApprovals && (proposals.isError || dataForIssue?.incomplete);
-
   return {
-    designs,
-    data,
-    choices,
-    incomplete,
-    approvals: dataForIssue?.approvals,
+    approvals: proposalData?.approvals,
+    incomplete:
+      enabled && (proposals.isError || proposalData?.incomplete === true),
   };
 }
 
@@ -67,21 +72,24 @@ function useDesignContext(issueId: string, onIssue: boolean) {
 export function DesignScreenshots({
   issueId,
   issueKey,
-  target,
-  pending = false,
+  mode,
+  approval,
 }: DesignScreenshotsProps) {
   const [picked, setPicked] = useState<Selection | null>(null);
 
+  const target = approval?.target;
   const wanted = target?.documentId ?? picked?.id;
   const revision = target?.documentRevision ?? picked?.revision;
 
-  const { designs, data, choices, incomplete, approvals } = useDesignContext(
+  const { designs, designList, choices } = useDesignChoices(issueId);
+
+  const { approvals, incomplete } = usePendingApprovals(
     issueId,
-    issueKey !== undefined,
+    mode === "issue" && choices.length > 0,
   );
 
   // Without a selection, hide the gallery when designs are absent or unavailable.
-  if (!wanted && !data?.more && choices.length === 0) return null;
+  if (!wanted && !designList?.more && choices.length === 0) return null;
 
   // Never substitute another design for a pin or an explicit selection.
   const design =
@@ -93,23 +101,29 @@ export function DesignScreenshots({
 
   return (
     <Panel title="Design screenshots">
-      <RefreshNotice failed={data !== undefined && designs.isRefetchError} />
-      {data?.more ? (
+      <RefreshNotice
+        failed={designList !== undefined && designs.isRefetchError}
+      />
+      {designList?.more ? (
         <Callout tone="warning">Only some designs could be listed.</Callout>
       ) : null}
-      {target ? (
-        <DesignWarning designs={choices} target={target} pending={pending} />
+      {approval ? (
+        <DesignWarning
+          designs={choices}
+          target={approval.target}
+          pending={approval.pending}
+        />
       ) : null}
       {incomplete ? (
         <Callout tone="warning">
           Some design approvals could not be checked.
         </Callout>
       ) : null}
-      {approvals?.map(({ identifier, target: approval }) => (
+      {approvals?.map(({ identifier, target: proposal }) => (
         <DesignWarning
           key={identifier}
           designs={choices}
-          target={approval}
+          target={proposal}
           pending
           decision={identifier}
         />
