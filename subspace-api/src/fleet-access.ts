@@ -5,9 +5,11 @@ import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
 import { getFleetAccess, updateFleetAccess } from "./stores/fleet-access";
-import { Uuid } from "./validation";
+import { ircGrants } from "./stores/irc-grants";
+import { Host, Port, Uuid } from "./validation";
 
 const path = "/fleets/:fleetId/access";
+const identity = { account: Schema.String, subjectId: Uuid };
 const permissionFlags = { pairing: Schema.Boolean, providers: Schema.Boolean };
 const version = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const services = Schema.Struct({
@@ -34,6 +36,35 @@ const access = Schema.Struct({
 
 export const fleetAccessGroup = HttpApiGroup.make("fleetAccess")
   .add(
+    HttpApiEndpoint.get("getFleetIrcGrants", "/fleets/:fleetId/irc-grants", {
+      params: { fleetId: Uuid },
+      query: Schema.Struct({ nonce: Uuid }),
+      success: Schema.Struct({
+        fleetId: Uuid,
+        officerId: Uuid,
+        shipId: Schema.NullOr(Uuid),
+        nonce: Uuid,
+        server: Schema.Struct({ host: Host, port: Port, tls: Schema.Boolean }),
+        accounts: Schema.Array(
+          Schema.Union([
+            Schema.Struct({
+              ...identity,
+              authority: Schema.Literal("human"),
+              role: Schema.Literals(["admiral", "fleetAdmin"]),
+            }),
+            Schema.Struct({
+              ...identity,
+              authority: Schema.Literal("agent"),
+              role: Schema.Literals(["rearAdmiral", "captain"]),
+            }),
+          ]),
+        ),
+      }),
+      error: endpointErrors,
+    }).annotate(
+      OpenApi.Description,
+      "A signed officer reads the current fleet IRC roster for one request. Verify the nonce, officer, placement and server before use.",
+    ),
     HttpApiEndpoint.get("getFleetAccess", path, {
       params: { fleetId: Uuid },
       success: access,
@@ -73,6 +104,9 @@ export const fleetAccessHandlers =
       },
     });
     return handlers
+      .handle("getFleetIrcGrants", ({ params: { fleetId }, query: { nonce } }) =>
+        handleDb(Effect.flatMap(CurrentMember, (member) => ircGrants(member, fleetId, nonce))),
+      )
       .handle("getFleetAccess", ({ params: { fleetId } }) =>
         handleDb(
           Effect.flatMap(CurrentMember, (member) => getFleetAccess(member, fleetId)).pipe(
