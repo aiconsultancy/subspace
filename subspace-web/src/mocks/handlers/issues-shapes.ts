@@ -328,6 +328,8 @@ export function commentOf(comment: CommentRecord) {
 
   return {
     id: comment.id,
+    kind: "comment" as const,
+    needsAttention: false,
     issueId: comment.issueId,
     parentCommentId: comment.parentCommentId,
     body: comment.body,

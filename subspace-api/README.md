@@ -1475,6 +1475,36 @@ Overlap polling windows and deduplicate by reply ID. A transaction can commit
 after a poll with an event timestamp inside the window that poll just read.
 See the [issue reply audit change record](docs/changes/issue-reply-audit/README.md).
 
+### Issue comments and progress
+
+Use `PUT /api/v1/issues/{reference}/comments/status` or
+`subspace_set_status_comment` to keep one current progress report per
+authenticated author on an issue. Send a Markdown `body`. The first write
+creates a root. Later writes update the same root and preserve its replies.
+A captain relaying work for several crew members has one status on that issue.
+
+Pass the current `version` when editing a status you read. If someone else
+changed it, or it is no longer active, the API returns 409. Read the current
+status and review the change before submitting again. The version belongs
+to the current root. If you need to address one specific root even after an
+archive and replacement, edit it by comment ID and version with
+`subspace_edit_comment`. A new status can be
+created after an archive. Archive the newer status before restoring the old
+one. Status writes do not send notifications, even for mentions.
+
+Ordinary comments include `kind` and `needsAttention`. Existing comments keep
+the kind `comment`. An agent's routine message is an `update` unless it mentions
+a person, replies to a person or requests attention. For a question or
+blocker, set `needsAttention` to true on the comment. Routine updates still
+appear in the discussion and activity without creating inbox notifications.
+
+Use `GET /api/v1/issues/{reference}/comments?from=agents&kind=update,status`
+to read agent updates and statuses. The MCP equivalent is
+`subspace_list_comments` with `from: "agents"` and `kind: ["update", "status"]`.
+The filters select roots. Replies are read separately and remain visible
+regardless of their author's kind. Keep the same filters when following a
+cursor. Omit the filters to read all active threads.
+
 ### Archive and restore issue threads
 
 People who can contribute to an issue can archive or restore a thread by its root

@@ -74,6 +74,25 @@ const maxSafeInteger = BigInt(Number.MAX_SAFE_INTEGER);
 const minCursorTimestampMs = BigInt(Date.parse("0001-01-01T00:00:00.000Z"));
 const maxCursorTimestampMs = BigInt(Date.parse("9999-12-31T23:59:59.999Z"));
 
+/** Read ascendingTimeKey cursors, keeping the same SQL-safe year range as descending keys. */
+export function readAscendingCursor(filter: object, cursor?: string) {
+  return Effect.flatMap(cursorAnchor(filter, cursor), (key) => {
+    if (key === undefined) return Effect.succeed(undefined);
+    const [, time, id] = /^(.+Z):([^:]+)$/u.exec(key) ?? [];
+    if (time && id && isUuid(id)) {
+      const createdAt = new Date(time);
+      const ms = createdAt.valueOf();
+      if (
+        ms >= minCursorTimestampMs &&
+        ms <= maxCursorTimestampMs &&
+        ascendingTimeKey(createdAt, id) === key
+      )
+        return Effect.succeed({ createdAt, id });
+    }
+    return Effect.fail(problem(400, "The cursor is invalid for these filters."));
+  });
+}
+
 /** A sort key that puts later times first: the milliseconds left to the latest safe integer, then the ID. */
 export const descendingTimeKey = (createdAt: Date, id: string) =>
   `${String(maxSafeInteger - BigInt(createdAt.valueOf())).padStart(16, "0")}:${id}`;

@@ -12,6 +12,7 @@ import {
 } from "./initiative-policy";
 import {
   type CommentInput,
+  type StatusComment,
   type EditIssue,
   type FleetOfferRequest,
   type GroupQuery,
@@ -38,6 +39,8 @@ import { issueActivityInput } from "./stores/issue-activity/activity";
 import { appendPostgresIssueActivity } from "./stores/issue-activity/postgres";
 import {
   commentDtoWith,
+  type CommentQuery,
+  setStatusCommentWith,
   createCommentWith,
   issueTimelineWith,
   listCommentsWith,
@@ -46,6 +49,7 @@ import { postgresIssueCommentStore } from "./stores/issue-comments/postgres";
 import {
   createCommentSqlite,
   issueCommentsSqlite,
+  setStatusCommentSqlite,
   issueTimelineSqlite,
 } from "./stores/issue-comments/sqlite";
 import {
@@ -492,7 +496,7 @@ export function commentDto(
 export const issueComments = (
   member: Member,
   reference: string,
-  query: { limit?: number; cursor?: string; archived?: boolean },
+  query: CommentQuery,
   root?: string,
 ) =>
   onBackend({
@@ -503,6 +507,19 @@ export const issueComments = (
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
     sqlite: ({ db }) => issueCommentsSqlite(db, member, reference, query, root),
+  });
+
+export const setStatusComment = (
+  member: Member,
+  reference: string,
+  payload: typeof StatusComment.Type,
+) =>
+  onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        setStatusCommentWith(postgresIssueCommentStore(tx, member), member, reference, payload),
+      ),
+    sqlite: (activity) => setStatusCommentSqlite(activity, member, reference, payload),
   });
 
 export const createComment = (

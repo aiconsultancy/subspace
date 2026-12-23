@@ -9,6 +9,8 @@ import {
   AssignFleetOffer,
   Comment,
   CommentInput,
+  CommentListQuery,
+  StatusComment,
   EditIssue,
   FleetOfferRequest,
   FleetOfferResult,
@@ -34,6 +36,7 @@ import {
   memberQueue,
   listRelations,
   setIssueArchived,
+  setStatusComment,
 } from "./issues";
 import { MovePreview, MoveQuery, MoveRequest, MoveResult, moveIssue, previewMove } from "./moves";
 import { endpointErrors, problemTypes } from "./problems";
@@ -265,11 +268,14 @@ export const issueGroup = HttpApiGroup.make("issues")
     }),
     HttpApiEndpoint.get("comments", "/issues/:reference/comments", {
       params,
-      query: Schema.Struct({
-        ...PageQuery,
-        archived: Schema.optional(Schema.Literals(["true", "false"])),
-      }),
+      query: CommentListQuery,
       success: pageOf(Comment),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.put("setStatusComment", "/issues/:reference/comments/status", {
+      params,
+      payload: StatusComment,
+      success: Comment,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("createComment", "/issues/:reference/comments", {
@@ -466,6 +472,13 @@ export const issuesHandlers = (
             ...query,
             archived: query.archived === "true",
           }),
+        ),
+      ),
+    )
+    .handle("setStatusComment", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          setStatusComment(member, params.reference, payload),
         ),
       ),
     )
