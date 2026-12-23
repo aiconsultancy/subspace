@@ -7,6 +7,7 @@ export const hasControl = (value: string) =>
   );
 
 export const Uuid = Schema.String.check(Schema.isUUID());
+export const MediaRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 export const OptionalString = Schema.optional(Schema.String);
 export const NullableString = Schema.NullOr(Schema.String);
 

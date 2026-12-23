@@ -3,7 +3,15 @@ import { OptionalRelay, RelayedCrew } from "./crew";
 import { Version } from "./initiative-contract";
 import { issueEvidenceSources } from "./issue-evidence-sources";
 import { Person } from "./projects";
-import { hasControl, IdempotencyKey, Line, Paragraph, Timestamp, Uuid } from "./validation";
+import {
+  hasControl,
+  IdempotencyKey,
+  Line,
+  MediaRevision,
+  Paragraph,
+  Timestamp,
+  Uuid,
+} from "./validation";
 
 /**
  * Issue evidence: entries that show an issue's work was done right, each with an optional note,
@@ -24,8 +32,6 @@ export const IssueEvidenceImage = Schema.Struct({
   url: Schema.String,
   idempotencyKey: Schema.optional(IdempotencyKey),
 }).annotate({ identifier: "IssueEvidenceImage" });
-
-export const MediaRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /** The original uploaded screenshot and the entry's media snapshot at this revision. */
 export const IssueEvidenceImageUpload = Schema.Struct({

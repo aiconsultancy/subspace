@@ -15,7 +15,6 @@ import {
   type IssueEvidenceAdd,
   type IssueEvidenceEdit,
   IssueEvidenceImageUpload,
-  MediaRevision,
   RemoveIssueEvidence,
 } from "./issue-evidence-model";
 import {
@@ -67,7 +66,7 @@ import {
 import { uploadCleanupPostgres } from "./stores/upload-cleanup/postgres";
 import { uploadCleanupSqlite } from "./stores/upload-cleanup/sqlite";
 import { writeReservedUploads } from "./upload-write";
-import { IdempotencyKey, isUuid, pageOf, PageQuery, Ref, Uuid } from "./validation";
+import { IdempotencyKey, isUuid, MediaRevision, pageOf, PageQuery, Ref, Uuid } from "./validation";
 
 const readOnly = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 

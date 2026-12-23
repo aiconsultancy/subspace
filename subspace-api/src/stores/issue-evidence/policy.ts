@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { type Member } from "../../identity";
 import { cursorAfter, cursorAnchor } from "../../paging";
 import { person } from "../../projects";
-import { problem, problemTypes, typedProblem } from "../../problems";
+import { problem, problemTypes, staleMediaRevision, typedProblem } from "../../problems";
 import {
   type EvidencePreconditions,
   issueEvidenceImageMaximum,
@@ -242,10 +242,7 @@ const checkEvidenceVersion = (row: IssueEvidenceRow, version: number) =>
 function checkMediaRevision(row: IssueEvidenceRow, expectedMediaRevision?: number) {
   return expectedMediaRevision === undefined || row.mediaRevision === expectedMediaRevision
     ? Effect.void
-    : Effect.fail({
-        ...problem(409, "The evidence screenshots changed. Reload the evidence and retry."),
-        currentMediaRevision: row.mediaRevision,
-      });
+    : Effect.fail(staleMediaRevision(row.mediaRevision));
 }
 
 function checkEvidencePreconditions(
