@@ -8,7 +8,12 @@ import { organisationTransaction } from "../../organisation-lock";
 import { agentCredentials, serviceAgents, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { activeCredentialFingerprint } from "../sign-in-queries";
-import type { CredentialEdits, CredentialReads, CredentialStore } from "./contract";
+import type {
+  CredentialEdits,
+  CredentialInsert,
+  CredentialReads,
+  CredentialStore,
+} from "./contract";
 
 export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
   return {
@@ -78,28 +83,9 @@ export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
 
 /** The PostgreSQL mutations, in the transaction a caller opened and, when it needs one, its lock. */
 export function credentialEditsPostgres(tx: EffectPgDatabase): CredentialEdits {
-  return edits(tx, false);
-}
-
-export function serviceReissuePostgres(tx: EffectPgDatabase, lease: ServiceWrite) {
-  return reissueServiceCredential(tx, lease, (locked) => edits(locked, true));
-}
-
-function edits(tx: EffectPgDatabase, restoreService: boolean): CredentialEdits {
   return {
     ...credentialReadsPostgres(tx),
-    insert: (values) =>
-      tx
-        .insert(agentCredentials)
-        .values({ ...values, restoreService })
-        .returning()
-        .pipe(
-          Effect.map(([row]) => row),
-          Effect.catchIf(
-            (error) => hasConstraint(error, "agent_credentials_active_fingerprint"),
-            () => Effect.succeed(undefined),
-          ),
-        ),
+    insert: (values) => insertCredential(tx, values, "ordinary"),
     lockCredential: (organisationId, agentId, credentialId) =>
       Effect.map(
         tx
@@ -134,4 +120,31 @@ export function credentialStorePostgres(db: EffectPgDatabase): CredentialStore {
     transaction: (work, organisationId) =>
       organisationTransaction(db, organisationId, (tx) => work(credentialEditsPostgres(tx))),
   };
+}
+
+/** The trigger consumes the restoration mark in the same statement. Only the leased issuer gets this operation. */
+export function serviceReissuePostgres(tx: EffectPgDatabase, lease: ServiceWrite) {
+  return reissueServiceCredential(tx, lease, (locked) => ({
+    ...credentialReadsPostgres(locked),
+    audit: (actor, fields) => Effect.asVoid(recordAuditPostgres(locked, actor, fields)),
+    insertRestoration: (values) => insertCredential(locked, values, "restore"),
+  }));
+}
+
+function insertCredential(
+  tx: EffectPgDatabase,
+  values: CredentialInsert,
+  purpose: "ordinary" | "restore",
+) {
+  return tx
+    .insert(agentCredentials)
+    .values({ ...values, restoreService: purpose === "restore" })
+    .returning()
+    .pipe(
+      Effect.map(([row]) => row),
+      Effect.catchIf(
+        (error) => hasConstraint(error, "agent_credentials_active_fingerprint"),
+        () => Effect.succeed(undefined),
+      ),
+    );
 }
