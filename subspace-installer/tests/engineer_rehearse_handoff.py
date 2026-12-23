@@ -139,13 +139,15 @@ def git(*argv, cwd=None, stdin=None, env=None):
     import subprocess
     import tempfile
 
+    from engineer_git import GIT_TIMEOUT
+
     with tempfile.TemporaryDirectory(prefix="rehearsal-git-home-") as home:
         clean = {"PATH": "/usr/bin:/bin", "HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                  "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0",
                  "GIT_AUTHOR_NAME": "Rehearsal", "GIT_AUTHOR_EMAIL": "rehearsal@example.com",
                  "GIT_COMMITTER_NAME": "Rehearsal", "GIT_COMMITTER_EMAIL": "rehearsal@example.com", **(env or {})}
         return subprocess.run(["git", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", *argv], cwd=cwd,
-                              env=clean, check=True,
+                              env=clean, check=True, timeout=GIT_TIMEOUT,
                               input=stdin, capture_output=True, text=True).stdout.strip()
 
 
@@ -237,7 +239,11 @@ def require_sudo(name, run=None):
 
     from engineer_model import SUDO
 
-    run = run or (lambda argv: subprocess.run(argv, capture_output=True, env={"PATH": "/usr/bin:/bin"}).returncode)
+    def check(argv):
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=30, env={"PATH": "/usr/bin:/bin"}).returncode
+
+    run = run or check
     if run([*SUDO, "-l"]) != 0:
         raise RuntimeError(f"{name} has no usable sudo rule (sudo -n -l failed); the rehearsal keeps no root path "
                            f"for its checks: {NEEDS}")
@@ -504,19 +510,22 @@ def require_owned_mirrors(args, owner):
     from urllib.parse import unquote, urlsplit
 
     name, uid = owner.name, owner.uid
-    for repo in (args.subspace_repo, args.stargate_repo):
-        parts = urlsplit(repo)
+    for option, repo in (("--subspace-repo", args.subspace_repo), ("--stargate-repo", args.stargate_repo)):
+        try:
+            parts = urlsplit(repo)
+        except ValueError:
+            sys.exit(f"engineer-rehearse-handoff: invalid {option} mirror: {NEEDS}")
         # Literally file://: Git reads file:/path as scp-style host:path, over ssh.
         if not repo.startswith("file://") or parts.scheme != "file" or parts.netloc not in ("", "localhost"):
-            sys.exit(f"engineer-rehearse-handoff: {repo} must be a file:// mirror owned by {name}: {NEEDS}")
+            sys.exit(f"engineer-rehearse-handoff: {option} must be a file:// mirror owned by {name}: {NEEDS}")
         path = Path(unquote(parts.path))
         for directory in (path, *([path / ".git"] if os.path.lexists(path / ".git") else [])):
             try:
                 info = os.lstat(directory)
-            except OSError:
-                sys.exit(f"engineer-rehearse-handoff: the mirror {directory} is missing: {NEEDS}")
+            except (OSError, ValueError):
+                sys.exit(f"engineer-rehearse-handoff: the {option} mirror is missing: {NEEDS}")
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
-                sys.exit(f"engineer-rehearse-handoff: the mirror {directory} must be a directory owned by {name} "
+                sys.exit(f"engineer-rehearse-handoff: the {option} mirror must be a directory owned by {name} "
                          f"(uid {uid}), not uid {info.st_uid}: {NEEDS}")
 
 
