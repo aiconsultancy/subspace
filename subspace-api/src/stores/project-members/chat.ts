@@ -25,40 +25,69 @@ function requireActiveProject(
   });
 }
 
-/** Read-only admission. No receipt or delegated credential crosses this boundary. */
-export function projectChatAccess(
-  store: ProjectRosterStore,
-  target: Target,
-  source: RoleSource,
-  action: "enquiry" | "advice" | "order",
-  topic?: string,
-) {
+type ChatRequest = {
+  target: Target;
+  source: RoleSource;
+  action: "enquiry" | "advice" | "order";
+  topic?: string;
+};
+
+function currentAccess(edits: ProjectRosterEdits, { target, source, action, topic }: ChatRequest) {
   const { organisationId, projectId, userId } = target;
+  return Effect.gen(function* () {
+    const actor = yield* edits.actor(organisationId, userId);
+    if (!actor?.active || actor.agentRank) return yield* denied();
+    const policy = yield* edits.scopedPolicy({
+      id: userId,
+      organisationId,
+      agentRank: null,
+      agentFleetId: null,
+      role: effectiveRole(actor, source),
+    });
+    const project = yield* edits.project(organisationId, projectId);
+    if (!project) return yield* denied();
+    const grant = policy ? projectGrant(policy, project) : undefined;
+    if (policy && !grant) return yield* denied();
+    yield* requireActiveProject(edits, organisationId, project);
+    const canWrite = canEditProjectWork(project, policy, grant);
+    if (action === "order" && !canWrite) return yield* denied();
+    if (
+      action === "advice" &&
+      (!topic || !(yield* edits.topics(organisationId, projectId, userId)).includes(topic))
+    )
+      return yield* denied();
+    return { project, canWrite };
+  });
+}
+
+/** Read-only admission. No receipt or delegated credential crosses this boundary. */
+export function projectChatAccess(store: ProjectRosterStore, request: ChatRequest) {
+  return store.transaction(
+    (edits) =>
+      Effect.map(currentAccess(edits, request), ({ project, canWrite }) => ({
+        outcome: "allowed" as const,
+        project: project.key,
+        canWrite,
+      })),
+    request.target.organisationId,
+    "read",
+  );
+}
+
+/** Read access and the disclosed data must come from the same snapshot. */
+export function projectConversation(store: ProjectRosterStore, request: ChatRequest) {
+  const { organisationId, projectId } = request.target;
   return store.transaction(
     (edits) =>
       Effect.gen(function* () {
-        const actor = yield* edits.actor(organisationId, userId);
-        if (!actor?.active || actor.agentRank) return yield* denied();
-        const policy = yield* edits.scopedPolicy({
-          id: userId,
-          organisationId,
-          agentRank: null,
-          agentFleetId: null,
-          role: effectiveRole(actor, source),
-        });
-        const project = yield* edits.project(organisationId, projectId);
-        if (!project) return yield* denied();
-        const grant = policy ? projectGrant(policy, project) : undefined;
-        if (policy && !grant) return yield* denied();
-        yield* requireActiveProject(edits, organisationId, project);
-        const canWrite = canEditProjectWork(project, policy, grant);
-        if (action === "order" && !canWrite) return yield* denied();
-        if (
-          action === "advice" &&
-          (!topic || !(yield* edits.topics(organisationId, projectId, userId)).includes(topic))
-        )
-          return yield* denied();
-        return { outcome: "allowed" as const, project: project.key, canWrite };
+        const { project, canWrite } = yield* currentAccess(edits, request);
+        const issues = yield* edits.chatCounts(organisationId, projectId);
+        const update = yield* edits.chatUpdate(organisationId, projectId);
+        return {
+          outcome: "conversation" as const,
+          canWrite,
+          status: { project: project.name, issues, update },
+        };
       }),
     organisationId,
     "read",

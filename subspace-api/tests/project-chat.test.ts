@@ -23,6 +23,16 @@ const binding = {
 };
 const routeId = crypto.randomUUID();
 const path = `/api/v1/integrations/project-chat/routes/${routeId}/operations/authorise`;
+const group = {
+  conversationId: "group-1",
+  conversationKind: "groupChat",
+  routeId: crypto.randomUUID(),
+};
+const preflight = { ...group, conversationId: "group-2", routeId: crypto.randomUUID() };
+const operation = (purpose: string, id = group.routeId) =>
+  `/api/v1/integrations/project-chat/routes/${id}/operations/${purpose}`;
+const shared = (purpose: string, overrides: object = {}) =>
+  envelope({ ...group, purpose, action: purpose, ...overrides });
 const config = {
   secret,
   publicKey: publicKey.export({ format: "pem", type: "spki" }),
@@ -62,6 +72,7 @@ function envelope(overrides: object = {}) {
 test("the relay requires unique routes and a public key and stays off the agent listener", () => {
   expect(projectChatRelayConfig(undefined, "provisioned")).toBeNull();
   for (const overrides of [
+    { routes: [{ ...route, sharedReads: true }] },
     { routes: [route, route] },
     { routes: [route, { ...route, id: crypto.randomUUID() }] },
     { secret: "short" },
@@ -159,6 +170,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         role: "viewer",
       });
       await call(404, path, secret, "POST", envelope());
+      await call(404, operation("conversation"), secret, "POST", shared("conversation"));
       await api.close();
       const people = { U123: viewer.id, U456: writer.id, U789: waiting.id };
       api = await startApi(
@@ -168,7 +180,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
           PROJECT_CHAT_RELAY: JSON.stringify({
             ...config,
             organisationId,
-            routes: [{ ...route, projectId, people }],
+            routes: [
+              { ...route, projectId, people },
+              ...[group, preflight].map(({ routeId: id, ...settings }) => ({
+                ...binding,
+                ...settings,
+                id,
+                projectId,
+                people,
+                ...(id === group.routeId && { sharedReads: true }),
+              })),
+            ],
           }),
         },
         tenant.fetchRemote,
@@ -202,6 +224,112 @@ for (const engine of ["sqlite", "postgres"] as const) {
           (await api.call(path, secret, "POST", envelope(override))).status,
           JSON.stringify(override),
         ).toBe(403);
+    });
+
+    test("accepts only signed shared reads for the specific enabled route and purpose", async () => {
+      const read = operation("conversation");
+      await call(401, read, admin.token, "POST", shared("conversation"));
+      await call(403, read, secret, "POST", {
+        ...shared("conversation"),
+        signature: shared("conversation").signature,
+      });
+      for (const override of [
+        { action: "check" },
+        { purpose: "check" },
+        { input: { topic: "design" } },
+        { action: "order" },
+        { admissionId: crypto.randomUUID() },
+        { actorId: "U789" },
+        { actorId: "UNKNOWN" },
+        { generation: crypto.randomUUID() },
+        { sourceAt: Date.now() - 400000 },
+        { conversationId: preflight.conversationId },
+      ])
+        await call(403, read, secret, "POST", shared("conversation", override));
+      await call(403, read, secret, "POST", envelope(group));
+      await call(403, operation("authorise"), secret, "POST", shared("conversation"));
+      await call(403, operation("check"), secret, "POST", shared("conversation"));
+      await call(
+        403,
+        operation("check", routeId),
+        secret,
+        "POST",
+        envelope({ purpose: "check", action: "check" }),
+      );
+      await call(
+        403,
+        operation("conversation", preflight.routeId),
+        secret,
+        "POST",
+        shared("conversation", preflight),
+      );
+      await call(
+        200,
+        operation("authorise", preflight.routeId),
+        secret,
+        "POST",
+        envelope(preflight),
+      );
+      expect(await call(200, operation("check"), secret, "POST", shared("check"))).toEqual({
+        outcome: "available",
+      });
+    });
+
+    test("returns only current project counts and a bounded update under the sender's live authority", async () => {
+      const snapshot = shared("conversation");
+      const read = (proof = snapshot) =>
+        call(200, operation("conversation"), secret, "POST", proof);
+      const issues = [{ state: "Backlog", count: 1 }];
+      expect(await read()).toEqual({
+        outcome: "conversation",
+        canWrite: false,
+        status: { project: "Navigation", issues, update: null },
+      });
+      const states = await call(200, "/api/v1/projects/NAV/workflow-states");
+      const stateId = states.items.find((state: { type: string }) => state.type === "started").id;
+      for (const title of ["First", "Second", "Archived"]) {
+        const issue = await call(201, "/api/v1/issues", admin.token, "POST", {
+          projectId,
+          stateId,
+          title,
+          summary: "Not shared",
+        });
+        if (title === "Archived")
+          await call(200, `/api/v1/issues/${issue.id}/archive`, admin.token, "POST", {
+            version: issue.version,
+          });
+      }
+      const other = await call(201, "/api/v1/projects", admin.token, "POST", {
+        name: "Other",
+        key: "OTH",
+      });
+      await call(201, `/api/v1/projects/${projectId}/updates`, admin.token, "POST", {
+        body: "Previous",
+        health: "onTrack",
+      });
+      const previous = engine === "sqlite" ? "0" : "'2000-01-01'";
+      await execute(
+        `update project_updates set created_at = ${previous} where project_id = '${projectId}'`,
+      );
+      for (const [id, body] of [
+        [projectId, "a".repeat(1001)],
+        [other.id, "Unrelated"],
+      ])
+        await call(201, `/api/v1/projects/${id}/updates`, admin.token, "POST", {
+          body,
+          health: "onTrack",
+        });
+      const status = {
+        project: "Navigation",
+        issues: [...issues, { state: "In progress", count: 2 }],
+        update: "a".repeat(1000),
+      };
+      expect(await read()).toEqual({ outcome: "conversation", canWrite: false, status });
+      expect(await read(shared("conversation", { actorId: "U456" }))).toEqual({
+        outcome: "conversation",
+        canWrite: true,
+        status,
+      });
     });
 
     test("an active agent cannot receive advice grants", async () => {
@@ -265,6 +393,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
     });
     test("project access and active accounts are checked again after revocation", async () => {
       const { version } = await call(200, topicsPath(viewer));
+      const snapshot = shared("conversation");
+      await call(200, operation("conversation"), secret, "POST", snapshot);
       const removed = await call(
         200,
         `/api/v1/projects/${projectId}/members/${viewer.id}?version=${version}`,
@@ -272,6 +402,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
         "DELETE",
       );
       expect(removed.member).toBeNull();
+      await call(403, operation("conversation"), secret, "POST", snapshot);
+      await call(403, operation("check"), secret, "POST", shared("check"));
       await call(403, path, secret, "POST", envelope());
       const order = envelope({ actorId: "U456", action: "order" });
       await execute("update initiatives set archived=true");

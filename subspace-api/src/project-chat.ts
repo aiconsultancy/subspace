@@ -5,7 +5,12 @@ import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, Unauthorised } from "./problems";
 import { type ChatRelay, Envelope, Topic, verifiedChat } from "./project-chat-relay";
-import { getChatTopics, setChatTopics, projectChatAccess } from "./stores/project-members/chat";
+import {
+  getChatTopics,
+  setChatTopics,
+  projectChatAccess,
+  projectConversation,
+} from "./stores/project-members/chat";
 import type { ProjectRosterStore } from "./stores/project-members/contract";
 import { projectRosterStorePostgres } from "./stores/project-members/postgres";
 import { projectRosterStoreSqlite } from "./stores/project-members/sqlite";
@@ -57,22 +62,39 @@ export const chatTopicsHandlers = (
       ),
     );
 
+const operations = "/integrations/project-chat/routes/:id/operations";
+const signed = {
+  params: { id: Uuid },
+  payload: Envelope,
+  error: [...endpointErrors, Unauthorised],
+} as const;
+
 export const projectChatGroup = HttpApiGroup.make("projectChat")
   .add(
-    HttpApiEndpoint.post(
-      "authoriseProjectChat",
-      "/integrations/project-chat/routes/:id/operations/authorise",
-      {
-        params: { id: Uuid },
-        payload: Envelope,
-        success: Schema.Struct({
-          outcome: Schema.Literal("allowed"),
+    HttpApiEndpoint.post("authoriseProjectChat", `${operations}/authorise`, {
+      ...signed,
+      success: Schema.Struct({
+        outcome: Schema.Literal("allowed"),
+        project: Schema.String,
+        canWrite: Schema.Boolean,
+      }),
+    }),
+    HttpApiEndpoint.post("checkProjectChat", `${operations}/check`, {
+      ...signed,
+      success: Schema.Struct({ outcome: Schema.Literal("available") }),
+    }),
+    HttpApiEndpoint.post("readProjectConversation", `${operations}/conversation`, {
+      ...signed,
+      success: Schema.Struct({
+        outcome: Schema.Literal("conversation"),
+        canWrite: Schema.Boolean,
+        status: Schema.Struct({
           project: Schema.String,
-          canWrite: Schema.Boolean,
+          issues: Schema.Array(Schema.Struct({ state: Schema.String, count: Schema.Int })),
+          update: Schema.NullOr(Schema.String),
         }),
-        error: [...endpointErrors, Unauthorised],
-      },
-    ),
+      }),
+    }),
   )
   .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
   .prefix(versionedApi)
@@ -80,18 +102,31 @@ export const projectChatGroup = HttpApiGroup.make("projectChat")
 
 export const projectChatHandlers =
   (relay: ChatRelay) => (handlers: HttpApiBuilder.Handlers.FromGroup<typeof projectChatGroup>) =>
-    handlers.handle("authoriseProjectChat", ({ request, params, payload }) =>
-      handleDb(
-        Effect.gen(function* () {
-          const { target, source, action, topic } = yield* verifiedChat(
-            relay,
-            request.headers.authorization,
-            params.id,
-            payload,
-          );
-          return yield* withRoster((store) =>
-            projectChatAccess(store, target, source, action, topic),
-          );
-        }),
-      ),
-    );
+    handlers
+      .handle("authoriseProjectChat", ({ request, params, payload }) =>
+        handleDb(
+          Effect.flatMap(
+            verifiedChat(relay, request.headers.authorization, params.id, payload, "authorise"),
+            (claim) => withRoster((store) => projectChatAccess(store, claim)),
+          ),
+        ),
+      )
+      .handle("checkProjectChat", ({ request, params, payload }) =>
+        handleDb(
+          Effect.flatMap(
+            verifiedChat(relay, request.headers.authorization, params.id, payload, "check"),
+            (claim) =>
+              withRoster((store) =>
+                Effect.as(projectChatAccess(store, claim), { outcome: "available" as const }),
+              ),
+          ),
+        ),
+      )
+      .handle("readProjectConversation", ({ request, params, payload }) =>
+        handleDb(
+          Effect.flatMap(
+            verifiedChat(relay, request.headers.authorization, params.id, payload, "conversation"),
+            (claim) => withRoster((store) => projectConversation(store, claim)),
+          ),
+        ),
+      );
