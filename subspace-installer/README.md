@@ -2375,9 +2375,10 @@ calling the tools through the bridge have not run against one.
 Signed enrolment authenticates officers. It does not grant anyone permission
 to send them IRC requests. The installer requires a compatible external API for
 [managed IRC grants](../subspace-api/docs/fleet-access.md#managed-irc)
-and the default Stargate pin requires account lists. The installer refuses
-`irc.permissionSource: "subspace"` with the local API on loopback port 3000
-or a gateway checkout without `fleetPolicy.permissionSource`. It never switches
+and the default Stargate pin requires account lists. Although the API source
+includes the grant endpoint, installer policy still excludes the bundled API.
+The installer refuses `irc.permissionSource: "subspace"` on loopback port 3000
+or with a gateway checkout without `fleetPolicy.permissionSource`. It never switches
 a managed fleet to a local list on failure.
 
 Use this option only with an external API that serves signed fleet IRC grants

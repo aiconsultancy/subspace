@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { agentKey, agentToken } from "./certificates";
 import {
@@ -21,6 +22,13 @@ for (const backend of ["sqlite", "postgres"] as const) {
           : await isolatedDatabase("irc_grants");
       let server: Awaited<ReturnType<typeof startApi>> | undefined;
       try {
+        async function update(query: string) {
+          if ("client" in database) await database.client.query(query);
+          else {
+            using db = new Database(database.path);
+            db.run(query);
+          }
+        }
         const tenant = await entraTenant();
         const adminRole = "Subspace.Admin";
         server = await startApi(
@@ -157,6 +165,9 @@ for (const backend of ["sqlite", "postgres"] as const) {
             role,
           });
         }
+        await update(`update users set active = false where id = '${person.id}'`);
+        expect((await (await lead.read()).json()).accounts).toEqual(initial.accounts);
+        await update(`update users set active = true where id = '${person.id}'`);
         expect(await grant(3, null)).toEqual(initial.accounts);
         // Old authenticated IRC sessions can outlive a rename or transfer.
         const renamed = await captain.edit({ ircNick: "Raven2" });
@@ -182,6 +193,17 @@ for (const backend of ["sqlite", "postgres"] as const) {
             .status,
         ).toBe(200);
         expect((await duplicate.read()).status).toBe(200);
+        // An IRC-only credential cannot read the roster or confer officer authority.
+        const scopes = backend === "sqlite" ? `'["irc"]'` : "array['irc']";
+        await update(
+          `update agent_credentials set scopes = ${scopes} where user_id = '${duplicate.userId}'`,
+        );
+        expect((await duplicate.read()).status).toBe(401);
+        expect((await (await lead.read()).json()).accounts).toEqual([leadAccount]);
+        await update(
+          `update fleets set irc_host=null, irc_port=null, irc_tls=null where id = '${fleetId}'`,
+        );
+        expect((await lead.read()).status).toBe(403);
       } finally {
         await server?.close();
         await database.drop();
