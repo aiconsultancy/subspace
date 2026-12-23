@@ -49,6 +49,19 @@ const base = {
   NODE_ENV: "development",
 };
 const withApp = freePort();
+const tabPort = freePort();
+const tab = "<html>Project files</html>";
+writeFileSync(join(directory, "teams-files.html"), tab);
+const tabConfig = {
+  tenantId: crypto.randomUUID(),
+  audience: crypto.randomUUID(),
+  clientSecret: crypto.randomUUID(),
+  organisationId: crypto.randomUUID(),
+  fleetId: crypto.randomUUID(),
+  officerId: crypto.randomUUID(),
+  projectId: crypto.randomUUID(),
+  chatId: "19:files@thread.v2",
+};
 const withoutApp = freePort();
 const withPairing = freePort();
 let scope: Scope.Closeable;
@@ -60,6 +73,7 @@ beforeAll(async () => {
   for (const [port, env] of [
     [withApp, { ...base, WEB_DIR: directory }],
     [withoutApp, base],
+    [tabPort, { ...base, WEB_DIR: directory, TEAMS_FILES: JSON.stringify(tabConfig) }],
     [
       withPairing,
       {
@@ -83,6 +97,31 @@ afterAll(async () => {
 
 const call = (port: number, path: string, init: RequestInit = {}) =>
   fetch(`http://127.0.0.1:${port}${path}`, { ...init, signal: AbortSignal.timeout(5000) });
+
+describe("Teams tab hosting", () => {
+  test("only the configured entry point accepts a Teams frame", async () => {
+    expect((await call(withApp, "/teams-files.html")).status).toBe(404);
+    const response = await call(tabPort, "/teams-files.html?configure=true");
+    expect(await response.text()).toBe(tab);
+    expect(response.headers.get("content-security-policy")).toContain(
+      "frame-ancestors https://teams.microsoft.com",
+    );
+    expect(response.headers.has("x-frame-options")).toBe(false);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const main = await call(tabPort, "/issues");
+    expect(main.headers.get("content-security-policy")).toContain("frame-ancestors 'self'");
+    expect(main.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+  });
+  test("the tab cannot reuse the API token audience", () => {
+    expect(() =>
+      config({
+        ...base,
+        TEAMS_FILES: JSON.stringify(tabConfig),
+        ENTRA_AUDIENCE: tabConfig.audience,
+      }),
+    ).toThrow("own Entra audience");
+  });
+});
 
 describe("WEB_DIR", () => {
   test("is off when unset and refused at start when it holds no app", () => {

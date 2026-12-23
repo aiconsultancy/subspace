@@ -5,6 +5,7 @@ import { databaseSettings } from "./db/settings";
 import { canonicalName } from "./usernames";
 import { githubConfig } from "./github-app";
 import { mcpAccess } from "./mcp-access";
+import { teamsFilesConfig } from "./teams-files-authority";
 import { projectChatRelayConfig } from "./project-chat-relay";
 import { slackDecisionRelayConfig } from "./slack-decision-relay";
 import { organisations } from "./schema";
@@ -547,6 +548,9 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
   const directory = webDirectory(env);
   const agent = agentListener(env, providers, hostname, port);
   const adminRole = entraAdminRole(env, providers);
+  const teamsFiles = teamsFilesConfig(env.TEAMS_FILES, adminRole ? "lowerOfBoth" : "provisioned");
+  if (teamsFiles && teamsFiles.audience === env.ENTRA_AUDIENCE?.trim().toLowerCase())
+    throw new Error("TEAMS_FILES requires its own Entra audience.");
   const managementSecret = secretSetting(env, "FLEET_MANAGEMENT_SESSION_SECRET", 32);
   const ircPort = Number(env.DEV_IRC_PORT ?? "6667");
   if (!Number.isInteger(ircPort) || ircPort < 1 || ircPort > 65535) {
@@ -561,6 +565,7 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
       perUser: integerSetting(env, "SSE_MAX_STREAMS_PER_USER", 16, 1, 1000),
       total: integerSetting(env, "SSE_MAX_STREAMS", 256, 1, 10_000),
     },
+    teamsFiles,
     github: githubConfig(env),
     projectChatRelay: projectChatRelayConfig(
       env.PROJECT_CHAT_RELAY,

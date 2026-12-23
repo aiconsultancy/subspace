@@ -277,7 +277,7 @@ export const chatUploadWith = (
 export const chatUpload = (member: Member, ref: string) =>
   withStores(({ chats, reads }) => chatUploadWith(reads, chats, member, ref));
 
-function verifiedBytes(row: Row, cancellable = false) {
+export function verifiedBytes(row: Row, cancellable = false) {
   return Effect.gen(function* () {
     const store = yield* Storage;
     const bytes = yield* storageOperation((signal) =>

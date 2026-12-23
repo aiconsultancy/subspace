@@ -508,6 +508,14 @@ the file already added) and
 `subspace_delete_project_attachment`. See the
 [project attachments change record](docs/changes/project-attachments/README.md).
 
+Use `subspace_import_project_attachment` with `issue` and `attachment` (the
+`ATT-…` reference or file UUID) to copy a project file onto an issue in the
+same project. The caller needs Contributor access. The project and issue must
+both be active. The tool returns the issue file's `mediaId` and
+`markdownReference`. The two files can then be removed independently.
+Retrying as the same caller with the same crew attribution reuses the ready
+copy. A copy still being saved returns 409.
+
 Use `q` on `GET /api/v1/projects/{project}/documents` or its `/candidates`
 list to find a literal phrase in the current title. Keep the same search
 when following a cursor. Start again without a cursor if the search changes.
@@ -1461,6 +1469,11 @@ requests cannot send Slack answers through the status endpoint. The gateway
 must authenticate Slack interactions and keep the relay secret out of agent
 processes. On a version conflict it rereads the proposal before showing new
 controls.
+
+## Teams project files
+
+See [Project files in Teams](docs/teams-project-files.md) to enable the
+optional group chat tab, package it and import a file into an issue.
 
 ## Project chat permissions
 

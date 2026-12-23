@@ -189,6 +189,7 @@ import {
   type AgentListener,
 } from "./agent-listener";
 import { notificationsGroup, notificationHandlers } from "./notifications";
+import { teamsFilesGroup, teamsFilesHandlers } from "./teams-files";
 import { mediaGroup, mediaHandlers } from "./media-http";
 import { purgeUploads } from "./media";
 import { stakeholderGroup, stakeholderHandlers } from "./stakeholders";
@@ -527,6 +528,7 @@ const api = HttpApi.make("subspace")
     searchGroup,
     commentGroup,
     updatesGroup,
+    teamsFilesGroup,
     mediaGroup,
     decisionGroup,
     decisionCommentGroup,
@@ -1020,6 +1022,7 @@ function routes(
         headscale: options.headscale,
       }),
     ),
+    HttpApiBuilder.group(api, "teamsFiles", teamsFilesHandlers(options.teamsFiles)),
     HttpApiBuilder.group(api, "linkedIdentities", linkedIdentityHandlers(verify)),
     HttpApiBuilder.group(api, "projectChat", projectChatHandlers(options.projectChatRelay)),
     HttpApiBuilder.group(api, "chatTopics", chatTopicsHandlers),
@@ -1100,7 +1103,12 @@ function routes(
     // The web app, behind every route above, and its sign-in settings, on this listener only.
     clientConfigRoute(options),
     options.web.directory
-      ? webAppRoutes(options.web.directory, appHeaders(options), options.web.pairingUrl !== null)
+      ? webAppRoutes(
+          options.web.directory,
+          appHeaders(options),
+          options.web.pairingUrl !== null,
+          options.teamsFiles !== null,
+        )
       : Layer.empty,
     jobs,
     sharedProblems("A valid Subspace access token is required."),

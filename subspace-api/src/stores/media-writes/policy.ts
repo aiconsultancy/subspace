@@ -23,15 +23,48 @@ const summaries = {
   "issue.attachmentDeleted": "Issue attachment deleted.",
 } as const;
 
-function issueMediaAudit(action: keyof typeof summaries, row: UploadRow, projectId: string) {
+function issueMediaAudit(
+  action: keyof typeof summaries,
+  row: UploadRow,
+  projectId: string,
+  projectAttachmentId?: string,
+) {
   return {
     action,
     entityType: "IssueAttachment",
     entityId: row.id,
     projectId,
     summary: summaries[action],
-    changes: { issueId: row.issueId, kind: row.kind },
+    changes: {
+      issueId: row.issueId,
+      kind: row.kind,
+      ...(projectAttachmentId && { projectAttachmentId }),
+    },
   };
+}
+
+/** An import must still belong to the issue's project on both sides of the blob write. */
+function requireProjectFile(
+  ops: MediaWriteOps,
+  member: Member,
+  projectId: string,
+  id: string,
+  sha256: string,
+) {
+  return Effect.gen(function* () {
+    const source = yield* ops.lockUpload({
+      organisationId: member.organisationId,
+      id,
+      kind: "project",
+    });
+    if (
+      !source ||
+      source.state !== "ready" ||
+      source.projectId !== projectId ||
+      source.sha256 !== sha256
+    )
+      return yield* Effect.fail(problem(404, "Project attachment not found."));
+  });
 }
 
 export function reserveIssueMedia(
@@ -41,6 +74,7 @@ export function reserveIssueMedia(
   kind: MediaKind,
   file: ReservedFile,
   reuseOriginal = false,
+  projectAttachmentId?: string,
 ) {
   return Effect.gen(function* () {
     yield* ops.lockIssues(member.organisationId);
@@ -49,6 +83,8 @@ export function reserveIssueMedia(
       return yield* Effect.fail(
         problem(409, "Unarchive the issue and project before uploading files."),
       );
+    if (projectAttachmentId)
+      yield* requireProjectFile(ops, member, issue.projectId, projectAttachmentId, file.sha256);
     const owner = { issueId: issue.id, projectId: null };
     return yield* insertReserved(ops, member, owner, kind, file, reuseOriginal);
   });
@@ -91,7 +127,12 @@ export function insertReserved(
  * Publishes a reserved issue file. The row's own issue is re-checked, so the upload cannot outlive
  * an archive or a loss of access.
  */
-export function publishIssueMedia(ops: MediaWriteOps, member: Member, row: UploadRow) {
+export function publishIssueMedia(
+  ops: MediaWriteOps,
+  member: Member,
+  row: UploadRow,
+  projectAttachmentId?: string,
+) {
   return Effect.gen(function* () {
     yield* ops.lockIssues(member.organisationId);
     const { issue, project } = yield* writableIssue(ops, member, row.issueId!);
@@ -99,9 +140,14 @@ export function publishIssueMedia(ops: MediaWriteOps, member: Member, row: Uploa
       return yield* Effect.fail(
         problem(409, "Unarchive the issue and project before uploading files."),
       );
+    if (projectAttachmentId)
+      yield* requireProjectFile(ops, member, issue.projectId, projectAttachmentId, row.sha256);
     const ready = yield* ops.markReady(row);
     if (ready)
-      yield* ops.audit(member, issueMediaAudit("issue.attachmentAdded", ready, issue.projectId));
+      yield* ops.audit(
+        member,
+        issueMediaAudit("issue.attachmentAdded", ready, issue.projectId, projectAttachmentId),
+      );
     return ready;
   });
 }
