@@ -1,6 +1,5 @@
 import { eq } from "drizzle-orm";
 import { signedInAs } from "../src/identity";
-import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
 import { users } from "../src/db/sqlite-schema";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { serviceAgentStoreSqlite } from "../src/stores/service-agents/sqlite";
@@ -22,7 +21,7 @@ test("a service identity is confined on SQLite", async () => {
   const { fixture, audience, request, asOwner, owner, own, other, key, env, close } =
     await sqliteServiceStack();
   try {
-    const enrol = () =>
+    const enrol = (name = "Engineer") =>
       Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
@@ -34,11 +33,11 @@ test("a service identity is confined on SQLite", async () => {
             };
             const store = serviceAgentStoreSqlite(sqliteIssueActivity(db, () => Effect.void));
             return yield* Effect.result(
-              enrolServiceAgentWith(store, caller, {
-                name: "Engineer",
+              store.enrolServiceAgent(caller, {
+                name,
                 model: "example-model",
                 fleet: "example",
-                projectId: own,
+                projectId: own.toUpperCase(),
                 certificate: key.certificate,
               }),
             );
@@ -51,6 +50,26 @@ test("a service identity is confined on SQLite", async () => {
       _tag: "Success",
       success: { projectId: own, assigneeId: owner.id },
     });
+
+    expect(await enrol("Engineer-copy")).toMatchObject({
+      _tag: "Failure",
+      failure: { status: 409 },
+    });
+    const check = new SqliteFile(fixture.path, { readonly: true });
+    try {
+      expect(
+        check.query("SELECT id FROM users WHERE display_name = 'Engineer-copy'").all(),
+      ).toHaveLength(0);
+      expect(
+        check
+          .query(
+            "SELECT actor_id FROM audit_logs WHERE action IN ('serviceAgentEnrolled','agentCredentialAdded') ORDER BY action",
+          )
+          .all(),
+      ).toEqual([{ actor_id: owner.id }, { actor_id: owner.id }]);
+    } finally {
+      check.close();
+    }
 
     const asService = async (path: string, body?: unknown) =>
       request(path, await agentToken(key, audience), body);
@@ -340,7 +359,7 @@ test("an administrator can reassign while off, but a stale token role grants no 
 });
 
 test("a retired SQLite service identity needs the switch and a fresh key, consuming its mark", async () => {
-  const { fixture, env, owner, own, key, close } = await sqliteServiceStack();
+  const { fixture, env, owner, own, other, member, key, close } = await sqliteServiceStack();
   try {
     await enableServiceIdentitiesForTest(env);
     const { agentId } = await seedServiceIdentityForTest(env, {
@@ -356,12 +375,15 @@ test("a retired SQLite service identity needs the switch and a fresh key, consum
       file.run("UPDATE agent_credentials SET revoked_at=12345 WHERE user_id=?", [agentId]);
       file.run("UPDATE service_identity_switch SET enabled=0");
       const fresh = agentKey();
-      const restore = (certificate: string) =>
+      const restore = (
+        certificate: string,
+        { actor = owner.id, projectId = own, stale = false } = {},
+      ) =>
         Effect.runPromise(
           Effect.scoped(
             Effect.gen(function* () {
               const db = yield* openSqlite(fixture.path);
-              const [person] = yield* db.select().from(users).where(eq(users.id, owner.id));
+              const [person] = yield* db.select().from(users).where(eq(users.id, actor));
               const [agent] = yield* db.select().from(users).where(eq(users.id, agentId));
               const caller = {
                 ...signedInAs(person!, "provisioned"),
@@ -371,8 +393,8 @@ test("a retired SQLite service identity needs the switch and a fresh key, consum
               return yield* Effect.result(
                 store.restoreServiceAgent(caller, {
                   agentId,
-                  projectId: own,
-                  version: agent!.version,
+                  projectId,
+                  version: agent!.version - (stale ? 1 : 0),
                   certificate,
                 }),
               );
@@ -384,6 +406,32 @@ test("a retired SQLite service identity needs the switch and a fresh key, consum
         failure: { status: 409 },
       });
       await enableServiceIdentitiesForTest(env);
+      expect(await restore(fresh.certificate, { actor: member("reader") })).toMatchObject({
+        _tag: "Failure",
+        failure: { status: 403 },
+      });
+      expect(await restore(fresh.certificate, { stale: true })).toMatchObject({
+        _tag: "Failure",
+        failure: { status: 409 },
+      });
+      expect(await restore(fresh.certificate, { projectId: other })).toMatchObject({
+        _tag: "Failure",
+        failure: { status: 404 },
+      });
+      file.run(
+        "UPDATE projects SET archived_at = CURRENT_TIMESTAMP, archived_by_user_id = ? WHERE id = ?",
+        [owner.id, own],
+      );
+      try {
+        expect(await restore(fresh.certificate)).toMatchObject({
+          _tag: "Failure",
+          failure: { status: 409, detail: "Service project unavailable." },
+        });
+      } finally {
+        file.run("UPDATE projects SET archived_at=NULL, archived_by_user_id=NULL WHERE id=?", [
+          own,
+        ]);
+      }
       expect(await restore(key.certificate)).toMatchObject({
         _tag: "Failure",
         failure: { status: 409 },

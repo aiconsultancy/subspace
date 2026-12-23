@@ -1,3 +1,4 @@
+import { commentKinds } from "../comment-kinds";
 import type { ApprovalProgress, HumanApprovalRules } from "../human-approval-rules";
 import { sql } from "drizzle-orm";
 import {
@@ -1227,6 +1228,8 @@ export const comments = sqliteTable(
     issueId: uuid("issue_id").notNull(),
     parentCommentId: uuid("parent_comment_id"),
     authorId: uuid("author_id").notNull(),
+    kind: text("kind", { enum: commentKinds }).notNull().default("comment"),
+    needsAttention: bool("needs_attention").notNull().default(false),
     body: text().notNull(),
     relayedCrew: json<{ name: string; model: string }>("relayed_crew"),
     version: integer().notNull().default(1),
@@ -1248,7 +1251,15 @@ export const comments = sqliteTable(
       t.authorId,
       t.resolvedById,
     ),
+    uniqueIndex("issue_comments_active_status")
+      .on(t.organisationId, t.issueId, t.authorId)
+      .where(sql`${t.kind} = 'status' and ${t.deletedAt} is null and ${t.archivedAt} is null`),
+    check(
+      "issue_comments_kind",
+      sql`${t.kind} in ('comment','update','status') and (${t.kind} <> 'status' or (${t.parentCommentId} is null and not ${t.needsAttention}))`,
+    ),
     unique().on(t.organisationId, t.issueId, t.id),
+    boolCheck("issue_comments", t.needsAttention),
     jsonCheck("issue_comments", t.relayedCrew, "object"),
     foreignKey({
       columns: [t.organisationId, t.resolvedById],

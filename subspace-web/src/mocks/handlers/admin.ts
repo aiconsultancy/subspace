@@ -10,7 +10,7 @@ import { HttpResponse, http } from "msw";
 
 import { compareNames } from "@/integrations/identity/identity.ts";
 import { isRecord } from "@/lib/is-record.ts";
-import { initiativeTree } from "@/mocks/fixtures/initiatives-tree.ts";
+import { initiativeTree as fixtureTree } from "@/mocks/fixtures/initiatives-tree.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
 import { initiativeAccess, signedInPerson } from "@/mocks/scope.ts";
@@ -29,6 +29,36 @@ interface RosterState {
   version: number;
   readonly members: Map<string, Role>;
 }
+
+type EditableInitiative = {
+  -readonly [Key in keyof FixtureTreeInitiative]: FixtureTreeInitiative[Key];
+} & {
+  archived: boolean;
+  description: string | null;
+};
+
+export type MockInitiativeEdit = Partial<
+  Pick<
+    EditableInitiative,
+    | "name"
+    | "description"
+    | "status"
+    | "targetDate"
+    | "parentId"
+    | "archived"
+    | "channels"
+  >
+>;
+
+function initialTree(): EditableInitiative[] {
+  return fixtureTree.map((item) => ({
+    ...item,
+    description: null,
+    archived: false,
+  }));
+}
+
+let initiativeTree = initialTree();
 
 const adminOnly = "Initiative membership requires a human administrator.";
 const maxVersion = 2_147_483_647;
@@ -63,6 +93,7 @@ let rosters = initialRosters();
 
 /** Puts every roster back as the fixtures have it; `resetMockState` calls it. */
 export function resetAdminMock() {
+  initiativeTree = initialTree();
   rosters = initialRosters();
 }
 
@@ -74,7 +105,7 @@ function personById(id: string) {
 
 /** The initiative and those above it, nearest first. */
 function chainOf(id: string) {
-  const chain: FixtureTreeInitiative[] = [];
+  const chain: EditableInitiative[] = [];
   let current = initiativeTree.find((item) => item.id === id);
 
   while (current !== undefined && !chain.includes(current)) {
@@ -139,7 +170,7 @@ function accessTo(
 }
 
 function initiativeDto(
-  item: FixtureTreeInitiative,
+  item: EditableInitiative,
   access: NonNullable<Initiative["access"]> | null,
 ): Initiative {
   const roster = rosters.get(item.id);
@@ -150,6 +181,7 @@ function initiativeDto(
   );
 
   const path = chainOf(item.id).toReversed().slice(0, -1);
+  const ancestorArchived = path.some((above) => above.archived);
 
   const health = (value: (typeof own)[number]["health"]) =>
     own.filter((project) => project.health === value).length;
@@ -159,15 +191,25 @@ function initiativeDto(
     name: item.name,
     channels: item.channels,
     stakeholders: [],
-    access,
+    access:
+      access && (item.archived || ancestorArchived)
+        ? {
+            ...access,
+            canEditWork: false,
+            canManageSettings: false,
+            canManageMembers: false,
+            canTransferOwnership: false,
+          }
+        : access,
     fleetId: null,
     fleet: null,
+    fleetIds: [],
     parentId: item.parentId,
     level: path.length + 1,
     path: path.map((above) => ({
       id: above.id,
       name: above.name,
-      archived: false,
+      archived: above.archived,
     })),
     childCount: initiativeTree.filter((other) => other.parentId === item.id)
       .length,
@@ -176,8 +218,8 @@ function initiativeDto(
     ownerName: personById(ownerId)?.displayName ?? null,
     ownerAvailable: personById(ownerId) !== undefined,
     targetDate: item.targetDate,
-    archived: false,
-    ancestorArchived: false,
+    archived: item.archived,
+    ancestorArchived,
     rollUp: {
       projectCount: own.length,
       completedCount: own.filter((project) => project.status === "completed")
@@ -193,6 +235,45 @@ function initiativeDto(
     createdAt: "2026-09-01T09:00:00Z",
     updatedAt: "2026-12-01T09:00:00Z",
   };
+}
+
+export function mockInitiativeDetail(id: string) {
+  const item = initiativeTree.find((entry) => entry.id === id);
+  const access = accessTo(id);
+
+  if (!item || access === undefined) return;
+
+  const detail = initiativeDto(item, access);
+
+  return {
+    ...detail,
+    description: item.description,
+    directProjectCount: detail.rollUp.projectCount,
+    today: "2026-12-01",
+  };
+}
+
+export function applyMockInitiativeEdit(
+  id: string,
+  change: MockInitiativeEdit,
+) {
+  const index = initiativeTree.findIndex((entry) => entry.id === id);
+  const item = initiativeTree[index];
+
+  if (!item) return;
+
+  initiativeTree[index] = { ...item, ...change };
+  bumpMockInitiativeVersion(id);
+}
+
+export function bumpMockInitiativeVersion(id: string) {
+  const roster = rosters.get(id);
+
+  if (roster) roster.version += 1;
+}
+
+export function mockInitiativeMemberIds(id: string) {
+  return [...(rosters.get(id)?.members.keys() ?? [])].toSorted();
 }
 
 /** A row of the access view, from the rosters as they are now. */
@@ -370,8 +451,10 @@ export const handlers = [
 
       const items = readableInitiatives().filter(
         (item) =>
-          rootId === null ||
-          chainOf(item.id).some((above) => above.id === rootId),
+          (url.searchParams.get("includeArchived") === "true" ||
+            (!item.archived && !item.ancestorArchived)) &&
+          (rootId === null ||
+            chainOf(item.id).some((above) => above.id === rootId)),
       );
 
       const page = paginate(items, url);

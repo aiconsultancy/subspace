@@ -4,7 +4,7 @@ import { recordAuditSqlite } from "../audit/sqlite";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
-import type { CommentInput } from "../../issue-contract";
+import type { CommentInput, StatusComment } from "../../issue-contract";
 import { scopeWorkReferencesWith } from "../../work-references";
 import {
   lookupReadableIssueSqlite,
@@ -32,6 +32,7 @@ import {
   issueTimelineWith,
   listCommentsWith,
   locateCommentWith,
+  setStatusCommentWith,
 } from "./policy";
 
 /** The SQLite comment reads, inside the caller's transaction. */
@@ -57,8 +58,14 @@ export function sqliteIssueCommentReadStore(
       commentIds.length
         ? commentSelection().where(query.rowsByIds(issueId, commentIds))
         : Effect.succeed([]),
-    discussionRows: (issueId, archived) =>
-      commentSelection().where(query.discussion(issueId, archived)),
+    discussionRows: (issueId, filters, after, limit) =>
+      tx
+        .select({ comment: sqlite.comments, author: sqlite.users, replyCount: query.replyCount })
+        .from(sqlite.comments)
+        .innerJoin(sqlite.users, query.authorJoin)
+        .where(query.discussion(issueId, filters, after))
+        .orderBy(...query.discussionOrder)
+        .limit(limit),
     threadRows: (issueId, rootId) => commentSelection().where(query.thread(issueId, rootId)),
     rootComment: (issueId, commentId) =>
       tx
@@ -122,6 +129,12 @@ export function sqliteIssueCommentStore(
     lockForWrite: () => Effect.void,
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectSqlite(tx, organisationId, reference, policy),
+    activeStatus: (issueId, authorId) =>
+      tx
+        .select()
+        .from(sqlite.comments)
+        .where(query.activeStatus(issueId, authorId))
+        .pipe(Effect.map(([row]) => row)),
     insertComment: (values) =>
       tx
         .insert(sqlite.comments)
@@ -193,6 +206,17 @@ export function createCommentSqlite(
 ) {
   return activity.withIssueActivity((tx, append) =>
     createCommentWith(sqliteIssueCommentStore(tx, member, append), member, reference, payload),
+  );
+}
+
+export function setStatusCommentSqlite(
+  activity: SqliteIssueActivity,
+  member: Member,
+  reference: string,
+  payload: typeof StatusComment.Type,
+) {
+  return activity.withIssueActivity((tx, append) =>
+    setStatusCommentWith(sqliteIssueCommentStore(tx, member, append), member, reference, payload),
   );
 }
 

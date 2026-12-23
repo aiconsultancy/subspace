@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
-import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
+import { initiativeDailyUpdatesKey } from "@/integrations/initiatives/page-keys.ts";
 import { useDailyUpdates } from "@/integrations/initiatives/queries.ts";
 import { useOnAccessChange } from "@/integrations/live/hooks.ts";
 import { isApiError } from "@/lib/api/errors.ts";
@@ -23,7 +23,7 @@ export function useDailyUpdatesSection(initiativeId: string) {
 
   useOnAccessChange(() => {
     void queryClient.resetQueries({
-      queryKey: initiativeKeys.dailyUpdates(initiativeId),
+      queryKey: initiativeDailyUpdatesKey(initiativeId),
     });
   });
 

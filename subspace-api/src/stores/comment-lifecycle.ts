@@ -4,12 +4,13 @@ import { markdownMentions, mentionStatusesFor, validatedMentionsWith } from "../
 import { problem } from "../problems";
 
 type Change =
-  | { action: "edit"; body: string; version?: number }
+  | { action: "edit"; body: string; version?: number; needsAttention?: boolean }
   | { action: "remove"; version?: number }
   | { action: "resolve"; resolved: boolean; version?: number };
 
 type CommentState = {
   authorId: string;
+  needsAttention?: boolean;
   body: string;
   version: number;
   deletedAt: Date | null;
@@ -39,7 +40,10 @@ function planCommentChange(
     }
     if (change.action === "edit") {
       const body = change.body.trim();
-      return body === comment.body ? null : { ...change, body };
+      return body === comment.body &&
+        (change.needsAttention === undefined || change.needsAttention === comment.needsAttention)
+        ? null
+        : { ...change, body };
     }
     if (change.action === "resolve" && change.resolved === Boolean(comment.resolvedAt)) return null;
     return change;

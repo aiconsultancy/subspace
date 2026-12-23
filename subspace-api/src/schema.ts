@@ -1,3 +1,4 @@
+import { commentKinds } from "./comment-kinds";
 import type { ApprovalProgress, HumanApprovalRules } from "./human-approval-rules";
 import type { ChatAnswerSource, DecisionChoices } from "./decision-choices";
 import type { AnswerProvenance } from "./decision-provenance";
@@ -1045,6 +1046,8 @@ export const comments = pgTable(
     issueId: uuid("issue_id").notNull(),
     parentCommentId: uuid("parent_comment_id"),
     authorId: uuid("author_id").notNull(),
+    kind: text("kind", { enum: commentKinds }).notNull().default("comment"),
+    needsAttention: boolean("needs_attention").notNull().default(false),
     body: text().notNull(),
     relayedCrew: jsonb("relayed_crew").$type<{ name: string; model: string }>(),
     version: integer().default(1).notNull(),
@@ -1056,6 +1059,15 @@ export const comments = pgTable(
     archivedAt: timestamp("archived_at", { withTimezone: true }),
   },
   (table) => [
+    uniqueIndex("issue_comments_active_status")
+      .on(table.organisationId, table.issueId, table.authorId)
+      .where(
+        sql`${table.kind} = 'status' and ${table.deletedAt} is null and ${table.archivedAt} is null`,
+      ),
+    check(
+      "issue_comments_kind",
+      sql`${table.kind} in ('comment','update','status') and (${table.kind} <> 'status' or (${table.parentCommentId} is null and not ${table.needsAttention}))`,
+    ),
     unique().on(table.organisationId, table.issueId, table.id),
     foreignKey({
       columns: [table.organisationId, table.resolvedById],

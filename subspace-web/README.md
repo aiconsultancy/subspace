@@ -86,6 +86,14 @@ On a design decision the gallery stays on the revision named by the decision.
 Warnings identify newer revisions, archived designs and missing screenshots.
 See the [design screenshots change record](docs/changes/screenshot-rounds/README.md).
 
+## Initiative settings
+
+Open an initiative from the main menu and choose **Initiative settings**.
+Administrators can edit its details, parent and channels, and can open its
+fleet and repository settings. In organisation access mode, the initiative
+owner can also edit its details and parent, archive it and restore it. Find archived initiatives under
+**Projects** to restore them. See the [initiative settings change record](docs/changes/initiative-settings/README.md).
+
 ## Project settings
 
 Open a project and choose **Project settings** for its details, issue
@@ -93,6 +101,10 @@ workflow and estimates. To restore an archived project, open **Projects**,
 choose **Archived projects**, then select its name. See
 [project settings](docs/changes/project-settings/README.md) for permissions
 and how to handle concurrent edits.
+
+Choose **Document types** in **Projects** to see the organisation catalogue.
+Use **Document approvals** in the project settings to manage human approval
+and model review requirements. See [Document types and approvals](docs/changes/document-policy/README.md).
 
 ## Project evidence
 

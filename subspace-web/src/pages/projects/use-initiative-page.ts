@@ -1,8 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 
-import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
-import { useInitiatives } from "@/integrations/initiatives/queries.ts";
+import { initiativeDailyUpdatesKey } from "@/integrations/initiatives/page-keys.ts";
+import {
+  useInitiative,
+  useInitiatives,
+} from "@/integrations/initiatives/queries.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
+import { isApiError } from "@/lib/api/errors.ts";
 
 import { useProjectRows } from "./use-project-rows.ts";
 import { useTabTitle } from "./use-tab-title.ts";
@@ -16,24 +20,44 @@ import { useTabTitle } from "./use-tab-title.ts";
 export function useInitiativePage(initiativeId: string, tabTitle: string) {
   const queryClient = useQueryClient();
   const directory = useProjectDirectory();
-  const initiatives = useInitiatives();
+  const detail = useInitiative(initiativeId);
 
-  const list = initiatives.data ?? [];
-  const initiative = list.find((item) => item.id === initiativeId);
+  const unavailable =
+    isApiError(detail.error, "notFound") ||
+    isApiError(detail.error, "forbidden");
+
+  const initiative = unavailable ? undefined : detail.data;
+
+  const archived =
+    initiative?.archived === true || initiative?.ancestorArchived === true;
+
+  // Keep the hierarchy mounted when this branch is archived or restored.
+  const initiatives = useInitiatives({ includeArchived: true });
+
+  const list = (initiatives.data ?? []).filter(
+    (item) => archived || (!item.archived && !item.ancestorArchived),
+  );
 
   const projects = (directory.data ?? []).filter(
-    (project) => project.initiativeId === initiativeId && !project.archived,
+    (project) =>
+      !unavailable &&
+      project.initiativeId === initiativeId &&
+      !project.archived,
   );
 
   const rowProgress = useProjectRows(projects, () => {
     void queryClient.invalidateQueries({
-      queryKey: initiativeKeys.dailyUpdates(initiativeId),
+      queryKey: initiativeDailyUpdatesKey(initiativeId),
     });
   });
 
   useTabTitle("/_shell/projects/", tabTitle, initiative?.name ?? "Projects");
 
-  const loaded = directory.data !== undefined && initiatives.data !== undefined;
+  // The hierarchy determines which ancestors and parent choices are readable.
+  const loaded =
+    initiative !== undefined &&
+    directory.data !== undefined &&
+    initiatives.data !== undefined;
 
   return {
     initiative,
@@ -42,10 +66,17 @@ export function useInitiativePage(initiativeId: string, tabTitle: string) {
     projects,
     rowProgress,
     loaded,
-    error: loaded ? null : (directory.error ?? initiatives.error),
+    error: loaded
+      ? null
+      : (detail.error ?? directory.error ?? initiatives.error),
+    refreshFailed:
+      detail.isRefetchError ||
+      directory.isRefetchError ||
+      initiatives.isRefetchError,
     handleRetry: () => {
       void directory.refetch();
       void initiatives.refetch();
+      void detail.refetch();
     },
     nameOf: (id: string) => list.find((item) => item.id === id)?.name,
   };

@@ -343,8 +343,8 @@ class Gathered(unittest.TestCase):
         return publish.gathered(db or self.db, self.config, clock=self.clock, **extra)
 
     @unittest.skipUnless(sys.platform == "linux" and os.getegid() != 0, "Linux gateway group")
-    @unittest.skipUnless(host_capabilities.setgid_directories(), host_capabilities.refused("setgid directories"))
     def test_only_the_redacted_snapshot_crosses_the_group_boundary(self):
+        host_capabilities.require_setgid_directories(self)
         directory = self.root / "engineer-status"
         directory.mkdir()
         directory.chmod(0o2750)
@@ -403,7 +403,13 @@ class Gathered(unittest.TestCase):
     def test_a_journal_with_no_deploy_or_plan_tables_gives_unknown_forms(self):
         Journal(self.db, self.clock)
         self.db.execute("DROP TABLE IF EXISTS deploys")
-        document = self.gather()
+        self.db.commit()
+        self.assertIn("deploy_decisions", status.tables(self.db))
+        before = self.path.read_bytes()
+        with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)) as reader:
+            document = self.gather(reader)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(document["pendingDecisions"], [])
         self.assertEqual((document["error"], document["fleet"], document["activeRun"], document["nextUpdate"],
                           document["reports"]), (None, "fleet-a", None, None, {"queued": 0, "uncertain": 0}))
 

@@ -1,6 +1,5 @@
 import { eq } from "drizzle-orm";
 import { signedInAs } from "../src/identity";
-import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
 import { users } from "../src/schema";
 import { serviceAgentStorePostgres } from "../src/stores/service-agents/postgres";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -160,9 +159,9 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
           projectId: own,
           certificate: key.certificate,
         };
-        const agent = yield* enrolServiceAgentWith(store, caller, input);
+        const agent = yield* store.enrolServiceAgent(caller, input);
         const duplicate = yield* Effect.flip(
-          enrolServiceAgentWith(store, caller, { ...input, name: "Engineer-copy" }),
+          store.enrolServiceAgent(caller, { ...input, name: "Engineer-copy" }),
         );
         expect(duplicate).toMatchObject({ status: 409 });
         expect(
@@ -547,20 +546,25 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
     expect((await api.call("/api/v1/decisions", await as(deactivatedKey))).status).toBe(403);
 
     const fresh = agentKey();
-    const restore = async (certificate: string) =>
+    const memberId = ((await (await api.call("/api/v1/me", member)).json()) as { userId: string })
+      .userId;
+    const restore = async (
+      certificate: string,
+      { actor = adminId, projectId = own, stale = false } = {},
+    ) =>
       withDb((db) =>
         Effect.gen(function* () {
-          const [person] = yield* db.select().from(users).where(eq(users.id, adminId));
+          const [person] = yield* db.select().from(users).where(eq(users.id, actor));
           const [retired] = yield* db.select().from(users).where(eq(users.id, deactivated.agentId));
           const caller = {
-            ...signedInAs(person!, "token", "admin"),
+            ...signedInAs(person!, "token", actor === adminId ? "admin" : "member"),
             tokenExpiresAt: Date.now() + 60000,
           };
           return yield* Effect.result(
             serviceAgentStorePostgres(db).restoreServiceAgent(caller, {
               agentId: deactivated.agentId,
-              projectId: own,
-              version: retired!.version,
+              projectId,
+              version: retired!.version - (stale ? 1 : 0),
               certificate,
             }),
           );
@@ -579,6 +583,33 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
         )
       ).status,
     ).toBe(200);
+    expect(await restore(fresh.certificate, { actor: memberId })).toMatchObject({
+      _tag: "Failure",
+      failure: { status: 403 },
+    });
+    expect(await restore(fresh.certificate, { stale: true })).toMatchObject({
+      _tag: "Failure",
+      failure: { status: 409 },
+    });
+    expect(await restore(fresh.certificate, { projectId: other })).toMatchObject({
+      _tag: "Failure",
+      failure: { status: 404 },
+    });
+    await database.client.query(
+      "UPDATE projects SET archived_at = now(), archived_by_user_id = $1 WHERE id = $2",
+      [adminId, own],
+    );
+    try {
+      expect(await restore(fresh.certificate)).toMatchObject({
+        _tag: "Failure",
+        failure: { status: 409, detail: "Service project unavailable." },
+      });
+    } finally {
+      await database.client.query(
+        "UPDATE projects SET archived_at=NULL, archived_by_user_id=NULL WHERE id=$1",
+        [own],
+      );
+    }
     expect(await restore(deactivatedKey.certificate)).toMatchObject({
       _tag: "Failure",
       failure: { status: 409 },
@@ -587,6 +618,20 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
       _tag: "Success",
       success: { agentId: deactivated.agentId },
     });
+    expect(
+      (
+        await database.client.query(
+          "SELECT restore_service FROM agent_credentials WHERE user_id = $1 AND revoked_at IS NULL",
+          [deactivated.agentId],
+        )
+      ).rows,
+    ).toEqual([{ restore_service: false }]);
+    await expect(
+      database.client.query(
+        "UPDATE agent_credentials SET restore_service = true WHERE user_id = $1 AND revoked_at IS NULL",
+        [deactivated.agentId],
+      ),
+    ).rejects.toMatchObject({ code: "42501" });
     expect((await api.call("/api/v1/decisions", await as(fresh))).status).toBe(200);
     expect((await api.call("/api/v1/decisions", await as(deactivatedKey))).status).toBe(401);
   });

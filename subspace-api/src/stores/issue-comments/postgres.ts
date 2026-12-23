@@ -30,6 +30,7 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
     { comments, users, issueActivity, decisions },
     org,
     sql`date_trunc('milliseconds', ${issueActivity.createdAt})`,
+    sql`date_trunc('milliseconds', ${comments.createdAt})`,
   );
   const { scoped } = postgresInitiativeAuthorisation(db);
   const commentSelection = () =>
@@ -51,8 +52,14 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
       commentIds.length
         ? commentSelection().where(query.rowsByIds(issueId, commentIds))
         : Effect.succeed([]),
-    discussionRows: (issueId, archived) =>
-      commentSelection().where(query.discussion(issueId, archived)),
+    discussionRows: (issueId, filters, after, limit) =>
+      db
+        .select({ comment: comments, author: users, replyCount: query.replyCount })
+        .from(comments)
+        .innerJoin(users, query.authorJoin)
+        .where(query.discussion(issueId, filters, after))
+        .orderBy(...query.discussionOrder)
+        .limit(limit),
     threadRows: (issueId, rootId) => commentSelection().where(query.thread(issueId, rootId)),
     rootComment: (issueId, commentId) =>
       db
@@ -94,6 +101,12 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
         .select({ id: decisions.id, title: decisions.title, status: decisions.status })
         .from(decisions)
         .where(query.decisionRefs(ids)),
+    activeStatus: (issueId, authorId) =>
+      db
+        .select()
+        .from(comments)
+        .where(query.activeStatus(issueId, authorId))
+        .pipe(Effect.map(([row]) => row)),
     insertComment: (values) =>
       db
         .insert(comments)

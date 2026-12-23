@@ -145,6 +145,7 @@ export const personaPeople: Readonly<Record<Persona, FixturePerson>> = {
   contributor: people.rui,
   viewer: people.noor,
   waiting: people.tom,
+  owner: people.jonas,
   "one-project": { ...projectContributor, contributingProjectKeys: ["PLAT"] },
   "many-projects": {
     ...projectContributor,
@@ -158,6 +159,7 @@ export const personaLabels: Readonly<Record<Persona, string>> = {
   contributor: `${people.rui.displayName}, contributor`,
   viewer: `${people.noor.displayName}, viewer`,
   waiting: `${people.tom.displayName}, awaiting access`,
+  owner: `${people.jonas.displayName}, initiative owner`,
   "one-project": `${people.tom.displayName}, one project`,
   "many-projects": `${people.tom.displayName}, several projects`,
 };

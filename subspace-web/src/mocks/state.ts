@@ -49,6 +49,7 @@ export const personas = [
   "contributor",
   "viewer",
   "waiting",
+  "owner",
   "one-project",
   "many-projects",
 ] as const;
