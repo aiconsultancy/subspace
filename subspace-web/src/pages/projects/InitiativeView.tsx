@@ -7,6 +7,7 @@ import { toApiError } from "@/lib/api/errors.ts";
 
 import { InitiativeContent } from "./InitiativeContent.tsx";
 import { listDescription } from "./initiative-view.ts";
+import { canManageInitiative } from "./initiative-settings/permissions.ts";
 import { useInitiativePage } from "./use-initiative-page.ts";
 
 interface InitiativeViewProps {
@@ -62,7 +63,9 @@ export function InitiativeView({
         projects={page.projects}
         rowProgress={page.rowProgress}
         nameOf={page.nameOf}
-        me={identity.me}
+        admin={identity.me.isAdmin}
+        canManage={canManageInitiative(identity.me, page.initiative)}
+        scoped={scoped}
       />
     </>
   );

@@ -66,7 +66,7 @@ function stakeholder(body: unknown, original?: Stakeholder) {
   if (!isRecord(body) || Object.keys(body).length === 0)
     return problem(400, "Supply a stakeholder field to update.");
 
-  const fields = { ...original, ...body } as Readonly<Record<string, unknown>>;
+  const fields: Readonly<Record<string, unknown>> = { ...original, ...body };
 
   const {
     name,
@@ -88,6 +88,7 @@ function stakeholder(body: unknown, original?: Stakeholder) {
   if (slackHandle === null && teamsHandle === null)
     return problem(400, "Supply at least one Slack or Teams handle.");
 
+  // An edit may retain an existing link to a person who has since left.
   if (
     userId !== null &&
     (typeof userId !== "string" ||

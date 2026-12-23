@@ -31,13 +31,10 @@ interface RosterState {
 }
 
 type EditableInitiative = {
-  -readonly [
-    Key in keyof FixtureTreeInitiative as Exclude<Key, "stakeholders">
-  ]: FixtureTreeInitiative[Key];
+  -readonly [Key in keyof FixtureTreeInitiative]: FixtureTreeInitiative[Key];
 } & {
   archived: boolean;
   description: string | null;
-  stakeholders: NonNullable<FixtureTreeInitiative["stakeholders"]>;
 };
 
 export type MockInitiativeEdit = Partial<
@@ -59,7 +56,6 @@ function initialTree(): EditableInitiative[] {
     ...item,
     description: null,
     archived: false,
-    stakeholders: [...(item.stakeholders ?? [])],
   }));
 }
 
@@ -278,9 +274,11 @@ export function setMockStakeholders(
   id: string,
   stakeholders: EditableInitiative["stakeholders"],
 ) {
-  const item = initiativeTree.find((entry) => entry.id === id);
+  const index = initiativeTree.findIndex((entry) => entry.id === id);
+  const item = initiativeTree[index];
 
-  if (item) item.stakeholders = stakeholders;
+  // The stakeholder endpoints do not increment the initiative version.
+  if (item) initiativeTree[index] = { ...item, stakeholders };
 }
 
 export function bumpMockInitiativeVersion(id: string) {

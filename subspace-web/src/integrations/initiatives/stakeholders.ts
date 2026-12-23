@@ -10,7 +10,9 @@ import type { EditStakeholder, NewStakeholder, Stakeholder } from "./types.ts";
 const collection = "/api/v1/initiatives/{id}/stakeholders";
 const item = "/api/v1/initiatives/{id}/stakeholders/{stakeholderId}";
 
-export type StakeholderChange =
+export type StakeholderWriteResult = "saved" | "changed";
+
+type StakeholderChange =
   | { kind: "add"; body: NewStakeholder }
   | { kind: "edit"; original: Stakeholder; body: EditStakeholder }
   | { kind: "remove"; original: Stakeholder };
@@ -42,7 +44,7 @@ async function changeStakeholder(
   api: ApiClient,
   id: string,
   change: StakeholderChange,
-) {
+): Promise<StakeholderWriteResult> {
   if (change.kind === "add") {
     await api.unwrap(
       api.client.POST(collection, {
@@ -51,22 +53,22 @@ async function changeStakeholder(
       }),
     );
 
-    return true;
+    return "saved";
   }
 
   const params = { path: { id, stakeholderId: change.original.id } };
 
-  // These endpoints have no version precondition. Check for changes since the
-  // form or confirmation opened, and send only edited fields in a PATCH.
+  // Reread changes made since the form or confirmation opened. The API has
+  // no write precondition, so a change can still land between read and write.
   const current = await api.unwrap(api.client.GET(item, { params }));
 
-  if (!sameStakeholder(change.original, current)) return false;
+  if (!sameStakeholder(change.original, current)) return "changed";
 
   await (change.kind === "edit"
     ? api.unwrap(api.client.PATCH(item, { params, body: change.body }))
     : api.unwrap(api.client.DELETE(item, { params })));
 
-  return true;
+  return "saved";
 }
 
 export function useStakeholderChange(id: string) {

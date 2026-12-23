@@ -9,6 +9,7 @@ export function DraftActions({
   label,
   latest,
   blocked = false,
+  locked = false,
 }: {
   readonly draft: Pick<
     ReturnType<typeof useInitiativeDraft>,
@@ -24,11 +25,12 @@ export function DraftActions({
   readonly label: string;
   readonly latest: ReactNode;
   readonly blocked?: boolean;
+  readonly locked?: boolean;
 }) {
   return (
     <>
       {draft.error ? <Callout tone="error">{draft.error}</Callout> : null}
-      {draft.stale && !draft.pending ? (
+      {draft.stale && !draft.pending && !locked ? (
         <Callout tone="warning">
           Review the latest values before keeping your edits.
           {latest}
@@ -53,12 +55,13 @@ export function DraftActions({
             draft.pending ||
             draft.stale ||
             draft.conflict ||
-            blocked
+            blocked ||
+            locked
           }
         >
           {label}
         </Button>
-        {draft.values ? (
+        {draft.values && !locked ? (
           <Button
             type="button"
             size="sm"

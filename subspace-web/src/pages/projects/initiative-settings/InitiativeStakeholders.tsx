@@ -13,6 +13,7 @@ import { writeProblem } from "@/lib/api/messages.ts";
 
 import { StakeholderForm } from "./StakeholderForm.tsx";
 
+import type { StakeholderWriteResult } from "@/integrations/initiatives/stakeholders.ts";
 import type {
   InitiativeDetail,
   NewStakeholder,
@@ -38,13 +39,13 @@ export function InitiativeStakeholders({
   const current = initiative.stakeholders.find(({ id }) => id === original?.id);
 
   const changed =
-    write.data === false ||
+    write.data === "changed" ||
     (original !== null && (!current || !sameStakeholder(original, current)));
 
   const denied = error?.kind === "forbidden";
 
-  function onSuccess(saved: boolean) {
-    if (!saved) return;
+  function onSuccess(result: StakeholderWriteResult) {
+    if (result === "changed") return;
 
     setEditing(null);
     heading.current?.focus();
@@ -61,7 +62,7 @@ export function InitiativeStakeholders({
 
     if (Object.keys(body).length > 0)
       write.mutate({ kind: "edit", original, body }, { onSuccess });
-    else onSuccess(true);
+    else onSuccess("saved");
   }
 
   return (
@@ -147,7 +148,7 @@ export function InitiativeStakeholders({
       {error ? (
         <Callout tone="error">{writeProblem(error, "stakeholder")}</Callout>
       ) : null}
-      {write.data === true ? <output>Stakeholders updated.</output> : null}
+      {write.data === "saved" ? <output>Stakeholders updated.</output> : null}
       {editing === null ? null : (
         <StakeholderForm
           original={original ?? undefined}

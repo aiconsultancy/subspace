@@ -16,7 +16,7 @@ export interface FixtureTreeInitiative {
   readonly parentId: string | null;
   readonly status: "planned" | "active" | "completed" | "canceled";
   readonly ownerId: string;
-  readonly stakeholders?: Stakeholder[];
+  readonly stakeholders: Stakeholder[];
   readonly targetDate: string | null;
   /** The roster's version as the fixtures start it. */
   readonly version: number;
@@ -65,6 +65,7 @@ export const initiativeTree: readonly FixtureTreeInitiative[] = [
     ownerId: people.jonas.id,
     targetDate: null,
     version: 2,
+    stakeholders: [],
   },
   {
     id: initiativeIds.mobile,
@@ -74,6 +75,7 @@ export const initiativeTree: readonly FixtureTreeInitiative[] = [
     ownerId: people.jonas.id,
     targetDate: "2027-03-31",
     version: 3,
+    stakeholders: [],
   },
   {
     id: initiativeIds.research,
@@ -84,5 +86,6 @@ export const initiativeTree: readonly FixtureTreeInitiative[] = [
     ownerId: people.ada.id,
     targetDate: null,
     version: 1,
+    stakeholders: [],
   },
 ];

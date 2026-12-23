@@ -27,7 +27,14 @@ export function InitiativeOwner({
   const eligible = people.filter((person) => person.id !== initiative.ownerId);
   const next = eligible.find((person) => person.id === ownerId);
   const ownerName = initiative.ownerName ?? "Unavailable";
-  const blocked = !directoryReady || draft.denied || next === undefined;
+
+  const canSubmit =
+    directoryReady &&
+    next !== undefined &&
+    !draft.pending &&
+    !draft.stale &&
+    !draft.conflict &&
+    !draft.denied;
 
   return (
     <form
@@ -35,8 +42,7 @@ export function InitiativeOwner({
       onSubmit={(event) => {
         event.preventDefault();
 
-        if (!blocked && !draft.pending && !draft.stale && !draft.conflict)
-          setConfirming(true);
+        if (canSubmit) setConfirming(true);
       }}
     >
       <div>
@@ -72,10 +78,11 @@ export function InitiativeOwner({
         </NativeSelect>
       </FormField>
       <DraftActions
-        draft={draft.denied ? { ...draft, values: undefined } : draft}
+        draft={draft}
         label="Transfer ownership"
         latest={<p>{ownerName}</p>}
-        blocked={blocked}
+        blocked={!canSubmit}
+        locked={draft.denied}
       />
       <ConfirmDialog
         open={confirming}
@@ -83,7 +90,7 @@ export function InitiativeOwner({
         description="The current owner will lose the permissions that come with ownership. This may remove their access to the initiative and its projects."
         confirm="Transfer ownership"
         cancel="Cancel"
-        busy={blocked || draft.stale || draft.conflict}
+        busy={!canSubmit}
         onCancel={() => {
           setConfirming(false);
         }}
@@ -92,7 +99,7 @@ export function InitiativeOwner({
           picker.current?.focus();
         }}
         onConfirm={() => {
-          if (next)
+          if (next && canSubmit)
             draft.save((version) => ({
               kind: "details",
               body: { ownerId: next.id, version },
