@@ -1507,10 +1507,39 @@ for a viewer on NAV. The signed `requestId` identifies the message. A caller
 with both the bearer credential and a signed envelope can repeat the check
 within 60 seconds of `observedAt` while the source event is still fresh.
 Every repeat reads current permissions, including revocations.
-Never cache a positive result. The check issues no credential, performs no
-action and supplies no conversation handler. An action service must still
-verify the actor and run its own permission checks at the point of use.
-Keep unsupported operations disabled.
+Never cache a positive result. An action service must still verify the actor
+and run its own permission checks at the point of use.
+
+### Read project status in a shared Teams chat
+
+To let an enrolled Teams group chat read a project snapshot, set
+`"sharedReads": true` on that API route, change the route generation and
+restart the API. Only a `groupChat` route can enable this option. Existing
+routes continue to support permission checks without sharing project data.
+On the gateway, use the same generation and conversation, set
+`conversationKind` to `groupChat`, and enable `permissions: {}` and
+`conversational: true` for a supported backend. Use a dedicated signing key.
+Only enable this route if its gateway and model can receive the project
+name, issue counts and the latest project update.
+
+Send a signed POST to `/api/v1/integrations/project-chat/routes/{id}/operations/{purpose}`
+with the same credentials, route binding and time limits as above. Set both
+`purpose` and `action` to the operation name, set `input` to `null` and omit
+`admissionId`.
+
+- `check` returns only `{"outcome":"available"}` when the sender has read access.
+- `conversation` returns `outcome` set to `conversation`, the sender's current
+  `canWrite` flag and `status`. Its `project` is the project name. Its `issues`
+  are counts of unarchived issues grouped by workflow state name. The
+  `update` field contains the first 1,000 characters of the latest project
+  update, or `null` when there is none.
+
+The API reads status and permissions from one database snapshot. Ask a
+plain-language question, then revoke access and repeat it to verify denial.
+The gateway must check again before delivering an answer and target only
+the person who asked. Each call checks current access, including retries.
+These reads do not create receipts or admissions. Explicit commands that
+use admission, including `/project status`, and chat writes remain unavailable.
 
 ## Initiative access
 

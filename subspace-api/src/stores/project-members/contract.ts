@@ -9,6 +9,8 @@ import type {
 import type { projects } from "../../schema";
 import type { RosterEdits, RosterTransactionKind } from "../initiative-members/contract";
 
+export type ChatCount = { state: string; count: number };
+
 export type ProjectRosterEdits = Omit<
   RosterEdits,
   "people" | "personMemberships" | "personProjectMemberships" | "personOwnerships"
@@ -16,6 +18,14 @@ export type ProjectRosterEdits = Omit<
   readonly scopedPolicy: (
     member: InitiativeCaller,
   ) => Effect.Effect<InitiativePolicy | null, InitiativeFailure>;
+  readonly chatCounts: (
+    organisationId: string,
+    projectId: string,
+  ) => Effect.Effect<ChatCount[], EffectDrizzleQueryError>;
+  readonly chatUpdate: (
+    organisationId: string,
+    projectId: string,
+  ) => Effect.Effect<string | null, EffectDrizzleQueryError>;
   readonly topics: (
     organisationId: string,
     projectId: string,
@@ -31,7 +41,10 @@ export type ProjectRosterEdits = Omit<
     organisationId: string,
     projectId: string,
   ) => Effect.Effect<
-    | Pick<typeof projects.$inferSelect, "id" | "key" | "initiativeId" | "archivedAt" | "version">
+    | Pick<
+        typeof projects.$inferSelect,
+        "id" | "key" | "name" | "initiativeId" | "archivedAt" | "version"
+      >
     | undefined,
     EffectDrizzleQueryError
   >;

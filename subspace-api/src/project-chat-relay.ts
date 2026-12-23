@@ -17,6 +17,7 @@ const Route = Schema.Struct({
   ...binding,
   id: Uuid,
   projectId: Uuid,
+  sharedReads: Schema.optionalKey(Schema.Boolean),
   adviceTopic: Schema.optionalKey(Topic),
   people: Schema.Record(Line(256), Uuid),
 }).annotate(strict);
@@ -39,6 +40,8 @@ export function projectChatRelayConfig(raw: string | undefined, source: RoleSour
     const key = createPublicKey(publicKey);
     if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1")
       throw new Error();
+    if (routes.some((route) => route.sharedReads && route.conversationKind !== "groupChat"))
+      throw new Error();
     const bindings = new Map(routes.map((route) => [route.id, route]));
     const conversations = new Set(
       routes.map((r) => JSON.stringify([r.appId, r.tenantId, r.conversationId])),
@@ -52,7 +55,9 @@ export function projectChatRelayConfig(raw: string | undefined, source: RoleSour
       credential: digest("Bearer " + secret),
     };
   } catch {
-    throw new Error("PROJECT_CHAT_RELAY requires a secret, a P-256 public key and unique routes.");
+    throw new Error(
+      "PROJECT_CHAT_RELAY requires a secret, a P-256 public key and unique routes. Shared reads require a group chat.",
+    );
   }
 }
 export type ChatRelay = ReturnType<typeof projectChatRelayConfig>;
@@ -60,31 +65,49 @@ export type ChatRelay = ReturnType<typeof projectChatRelayConfig>;
 export const Envelope = Schema.Struct({ payload: Line(16384), signature: Line(88) }).annotate(
   strict,
 );
-const Claim = Schema.Struct({
+const event = {
   ...binding,
   audience: Schema.Literal("subspace:project-chat:v1"),
-  purpose: Schema.Literal("authorise"),
   routeId: Uuid,
   actorId: Line(256),
   requestId: Line(1024),
   observedAt: Schema.Int,
   sourceAt: Schema.Int,
-  action: Schema.Literals(["enquiry", "advice", "order"]),
-  input: Schema.NullOr(Schema.Struct({ topic: Topic }).annotate(strict)),
-}).annotate(strict);
+};
+const Claim = Schema.Union([
+  Schema.Struct({
+    ...event,
+    purpose: Schema.Literal("authorise"),
+    action: Schema.Literals(["enquiry", "advice", "order"]),
+    input: Schema.NullOr(Schema.Struct({ topic: Topic }).annotate(strict)),
+  }),
+  Schema.Struct({
+    ...event,
+    purpose: Schema.Literal("check"),
+    action: Schema.Literal("check"),
+    input: Schema.Null,
+  }),
+  Schema.Struct({
+    ...event,
+    purpose: Schema.Literal("conversation"),
+    action: Schema.Literal("conversation"),
+    input: Schema.Null,
+  }),
+]);
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Claim), strict.parseOptions);
 
 /** Verify the exact signed bytes. Only the operator's bindings can select a project or person. */
-export function verifiedChat(
+export const verifiedChat = Effect.fnUntraced(function* (
   relay: ChatRelay,
   authorization: string | undefined,
   id: string,
   envelope: typeof Envelope.Type,
+  purpose: (typeof Claim.Type)["purpose"],
 ) {
-  if (!relay) return Effect.fail(problem(404, "Project chat is unavailable."));
+  if (!relay) return yield* Effect.fail(problem(404, "Project chat is unavailable."));
   if (!authorization || !timingSafeEqual(relay.credential, digest(authorization)))
-    return Effect.fail(problem(401, "Invalid relay credential."));
-  return Effect.try({
+    return yield* Effect.fail(problem(401, "Invalid relay credential."));
+  return yield* Effect.try({
     try: () => {
       const bytes = Buffer.from(envelope.payload, "base64"),
         signature = Buffer.from(envelope.signature, "base64");
@@ -98,6 +121,8 @@ export function verifiedChat(
       const now = Date.now();
       if (
         !route ||
+        claim.purpose !== purpose ||
+        (purpose !== "authorise" && !route.sharedReads) ||
         claim.routeId !== id ||
         claim.generation !== route.generation ||
         claim.appId !== route.appId ||
@@ -115,7 +140,7 @@ export function verifiedChat(
         throw new Error();
       return {
         source: relay.source,
-        action: claim.action,
+        action: claim.purpose === "authorise" ? claim.action : ("enquiry" as const),
         topic: claim.input?.topic,
         target: {
           organisationId: relay.organisationId,
@@ -126,4 +151,4 @@ export function verifiedChat(
     },
     catch: () => problem(403, "Project chat access denied."),
   });
-}
+});
