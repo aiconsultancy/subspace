@@ -2641,6 +2641,23 @@ class StandardChannelTests(unittest.TestCase):
         self.assertEqual(compatible["officerModel"].get("reasoningEffort"), harness["effort"])
         self.assertEqual(compatible["fleetPolicy"], older["fleetPolicy"])
 
+    def test_the_engineer_probe_is_rendered_only_for_the_rear_admiral_of_an_engineer_fleet(self):
+        on = {**self.config, "engineer": {"enabled": True, "account": "example-engineer"}}
+        off = {**self.config, "engineer": {"enabled": False, "account": "example-engineer"}}
+        cases = ((on, True, "opencode", True), (on, False, "opencode", False), (off, True, "opencode", False),
+                 (self.config, True, "opencode", False), (on, True, "claude-sdk", False))
+        for config, supported, backend, expected in cases:
+            with self.subTest(engineer=config.get("engineer"), supported=supported, backend=backend):
+                cfg = validate(config, self.secrets)
+                with feature("engineer_probe", supported):
+                    rear, *captains = [runtime.irc_officer(cfg, stargate_features(cfg), person, {
+                        "account": person["account"], "backend": {"directory": "/workspace", "type": backend}})
+                        for person in cfg["members"]]
+                self.assertEqual("engineerProbe" in rear, expected)
+                if expected:
+                    self.assertEqual(rear["engineerProbe"], {"account": "example-engineer"})
+                self.assertFalse(any("engineerProbe" in captain for captain in captains))
+
     def test_the_standard_set_is_always_present_and_joined(self):
         cfg = validate(self.config, self.secrets)
         command = f"#example-fleet-{standard_channels.COMMAND_SUFFIX}"

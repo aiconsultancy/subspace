@@ -2759,6 +2759,7 @@ STARGATE_FEATURES = {
     "usage_guard": Feature(USAGE_GUARD_SOURCE),
     "usage_collector": Feature("src/backends/quota/collector-snapshot.ts"),
     "officer_model": Feature(IRC_SCHEMA, "officerModel: Schema.optional"),
+    "engineer_probe": Feature(IRC_SCHEMA, "engineerProbe: Schema.optional"),
     "pr_close": Feature("scripts/github-officer.ts", '"pr-close": ['),
     "peer_merge_authors": Feature("plugins/opencode/github/local-app.ts",
                                   "trustedRemoteAuthors: Schema.optionalKey", also=(
@@ -3823,6 +3824,22 @@ def audit_probe(cfg, signer, check, **options):
                       "Create the invite-only, secret channel before enabling mirroring.") from None
 
 
+def opencode_options(cfg, source, person, registration):
+    """The registration settings only an OpenCode backend can use, when the Stargate source supports each: the
+    officer's model, and for the rear admiral of a fleet with the Chief Engineer, the Engineer's account that may ask
+    for a live round trip (engineer_round_trip.py)."""
+    if registration["backend"].get("type") != "opencode":
+        return {}
+    options = {}
+    if source.has("officer_model"):
+        harness = person["harness"]
+        options["officerModel"] = {"model": model_ref(harness["family"], harness["model"]),
+                                   **({"reasoningEffort": harness["effort"]} if harness["effort"] else {})}
+    if person["role"] == "rear_admiral" and cfg["engineer"] and source.has("engineer_probe"):
+        options["engineerProbe"] = {"account": cfg["engineer"]["account"]}
+    return options
+
+
 def irc_officer(cfg, source, person, registration):
     server = {key: cfg["irc"][key] for key in ("host", "port", "tls")}
     if "caFile" in cfg["irc"]:
@@ -3852,16 +3869,10 @@ def irc_officer(cfg, source, person, registration):
         "humanAccounts": cfg["irc"]["allowedAccounts"],
         "agentAccounts": sorted({person["account"], *peers}),
     }
-    model_profile = {}
-    if registration["backend"].get("type") == "opencode" and source.has("officer_model"):
-        harness = person["harness"]
-        model_profile["officerModel"] = {
-            "model": model_ref(harness["family"], harness["model"]),
-            **({"reasoningEffort": harness["effort"]} if harness["effort"] else {}),
-        }
     return {
         # Crew have no IRC registrations: their captain reaches them through Stargate's crew plugin.
-        **registration, **model_profile, "server": server, "channels": channels, "access": access,
+        **registration, **opencode_options(cfg, source, person, registration),
+        "server": server, "channels": channels, "access": access,
         # Direct messages are for people only: an agent answers one with a notice naming its first
         # channel, Starbase for the rear admiral and its ship for a captain, and starts no turn.
         "dmPolicy": "redirect",

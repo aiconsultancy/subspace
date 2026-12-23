@@ -943,13 +943,12 @@ class RejectedReportTest(Fixture):
         client, server = socket.socketpair()
         with client, server:
             connection = irc_client.IRC(client)
-            with connection.stream:
-                server.sendall(b":localhost 404 bot #fleet :Cannot send to channel\r\nERROR :Closing link\r\n")
-                with self.assertRaises(irc_client.IrcRejected):
-                    connection.wait(lambda *_: False, ("404",))
-                with self.assertRaises(irc_client.IrcError) as closed:
-                    connection.wait(lambda *_: False, ("404",))
-                self.assertNotIsInstance(closed.exception, irc_client.IrcRejected)
+            server.sendall(b":localhost 404 bot #fleet :Cannot send to channel\r\nERROR :Closing link\r\n")
+            with self.assertRaises(irc_client.IrcRejected):
+                connection.wait(lambda *_: False, ("404",))
+            with self.assertRaises(irc_client.IrcError) as closed:
+                connection.wait(lambda *_: False, ("404",))
+            self.assertNotIsInstance(closed.exception, irc_client.IrcRejected)
 
 
 class ClassifyTest(unittest.TestCase):

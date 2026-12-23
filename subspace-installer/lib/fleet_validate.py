@@ -126,6 +126,20 @@ def irc_account_name(value, label, message=None):
     return checked_name(value, ACCOUNT, label, message)
 
 
+ASCII_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def same(a, b):
+    """Whether two names are equal ignoring case, as the Subspace API compares them; a missing name equals nothing."""
+    return isinstance(a, str) and isinstance(b, str) and a.lower() == b.lower()
+
+
+def same_account(a, b):
+    """Whether two IRC account names are equal ignoring ASCII case only. Unicode lower() would fold a server-sent
+    name such as one with the Kelvin sign (U+212A) onto an ASCII account; a missing name equals nothing."""
+    return isinstance(a, str) and isinstance(b, str) and a.translate(ASCII_FOLD) == b.translate(ASCII_FOLD)
+
+
 def fleet_slug(value, label, message=None):
     return checked_name(value, SLUG, label, message)
 
