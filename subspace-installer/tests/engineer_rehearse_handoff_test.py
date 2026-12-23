@@ -295,6 +295,20 @@ class HandoffTests(unittest.TestCase):
         files = handoff.git("--git-dir", str(state / "private-fork.git"), "ls-tree", "-r", "--name-only", head)
         self.assertIn(".subspace/engineer-checks.json", files.splitlines())
 
+    def test_r4_a_symlink_then_dotdot_state_is_refused_before_anything_is_made(self):
+        other = self.root / "other"
+        (other / "deep").mkdir(parents=True)
+        os.chmod(other, 0o777)
+        self.addCleanup(os.chmod, other, 0o700)
+        (self.root / "link").symlink_to(other / "deep")
+        args = SimpleNamespace(**{**vars(self.args), "state": Path(f"{self.root}/link/../handoff")})
+        with patch("engineer_acceptance_update.require_disposable"), self.assertRaises(SystemExit) as refused, \
+                redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            handoff.rehearse(args, run=lambda *a, **k: SimpleNamespace(returncode=0, stdout="t 1\n"),
+                             clock=lambda: 0, prepare=self.prepare, owner=self.owner)
+        self.assertIn("--state", str(refused.exception))
+        self.assertFalse(os.path.lexists(other / "handoff"))
+
     def test_without_the_disposable_marker_nothing_is_made(self):
         errors = StringIO()
         with redirect_stderr(errors):

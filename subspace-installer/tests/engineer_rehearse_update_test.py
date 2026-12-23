@@ -275,6 +275,24 @@ class EntryTests(unittest.TestCase):
             rehearsal.anchored_mkdtemp(self.root / "state", "rehearsal-")
         self.assertTrue(rehearsal.anchored_mkdtemp(self.root / "state", "rehearsal-").is_dir())
 
+    def test_r4_a_symlink_then_dotdot_state_is_refused_before_anything_is_made(self):
+        other = self.root / "other"
+        (other / "deep").mkdir(parents=True)
+        os.chmod(other, 0o777)
+        self.addCleanup(os.chmod, other, 0o700)
+        (self.root / "link").symlink_to(other / "deep")
+        self.args.state = Path(f"{self.root}/link/../rehearsal")
+        with patch("engineer_acceptance_update.require_disposable"), \
+                patch.object(rehearsal, "read_inputs", return_value=Inputs()):
+            try:
+                code, _, errors = self.rehearse()
+                refused = None
+            except SystemExit as error:
+                refused = error
+        self.assertIsNotNone(refused, "a --state through a link and .. was accepted")
+        self.assertIn("--state", str(refused))
+        self.assertFalse(os.path.lexists(other / "rehearsal"))
+
     def test_without_yes_it_refuses(self):
         self.args.yes = False
         with self.assertRaises(SystemExit):

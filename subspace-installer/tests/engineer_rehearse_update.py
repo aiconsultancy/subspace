@@ -156,8 +156,12 @@ STATE_ROOT, STATE_OWNER = os.sep, 0  # Only tests move these.
 
 def require_state_chain(state, name):
     """Before anything is created: every directory from / to --state, or to its deepest existing ancestor, must be a
-    real directory of root's that only root can write (the archive guard's chain check)."""
-    existing = os.path.abspath(state)
+    real directory of root's that only root can write (the archive guard's chain check). --state must be absolute,
+    with no . or .. component, so the path checked is the path the kernel walks: no normalisation hides a link."""
+    raw = os.fspath(state)
+    if not os.path.isabs(raw) or any(part in (".", "..") for part in raw.split(os.sep)):
+        sys.exit(f"{name}: --state {raw} must be an absolute path with no . or .. component")
+    existing = raw
     while not os.path.lexists(existing):
         existing = os.path.dirname(existing)
     refused = untrusted_path(existing, (), STATE_OWNER, STATE_ROOT)
