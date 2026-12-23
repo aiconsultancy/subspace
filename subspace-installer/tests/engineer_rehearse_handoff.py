@@ -247,8 +247,12 @@ def as_engineer(engineer, state, work):
     group of its own. Its JSON result; a child that fails raises RuntimeError. If the parent is interrupted or fails
     while it waits, it kills the child's process group and reaps the child before it re-raises, so the acceptance
     lock is released only once the child has exited. SIGINT, SIGTERM and SIGHUP stay blocked from before the fork
-    until the parent is inside that guarantee, and in the child until it has its own group and descriptors, so no
-    stop signal can land in between."""
+    until the parent is inside that guarantee, and in the child until it has its own group and descriptors. While
+    the parent waits, those signals only record themselves and kill the child's group: no handler raises, so nothing
+    escapes between the first signal and the kill. After the child exits, zero or not, its group is killed while the
+    exited child still holds its id, then the child is reaped; a recorded signal is raised only after that. The
+    handlers kill only while the child is live: that flag is cleared with stop signals blocked immediately before
+    every reap, so no handler can signal a reaped (and perhaps reused) pid or group."""
     import json
     import resource
     import signal
@@ -285,21 +289,43 @@ def as_engineer(engineer, state, work):
             traceback.print_exc()
         finally:
             os._exit(code)
+    recorded, handlers, live = [], {}, [True]
+    stopping = [getattr(signal, name) for name in STOP_SIGNALS]
+
+    def record(number, _frame):
+        if live[0] and not recorded:
+            kill_group(pid)
+        recorded.append(number)
+
+    def gone():  # called with stop signals blocked, immediately before a reap
+        live[0] = False
+
     try:
+        for name in STOP_SIGNALS:
+            handlers[getattr(signal, name)] = signal.signal(getattr(signal, name), record)
         try:
             os.setpgid(pid, pid)  # as the child does itself, whichever runs first
         except OSError:
             pass  # it already has, or has already exited
         os.close(write)
-        signal.pthread_sigmask(signal.SIG_SETMASK, previous)  # a pending stop signal lands here, inside the guarantee
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)  # a pending stop signal is recorded here
         with os.fdopen(read, "rb") as pipe:
             data = pipe.read()
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)  # exited, not yet reaped: its id is still its own
+        kill_group(pid)  # whatever it left running in its group goes with it, zero exit or not
+        signal.pthread_sigmask(signal.SIG_BLOCK, stopping)
+        gone()
         code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     except BaseException:
-        stop(pid)
+        stop(pid, gone)
         raise
     finally:
+        signal.pthread_sigmask(signal.SIG_BLOCK, stopping)
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+    if recorded:
+        raise KeyboardInterrupt(f"stopped by signal {recorded[0]}, once the planner child was reaped")
     if code != 0 or not data:
         raise RuntimeError(f"the planner run as {engineer.name if engineer else 'the caller'} failed (exit {code}); "
                            f"{NEEDS}")
@@ -309,18 +335,28 @@ def as_engineer(engineer, state, work):
 STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP")  # blocked across the fork; resolved with signal at use
 
 
-def stop(pid):
+def kill_group(pid):
+    """SIGKILL the child's process group and the child itself (which may not have its own group yet), ignoring
+    either that is already gone."""
+    import signal
+
+    for kill in (os.killpg, os.kill):
+        try:
+            kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def stop(pid, gone=lambda: None):
     """Kill the child's process group and the child itself (which may not have its own group yet), then reap it.
-    Stop signals stay blocked throughout, so a second one surfaces only once the child is reaped."""
+    Stop signals stay blocked throughout, so a second one surfaces only once the child is reaped; gone() runs,
+    blocked, just before the reap."""
     import signal
 
     previous = signal.pthread_sigmask(signal.SIG_BLOCK, [getattr(signal, name) for name in STOP_SIGNALS])
     try:
-        for kill, target in ((os.killpg, pid), (os.kill, pid)):
-            try:
-                kill(target, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+        kill_group(pid)
+        gone()
         while True:
             try:
                 os.waitpid(pid, 0)

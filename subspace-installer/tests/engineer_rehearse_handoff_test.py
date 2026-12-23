@@ -494,6 +494,113 @@ class HandoffTests(unittest.TestCase):
         self.assertFalse(ssh_ran.exists())
         handoff.git("--git-dir", str(mirror), "ls-remote", mirror.as_uri())  # file:// still works
 
+    def gone(self, pid):
+        import time
+
+        for _ in range(100):  # orphaned members are reaped by init once killed
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.05)
+        os.kill(pid, 9)
+        return False
+
+    def test_r6_two_stop_signals_while_waiting_still_end_with_the_child_reaped_and_its_group_gone(self):
+        import signal
+        import subprocess
+        import threading
+        import time
+
+        pids = self.root / "pids"
+
+        def work():
+            sleeper = subprocess.Popen(["sleep", "60"])
+            pids.write_text(f"{os.getpid()} {sleeper.pid}")
+            time.sleep(60)
+
+        def interrupt():
+            # Only the main thread may take them, as in the real single-threaded parent.
+            signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT, signal.SIGTERM])
+            while not (pids.exists() and pids.read_text()):
+                time.sleep(0.01)
+            os.kill(os.getpid(), signal.SIGINT)
+            os.kill(os.getpid(), signal.SIGTERM)  # the second, right after the first
+
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
+        threading.Thread(target=interrupt, daemon=True).start()
+        started = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt), redirect_stderr(StringIO()):
+            handoff.as_engineer(None, self.root, work)
+        self.assertLess(time.monotonic() - started, 30)
+        child, grandchild = map(int, pids.read_text().split())
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(child, os.WNOHANG)
+        self.assertTrue(self.gone(grandchild), "the child's group outlived the stop signals")
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)  # the handlers are put back
+
+    def test_r6_no_handler_signals_the_child_once_it_is_reaped(self):
+        import signal
+
+        real_waitpid, events = os.waitpid, []
+
+        def waitpid(pid, options):
+            found = real_waitpid(pid, options)
+            if found[0] == pid:
+                events.append("reaped")
+                os.kill(os.getpid(), signal.SIGINT)  # a stop signal landing right after the reap
+            return found
+
+        real_kill_group = handoff.kill_group
+
+        def kill_group(pid):
+            events.append("kill")
+            real_kill_group(pid)
+
+        def interrupt(*_):
+            raise RuntimeError("the parent fails while it waits")
+
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, interrupt))
+        for path, work in (("normal", lambda: {"ok": True}), ("stop", lambda: __import__("time").sleep(60))):
+            events.clear()
+            with self.subTest(path=path), patch("os.waitpid", waitpid), patch.object(handoff, "kill_group", kill_group), \
+                    redirect_stderr(StringIO()):
+                if path == "stop":
+                    signal.setitimer(signal.ITIMER_REAL, 0.5)
+                with self.assertRaises((KeyboardInterrupt, RuntimeError)):
+                    handoff.as_engineer(None, self.root, work)
+                self.assertIn("reaped", events)
+                self.assertNotIn("kill", events[events.index("reaped"):], events)
+
+    def test_r6_a_non_zero_child_exit_leaves_no_process_from_its_group(self):
+        import subprocess
+
+        pids = self.root / "pids"
+
+        def work():
+            sleeper = subprocess.Popen(["sleep", "60"])
+            pids.write_text(str(sleeper.pid))
+            raise SystemExit(3)
+
+        with self.assertRaisesRegex(RuntimeError, "failed"), redirect_stderr(StringIO()):
+            handoff.as_engineer(None, self.root, work)
+        self.assertTrue(self.gone(int(pids.read_text())), "a process from the failed child's group kept running")
+
+    def test_r6_a_zero_exit_leaves_no_process_from_its_group_either(self):
+        import subprocess
+
+        pids = self.root / "pids"
+
+        def work():
+            pids.write_text(str(subprocess.Popen(["sleep", "60"]).pid))
+            return {"ok": True}
+
+        self.assertEqual(handoff.as_engineer(None, self.root, work), {"ok": True})
+        self.assertTrue(self.gone(int(pids.read_text())))
+
     def test_without_the_disposable_marker_nothing_is_made(self):
         errors = StringIO()
         with redirect_stderr(errors):
