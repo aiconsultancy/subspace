@@ -118,7 +118,10 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, c
              "binding": seen.binding, "needed": needed}
     step = read()
     pending = step is None or tuple(step) == ("pending", None, None)
-    if started and pending:
+    # The final read before apply cannot issue a disable either, but unlike
+    # reconciliation it can still prove that no installation effect began.
+    read_only = started or check is None
+    if read_only and pending:
         return Result.CONTRADICTION
 
     def matches(state, evidence, receipt):
@@ -153,20 +156,20 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, c
             deploys.step(db, deploy, key, clock=clock)
             return Result.READY if mark(terminal, passive) else Result.UNKNOWN
     elif matches(terminal, passive, None):
-        return Result.READY if not needed or seen.off else Result.CONTRADICTION
+        if not needed or seen.off:
+            return Result.READY
+        return Result.CONTRADICTION if started else Result.OUTSIDE
     elif needed and matches(StepState.DONE, active, retire.id):
         return Result.READY if seen.off and seen.receipt == retire.id else Result.CONTRADICTION
-    elif not started and step[0] in ("skipped", "done") and step[2] is None:
-        # A previous passive check for this intent involved no change of ours.
-        try:
-            old = json.loads(step[1])
-            if (isinstance(old, dict) and old.get("binding") != seen.binding
-                    and old == {**passive, "binding": old.get("binding")}):
-                return Result.OUTSIDE
-        except (TypeError, ValueError, RecursionError):
-            pass
+    elif not started and step[0] == terminal.value and step[2] is None:
+        # Only the binding may differ. Compare canonical evidence so a
+        # malformed flag (e.g. 1 instead of true) cannot prove a passive check.
+        binding = saved.get("binding")
+        if (type(binding) is str and re.fullmatch("[0-9a-f]{64}", binding) and binding != seen.binding
+                and matches(terminal, {**passive, "binding": binding}, None)):
+            return Result.OUTSIDE
         return Result.CONTRADICTION
-    elif started or not needed or not matches(StepState.RUNNING, active, None):
+    elif read_only or not needed or not matches(StepState.RUNNING, active, None):
         return Result.CONTRADICTION
     elif seen.receipt not in (previous, retire.id):
         return Result.CONTRADICTION

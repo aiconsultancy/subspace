@@ -350,6 +350,36 @@ class Tick(unittest.TestCase):
         self.assertEqual(deploys.step(self.db, deploy_id, f"service-identities-off:restore:{ENTRY}")["state"], "done")
         self.assertIsNone(self.step(deploy_id))
 
+    def test_passive_retirement_drift_before_apply_is_external_only_with_intact_evidence(self):
+        for required, change, reason in ((False, "binding", "outside"), (True, "binding", "outside"),
+                                         (True, "enabled", "outside"), (True, "corrupt", "apply"),
+                                         (True, "missing", "apply")):
+            with self.subTest(required=required, change=change):
+                self.setUp()
+                deploy_id = self.applying()
+                self.identities.required = required
+                first = replace(self.identities.state, enabled=False, active=0, active_keys=0)
+                key = f"service-identities-off:{ENTRY}"
+
+                def observe(_handoff):
+                    row = self.db.execute("SELECT evidence FROM deploy_steps WHERE deploy=? AND step=?",
+                                          (deploy_id, key)).fetchone()
+                    if not row:
+                        return first
+                    if change == "missing":
+                        self.db.execute("DELETE FROM deploy_steps WHERE deploy=? AND step=?", (deploy_id, key))
+                    if change == "corrupt":
+                        proof = dict(json.loads(row[0]), binding="bad", needed=1)
+                        self.db.execute("UPDATE deploy_steps SET evidence=? WHERE deploy=? AND step=?",
+                                        (json.dumps(proof), deploy_id, key))
+                    self.db.commit()
+                    return replace(first, enabled=True) if change == "enabled" else replace(first, binding="f" * 64)
+
+                self.identities.observe = observe
+                self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+                self.assertEqual(self.get(deploy_id)["failure"], reason)
+                self.assertFalse(self.port.applied or self.identities.calls)
+
     def test_already_off_requires_no_write_to_the_service_database(self):
         deploy_id = self.applying()
         self.identities.required = True
