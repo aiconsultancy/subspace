@@ -1,6 +1,5 @@
 import { eq } from "drizzle-orm";
 import { signedInAs } from "../src/identity";
-import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
 import { users } from "../src/db/sqlite-schema";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { serviceAgentStoreSqlite } from "../src/stores/service-agents/sqlite";
@@ -22,7 +21,7 @@ test("a service identity is confined on SQLite", async () => {
   const { fixture, audience, request, asOwner, owner, own, other, key, env, close } =
     await sqliteServiceStack();
   try {
-    const enrol = () =>
+    const enrol = (name = "Engineer") =>
       Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
@@ -34,11 +33,11 @@ test("a service identity is confined on SQLite", async () => {
             };
             const store = serviceAgentStoreSqlite(sqliteIssueActivity(db, () => Effect.void));
             return yield* Effect.result(
-              enrolServiceAgentWith(store, caller, {
-                name: "Engineer",
+              store.enrolServiceAgent(caller, {
+                name,
                 model: "example-model",
                 fleet: "example",
-                projectId: own,
+                projectId: own.toUpperCase(),
                 certificate: key.certificate,
               }),
             );
@@ -51,6 +50,26 @@ test("a service identity is confined on SQLite", async () => {
       _tag: "Success",
       success: { projectId: own, assigneeId: owner.id },
     });
+
+    expect(await enrol("Engineer-copy")).toMatchObject({
+      _tag: "Failure",
+      failure: { status: 409 },
+    });
+    const check = new SqliteFile(fixture.path, { readonly: true });
+    try {
+      expect(
+        check.query("SELECT id FROM users WHERE display_name = 'Engineer-copy'").all(),
+      ).toHaveLength(0);
+      expect(
+        check
+          .query(
+            "SELECT actor_id FROM audit_logs WHERE action IN ('serviceAgentEnrolled','agentCredentialAdded') ORDER BY action",
+          )
+          .all(),
+      ).toEqual([{ actor_id: owner.id }, { actor_id: owner.id }]);
+    } finally {
+      check.close();
+    }
 
     const asService = async (path: string, body?: unknown) =>
       request(path, await agentToken(key, audience), body);

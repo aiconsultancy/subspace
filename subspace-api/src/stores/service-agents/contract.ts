@@ -31,31 +31,31 @@ export interface ServiceAgentEdits {
   readonly setAssignee: (organisationId: string, userId: string, assigneeId: string) => Query<void>;
 }
 
+export interface Confinement {
+  readonly organisationId: string;
+  readonly userId: string;
+  readonly projectId: string;
+  readonly assigneeId: string;
+  readonly createdById: string;
+}
+
+export type IssueServiceKey<T> = (
+  subject: T,
+  certificate: ParsedCertificate,
+  label: string | null,
+  actor: Member,
+) => Effect.Effect<
+  CredentialRow,
+  | EffectDrizzleQueryError
+  | ReturnType<typeof import("../service-switch/refusal").serviceIdentitiesDisabled>
+>;
+
 export interface RestorationEdits extends ServiceAgentEdits {
-  /** The switch and organisation locks also cover the replacement key and one-use activation. */
-  readonly reissue: (
-    userId: string,
-    certificate: ParsedCertificate,
-    label: string | null,
-  ) => ReturnType<EnrolmentEdits["confineAndIssue"]>;
+  readonly reissue: IssueServiceKey<string>;
 }
 
 export interface EnrolmentEdits extends ServiceAgentEdits {
-  readonly confineAndIssue: (
-    row: {
-      readonly organisationId: string;
-      readonly userId: string;
-      readonly projectId: string;
-      readonly assigneeId: string;
-      readonly createdById: string;
-    },
-    certificate: ParsedCertificate,
-    label: string | null,
-  ) => Effect.Effect<
-    CredentialRow,
-    | EffectDrizzleQueryError
-    | ReturnType<typeof import("../service-switch/refusal").serviceIdentitiesDisabled>
-  >;
+  readonly confineAndIssue: IssueServiceKey<Confinement>;
 }
 
 export interface Restoration {
@@ -66,6 +66,8 @@ export interface Restoration {
   label?: string;
 }
 
+type Prepared = ReturnType<typeof import("./policy").prepareEnrolment>;
+type Enrolled = ReturnType<typeof import("./policy").enrolLocked>;
 type Restored = ReturnType<typeof import("./policy").restoreLocked>;
 
 export interface ServiceAgentStore {
@@ -77,15 +79,12 @@ export interface ServiceAgentStore {
     Effect.Error<Restored> | SqlError | EffectDrizzleQueryError
   >;
 
-  readonly enrol: <A, E>(
-    member: Member,
-    work: (tx: EnrolmentEdits) => Effect.Effect<A, E>,
+  readonly enrolServiceAgent: (
+    member: import("../../people").Caller,
+    payload: import("./policy").ServiceEnrolment,
   ) => Effect.Effect<
-    A,
-    | E
-    | SqlError
-    | EffectDrizzleQueryError
-    | ReturnType<typeof import("../service-switch/refusal").serviceIdentitiesDisabled>
+    Effect.Success<Enrolled>,
+    Effect.Error<Prepared> | Effect.Error<Enrolled> | SqlError | EffectDrizzleQueryError
   >;
 
   /**
