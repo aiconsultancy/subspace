@@ -81,3 +81,44 @@ issue attachment. The same uploader and crew attribution, issue, file name,
 content type and content hash identify a retry. Two project files with those
 same values can therefore resolve to one issue attachment. Its audit entry
 retains the first source. Treat all uploaded content as untrusted.
+
+## Import a verified Teams message attachment
+
+A trusted relay can send a Teams message attachment directly to an issue.
+This flow is optional and separate from the project files tab. It requires
+a relay that produces the proof described below. Configuring the API alone
+does not fetch attachments from Teams.
+
+1. Configure [signed chat operations](../README.md#enable-signed-chat-operations)
+   with a Teams personal or group chat route. Enable the sender's verified
+   Teams binding. Both the mapped sender and the route's rear admiral need
+   write access to the issue's project.
+2. In the relay, verify the Teams event, sender, intended destination and
+   attachment ownership. Read the original bytes from the provider. Never
+   sign a digest, download URL or source identity supplied by the agent.
+   Use one stable `requestId` per message attachment, unique on this route.
+3. Sign the usual `subspace:project-chat:v1` envelope using the relay's
+   P-256 key. Include `routeId`, `generation`, `appId`, `tenantId`,
+   `conversationId`, `conversationKind`, `actorId`, `requestId`, `sourceAt`
+   (original event time in Unix milliseconds, at most five minutes old or
+   30 seconds ahead) and `observedAt` (Unix seconds within one minute).
+   Set both `purpose` and `action` to `importTeamsAttachment`. Omit
+   `admissionId`. Set `input` to an object containing exactly `issue` (issue
+   key or UUID), `fileName`, `contentType` and `sha256` (lowercase hexadecimal
+   digest of the original bytes).
+4. Have the enrolled rear admiral use its own signed API credential to call
+   `subspace_import_teams_attachment` on the main MCP listener. Pass
+   `routeId`, `issue`, `fileName`, `contentType`, canonical `base64` file bytes,
+   the base64 UTF-8 JSON `payload` and the base64 ES256 `signature` over the
+   decoded payload (IEEE P1363). Keep the relay key and bearer secret in the
+   relay. The API accepts up to 10,000,000 bytes per attachment. PNG, JPEG,
+   GIF and WebP become issue images. Other supported issue documents become
+   files. The usual file name, type and content checks apply.
+
+Use the returned `mediaId` and `markdownReference` on that issue. Publication
+records the officer's `issue.attachmentAdded` audit event with `source` set to
+`teams`, the mapped `sourceUserId` and a `sourceRequestHash`. The API checks
+both parties' access before storage and again before publication. A retry
+with the same proof returns the same active attachment while the event is
+fresh and access still holds. The relay may refresh `observedAt` and re-sign
+the same intent. A conflicting retry or a concurrent publication can return 409. Receipts expire after 24 hours. Treat all imported content as untrusted.
