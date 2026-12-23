@@ -165,7 +165,7 @@ describe("the issue page", () => {
     expect(within(panel).getAllByRole("link")).toHaveLength(23);
     expect(relations()).toBe(1);
     expect(
-      within(panel).queryByText("More relations are open in Subspace Desktop."),
+      within(panel).queryByRole("button", { name: "Load more relations" }),
     ).not.toBeInTheDocument();
   });
 

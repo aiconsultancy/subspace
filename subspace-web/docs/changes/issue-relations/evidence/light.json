@@ -1,0 +1,6 @@
+{
+  "title": "Retry issue relations · light theme",
+  "description": "Retry the failed page in the issue while the links already loaded stay available.",
+  "crop": [0, 60, 742, 367],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

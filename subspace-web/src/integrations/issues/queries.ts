@@ -1,6 +1,7 @@
 import {
   keepPreviousData,
   queryOptions,
+  useInfiniteQuery,
   useQueries,
   useQuery,
 } from "@tanstack/react-query";
@@ -120,9 +121,12 @@ export function useChildren(key: string, enabled: boolean) {
 export function useRelations(key: string, cursor: string | null) {
   const { api } = useServices();
 
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: issueKeys.relationsAfter(key, cursor ?? ""),
-    queryFn: async () => fetchRelations(api, key, cursor ?? ""),
+    initialPageParam: cursor ?? "",
+    queryFn: async ({ pageParam, signal }) =>
+      fetchRelations(api, key, pageParam, signal),
+    getNextPageParam: (page) => page.nextCursor,
     enabled: cursor !== null,
   });
 }

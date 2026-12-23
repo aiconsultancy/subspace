@@ -88,16 +88,18 @@ export async function fetchChildren(
   });
 }
 
-/** An issue's relations after the first page the detail carries, from its cursor. */
+/** One continuation page after the relations carried in the issue detail. */
 export async function fetchRelations(
   api: ApiClient,
   reference: string,
   cursor: string,
+  signal: AbortSignal,
 ) {
-  return collectPages(
+  const result = await collectPages(
     async (page) =>
       api.unwrap(
         api.client.GET("/api/v1/issues/{reference}/relations", {
+          signal,
           params: {
             path: { reference },
             query: page,
@@ -106,6 +108,8 @@ export async function fetchRelations(
       ),
     { cursor, maxPages: 1 },
   );
+
+  return result.last;
 }
 
 /** Design metadata and managed images are separate from file attachments. */

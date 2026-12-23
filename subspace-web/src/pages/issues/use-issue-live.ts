@@ -10,11 +10,14 @@ import {
   useOnDecisionChange,
 } from "@/integrations/live/hooks.ts";
 
+import { mergeRelationPages } from "./relations.ts";
+
 import type {
   IssueDetail,
   IssueRelation,
 } from "@/integrations/issues/types.ts";
-import type { CollectedPages, Page } from "@/lib/api/pages.ts";
+import type { InfiniteData } from "@tanstack/react-query";
+import type { Page } from "@/lib/api/pages.ts";
 import type { IssueChange } from "@/lib/live/live-updates.ts";
 
 /** The keys whose changes show on the issue's page. */
@@ -64,14 +67,14 @@ export function useIssueLive(
   useLiveRefresh(issue ? [issue.projectKey] : [], (change) => {
     const cursor = issue?.relations.nextCursor ?? null;
 
-    const relations = [
-      ...(issue?.relations.items ?? []),
-      ...((cursor === null
+    const pages =
+      cursor === null
         ? undefined
-        : queryClient.getQueryData<CollectedPages<Page<IssueRelation>>>(
+        : queryClient.getQueryData<InfiniteData<Page<IssueRelation>>>(
             issueKeys.relationsAfter(issue?.identifier ?? key, cursor),
-          )?.items) ?? []),
-    ];
+          )?.pages;
+
+    const relations = issue ? mergeRelationPages(issue.relations, pages) : [];
 
     if (
       change !== null &&

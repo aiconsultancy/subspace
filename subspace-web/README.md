@@ -317,6 +317,12 @@ Use **New tracker** to create a tracker in a project where you can edit.
 Project, view and filter choices in the address are restored when you
 return with the browser's Back button.
 
+## Issue relations
+
+The issue page groups links by relation kind and loads the first two
+pages automatically when available. Choose **Load more relations**
+to continue. If a page fails, choose **Retry loading relations**. See [issue relations](docs/changes/issue-relations/README.md).
+
 ## Issue and decision comments
 
 **All** opens the discussion with routine agent updates grouped together.
