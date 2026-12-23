@@ -252,6 +252,49 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(disposable.call_count, 0)
             self.assertFalse(os.path.lexists(args.state) or self.args.out.exists())
 
+    def upstream_with(self, files):
+        """A one-commit upstream holding files {path: (mode, content)}, links included: its URL and commit."""
+        import subprocess
+
+        upstream = self.root / "hostile.git"
+        env = {"PATH": "/usr/bin:/bin", "HOME": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+               "GIT_INDEX_FILE": str(self.root / "hostile.index"), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+        def git(*argv, stdin=None):
+            return subprocess.run(["git", "--git-dir", str(upstream), *argv], env=env, input=stdin, text=True,
+                                  check=True, capture_output=True).stdout.strip()
+
+        subprocess.run(["git", "init", "--quiet", "--bare", str(upstream)], env=env, check=True)
+        for path, (mode, content) in files.items():
+            git("update-index", "--add", "--cacheinfo", f"{mode},{git('hash-object', '-w', '--stdin', stdin=content)},{path}")
+        return url(upstream), git("commit-tree", git("write-tree"), "-m", "hostile")
+
+    def test_r4_a_symlinked_subspace_in_the_upstream_commit_does_not_redirect_a_write(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        repo, commit = self.upstream_with({".subspace": ("120000", str(outside)), "README": ("100644", "x\n")})
+        state = self.root / "fork-state"
+        state.mkdir()
+        try:
+            handoff.make_fork(state, repo, commit)
+        except Exception:  # noqa: BLE001 - refusing is fine; writing through the link is not
+            pass
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_r4_git_reads_no_config_or_hooks_from_the_forked_tree(self):
+        marker = self.root / "hook-ran"
+        repo, commit = self.upstream_with({
+            ".gitconfig": ("100644", "[core]\n\thooksPath = hooks\n"),
+            "hooks/pre-commit": ("100755", f"#!/bin/sh\ntouch {marker}\n"),
+            "hooks/post-commit": ("100755", f"#!/bin/sh\ntouch {marker}\n")})
+        state = self.root / "fork-state"
+        state.mkdir()
+        _, head = handoff.make_fork(state, repo, commit)
+        self.assertFalse(marker.exists(), "Git ran a hook configured by the forked commit's own files")
+        files = handoff.git("--git-dir", str(state / "private-fork.git"), "ls-tree", "-r", "--name-only", head)
+        self.assertIn(".subspace/engineer-checks.json", files.splitlines())
+
     def test_without_the_disposable_marker_nothing_is_made(self):
         errors = StringIO()
         with redirect_stderr(errors):

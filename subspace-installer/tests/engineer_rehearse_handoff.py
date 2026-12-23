@@ -92,31 +92,49 @@ def guard(invoked):
     return engineer_rehearse_update.guard(invoked, siblings)
 
 
-def git(*argv, cwd=None):
-    import subprocess
+PRIVATE_FILES = {".subspace/engineer-checks.json": CHECKS,
+                 "PRIVATE-FORK.md": "A disposable private fork for the handoff rehearsal.\n"}
 
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(cwd or "/"), "GIT_CONFIG_NOSYSTEM": "1",
-           "GIT_AUTHOR_NAME": "Rehearsal", "GIT_AUTHOR_EMAIL": "rehearsal@example.com",
-           "GIT_COMMITTER_NAME": "Rehearsal", "GIT_COMMITTER_EMAIL": "rehearsal@example.com"}
-    return subprocess.run(["git", "-c", "protocol.file.allow=always", *argv], cwd=cwd, env=env, check=True,
-                          capture_output=True, text=True).stdout.strip()
+
+def git(*argv, cwd=None, stdin=None, env=None):
+    """Git with no configuration but the harness's own: an empty private HOME, no global or system config and
+    nothing inherited from the caller's environment."""
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="rehearsal-git-home-") as home:
+        clean = {"PATH": "/usr/bin:/bin", "HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                 "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0",
+                 "GIT_AUTHOR_NAME": "Rehearsal", "GIT_AUTHOR_EMAIL": "rehearsal@example.com",
+                 "GIT_COMMITTER_NAME": "Rehearsal", "GIT_COMMITTER_EMAIL": "rehearsal@example.com", **(env or {})}
+        return subprocess.run(["git", "-c", "protocol.file.allow=always", *argv], cwd=cwd, env=clean, check=True,
+                              input=stdin, capture_output=True, text=True).stdout.strip()
 
 
 def make_fork(root, upstream, commit):
     """A disposable private fork at root/private-fork.git: upstream's commit, plus one private commit adding the
-    fork's engineer checks. Its URL and head."""
-    fork, work = root / "private-fork.git", root / "private-fork-work"
+    fork's engineer checks. Its URL and head. The commit is built with plumbing in the bare fork (hash-object,
+    update-index on a private index, write-tree, commit-tree): nothing is checked out or written through a tree the
+    candidate supplies, and an upstream link or submodule on a private path is refused."""
+    fork = root / "private-fork.git"
     git("init", "--quiet", "--bare", "--initial-branch=main", str(fork))
-    git("init", "--quiet", "--initial-branch=main", str(work))
-    git("fetch", "--quiet", upstream, commit, cwd=work)
-    git("checkout", "--quiet", "-B", "main", commit, cwd=work)
-    (work / ".subspace").mkdir(exist_ok=True)
-    (work / ".subspace" / "engineer-checks.json").write_text(CHECKS)
-    (work / "PRIVATE-FORK.md").write_text("A disposable private fork for the handoff rehearsal.\n")
-    git("add", ".subspace/engineer-checks.json", "PRIVATE-FORK.md", cwd=work)
-    git("commit", "--quiet", "-m", "chore: private fork change for the handoff rehearsal", cwd=work)
-    git("push", "--quiet", str(fork), "main:main", cwd=work)
-    return fork.as_uri(), git("rev-parse", "HEAD", cwd=work)
+    bare = ("--git-dir", str(fork))
+    git(*bare, "fetch", "--quiet", upstream, f"{commit}:refs/heads/main")
+    for path in ("PRIVATE-FORK.md", ".subspace", *PRIVATE_FILES):
+        for row in git(*bare, "ls-tree", commit, "--", path).splitlines():
+            mode = row.split(" ", 1)[0]
+            if mode not in ("040000", "100644", "100755"):
+                raise ValueError(f"the upstream commit has {path} as mode {mode}, not a file or directory")
+    index = {"GIT_INDEX_FILE": str(root / "private-fork.index")}
+    git(*bare, "read-tree", commit, env=index)
+    for path, text in PRIVATE_FILES.items():
+        blob = git(*bare, "hash-object", "-w", "--stdin", stdin=text)
+        git(*bare, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=index)
+    tree = git(*bare, "write-tree", env=index)
+    os.unlink(index["GIT_INDEX_FILE"])
+    head = git(*bare, "commit-tree", tree, "-p", commit, "-m", "chore: private fork change for the handoff rehearsal")
+    git(*bare, "update-ref", "refs/heads/main", head, commit)
+    return fork.as_uri(), head
 
 
 def fork_base(args, fork, head, settings):
