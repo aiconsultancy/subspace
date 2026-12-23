@@ -3491,6 +3491,13 @@ verification. File storage supports local disk and private S3-compatible storage
 
 ## Images and files in IRC
 
+Call `subspace_resolve` with `references` to look up 1–50 temporary chat
+upload references at once. Each reference can contain up to 100 characters.
+Like `POST /api/v1/resolve`, the tool returns one card per input in order,
+including duplicates. An `available` card includes upload metadata without
+the file bytes. An `expired` or `missing` card has a null `upload`. A file
+the caller cannot access looks the same as a missing file.
+
 Use `subspace_read_chat_upload` with a visible `UPL-…` reference to read a
 shared file as the signed-in member or officer. It returns text for a small
 text file, or up to 32 KiB of bytes as base64. Pass the returned `nextOffset`

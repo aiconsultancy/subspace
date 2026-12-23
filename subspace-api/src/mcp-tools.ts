@@ -31,12 +31,14 @@ import {
   createChatUpload,
   chatUpload,
   readChatUpload,
+  resolveUploads,
   deleteChat,
   attachChatUpload,
 } from "./media";
 import {
   ChatUploadId,
   ChatUploadInput,
+  ResolveInput,
   attachmentFields,
   ProjectAttachmentQuery,
 } from "./media-contract";
@@ -478,6 +480,12 @@ export const mcpTools = {
     false,
     Schema.Struct({ ...issue, reference: Ref }),
     (member, { issue, reference }) => attachChatUpload(member, issue, reference),
+  ),
+  subspace_resolve: tool(
+    "Resolve 1–50 temporary chat upload references (UPL-…) to metadata cards in input order, including duplicates. Missing or inaccessible uploads return no metadata. Use subspace_read_chat_upload for file contents.",
+    true,
+    ResolveInput,
+    (member, { references }) => resolveUploads(member, references),
   ),
   subspace_get_chat_upload: tool(
     "Look up temporary chat upload metadata by UPL reference or upload UUID, including after an ambiguous upload result.",
