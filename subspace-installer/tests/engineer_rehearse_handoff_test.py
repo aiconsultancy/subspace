@@ -118,8 +118,9 @@ class HandoffTests(unittest.TestCase):
         self.assertFalse(any(self.scratch.path.iterdir()))  # the cache was a temporary directory in the scratch
 
     def test_a_failing_child_is_reported(self):
-        with self.assertRaisesRegex(RuntimeError, "failed"), redirect_stderr(StringIO()):
+        with self.assertRaisesRegex(RuntimeError, "ZeroDivisionError"), redirect_stderr(StringIO()) as errors:
             handoff.as_engineer(None, self.root, lambda: 1 / 0)
+        self.assertEqual(errors.getvalue(), "")
         self.assertEqual(handoff.as_engineer(None, self.root, lambda: {"ok": os.getcwd()}), {"ok": str(self.root)})
 
     def test_the_child_holds_no_inherited_descriptor(self):
@@ -135,7 +136,7 @@ class HandoffTests(unittest.TestCase):
 
         found = handoff.as_engineer(None, self.root, work)["open"]
         self.assertNotEqual(found, "inherited")
-        # 0, 1, 2, the result pipe and the listing's own descriptor (which may reuse held's number), nothing else.
+        # 0, 1, 2, the result file and the listing's own descriptor (which may reuse held's number), nothing else.
         self.assertEqual((found[:3], len(found)), ([0, 1, 2], 5), found)
 
     def test_an_interrupted_parent_kills_and_reaps_the_child_before_it_returns(self):
@@ -350,6 +351,8 @@ class HandoffTests(unittest.TestCase):
         }
         self.assertEqual(merged, handoff.integrate_step(good)["result"]["mergedCommit"])
         for name, change in cases.items():
+            diagnostics = self.root / "evidence-private"
+            before = set(diagnostics.glob("*"))
             with self.subTest(disagreeing=name), \
                     patch.object(handoff, "handoff", lambda *a, summary=broken(change), **k: summary), \
                     patch("engineer_acceptance_update.require_disposable"), \
@@ -360,7 +363,7 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(code, 1, f"the handoff passed with its {name} disagreeing")
             shared = errors.getvalue() + out.getvalue()
             self.assertIn("failed: verify: Failure", shared)  # the shared outcome names the check and class only
-            private = max((self.root / "evidence-private").iterdir(), key=lambda path: path.stat().st_mtime_ns)
+            [private] = set(diagnostics.iterdir()) - before
             reported = (private / "failure-verify.txt").read_text()  # the reason, in the private diagnostics
             self.assertIn(f"{name} disagree" if name in ("merge commit", "fork main", "selected") else f"{name}: ",
                           reported)
@@ -415,13 +418,15 @@ class HandoffTests(unittest.TestCase):
         def raising(*_args, **_kwargs):
             raise RuntimeError(f"planner said {{'result': {{'repository': '{secret}'}}}} at /srv/private/path")
 
+        diagnostics = self.root / "evidence-private"
+        before = set(diagnostics.iterdir())
         code, printed = self.run_rehearsal(handoff=raising)
         shared, _ = self.shared_text()
         self.assertEqual(code, 1)
         for leak in ("example.com", "password", "/srv/private", "planner said"):
             self.assertNotIn(leak, shared + printed)
         self.assertIn("handoff: RuntimeError", shared)
-        [private] = list((self.root / "evidence-private").iterdir())[-1:]
+        [private] = set(diagnostics.iterdir()) - before
         self.assertIn("/srv/private/path", (private / "failure-handoff.txt").read_text())
 
     def test_r7_a_field_outside_the_projection_is_refused_not_dropped(self):
@@ -661,7 +666,8 @@ class HandoffTests(unittest.TestCase):
                     os.setsid()
                     grandchild = os.fork()
                     if grandchild == 0:
-                        os.execvp("sleep", ["sleep", "60"])
+                        time.sleep(60)  # Keep the inherited result descriptor open until teardown.
+                        os._exit(0)
                     escaped.write_text(str(grandchild))
                     os._exit(0)
                 os.waitpid(first, 0)

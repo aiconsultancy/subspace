@@ -31,7 +31,7 @@ by ss-fleet-engineer: the throwaway Subspace copy holding the synthetic tag too 
 that before anything changes, makes a fresh state directory and hands it to the Engineer, and nothing more. The
 state goes in a fresh directory root makes 0711 inside --state (default /var/lib/subspace-rehearsal-handoff); root
 never changes the mode of a --state it did not make, and refuses one the Engineer cannot already traverse. A forked
-child closes every descriptor of root's (the acceptance lock, the evidence) but 0, 1, 2 and its result pipe, takes
+child closes every descriptor of root's (the acceptance lock, the evidence) but 0, 1, 2 and its result file, takes
 the Engineer's uid, gid and exact groups, and then makes the fork and the local forge in that state and runs check()
 through integrate, with its source cache in a temporary directory under the scratch, as check_installation does. Its
 checks and privileged commands escalate through sudo -n, as in production, so a guest whose Engineer has no sudo rule
@@ -245,7 +245,7 @@ def require_sudo(name, run=None):
 
 def as_engineer(engineer, state, work):
     """work() in a forked child as the Engineer (or, with engineer None, as the caller), with UMask 0077 and the
-    unit's PATH, working in state, holding no descriptor of root's but 0, 1, 2 and its result pipe, in a process
+    unit's PATH, working in state, holding no descriptor of root's but 0, 1, 2 and its result file, in a process
     group of its own. Its JSON result; a child that fails raises RuntimeError. If the parent is interrupted or fails
     while it waits, it kills the child's process group and reaps the child before it re-raises, so the acceptance
     lock is released only once the child has exited. SIGINT, SIGTERM and SIGHUP stay blocked from before the fork
@@ -259,6 +259,14 @@ def as_engineer(engineer, state, work):
     double-forked into its own session, is re-parented to it; teardown kills and reaps every descendant until none
     is left before this returns or raises, so the caller releases the acceptance lock only after complete
     teardown."""
+    import tempfile
+
+    # A descendant can inherit the writer. Waiting for pipe EOF would prevent its own teardown.
+    with tempfile.TemporaryFile() as result:
+        return run_child(engineer, state, work, result)
+
+
+def run_child(engineer, state, work, result):
     import json
     import resource
     import signal
@@ -271,7 +279,7 @@ def as_engineer(engineer, state, work):
                            f"children (/proc/self/task/*/children), so it cannot tear the planner down: {NEEDS}")
     previous = signal.pthread_sigmask(signal.SIG_BLOCK, [getattr(signal, name) for name in STOP_SIGNALS])
     try:
-        read, write = os.pipe()
+        write = result.fileno()
         pid = os.fork()
     except BaseException:
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
@@ -281,7 +289,9 @@ def as_engineer(engineer, state, work):
         code = 1
         try:
             os.setpgid(0, 0)
-            os.close(read)
+            with open(os.devnull, "wb") as sink:
+                os.dup2(sink.fileno(), 1)
+                os.dup2(sink.fileno(), 2)
             limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
             os.closerange(3, write)  # the acceptance lock, the evidence and anything else root holds
             os.closerange(write + 1, limit if limit != resource.RLIM_INFINITY else 1 << 20)
@@ -292,11 +302,14 @@ def as_engineer(engineer, state, work):
             os.chdir(state)
             os.environ.update({"PATH": ENGINEER_PATH, "HOME": str(state)})
             data = json.dumps(work()).encode()
-            with os.fdopen(write, "wb") as out:
-                out.write(data)
+            result.write(data)
+            result.flush()
             code = 0
         except BaseException:
-            traceback.print_exc()
+            result.seek(0)
+            result.truncate()
+            result.write(traceback.format_exc().encode())
+            result.flush()
         finally:
             os._exit(code)
     recorded, handlers, live = [], {}, [True]
@@ -317,10 +330,7 @@ def as_engineer(engineer, state, work):
             os.setpgid(pid, pid)  # as the child does itself, whichever runs first
         except OSError:
             pass  # it already has, or has already exited
-        os.close(write)
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)  # a pending stop signal is recorded here
-        with os.fdopen(read, "rb") as pipe:
-            data = pipe.read()
         os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)  # exited, not yet reaped: its id is still its own
         signal.pthread_sigmask(signal.SIG_BLOCK, stopping)
         status = teardown(pid, gone)  # zero exit or not
@@ -336,9 +346,11 @@ def as_engineer(engineer, state, work):
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
     if recorded:
         raise KeyboardInterrupt(f"stopped by signal {recorded[0]}, once the planner child was reaped")
+    result.seek(0)
+    data = result.read()
     if code != 0 or not data:
         raise RuntimeError(f"the planner run as {engineer.name if engineer else 'the caller'} failed (exit {code}); "
-                           f"{NEEDS}")
+                           f"{NEEDS}\n{data.decode(errors='replace')}")
     return json.loads(data)
 
 
