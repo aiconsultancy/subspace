@@ -1,8 +1,9 @@
+import { Panel } from "@/components/patterns/Panel.tsx";
+import { Button } from "@/components/ui/button.tsx";
 import { useRelations } from "@/integrations/issues/queries.ts";
+import { unlessGone } from "@/lib/api/errors.ts";
 import { flatRow } from "@/pages/issues/tree.ts";
 import { IssueRow } from "@/pages/issues/components/list/IssueRow.tsx";
-
-import { Panel } from "@/components/patterns/Panel.tsx";
 
 import type { IssueDetail, RelationKind } from "@/integrations/issues/types.ts";
 
@@ -17,20 +18,26 @@ const kinds: readonly {
   { kind: "duplicatedBy", label: "Duplicated by" },
 ];
 
-/**
- * The issue's relations by kind: the detail's first page, then one more page
- * from the relations endpoint when the first has more.
- */
+/** Continue from the detail, preserving the first occurrence of overlapping rows. */
 export function RelationsPanel({ issue }: { readonly issue: IssueDetail }) {
   const first = issue.relations;
   const rest = useRelations(issue.identifier, first.nextCursor);
-  const items = [...first.items, ...(rest.data?.items ?? [])];
+  const pages = unlessGone(rest.data, rest.error)?.pages ?? [];
+  const seen = new Set<string>();
 
-  const more =
-    first.nextCursor !== null &&
-    (rest.data === undefined ? rest.isError : rest.data.more);
+  const items = [first, ...pages].flatMap((page) =>
+    page.items.filter(({ kind, id }) => {
+      const key = `${kind}:${id}`;
 
-  if (items.length === 0) return null;
+      if (seen.has(key)) return false;
+
+      seen.add(key);
+
+      return true;
+    }),
+  );
+
+  if (items.length === 0 && first.nextCursor === null) return null;
 
   return (
     <Panel title="Relations">
@@ -54,10 +61,24 @@ export function RelationsPanel({ issue }: { readonly issue: IssueDetail }) {
               </div>,
             ];
       })}
-      {more ? (
-        <p className="text-xs text-muted-foreground">
-          More relations are open in Subspace Desktop.
+      {rest.isError ? (
+        <p role="alert" className="text-sm text-muted-foreground">
+          Could not load all relations.
         </p>
+      ) : null}
+      {rest.hasNextPage || rest.isError ? (
+        <Button
+          className="self-center"
+          type="button"
+          variant="outline"
+          disabled={rest.isFetching}
+          onClick={() => {
+            if (rest.isError && !rest.isFetchNextPageError) void rest.refetch();
+            else void rest.fetchNextPage({ cancelRefetch: false });
+          }}
+        >
+          {rest.isError ? "Retry loading relations" : "Load more relations"}
+        </Button>
       ) : null}
     </Panel>
   );

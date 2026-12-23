@@ -14,7 +14,8 @@ import type {
   IssueDetail,
   IssueRelation,
 } from "@/integrations/issues/types.ts";
-import type { CollectedPages, Page } from "@/lib/api/pages.ts";
+import type { InfiniteData } from "@tanstack/react-query";
+import type { Page } from "@/lib/api/pages.ts";
 import type { IssueChange } from "@/lib/live/live-updates.ts";
 
 /** The keys whose changes show on the issue's page. */
@@ -68,9 +69,11 @@ export function useIssueLive(
       ...(issue?.relations.items ?? []),
       ...((cursor === null
         ? undefined
-        : queryClient.getQueryData<CollectedPages<Page<IssueRelation>>>(
-            issueKeys.relationsAfter(issue?.identifier ?? key, cursor),
-          )?.items) ?? []),
+        : queryClient
+            .getQueryData<InfiniteData<Page<IssueRelation>>>(
+              issueKeys.relationsAfter(issue?.identifier ?? key, cursor),
+            )
+            ?.pages.flatMap((page) => page.items)) ?? []),
     ];
 
     if (
