@@ -509,6 +509,75 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect(await download.text()).toBe("Kept.\n");
       });
 
+      test("MCP imports an independent file only into a writable issue in its own project", async () => {
+        const original = text("Project brief.\n");
+        const source = await upload("admin", 201, "plan.txt", "text/plain", original);
+        const sibling = await upload("admin", 201, "plan.txt", "text/plain", original, siblingId);
+        const copy = (
+          role: Role,
+          attachment: string,
+          relayedCrew?: { name: string; model: string },
+        ) =>
+          tool<{ mediaId: string; url: string }>(role, "subspace_import_project_attachment", {
+            issue: issueId,
+            attachment,
+            relayedCrew,
+          });
+        for (const [role, attachment, status] of [
+          ["viewer", source.reference, 403],
+          ["outsider", source.reference, 404],
+          ["foreign", source.reference, 404],
+          ["otherCaptain", source.reference, 404],
+          ["admin", sibling.reference, 404],
+          ["admin", issueFileId, 404],
+        ] as const) {
+          expect(await copy(role, attachment)).toMatchObject({
+            isError: true,
+            structuredContent: { status },
+          });
+        }
+        const imported = await copy("contributor", source.reference);
+        expect(imported.isError).toBeFalsy();
+        const { mediaId, url } = imported.structuredContent;
+        expect(mediaId).not.toBe(source.id);
+        expect(imported.structuredContent).toMatchObject({
+          fileName: source.fileName,
+          contentType: source.contentType,
+          sha256: source.sha256,
+          sizeBytes: original.length,
+          kind: "file",
+          markdownReference: `subspace-media:${mediaId}`,
+        });
+        expect((await copy("contributor", source.id)).structuredContent).toEqual(
+          imported.structuredContent,
+        );
+        const audit = await request<Page<unknown>>(
+          `/audit?entityType=IssueAttachment&entityId=${mediaId}`,
+        );
+        expect(audit.items).toMatchObject([
+          {
+            actorId: who("contributor").userId,
+            action: "issue.attachmentAdded",
+            changes: { projectAttachmentId: source.id, issueId },
+          },
+        ]);
+        const relayedCrew = { name: "Pilot", model: "example-model" };
+        const crewCopy = await copy("captain", source.reference, relayedCrew);
+        expect(crewCopy.structuredContent).toMatchObject({ relayedCrew });
+        expect(crewCopy.structuredContent.mediaId).not.toBe(mediaId);
+        expect((await copy("captain", source.reference, relayedCrew)).structuredContent).toEqual(
+          crewCopy.structuredContent,
+        );
+        await request(`/projects/${projectId}/attachments/${source.reference}`, 200, "DELETE");
+        expect(await copy("contributor", source.reference)).toMatchObject({
+          isError: true,
+          structuredContent: { status: 404 },
+        });
+        const download = await api.call(url, who("viewer").token);
+        expect(download.status).toBe(200);
+        expect(Buffer.from(await download.arrayBuffer())).toEqual(original);
+      });
+
       test("MCP tools upload, find, read and delete through project access", async () => {
         const created = await tool<Attachment>("captain", "subspace_create_project_attachment", {
           project: "PAF",

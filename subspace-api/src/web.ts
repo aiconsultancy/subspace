@@ -174,6 +174,7 @@ export function webAppRoutes(
   directory: string,
   headers: Record<string, string>,
   desktopPairing: boolean,
+  teamsFiles: boolean,
 ) {
   return Layer.effectDiscard(
     Effect.gen(function* () {
@@ -185,6 +186,30 @@ export function webAppRoutes(
         if (apiPath.test(path)) {
           return yield* new HttpServerError.HttpServerError({
             reason: new HttpServerError.RouteNotFound({ request }),
+          });
+        }
+        // The tab has its own entry point. Never give the main app its framing policy,
+        // even when an older web build lacks the tab.
+        if (path === "/teams-files.html") {
+          const missing = () => HttpServerResponse.text("Not Found", { status: 404 });
+          if (!teamsFiles) return missing();
+          const response = yield* files.pipe(
+            Effect.catchIf(isRouteNotFound, () => Effect.succeed(missing())),
+          );
+          const tabHeaders = { ...headers };
+          delete tabHeaders["X-Frame-Options"];
+          tabHeaders["Content-Security-Policy"] = [
+            "default-src 'self'",
+            "style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data:",
+            "object-src 'none'",
+            "base-uri 'none'",
+            "form-action 'none'",
+            "frame-ancestors https://teams.microsoft.com https://*.teams.microsoft.com https://*.cloud.microsoft",
+          ].join("; ");
+          return HttpServerResponse.setHeaders(response, {
+            ...tabHeaders,
+            "Cache-Control": "no-store",
           });
         }
         const asset = assetPath.test(path);

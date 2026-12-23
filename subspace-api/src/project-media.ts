@@ -1,12 +1,14 @@
 import { Effect } from "effect";
 import { imageTypes, issueFileTypes, maxIssueBytes } from "./file-validation";
 import { type Member } from "./identity";
+import { mediaDescriptor } from "./issue-media";
 import {
   canonicalBase64,
   readBytes,
   storeReservedFile,
   type UploadedFile,
   uploadedBytes,
+  verifiedBytes,
   viewableImage,
   withStores,
 } from "./media";
@@ -136,6 +138,35 @@ export const projectAttachmentWith = (
 
 export const projectAttachment = (member: Member, attachment: string, reference?: string) =>
   withStores(({ reads }) => projectAttachmentWith(reads, member, attachment, reference));
+
+/** Copy a readable project file to an issue without exposing the source bytes to the client. */
+export const importProjectAttachment = (member: Member, issue: string, attachment: string) =>
+  withStores(({ reads, writes }) =>
+    Effect.gen(function* () {
+      const target = yield* reads.readableIssue(member, issue);
+      if (!target) return yield* Effect.fail(problem(404, "Issue not found."));
+      const { upload } = yield* readProjectFile(reads, member, attachment, target.projectId);
+      if (
+        upload.sizeBytes > maxIssueBytes ||
+        !issueFileTypes.some((type) => type === upload.contentType)
+      )
+        return yield* Effect.fail(
+          problem(400, "This file type or size cannot be attached to an issue."),
+        );
+      const bytes = Buffer.from(yield* verifiedBytes(upload, true));
+      const row = yield* storeReservedFile(
+        {
+          reserve: (file) => writes.reserve(member, target.id, "file", file, true, upload.id),
+          publish: (pending) => writes.publish(member, pending, upload.id),
+          cleanup: writes.cleanup,
+        },
+        { name: upload.fileName, contentType: upload.contentType },
+        bytes,
+        { finishOnDisconnect: true },
+      );
+      return mediaDescriptor(row);
+    }),
+  );
 
 export const projectAttachmentBytes = (member: Member, attachment: string, reference?: string) =>
   withStores(({ reads }) =>

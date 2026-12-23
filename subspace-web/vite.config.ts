@@ -100,8 +100,9 @@ const plugins: PluginOption[] = [
   mermaidRenderer(),
 ];
 
-export default defineConfig({
-  plugins,
+// Build the tab separately so its SDK and chunks stay out of the web entry.
+export default defineConfig(({ mode }) => ({
+  plugins: mode === "teams-files" ? [react(), tailwindcss()] : plugins,
   resolve: {
     alias: { "@": fileURLToPath(new URL("src", import.meta.url)) },
   },
@@ -115,8 +116,14 @@ export default defineConfig({
     },
   },
   build: {
+    ...(mode === "teams-files" && {
+      rolldownOptions: {
+        input: fileURLToPath(new URL("teams-files.html", import.meta.url)),
+      },
+      copyPublicDir: false,
+    }),
     outDir: "dist",
-    emptyOutDir: true,
+    emptyOutDir: mode !== "teams-files",
     // The API's Content Security Policy allows fonts from the app's own
     // origin only (`font-src 'self'`), so a small font subset must stay a
     // file rather than become a `data:` URL.
@@ -145,4 +152,4 @@ export default defineConfig({
       },
     ],
   },
-});
+}));

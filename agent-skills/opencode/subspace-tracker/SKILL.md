@@ -671,8 +671,11 @@ a person, and its rules for decisions that need a person are unchanged.
   `subspace_read_project_attachment` returns a page of text, or the image
   itself, for an `ATT-…` reference or attachment UUID that a person pasted,
   with no project needed; the reference never grants access on its own. Upload with
-  `subspace_create_project_attachment` only when asked. Viewers cannot upload
-  or delete.
+  `subspace_create_project_attachment` only when asked. To copy an existing
+  file onto an issue in the same project, use `subspace_import_project_attachment`
+  with `issue` and the file's `attachment` reference. Use the returned
+  `markdownReference` in issue text. Retrying with the same caller and crew
+  attribution reuses the saved copy. Viewers cannot upload, import or delete.
 
 ## Issue files and images
 

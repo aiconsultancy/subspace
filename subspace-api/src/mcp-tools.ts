@@ -46,6 +46,7 @@ import {
 import {
   createProjectAttachment,
   deleteProjectAttachment,
+  importProjectAttachment,
   listProjectAttachments,
   projectAttachment,
   readProjectAttachmentContent,
@@ -461,6 +462,15 @@ export const mcpTools = {
     (member, { relayedCrew, project, ...input }) =>
       Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
         createProjectAttachment(actor, project, input),
+      ),
+  ),
+  subspace_import_project_attachment: tool(
+    "Copy a project file by ATT reference or UUID to an issue in the same project. Requires edit access. Returns the issue file and its Markdown reference. Retry with the same caller and file to reuse the existing copy.",
+    false,
+    Schema.Struct({ ...issue, attachment: Ref, relayedCrew: OptionalRelay }),
+    (member, { relayedCrew, issue, attachment }) =>
+      Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
+        importProjectAttachment(actor, issue, attachment),
       ),
   ),
   subspace_delete_project_attachment: tool(
