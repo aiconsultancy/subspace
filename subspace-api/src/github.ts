@@ -1,3 +1,4 @@
+import { NoRelay } from "./crew";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Context, Effect, Option, Redacted, Schema } from "effect";
 import { marked, type Token } from "marked";
@@ -72,7 +73,7 @@ const FleetRepository = Schema.Struct({
   ),
 }).annotate({ identifier: "FleetRepository" });
 export const SetRepos = Schema.Struct({
-  relayedCrew: Schema.optional(Schema.Null),
+  relayedCrew: NoRelay,
   version: Version,
   repositories: Schema.Array(Repo).check(Schema.isMaxLength(50)),
 });
@@ -151,7 +152,7 @@ type Db = (typeof Database)["Service"];
 type Link = typeof pullRequestLinks.$inferSelect;
 
 const SingleRepo = Schema.Struct({
-  relayedCrew: Schema.optional(Schema.Null),
+  relayedCrew: NoRelay,
   repository: Repo,
   version: Schema.optional(Version),
 });

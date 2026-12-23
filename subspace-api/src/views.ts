@@ -464,6 +464,11 @@ function validateDefinition(
   });
 }
 
+function viewFields<T extends typeof NewView.Type | typeof EditView.Type>(input: T) {
+  const { relayedCrew: _relay, ...fields } = input;
+  return fields;
+}
+
 export type ViewChange =
   | { create: typeof NewView.Type }
   | { id: string; edit: typeof EditView.Type }
@@ -510,15 +515,9 @@ export function changeViewWith(store: IssueViewStore, caller: Member, change: Vi
           return yield* Effect.fail(problem(409, "You already have a view with that name."));
         const row =
           "create" in change
-            ? yield* tx.insert(member.organisationId, member.id, {
-                name: change.create.name,
-                visibility: change.create.visibility,
-                definition: change.create.definition,
-              })
+            ? yield* tx.insert(member.organisationId, member.id, viewFields(change.create))
             : yield* tx.update(member.organisationId, change.id, {
-                name: change.edit.name,
-                definition: change.edit.definition,
-                visibility: change.edit.visibility,
+                ...viewFields(change.edit),
                 version: old!.row.version + 1,
               });
         if (!row) return yield* Effect.fail(problem(500, "The issue view could not be saved."));

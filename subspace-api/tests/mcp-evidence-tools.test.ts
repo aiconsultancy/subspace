@@ -271,13 +271,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const body = new FormData();
       body.set("file", new File([Buffer.from(png, "base64")], "before.png", { type: "image/png" }));
       body.set("relayedCrewName", relayedCrew.name);
-      const send = (token: string) =>
-        fetch(`${api.origin}/api/v1/issues/${issue}/images`, {
+      const send = (token: string, path = `issues/${issue}/images`) =>
+        fetch(`${api.origin}/api/v1/${path}`, {
           method: "POST",
           headers: { Authorization: `Bearer ${token}` },
           body,
         });
       await json(await send(captain), 400);
+      await json(await send(captain, `projects/${projectId}/attachments`), 400);
       body.set("relayedCrewModel", relayedCrew.model);
       await json(await send(person), 400);
       const image = await json<{ id: string }>(await send(captain), 201);

@@ -1,4 +1,4 @@
-import { OptionalRelay } from "./crew";
+import { NoRelay, OptionalRelay } from "./crew";
 import {
   ApprovalRuleMode,
   HumanApprovalRules,
@@ -117,7 +117,7 @@ const projectInput = {
 };
 
 export const ProjectAssignment = Schema.Struct({
-  relayedCrew: Schema.optional(Schema.Null),
+  relayedCrew: NoRelay,
   initiativeId: Schema.NullOr(Uuid),
   version: Version,
 });

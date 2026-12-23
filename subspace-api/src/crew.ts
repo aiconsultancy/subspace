@@ -5,6 +5,8 @@ import { problem } from "./problems";
 import { Line } from "./validation";
 
 export const RelayedCrew = Schema.Struct({ name: Line(200), model: Line(100) });
+/** Reject attribution on human-only routes, including when excess fields are stripped. */
+export const NoRelay = Schema.optionalKey(Schema.Null);
 export const OptionalRelay = Schema.optional(Schema.NullOr(RelayedCrew));
 
 /** Existing clients may omit the body entirely. Effect decodes an empty body as null. */

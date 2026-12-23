@@ -1,4 +1,4 @@
-import { OptionalRelay, withCrew } from "./crew";
+import { NoRelay, OptionalRelay, withCrew } from "./crew";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { onBackend } from "./db/selected";
@@ -27,7 +27,7 @@ import { PageQuery, pageOf, Ref, Timestamp, Uuid } from "./validation";
 
 export const SetCycleSettings = Schema.Struct({
   version: Version,
-  relayedCrew: Schema.optional(Schema.Null),
+  relayedCrew: NoRelay,
   ...CycleSettings.fields,
 });
 export const AddCycleIssues = Schema.Struct({

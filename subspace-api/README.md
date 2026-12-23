@@ -211,7 +211,10 @@ cannot relay someone else's work.
   fields for multipart uploads. Use the object for MCP and JSON writes.
 - Audit entries record the contributor for eligible changes to saved views,
   subscriptions, bulk inbox reads, milestones, project updates, cycle
-  assignments and initiatives. Human-only operations remain human-only.
+  assignments and initiatives. Relayed initiative edits use the owner-change
+  event when ownership changes and a separate update event otherwise.
+  Direct edits retain their previous audit behaviour. Human-only operations
+  remain human-only.
 
 Run `bun run db:migrate` before starting the API. Existing uploads and
 to-dos keep their original owners without inferring any crew names.

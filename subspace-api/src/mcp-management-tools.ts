@@ -1,3 +1,4 @@
+import { NoRelay } from "./crew";
 import { Schema } from "effect";
 import { Repo, RepositoryQuery, SetRepos, setProjectFleetCheckout, setRepos } from "./github";
 import { repositoryProjects } from "./github-projects";
@@ -37,7 +38,7 @@ const projectRepository = Schema.Struct({
   ...projectField,
   repository: Repo,
   version: Version,
-  relayedCrew: Schema.optional(Schema.Null),
+  relayedCrew: NoRelay,
 });
 const initiativeSettings =
   "Requires a human organisation administrator in scoped mode. In organisation mode the initiative owner can also make this change.";

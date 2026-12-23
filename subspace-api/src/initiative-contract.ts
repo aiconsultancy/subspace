@@ -1,4 +1,4 @@
-import { OptionalRelay } from "./crew";
+import { NoRelay, OptionalRelay } from "./crew";
 import { Schema } from "effect";
 import { Fleet } from "./fleets";
 import {
@@ -157,7 +157,7 @@ export const InitiativeProjectsQuery = Schema.Struct({
 });
 
 export const CreateInitiative = Schema.Struct({
-  relayedCrew: Schema.optional(Schema.Null),
+  relayedCrew: NoRelay,
   name: Name,
   ownerId: Uuid,
   description: Schema.optional(Schema.NullOr(Description)),
