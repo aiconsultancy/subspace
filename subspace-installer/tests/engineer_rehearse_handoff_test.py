@@ -270,6 +270,31 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(handoff.integrate_step(evidence)["state"], "done")
         self.assertEqual(set(seen.read_text().split()), {"True"}, "the integrator's remote_key was patched")
 
+    def test_served_from_rewrites_only_the_forks_url_and_refuses_any_other_network_url(self):
+        from engineer_repository_lease import FetchError
+
+        calls = []
+
+        def runner(argv, *rest, **kwargs):
+            calls.append(list(argv))
+            return SimpleNamespace(ok=True, returncode=0, stdout=b"", stderr=b"")
+
+        serve = handoff.served_from(runner, handoff.FORK_URL, "file:///srv/fork.git")
+        serve(["git", "fetch", "--", handoff.FORK_URL, "+refs/heads/*:refs/x/*"])
+        self.assertEqual(calls, [["git", "fetch", "--", "file:///srv/fork.git", "+refs/heads/*:refs/x/*"]])
+        for other in ("https://github.com/example-org/other.git", handoff.FORK_URL + "/", "HTTPS://github.com/x/y.git",
+                      "ssh://git@github.com/example-org/subspace.git", "git://example.com/x.git"):
+            with self.subTest(other=other), self.assertRaises(FetchError):
+                serve(["git", "ls-remote", "--", other])
+        self.assertEqual(len(calls), 1)
+
+        # Through the real source cache: another https remote is refused, and Git is never started for it.
+        (self.root / "cache").mkdir(mode=0o700)
+        cache = self.prepare(self.args, self.root)["cache_for"](self.root / "cache", serve)
+        with self.assertRaises(FetchError):
+            cache.remote_tags("https://github.com/example-org/other.git")
+        self.assertFalse(any("https://github.com/example-org/other.git" in arg for argv in calls[1:] for arg in argv))
+
     def upstream_with(self, files):
         """A one-commit upstream holding files {path: (mode, content)}, links included: its URL and commit."""
         import subprocess

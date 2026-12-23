@@ -388,9 +388,15 @@ def handoff(args, state, *, cache_for, check_runner, check_group, verify_scratch
 
 def served_from(runner, url, path):
     """runner, with url (the fork's logical GitHub URL) replaced by the local bare fork at path in every Git
-    argument: the stand-in transport. The URL the planner records and the integrator checks stays url."""
+    argument: the stand-in transport. The URL the planner records and the integrator checks stays url. Any other
+    network URL in a Git argument is refused before Git starts, so the rehearsal never reaches a network."""
+    from engineer_repository_lease import FetchError
+
     def serve(argv, *rest, **kwargs):
-        return runner([path if arg == url else arg for arg in argv], *rest, **kwargs)
+        served = [path if arg == url else arg for arg in argv]
+        if any("://" in arg and arg.split("://", 1)[0].lower() not in ("file",) for arg in served):
+            raise FetchError("the handoff rehearsal serves only its fork's URL locally and reaches no network")
+        return runner(served, *rest, **kwargs)
 
     return serve
 
