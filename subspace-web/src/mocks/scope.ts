@@ -23,6 +23,12 @@ export function signedInPerson() {
   return personaPeople[mockState().persona];
 }
 
+export function hasProjectAdminTools() {
+  const person = signedInPerson();
+
+  return person.isAdmin && person.projectMembershipRoles === true;
+}
+
 export function accessMode() {
   return mockState().api === "accessContract" ? "scoped" : "organisation";
 }
@@ -158,6 +164,20 @@ export function readableProjects(): Project[] {
     const access = directProjectAccess(project);
 
     if (access) return [{ ...project, access }];
+
+    if (hasProjectAdminTools())
+      return [
+        {
+          ...project,
+          access: {
+            ...organisationAccess(true),
+            source: "organisationAdmin",
+            canManageMembers:
+              !project.archived && project.initiativeId !== null,
+            canEditWork: !project.archived,
+          },
+        },
+      ];
 
     if (project.initiativeId === null)
       return accessMode() === "organisation" || signedInPerson().isAdmin

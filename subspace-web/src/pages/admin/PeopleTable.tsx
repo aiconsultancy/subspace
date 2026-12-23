@@ -8,12 +8,19 @@ import { Button } from "@/components/ui/button.tsx";
 import { AccessCell } from "./AccessCell.tsx";
 import { buildInitiativeIndex } from "./roster.ts";
 
-import { cellClass, headCellClass, scrollRegionClass } from "./styles.ts";
+import {
+  cellClass,
+  headCellClass,
+  noteClass,
+  scrollRegionClass,
+} from "./styles.ts";
 
+import type { ProjectAccess } from "./project-access.ts";
 import type { InitiativeIndex } from "./roster.ts";
 import type { InitiativeName, PersonRow } from "@/integrations/admin/types.ts";
 
 export interface PeopleTableProps {
+  readonly projectAccess: ReadonlyMap<string, ProjectAccess> | null;
   readonly people: readonly PersonRow[];
   readonly initiatives: readonly InitiativeName[] | InitiativeIndex;
   /** Administrators in the organisation's roster. */
@@ -26,6 +33,7 @@ export interface PeopleTableProps {
 
 /** Everyone who has signed in, with what each reaches. */
 export function PeopleTable({
+  projectAccess,
   people,
   initiatives,
   adminIds,
@@ -53,7 +61,7 @@ export function PeopleTable({
               Username
             </th>
             <th scope="col" className={headCellClass}>
-              Access
+              {projectAccess ? "Effective access" : "Access"}
             </th>
             <th scope="col" className={headCellClass}>
               Last active
@@ -65,6 +73,7 @@ export function PeopleTable({
         </thead>
         <tbody>
           {people.map((person) => {
+            const grant = projectAccess?.get(person.id);
             const admin = adminIds.has(person.id);
 
             return (
@@ -74,11 +83,20 @@ export function PeopleTable({
                 </td>
                 <td className={cellClass}>{person.username ?? "—"}</td>
                 <td className={cellClass}>
-                  <AccessCell
-                    person={person}
-                    initiatives={initiativeIndex}
-                    admin={admin}
-                  />
+                  {grant ? (
+                    <>
+                      <strong>{grant.role}</strong>
+                      {grant.note ? (
+                        <div className={noteClass}>{grant.note}</div>
+                      ) : null}
+                    </>
+                  ) : (
+                    <AccessCell
+                      person={person}
+                      initiatives={initiativeIndex}
+                      admin={admin}
+                    />
+                  )}
                 </td>
                 <td className={`${cellClass} whitespace-nowrap`}>
                   {person.lastActiveAt === null ||

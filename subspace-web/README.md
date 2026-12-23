@@ -101,6 +101,12 @@ fleet and repository settings. In organisation access mode, the initiative
 owner can also edit its details and parent, archive it and restore it. Find archived initiatives under
 **Projects** to restore them. See the [initiative settings change record](docs/changes/initiative-settings/README.md).
 
+## Project access
+
+In **People**, administrators can filter by project to see direct and inherited roles.
+Choose **Change** to edit a direct role or check what will remain after removal.
+See [Inspect project access in People](docs/changes/project-access/README.md).
+
 ## Project settings
 
 Open a project and choose **Project settings** for its details, issue

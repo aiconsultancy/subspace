@@ -13,10 +13,14 @@ import { isRecord } from "@/lib/is-record.ts";
 import { initiativeTree as fixtureTree } from "@/mocks/fixtures/initiatives-tree.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
-import { initiativeAccess, signedInPerson } from "@/mocks/scope.ts";
+import {
+  hasProjectAdminTools,
+  initiativeAccess,
+  signedInPerson,
+} from "@/mocks/scope.ts";
 import { emitLive, mockState, onMockReset } from "@/mocks/state.ts";
 
-import { projects } from "./project-store.ts";
+import { directRoles, projects } from "./project-store.ts";
 
 import type { Initiative, PersonRow } from "@/integrations/admin/types.ts";
 import type { FixturePerson } from "@/mocks/fixtures/people.ts";
@@ -313,6 +317,9 @@ function personRow(person: FixturePerson): PersonRow {
     isAdmin: person.isAdmin,
     isAdminForAllSignIns: person.isAdmin,
     initiativeMemberships: memberships,
+    ...(hasProjectAdminTools() && {
+      projectMemberships: directRoles(person.id),
+    }),
     ownedInitiativeIds: owned,
     lastActiveAt: person.lastActiveAt,
   };
@@ -448,7 +455,8 @@ export function accessView(url: URL) {
       const waiting =
         !row.isAdminForAllSignIns &&
         row.initiativeMemberships?.length === 0 &&
-        row.ownedInitiativeIds?.length === 0;
+        row.ownedInitiativeIds?.length === 0 &&
+        (row.projectMemberships?.length ?? 0) === 0;
 
       return withoutMembership && !waiting ? [] : [row];
     })

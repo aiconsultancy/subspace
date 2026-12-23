@@ -14,6 +14,7 @@ import type { AdminInitiative } from "@/integrations/admin/types.ts";
 export interface PersonAccessDrawerProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly initialProjectId?: string;
   readonly person: AccessPerson;
   readonly initiatives: readonly AdminInitiative[];
   /** A role was saved; the sentence is for the page's notice. */
@@ -32,6 +33,7 @@ export interface PersonAccessDrawerProps {
 export function PersonAccessDrawer({
   open,
   onOpenChange,
+  initialProjectId = "",
   person,
   initiatives,
   onChanged,
@@ -83,6 +85,7 @@ export function PersonAccessDrawer({
           }}
         />
         <ProjectAccessEditor
+          initialProjectId={initialProjectId}
           personId={person.id}
           onSaved={(message) => {
             setStatus(message);

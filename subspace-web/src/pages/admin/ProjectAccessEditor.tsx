@@ -10,18 +10,20 @@ import { writeProblem } from "@/lib/api/messages.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 interface ProjectAccessEditorProps {
+  readonly initialProjectId?: string;
   readonly personId: string;
   readonly onSaved: (message: string) => void;
 }
 
 /** Change one person's direct role on a project using its current roster version. */
 export function ProjectAccessEditor({
+  initialProjectId = "",
   personId,
   onSaved,
 }: ProjectAccessEditorProps) {
   const identity = useIdentity();
   const directory = useProjectDirectory();
-  const [projectId, setProjectId] = useState("");
+  const [projectId, setProjectId] = useState(initialProjectId);
   const [problem, setProblem] = useState<string | null>(null);
   const roster = useProjectRoster(projectId);
   const change = useProjectMemberChange();

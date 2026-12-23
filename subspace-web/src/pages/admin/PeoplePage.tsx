@@ -49,7 +49,7 @@ export function PeoplePage() {
           <Skeleton variant="rows" count={6} label="Loading people" />
         ) : null}
 
-        {ready ? (
+        {ready && page.projectId === "" ? (
           <AwaitingAccess
             people={page.waiting}
             hidden={page.hidden}

@@ -28,6 +28,7 @@ function matches(person: PersonRow, text: string) {
 /** The People page's data, filters, drawers and what follows a change. */
 export function usePeoplePage() {
   const { identity, people, initiatives } = useAdminLists();
+  const [projectId, setProjectId] = useState("");
   const afterChange = useAfterRosterChange(identity.me.userId);
   const dismissed = useDismissedAccess();
   const [notice, setNotice] = useState<string | null>(null);
@@ -65,6 +66,9 @@ export function usePeoplePage() {
     [initiativeList],
   );
 
+  const canInspect =
+    self.isAdmin && self.features.includes("projectMembershipRoles");
+
   const waiting = awaitingAccess(rows, readOnlyAdminIds, dismissed.dismissed);
 
   return {
@@ -74,6 +78,16 @@ export function usePeoplePage() {
       (initiatives.data === undefined ? initiatives.error : null),
     refreshFailed: people.isRefetchError || initiatives.isRefetchError,
     rows,
+    canInspect,
+    scoped: self.initiativeAccessMode === "scoped",
+    projectId,
+    handleSelectProject: setProjectId,
+    morePeople: people.hasNextPage,
+    loadingMore: people.isFetchingNextPage,
+    moreFailed: people.isFetchNextPageError,
+    handleLoadMore: () => {
+      void people.fetchNextPage({ cancelRefetch: false });
+    },
     shown: rows.filter((person) => matches(person, filter)),
     candidates: rows.filter((person) => !readOnlyAdminIds.has(person.id)),
     initiatives: initiativeList,
@@ -110,7 +124,9 @@ export function usePeoplePage() {
       change.show(person);
     },
     handleCloseChange: () => {
-      change.hide();
+      // Removing a direct-only role can remove the button that opened the drawer.
+      const mayLoseOpener = projectId !== "" && notice !== null;
+      change.hide(mayLoseOpener ? noticeRef : null);
     },
     handleGranted: (result: GrantResult) => {
       setNotice(result.message);

@@ -8,15 +8,28 @@ export async function fetchUsers(
   api: ApiClient,
   query: UserQuery,
 ): Promise<readonly UserChoice[]> {
-  const { items } = await collectPages(async (page) =>
-    api.unwrap(
-      api.client.GET("/api/v1/users", {
-        params: { query: { ...query, ...page } },
-      }),
-    ),
+  const batch = await fetchUserBatch(api, query);
+
+  return batch.items;
+}
+
+/** Continue the access directory after a full batch without raising the shared page cap. */
+export async function fetchUserBatch(
+  api: ApiClient,
+  query: UserQuery,
+  cursor?: string,
+) {
+  const { items, last } = await collectPages(
+    async (page) =>
+      api.unwrap(
+        api.client.GET("/api/v1/users", {
+          params: { query: { ...query, ...page } },
+        }),
+      ),
+    cursor === undefined ? {} : { cursor },
   );
 
-  return items;
+  return { items, nextCursor: last.nextCursor };
 }
 
 /** One page of the access view: at most this many waiting people. */
