@@ -8,6 +8,7 @@ import { Effect, Exit, Layer, Scope } from "effect";
 import { server } from "../src/api";
 import { config } from "../src/config";
 import { storage } from "../src/storage";
+import { graphMembership } from "../src/teams-files-graph";
 import { teamsFilesConfig } from "../src/teams-files-authority";
 import { entraTenant, isolatedDatabase, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
@@ -39,6 +40,71 @@ test("Teams files are opt-in and accept one complete server-owned mapping", () =
   expect(JSON.stringify(teamsFilesConfig(JSON.stringify(settings), "provisioned"))).not.toContain(
     settings.clientSecret,
   );
+});
+
+test("Graph shares only the application token and recovers from cancellation, failure and expiry", async () => {
+  const tenantId = randomUUID(),
+    subject = randomUUID();
+  const waiting = Promise.withResolvers<void>();
+  let time = 0,
+    tokens = 0,
+    checks = 0,
+    expires = 120,
+    available = true,
+    rejected = false;
+  const check = graphMembership(
+    installation(tenantId),
+    async (url, options) => {
+      if (url.endsWith("/token")) {
+        tokens++;
+        await waiting.promise;
+        if (!available) return new Response(null, { status: 503 });
+        return Response.json({ access_token: "app-" + tokens, expires_in: expires });
+      }
+      expect(new Headers(options.headers).get("authorization")).toBe("Bearer app-" + tokens);
+      if (rejected) return new Response(null, { status: 401 });
+      if (url.endsWith("/members")) {
+        checks++;
+        return Response.json({
+          value: [
+            {
+              "@odata.type": "#microsoft.graph.aadUserConversationMember",
+              userId: subject,
+              tenantId,
+            },
+          ],
+        });
+      }
+      return Response.json({ chatType: "group", id: chatId, tenantId });
+    },
+    () => time,
+  );
+  const controller = new AbortController();
+  const run = () => check(subject, new AbortController().signal);
+  const cancelled = check(subject, controller.signal);
+  const other = run();
+  controller.abort(new Error("Cancelled"));
+  await expect(cancelled).rejects.toThrow("Cancelled");
+  waiting.resolve();
+  expect(await other).toBe(true);
+  time = 59000;
+  expect(await run()).toBe(true);
+  expect([tokens, checks]).toEqual([1, 2]);
+  time = 60000;
+  available = false;
+  await expect(run()).rejects.toThrow("sign-in unavailable");
+  available = true;
+  expires = 3600;
+  expect(await run()).toBe(true);
+  expect(tokens).toBe(3);
+  time += 600000;
+  expect(await run()).toBe(true);
+  expect(tokens).toBe(4);
+  rejected = true;
+  await expect(run()).rejects.toThrow("membership unavailable");
+  rejected = false;
+  expect(await run()).toBe(true);
+  expect(tokens).toBe(5);
 });
 
 for (const engine of ["sqlite", "postgres"]) {
@@ -122,6 +188,7 @@ for (const engine of ["sqlite", "postgres"]) {
           membership = subject,
           memberTenant = tenantId,
           unavailable = false,
+          appTokens = 0,
           lookups = 0;
         const authority = `https://login.microsoftonline.com/${tenantId}`;
         const chat = `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(chatId)}`;
@@ -145,7 +212,8 @@ for (const engine of ["sqlite", "postgres"]) {
               client_secret: settings.clientSecret,
               scope: "https://graph.microsoft.com/.default",
             });
-            return Response.json({ access_token: graphToken });
+            appTokens++;
+            return Response.json({ access_token: graphToken, expires_in: 3600 });
           }
           expect(new Headers(init.headers).get("authorization")).toBe("Bearer " + graphToken);
           if (url === chat) {
@@ -247,6 +315,8 @@ for (const engine of ["sqlite", "postgres"]) {
         expect((await request(200, await tenant.sign(ownerSubject, claims))).items).toEqual([]);
         membership = randomUUID();
         await request(403, token, true);
+        expect(appTokens).toBe(1);
+        expect(lookups).toBe(5);
         await request(403, await tenant.sign(membership, claims));
         membership = subject;
         memberTenant = randomUUID();

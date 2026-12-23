@@ -37,6 +37,7 @@ export async function attachFile(
   return api.unwrap(
     api.client.POST(path, {
       params: { query: { chatId } },
+      // OpenAPI describes the file field as a string. Send the bytes via FormData.
       body: { file: file.name },
       bodySerializer: () => form,
       redirect: "error",

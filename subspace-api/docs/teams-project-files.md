@@ -13,12 +13,16 @@ access by itself.
    origin. Keep the tab and API on that same origin. Only the enabled
    `/teams-files.html` entry permits Teams framing. Keep that page's CSP
    and avoid setting a conflicting frame restriction at your proxy.
+   The [tab framing policy](https://learn.microsoft.com/en-us/microsoftteams/platform/tabs/how-to/tab-requirements)
+   allows `https://teams.microsoft.com`, `https://*.teams.microsoft.com` and
+   `https://*.cloud.microsoft`. This package targets Teams group chats.
+   It does not enable other Microsoft 365 hosts.
 2. Register a dedicated single-tenant Entra application for
    [Teams tab SSO](https://learn.microsoft.com/en-us/microsoftteams/platform/tabs/how-to/authentication/tab-sso-register-aad).
    Request v2 access tokens, set the application ID URI to
    `api://<host>/<client-id>`, expose delegated scope `access_as_user`
    and preauthorise the Teams web and desktop/mobile clients. Give the
-   API its own separate audience. Store the tab application's credential
+   API its own separate audience. Use UUIDs for both audience settings. Store the tab application's credential
    only on the server.
 3. Build the Teams package from `subspace-web` after installing the pinned
    dependencies and Playwright Chromium. Supply real app IDs and your
@@ -38,7 +42,8 @@ access by itself.
    [chat-specific application permissions](https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/rsc/resource-specific-consent)
    `ChatSettings.Read.Chat` and `ChatMember.Read.Chat`. The server uses
    Graph to verify the group chat and membership on each request. It
-   needs no chat message access. Use a chat in the configured tenant.
+   needs no chat message access. The server caches only the short-lived
+   application token. Membership is checked again on every call. Use a chat in the configured tenant.
 5. Supply `TEAMS_FILES` as a server-side JSON object, then restart the API.
    Do not send this object to the browser or include it in the package.
 
@@ -72,4 +77,7 @@ Ask an authorised MCP client to call `subspace_import_project_attachment`
 with `issue` and `attachment` (the ATT reference) to copy the file to an
 issue in the same project. The tool checks the caller's current access and
 the original file. Repeat the request and verify that it returns the same
-issue attachment. Treat all uploaded content as untrusted.
+issue attachment. The same uploader and crew attribution, issue, file name,
+content type and content hash identify a retry. Two project files with those
+same values can therefore resolve to one issue attachment. Its audit entry
+retains the first source. Treat all uploaded content as untrusted.

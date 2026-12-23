@@ -1,23 +1,12 @@
-import { sql, type SQL } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
 import { externalClockTolerance } from "./auth";
 import { onBackend } from "./db/selected";
-import { signedInAs, type RoleSource } from "./identity";
+import type { RoleSource } from "./identity";
 import { organisationTransaction } from "./organisation-lock";
 import { problem } from "./problems";
-import type { FleetOwnershipReads } from "./stores/fleet-ownership/contract";
-import { lockProjectFleetsWith } from "./stores/fleet-ownership/policy";
-import { fleetOwnershipPostgres } from "./stores/fleet-ownership/postgres";
-import { fleetOwnershipSqlite } from "./stores/fleet-ownership/sqlite";
-import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
-import { visibleProject } from "./stores/initiative-access/policy";
-import { requireActiveBranch } from "./stores/initiative-members/policy";
-import { findSignedInMemberPostgres } from "./stores/member-lookup/postgres";
-import { findSignedInMemberSqlite } from "./stores/member-lookup/sqlite";
-import type { ProjectRosterEdits } from "./stores/project-members/contract";
-import { projectRosterEditsPostgres } from "./stores/project-members/postgres";
-import { projectRosterEditsSqlite } from "./stores/project-members/sqlite";
+import { authorityPostgres, authoritySqlite } from "./stores/teams-files/authority";
+import { graphMembership, type Fetcher } from "./teams-files-graph";
 import { isUuid, Line, Uuid } from "./validation";
 
 const teamsClients = new Set([
@@ -35,85 +24,6 @@ const Installation = Schema.Struct({
   officerId: id,
   chatId: Line(500).check(Schema.makeFilter((value) => value !== "." && value !== "..")),
 });
-type Fetcher = (url: string, options: RequestInit) => Promise<Response>;
-const tokenResult = Schema.decodeUnknownSync(
-  Schema.Struct({ access_token: Schema.NonEmptyString }),
-);
-const chatResult = Schema.decodeUnknownSync(
-  Schema.Struct({ id: Schema.String, tenantId: Schema.String, chatType: Schema.String }),
-);
-const membersResult = Schema.decodeUnknownSync(
-  Schema.Struct({
-    value: Schema.Array(
-      Schema.Struct({
-        "@odata.type": Schema.String,
-        userId: Schema.optional(Schema.NullOr(Schema.String)),
-        tenantId: Schema.optional(Schema.NullOr(Schema.String)),
-      }),
-    ),
-    "@odata.nextLink": Schema.optional(Schema.String),
-  }),
-);
-
-/** Use the installation's app-only credentials exclusively for Graph. Never exchange a tab token. */
-function graphMembership(
-  { tenantId, audience, clientSecret, chatId }: typeof Installation.Type,
-  request: Fetcher,
-) {
-  const tokenUrl = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`;
-  const chatUrl = `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(chatId)}`;
-  const membersUrl = new URL(chatUrl + "/members");
-  return async (objectId: string, signal: AbortSignal) => {
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-    const read = async (url: string, init: RequestInit) => {
-      const result = await request(url, { ...init, signal: deadline, redirect: "error" });
-      if (result.status !== 200) throw new Error("Teams membership unavailable.");
-      return result.json();
-    };
-    const token = tokenResult(
-      await read(tokenUrl, {
-        method: "POST",
-        body: new URLSearchParams({
-          client_id: audience,
-          client_secret: clientSecret,
-          grant_type: "client_credentials",
-          scope: "https://graph.microsoft.com/.default",
-        }),
-      }),
-    );
-    const headers = { Authorization: "Bearer " + token.access_token };
-    const chat = chatResult(await read(chatUrl, { headers }));
-    if (chat.chatType !== "group" || chat.id !== chatId || chat.tenantId.toLowerCase() !== tenantId)
-      return false;
-    let page = membersUrl;
-    for (let i = 0; i < 20; i++) {
-      const data = membersResult(await read(page.href, { headers }));
-      if (
-        data.value.some(
-          (person) =>
-            person["@odata.type"] === "#microsoft.graph.aadUserConversationMember" &&
-            person.userId?.toLowerCase() === objectId &&
-            person.tenantId?.toLowerCase() === tenantId,
-        )
-      )
-        return true;
-      const next = data["@odata.nextLink"];
-      if (!next) return false;
-      page = new URL(next);
-      // A paging URL must address this same collection before it receives a bearer.
-      if (
-        page.origin !== membersUrl.origin ||
-        decodeURIComponent(page.pathname) !== decodeURIComponent(membersUrl.pathname) ||
-        page.username ||
-        page.password ||
-        page.hash
-      )
-        break;
-    }
-    throw new Error("Unexpected Teams membership page.");
-  };
-}
-
 export function teamsFilesConfig(
   raw: string | undefined,
   source: RoleSource,
@@ -163,47 +73,6 @@ export function teamsFilesConfig(
 }
 export type TeamsFilesConfig = ReturnType<typeof teamsFilesConfig>;
 
-const deny = () => Effect.fail(problem(403, "Teams project files are unavailable."));
-function current(
-  config: NonNullable<TeamsFilesConfig>,
-  lookup: ReturnType<typeof findSignedInMemberPostgres>,
-  roster: ProjectRosterEdits,
-  ownership: FleetOwnershipReads,
-  read: ReturnType<typeof postgresRows>,
-  scope: SQL,
-) {
-  return Effect.gen(function* () {
-    const { organisationId, officerId, fleetId, projectId, source } = config;
-    const actor = (yield* lookup)?.member;
-    if (!actor?.active || actor.agentRank || actor.organisationId !== organisationId)
-      return yield* deny();
-    const member = signedInAs(actor, source);
-    const project = yield* roster.project(organisationId, projectId);
-    if (
-      !project?.initiativeId ||
-      project.archivedAt ||
-      !visibleProject(yield* roster.scopedPolicy(member), project)
-    )
-      return yield* deny();
-    const fleets = yield* lockProjectFleetsWith(ownership, organisationId, projectId);
-    if (!fleets.includes(fleetId)) return yield* deny();
-    const branch = yield* roster.initiative(organisationId, project.initiativeId);
-    if (!branch) return yield* deny();
-    yield* requireActiveBranch(roster, organisationId, branch);
-    const [officer] = yield* read(sql`
-      select u.id from users u
-      where u.organisation_id=${organisationId} and u.id=${officerId} and u.active
-        and u.agent_rank='rearAdmiral' and u.agent_fleet_id=${fleetId} and u.agent_ship_id is null
-        and not exists (select 1 from users other where other.organisation_id=u.organisation_id
-          and other.agent_fleet_id=u.agent_fleet_id and other.active
-          and other.agent_rank='rearAdmiral' and other.id<>u.id)
-        and exists (select 1 from agent_credentials k where k.organisation_id=u.organisation_id
-          and k.user_id=u.id and k.revoked_at is null and ${scope})`);
-    if (!officer) return yield* deny();
-    return { member, projectId, project: project.name };
-  });
-}
-
 export function teamsFilesActor(
   config: TeamsFilesConfig,
   authorization: string | undefined,
@@ -224,31 +93,14 @@ export function teamsFilesActor(
         catch: () => problem(503, "Teams membership unavailable."),
       }))
     )
-      return yield* deny();
+      return yield* Effect.fail(problem(403, "Teams project files are unavailable."));
     const account = { provider: "entra", externalOrganisation: config.tenantId, subject } as const;
     return yield* onBackend({
       postgres: (db) =>
         organisationTransaction(db, config.organisationId, (tx) =>
-          current(
-            config,
-            findSignedInMemberPostgres(tx, account),
-            projectRosterEditsPostgres(tx, false),
-            fleetOwnershipPostgres(tx),
-            postgresRows(tx),
-            sql`'api'=any(k.scopes)`,
-          ),
+          authorityPostgres(tx)(config, account),
         ),
-      sqlite: ({ db }) =>
-        db.transaction((tx) =>
-          current(
-            config,
-            findSignedInMemberSqlite(tx, account),
-            projectRosterEditsSqlite(tx, Effect.void),
-            fleetOwnershipSqlite(tx),
-            sqliteRows(tx),
-            sql`exists(select 1 from json_each(k.scopes) where value='api')`,
-          ),
-        ),
+      sqlite: ({ db }) => db.transaction((tx) => authoritySqlite(tx)(config, account)),
     });
   });
 }
