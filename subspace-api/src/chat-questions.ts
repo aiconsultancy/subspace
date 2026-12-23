@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, type HttpApiBuilder } from "effect/http-api";
-import { linksPostgres, linksSqlite } from "./chat-links";
+import { linksPostgres, linksSqlite } from "./stores/chat-links/store";
 import { onBackend } from "./db/selected";
 import { CurrentMember, type Member } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";

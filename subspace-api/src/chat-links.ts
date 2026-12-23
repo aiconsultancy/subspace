@@ -1,5 +1,3 @@
-import { sql } from "drizzle-orm";
-import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import {
@@ -15,18 +13,12 @@ import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middlewa
 import { organisationTransaction } from "./organisation-lock";
 import { endpointErrors, problem } from "./problems";
 import type { ChatRelay } from "./project-chat-relay";
-import { chatLinks, manageLink, type LinkChange } from "./stores/chat-links/policy";
+import { manageLink, type LinkChange } from "./stores/chat-links/policy";
 import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
 import { rosterEditsPostgres } from "./stores/initiative-members/postgres";
 import { rosterEditsSqlite } from "./stores/initiative-members/sqlite";
-import type { SqliteIssueTransaction } from "./stores/issue-activity/sqlite";
-import { Line, Timestamp, Uuid } from "./validation";
 
-export type { LinkTarget } from "./stores/chat-links/policy";
-export const linksPostgres = (tx: EffectPgDatabase) =>
-  chatLinks(postgresRows(tx), sql`'api' = any(k.scopes)`);
-export const linksSqlite = (tx: SqliteIssueTransaction) =>
-  chatLinks(sqliteRows(tx), sql`exists (select 1 from json_each(k.scopes) where value = 'api')`);
+import { Line, Timestamp, Uuid } from "./validation";
 
 export const chatLinksGroup = HttpApiGroup.make("chatLinks")
   .add(
@@ -64,7 +56,11 @@ function manage(relay: ChatRelay, change: LinkChange) {
                 : route.operations?.platform === "slack" && route.tenantId === change.workspace,
             )
           : [];
-      if (!routes.length) return yield* Effect.fail(problem(404, "Project chat is unavailable."));
+      if (
+        !routes.length &&
+        (change.kind === "challenge" || (change.kind === "teams" && change.enabled))
+      )
+        return yield* Effect.fail(problem(404, "Project chat is unavailable."));
       return yield* onBackend({
         postgres: (db) =>
           organisationTransaction(db, member.organisationId, (tx) =>

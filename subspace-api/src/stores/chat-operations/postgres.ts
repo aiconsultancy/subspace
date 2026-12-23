@@ -1,7 +1,7 @@
 import type { Database } from "../../db";
 import { Effect } from "effect";
 import { projectChatAdmissions as table, users } from "../../schema";
-import { linksPostgres } from "../../chat-links";
+import { linksPostgres } from "../chat-links/store";
 import { chatActionsPostgres } from "../chat-actions/postgres";
 import { questionStorePostgres } from "../chat-questions/postgres";
 import type { Admission } from "./store";

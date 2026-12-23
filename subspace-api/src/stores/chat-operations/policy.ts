@@ -7,7 +7,7 @@ import { ChatAction, ChatReceipt } from "../chat-actions/contract";
 import { AnswerCommand, QuestionCommand } from "../chat-questions/contract";
 import { questionBinding, questionAnswer, questionStep } from "../chat-questions/policy";
 import { currentAccess } from "../project-members/chat";
-import { transaction, type Store } from "./store";
+import { type Admission, transaction, type Store } from "./store";
 
 type Event = Effect.Success<ReturnType<typeof signedEvent>>;
 const deny = () => Effect.fail(chatDenied());
@@ -15,6 +15,8 @@ const conflict = () => Effect.fail(problem(409, "Project chat admission is unava
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const strict = { onExcessProperty: "error" } as const;
 const command = Schema.decodeUnknownSync(Schema.Union([ChatAction, AnswerCommand]), strict);
+const isAnswer = (cmd: ReturnType<typeof command>): cmd is typeof AnswerCommand.Type =>
+  cmd.action === "advice" || cmd.action === "reply";
 const question = Schema.decodeUnknownSync(QuestionCommand, strict);
 const code = Schema.decodeUnknownSync(Schema.Struct({ code: Schema.String }), strict);
 const receipt = Schema.decodeUnknownSync(Schema.fromJsonString(ChatReceipt), strict);
@@ -65,7 +67,7 @@ function run(store: Store, { target, source, route, claim }: Event) {
       if (action !== purpose) return yield* deny();
       yield* currentAccess(roster, { target, source, action: "enquiry" });
       const step = yield* decode(question, { action, input });
-      return yield* questionStep(store.questions, questionTarget, step.action, step.input);
+      return yield* questionStep(store.questions, questionTarget, step);
     }
     const cmd = yield* decode(command, { action, input });
     if (cmd.action === "draft-document" && conversationKind !== "groupChat") return yield* deny();
@@ -92,60 +94,88 @@ function run(store: Store, { target, source, route, claim }: Event) {
     const now = new Date();
     if (row && (row.requestDigest !== requestDigest || row.expiresAt <= now))
       return yield* conflict();
-    if (purpose !== "admit" && row?.id !== admissionId) return yield* conflict();
-    const answer = Schema.is(AnswerCommand)(cmd)
-      ? yield* questionAnswer(
-          store.questions,
-          questionTarget,
-          cmd.action,
-          cmd.input,
-          purpose,
-          row?.id,
-        )
-      : undefined;
-    if (purpose === "admit") {
-      const id = row?.id ?? randomUUID();
-      if (!row) {
-        yield* store.purge(now);
-        yield* store.insert({
-          organisationId: target.organisationId,
-          id,
-          eventKey,
-          requestDigest,
-          receipt: null,
-          expiresAt: new Date(now.getTime() + 86400000),
-        });
-      }
-      return { outcome: "admitted", admissionId: id } as const;
+    if (
+      purpose !== "admit" &&
+      (!row || row.id !== admissionId || (purpose === "deliver" && !row.receipt))
+    )
+      return yield* conflict();
+    if (isAnswer(cmd)) {
+      const answer = yield* questionAnswer(
+        store.questions,
+        questionTarget,
+        cmd.action,
+        cmd.input,
+        purpose,
+        row?.id,
+      );
+      if (purpose === "deliver") return answer;
+      if (purpose === "apply" && !row?.receipt)
+        yield* store.save(eventKey, JSON.stringify({ outcome: answer.outcome }));
+    } else if (purpose !== "admit") {
+      if (!row) return yield* conflict();
+      return yield* execute(store, target, source, link.officerId, cmd, row, purpose);
     }
-    if (!row || row.id !== admissionId) return yield* conflict();
+    if (purpose === "admit")
+      return yield* admit(store, target.organisationId, eventKey, requestDigest, now, row);
+    return { outcome: "applied" } as const;
+  });
+}
+function admit(
+  store: Store,
+  organisationId: string,
+  eventKey: string,
+  requestDigest: string,
+  now: Date,
+  row: Admission | undefined,
+) {
+  return Effect.gen(function* () {
+    const id = row?.id ?? randomUUID();
+    if (!row) {
+      yield* store.purge(now);
+      yield* store.insert({
+        organisationId: organisationId,
+        id,
+        eventKey,
+        requestDigest,
+        receipt: null,
+        expiresAt: new Date(now.getTime() + 86400000),
+      });
+    }
+    return { outcome: "admitted", admissionId: id } as const;
+  });
+}
+function execute(
+  store: Store,
+  target: Event["target"],
+  source: Event["source"],
+  officerId: string,
+  cmd: ChatAction,
+  row: Admission,
+  purpose: "apply" | "deliver",
+) {
+  return Effect.gen(function* () {
     if (purpose === "apply" && row.receipt) return { outcome: "applied" } as const;
     if (purpose === "deliver" && !row.receipt) return yield* conflict();
-    if (answer) {
-      if (purpose === "deliver") return answer;
-      yield* store.save(eventKey, JSON.stringify({ outcome: answer.outcome }));
-    } else {
-      if (!Schema.is(ChatAction)(cmd)) return yield* deny();
-      const human = yield* store.member(target.userId);
-      if (!human || human.agentRank) return yield* deny();
-      const member = signedInAs(human, source);
-      if (purpose === "deliver")
-        return yield* store.actions.deliver(
-          member,
-          target.projectId,
-          cmd,
-          yield* decode(receipt, row.receipt),
-        );
-      const officer = yield* store.member(link.officerId);
-      if (officer?.agentRank !== "rearAdmiral") return yield* deny();
-      const result = yield* store.actions.apply(
+    const human = yield* store.member(target.userId);
+    if (!human || human.agentRank) return yield* deny();
+    const member = signedInAs(human, source);
+    if (purpose === "deliver")
+      return yield* store.actions.deliver(
         member,
         target.projectId,
         cmd,
-        signedInAs(officer, source),
+        yield* decode(receipt, row.receipt),
       );
-      yield* store.save(eventKey, JSON.stringify(result));
-    }
+    const officer = yield* store.member(officerId);
+    if (officer?.agentRank !== "rearAdmiral") return yield* deny();
+    const result = yield* store.actions.apply(
+      member,
+      target.projectId,
+      cmd,
+      signedInAs(officer, source),
+    );
+    yield* store.save(row.eventKey, JSON.stringify(result));
+
     return { outcome: "applied" } as const;
   });
 }

@@ -64,37 +64,27 @@ export function currentAccess(
 }
 
 /** Read-only admission. No receipt or delegated credential crosses this boundary. */
-export function projectChatAccess(store: ProjectRosterStore, request: ChatRequest) {
-  return store.transaction(
-    (edits) =>
-      Effect.map(currentAccess(edits, request), ({ project, canWrite }) => ({
-        outcome: "allowed" as const,
-        project: project.key,
-        canWrite,
-      })),
-    request.target.organisationId,
-    "read",
-  );
+export function projectChatAccess(edits: ProjectRosterEdits, request: ChatRequest) {
+  return Effect.map(currentAccess(edits, request), ({ project, canWrite }) => ({
+    outcome: "allowed" as const,
+    project: project.key,
+    canWrite,
+  }));
 }
 
 /** Read access and the disclosed data must come from the same snapshot. */
-export function projectConversation(store: ProjectRosterStore, request: ChatRequest) {
+export function projectConversation(edits: ProjectRosterEdits, request: ChatRequest) {
   const { organisationId, projectId } = request.target;
-  return store.transaction(
-    (edits) =>
-      Effect.gen(function* () {
-        const { project, canWrite } = yield* currentAccess(edits, request);
-        const issues = yield* edits.chatCounts(organisationId, projectId);
-        const update = yield* edits.chatUpdate(organisationId, projectId);
-        return {
-          outcome: "conversation" as const,
-          canWrite,
-          status: { project: project.name, issues, update },
-        };
-      }),
-    organisationId,
-    "read",
-  );
+  return Effect.gen(function* () {
+    const { project, canWrite } = yield* currentAccess(edits, request);
+    const issues = yield* edits.chatCounts(organisationId, projectId);
+    const update = yield* edits.chatUpdate(organisationId, projectId);
+    return {
+      outcome: "conversation" as const,
+      canWrite,
+      status: { project: project.name, issues, update },
+    };
+  });
 }
 
 type TopicTarget = Pick<Target, "projectId" | "userId">;

@@ -27,6 +27,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const verify = (target = slack) => run((links) => links.verify(target));
         const refused = { status: 403 };
         await call(404, member, "/project-chat/slack/unknown/challenge");
+        await call(204, member, "/project-chat/slack/retired/links/" + userId, "DELETE");
         const expired = await challenge();
         await execute("update project_chat_challenges set expires_at=1");
         await expect(pair(expired)).rejects.toMatchObject(refused);

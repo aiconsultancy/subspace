@@ -81,8 +81,7 @@ function audit(store: QuestionStore, row: QuestionRow, action: string, actorId: 
 export function questionStep(
   store: QuestionStore,
   target: QuestionTarget,
-  action: (typeof QuestionCommand.Type)["action"],
-  input: (typeof QuestionCommand.Type)["input"],
+  { action, input }: typeof QuestionCommand.Type,
 ) {
   return Effect.gen(function* () {
     const row = yield* authorised(store, target, input.questionId);
@@ -108,7 +107,7 @@ export function questionStep(
       yield* store.change(row, { deliveryChecked: true });
       return { outcome: "question-deliverable", issuedId };
     }
-    if (!row.deliveryChecked || !("messageId" in input)) return yield* denied();
+    if (!row.deliveryChecked || action !== "record-question") return yield* denied();
     if (row.messageId === input.messageId) return delivered;
     if (row.messageId || (yield* store.messageTaken(row, input.messageId)))
       return yield* conflict();

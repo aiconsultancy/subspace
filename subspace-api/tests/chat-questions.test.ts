@@ -112,7 +112,11 @@ function lifecycle(store: QuestionStore) {
     yield* store.create({ ...row, id: questionId });
     const question = { questionId };
     const claim = (override: Partial<QuestionTarget> = {}) =>
-      questionStep(store, { ...target, ...override }, "claim-question", question);
+      questionStep(
+        store,
+        { ...target, ...override },
+        { action: "claim-question", input: question },
+      );
     for (const scope of [
       { userId: id() },
       { actorId: "other" },
@@ -124,7 +128,9 @@ function lifecycle(store: QuestionStore) {
     ]) {
       expect(yield* Effect.flip(claim(scope))).toMatchObject({ status: 403 });
     }
-    expect(yield* questionStep(store, target, "prepare-question", question)).toEqual({
+    expect(
+      yield* questionStep(store, target, { action: "prepare-question", input: question }),
+    ).toEqual({
       outcome: "question-prepared",
       issuedId: questionId,
     });
@@ -139,14 +145,19 @@ function lifecycle(store: QuestionStore) {
       issuedId: questionId,
     });
     const retry = { ...target, requestId: id() };
-    const record = () => questionStep(store, retry, "record-question", { questionId, messageId });
+    const record = () =>
+      questionStep(store, retry, { action: "record-question", input: { questionId, messageId } });
     expect(yield* Effect.flip(record())).toMatchObject({ status: 403 });
     expect(
-      yield* Effect.flip(questionStep(store, retry, "question-delivery", question)),
+      yield* Effect.flip(
+        questionStep(store, retry, { action: "question-delivery", input: question }),
+      ),
     ).toMatchObject({ status: 403 });
-    yield* questionStep(store, target, "question-delivery", question);
+    yield* questionStep(store, target, { action: "question-delivery", input: question });
     expect(
-      yield* Effect.flip(questionStep(store, target, "question-delivery", question)),
+      yield* Effect.flip(
+        questionStep(store, target, { action: "question-delivery", input: question }),
+      ),
     ).toMatchObject({ status: 403 });
     expect(
       yield* Effect.flip(questionAnswer(store, target, "reply", answer, "admit")),
@@ -155,7 +166,10 @@ function lifecycle(store: QuestionStore) {
     expect(yield* claim()).toEqual({ outcome: "question-delivered", issuedId: questionId });
     expect(
       yield* Effect.flip(
-        questionStep(store, target, "record-question", { questionId, messageId: "other" }),
+        questionStep(store, target, {
+          action: "record-question",
+          input: { questionId, messageId: "other" },
+        }),
       ),
     ).toMatchObject({ status: 409 });
     expect(
@@ -190,16 +204,23 @@ function lifecycle(store: QuestionStore) {
     yield* store.create({ ...row, id: advice.questionId, topic: "launch" });
     const topics = (values: string[]) =>
       store.roster.setTopics(organisationId, projectId, recipient.id, values);
-    expect(yield* Effect.flip(questionStep(store, group, "claim-question", advice))).toMatchObject({
+    expect(
+      yield* Effect.flip(questionStep(store, group, { action: "claim-question", input: advice })),
+    ).toMatchObject({
       status: 403,
     });
     yield* topics(["launch"]);
-    expect(yield* questionStep(store, group, "claim-question", advice)).toMatchObject({
+    expect(
+      yield* questionStep(store, group, { action: "claim-question", input: advice }),
+    ).toMatchObject({
       answerAction: "advice",
     });
-    yield* questionStep(store, group, "question-delivery", advice);
+    yield* questionStep(store, group, { action: "question-delivery", input: advice });
     const deliver = (messageId: string) =>
-      questionStep(store, group, "record-question", { questionId: advice.questionId, messageId });
+      questionStep(store, group, {
+        action: "record-question",
+        input: { questionId: advice.questionId, messageId },
+      });
     expect(yield* Effect.flip(deliver(messageId))).toMatchObject({ status: 409 });
     yield* deliver("message.2");
     yield* questionAnswer(store, group, "advice", advice, "admit");
@@ -213,7 +234,9 @@ function lifecycle(store: QuestionStore) {
       const expired = id();
       yield* store.create({ ...row, id: expired, ...changes });
       expect(
-        yield* Effect.flip(questionStep(store, target, "claim-question", { questionId: expired })),
+        yield* Effect.flip(
+          questionStep(store, target, { action: "claim-question", input: { questionId: expired } }),
+        ),
       ).toMatchObject({ status: 403 });
     }
   });

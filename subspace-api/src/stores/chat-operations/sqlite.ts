@@ -5,7 +5,7 @@ import type {
 } from "../issue-activity/sqlite";
 import { Effect } from "effect";
 import { projectChatAdmissions as table, users } from "../../db/sqlite-schema";
-import { linksSqlite } from "../../chat-links";
+import { linksSqlite } from "../chat-links/store";
 import { chatActionsSqlite } from "../chat-actions/sqlite";
 import { questionStoreSqlite } from "../chat-questions/sqlite";
 import type { Admission } from "./store";

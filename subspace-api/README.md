@@ -1582,6 +1582,8 @@ are pruned on new admissions after 24 hours. Event freshness still applies.
   `/api/v1/integrations/project-chat/routes/{id}/questions/{questionId}`
   with a fresh UUID. Only that administrator can GET the answer there.
   Group chats require an explicit recipient. Questions expire after 24 hours.
+  Expiry stops delivery and replies. Question and answer text remain in
+  the database for the issuing administrator. Apply your retention policy.
   The gateway signs `prepare-question`, `claim-question`, `question-delivery`
   and `record-question` as both purpose and action with `{questionId}`,
   adding `messageId` for the final step. Only the first claim returns text.

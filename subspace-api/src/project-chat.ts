@@ -12,7 +12,7 @@ import {
   projectChatAccess,
   projectConversation,
 } from "./stores/project-members/chat";
-import type { ProjectRosterStore } from "./stores/project-members/contract";
+import type { ProjectRosterEdits, ProjectRosterStore } from "./stores/project-members/contract";
 import { projectRosterStorePostgres } from "./stores/project-members/postgres";
 import { projectRosterStoreSqlite } from "./stores/project-members/sqlite";
 import { Uuid } from "./validation";
@@ -23,17 +23,18 @@ const withRoster = <A, E, R>(use: (store: ProjectRosterStore) => Effect.Effect<A
     sqlite: (activity) => use(projectRosterStoreSqlite(activity)),
   });
 
-function linkedRoster<A, E, R>(
+function linkedRoster<A, E>(
   claim: Effect.Success<ReturnType<typeof verifiedChat>>,
-  use: (store: ProjectRosterStore) => Effect.Effect<A, E, R>,
+  use: (edits: ProjectRosterEdits) => Effect.Effect<A, E>,
 ) {
   const { route, target, actorId } = claim;
   const operations = route.operations;
-  if (!operations) return withRoster(use);
+  if (!operations)
+    return withRoster((store) => store.transaction(use, target.organisationId, "read"));
   return transaction(target.organisationId, (store) =>
     Effect.andThen(
       store.links.verify({ ...target, ...operations, tenantId: route.tenantId, actorId }),
-      () => use({ transaction: (work) => work(store.questions.roster) }),
+      () => use(store.questions.roster),
     ),
   );
 }

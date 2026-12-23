@@ -138,6 +138,8 @@ export const signedEvent = Effect.fnUntraced(function* (
   purpose: string,
 ) {
   if (!relay) return yield* Effect.fail(problem(404, "Project chat is unavailable."));
+  if (["check", "authorise", "conversation"].includes(purpose) && envelope.payload.length > 16384)
+    return yield* Effect.fail(chatDenied());
   if (!authorization || !timingSafeEqual(relay.credential, digest(authorization)))
     return yield* Effect.fail(problem(401, "Invalid relay credential."));
   return yield* Effect.try({
@@ -201,7 +203,6 @@ export const verifiedChat = Effect.fnUntraced(function* (
     try: () => {
       const claim = decode(raw);
       if (
-        envelope.payload.length > 16384 ||
         (purpose !== "authorise" && !route.sharedReads) ||
         (claim.action === "advice"
           ? !route.adviceTopic || claim.input?.topic !== route.adviceTopic

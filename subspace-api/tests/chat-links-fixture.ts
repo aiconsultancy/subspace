@@ -2,7 +2,7 @@ import { Database as Sqlite } from "bun:sqlite";
 import { expect } from "bun:test";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { Effect } from "effect";
-import { linksPostgres, linksSqlite, type LinkTarget } from "../src/chat-links";
+import { linksPostgres, linksSqlite, type LinkTarget } from "../src/stores/chat-links/store";
 import { Database, databaseLayer } from "../src/db";
 import { openSqlite } from "../src/db/sqlite";
 import { entraTenant, isolatedDatabase, startApi } from "./entra-stack";
