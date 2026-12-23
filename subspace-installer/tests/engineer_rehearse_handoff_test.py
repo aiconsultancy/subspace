@@ -328,6 +328,40 @@ class HandoffTests(unittest.TestCase):
                 with self.assertRaises(ChildProcessError):  # nothing is left to reap
                     os.waitpid(child.pid, os.WNOHANG)
 
+    def test_r5_success_needs_ci_the_merge_and_one_merged_commit_everywhere(self):
+        state = self.root / "state"
+        state.mkdir()
+        good = handoff.handoff(self.args, state, **self.prepare(self.args, state))
+        merged = good["pulls"][0]["merge_commit_sha"]
+        other = "f" * 40
+
+        def broken(change):
+            summary = json.loads(json.dumps(good))
+            change(summary)
+            return summary
+
+        cases = {
+            "ci": lambda s: s["pulls"][0]["ci"][-1].update(conclusion="failure"),
+            "merged": lambda s: s["pulls"][0].update(state="open"),
+            "merge commit": lambda s: s["pulls"][0].update(merge_commit_sha=other),
+            "fork main": lambda s: s["fork"].update(refs=[r if not r.startswith("refs/heads/main ")
+                                                          else f"refs/heads/main {other}" for r in s["fork"]["refs"]]),
+            "selected": lambda s: handoff.integrate_step(s)["result"].update(mergedCommit=other),
+        }
+        self.assertEqual(merged, handoff.integrate_step(good)["result"]["mergedCommit"])
+        for name, change in cases.items():
+            with self.subTest(disagreeing=name), \
+                    patch.object(handoff, "handoff", lambda *a, summary=broken(change), **k: summary), \
+                    patch("engineer_acceptance_update.require_disposable"), \
+                    redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as errors:
+                args = SimpleNamespace(**{**vars(self.args), "state": self.root / f"state-{name.replace(' ', '-')}"})
+                code = handoff.rehearse(args, run=lambda *a, **k: SimpleNamespace(returncode=0, stdout="t 1\n"),
+                                        clock=lambda: 0, prepare=lambda *_: {}, owner=self.owner)
+            self.assertEqual(code, 1, f"the handoff passed with its {name} disagreeing")
+            reported = errors.getvalue() + out.getvalue()
+            self.assertIn(f"{name} disagree" if name in ("merge commit", "fork main", "selected") else f"{name}: ",
+                          reported)
+
     def upstream_with(self, files):
         """A one-commit upstream holding files {path: (mode, content)}, links included: its URL and commit."""
         import subprocess

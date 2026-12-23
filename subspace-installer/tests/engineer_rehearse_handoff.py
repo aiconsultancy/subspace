@@ -16,7 +16,9 @@ through the real Forge client, LocalTransport) behind Production's forge_resolve
 the rehearsal reviews by running the fork's checks and merging. The fork keeps that forge's logical GitHub URL
 everywhere the planner records it, so the integrator runs production's own fork identity check (remote_key) unpatched;
 only the Git runner serves that URL from the local bare fork (the transport stand-in, labelled in the evidence). The rehearsal ends once integrate has selected the
-merged fork commit; effective and the pair test are the main rehearsal's (engineer_rehearse_update.py).
+merged fork commit; effective and the pair test are the main rehearsal's (engineer_rehearse_update.py). It passes
+only if integrate:subspace is done, the fork's pull request's last CI run succeeded, the pull request merged, and its
+merge commit, the fork's main and integrate's selected commit are one commit; otherwise it names what disagreed.
 
 Scratch is the Engineer's own update scratch, engineer_model.UPDATE_SCRATCH (/var/lib/subspace-fleet/engineer/pairs,
 its dedicated tmpfs): --scratch defaults to it and any other path is refused before anything changes, because the
@@ -445,6 +447,37 @@ def plan(args, state, fork, head, local, transport, path, *, cache_for, check_ru
             "reviews": reviews, "resolutions": found, "runs": results}
 
 
+def disagreements(summary):
+    """Why the handoff did not complete, or []: integrate:subspace done, the fork's one pull request's last CI run a
+    success, that pull request merged, and one merged commit everywhere: the pull request's merge commit, the fork's
+    main and integrate's selected (merged) commit."""
+    integrate = integrate_step(summary)
+    if integrate.get("state") != "done":
+        return [f"integrate ended {integrate.get('state') or 'without a step'}, not done"]
+    pulls = summary.get("pulls") or []
+    if len(pulls) != 1:
+        return [f"the fork has {len(pulls)} pull requests, not one"]
+    pull, found = pulls[0], []
+    runs = pull.get("ci") or []
+    if not runs or runs[-1].get("conclusion") != "success":
+        found.append(f"ci: the pull request's last CI run is {runs[-1].get('conclusion') if runs else 'missing'}, "
+                     "not success")
+    if pull.get("state") != "merged":
+        found.append(f"merged: the pull request is {pull.get('state')}, not merged")
+    main = next((line.split(" ", 1)[1] for line in (summary.get("fork") or {}).get("refs", [])
+                 if line.startswith("refs/heads/main ")), None)
+    selected = (integrate.get("result") or {}).get("mergedCommit")
+    commits = {"merge commit": pull.get("merge_commit_sha"), "fork main": main, "selected": selected}
+    if len(set(commits.values())) != 1 or None in commits.values():
+        from collections import Counter
+
+        agreed = Counter(value for value in commits.values() if value).most_common(1)
+        agreed = agreed[0][0] if agreed and agreed[0][1] > 1 else None
+        odd = [name for name, value in commits.items() if value is None or value != agreed]
+        found.append(f"{' and '.join(odd)} disagree: " + ", ".join(f"{name} {value}" for name, value in commits.items()))
+    return found
+
+
 def integrate_step(summary):
     return next((step for step in summary.get("steps", []) if step["name"] == "integrate:subspace"), {})
 
@@ -483,9 +516,9 @@ def rehearse(args, *, run, clock, prepare, owner=engineer_identity):
             except (LookupError, RuntimeError, ValueError) as error:
                 raise Failure(str(error)) from None
             evidence.write("handoff.json", summary)
-            integrate = integrate_step(summary)
-            if integrate.get("state") != "done":
-                raise Failure(f"integrate ended {integrate.get('state') or 'without a step'}, not done")
+            integrate, found = integrate_step(summary), disagreements(summary)
+            if found:
+                raise Failure("the handoff did not complete: " + "; ".join(found))
             print(json.dumps({"rehearsal": label(args), "plan": summary["plan"], "integrate": integrate["state"],
                               "pulls": len(summary["pulls"])}, sort_keys=True))
         return int(bool(evidence.failures))
