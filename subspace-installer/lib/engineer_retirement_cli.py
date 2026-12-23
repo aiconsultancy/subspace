@@ -14,8 +14,8 @@ return bounded stdout bytes on success and raise on failure. It must not invoke 
 from dataclasses import dataclass
 import json
 from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager
-from typing import Protocol
+from contextlib import AbstractContextManager, contextmanager
+from typing import NamedTuple, Protocol
 
 from engineer_deploy_apply import DIGEST, RECEIPT, DeploymentRevision, Handoff, Prior, plain
 from engineer_plans import digest
@@ -24,6 +24,48 @@ from engineer_retirement import Identities, IdentityState, Retire, Revisions
 
 class Run(Protocol):
     def __call__(self, *args: str) -> bytes: ...
+
+
+class Pinned(NamedTuple):
+    generation: str
+    recovery: str
+    run: Run
+
+
+def guarded_binding(guard, pin):
+    """Adapt an installation's exclusive pin(handoff) context to RetirementCLI.bind.
+
+    The pin provider must exclude database rebind, service grants and recovery
+    changes until exit. Acquire in order after the installation locks and
+    any pause hold. Never re-enter the guard from the provider.
+    One pin per guarded section covers all observations,
+    retirement, replacement and journal settlement. Only the guard releases it.
+    """
+    @contextmanager
+    def bind(handoff, intent):
+        section = guard.section()
+        pause = section.generation
+        if (pause is not None and pause != handoff.generation
+                or intent is not None and (intent.handoff != handoff or intent.generation != pause
+                                           or intent.lease != section.lease)):
+            raise ValueError("Retirement ownership changed")
+        pinned = section.retain(pin, handoff)
+        if guard.section() is not section:
+            raise ValueError("Retirement ownership changed")
+        if type(pinned) is not Pinned or not callable(pinned.run):
+            raise ValueError("Invalid retirement provider")
+        def run(*args):
+            if not active or guard.section() is not section:
+                raise RuntimeError("Retirement command outside binding")
+            return pinned.run(*args)
+
+        active = True
+        try:
+            yield Pinned(pinned.generation, pinned.recovery, run)
+        finally:
+            active = False
+
+    return bind
 
 
 def unique(pairs):

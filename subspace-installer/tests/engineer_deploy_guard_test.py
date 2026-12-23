@@ -138,7 +138,7 @@ class Identities:
         raise AssertionError("not needed")
 
 
-class Guarded(unittest.TestCase):
+class GuardFixture(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -206,6 +206,31 @@ class Guarded(unittest.TestCase):
     def step(self):
         return self.db.execute("SELECT state, receipt FROM deploy_steps WHERE deploy=? AND step=?",
                                (self.deploy, f"apply:{ENTRY}")).fetchone()
+
+
+class Guarded(GuardFixture):
+    def test_provider_cannot_suppress_interrupt_or_mislabel_cleanup(self):
+        with self.held() as guard:
+            provider = MagicMock()
+            provider.return_value.__exit__.return_value = True
+
+            def interrupt():
+                guard.section().retain(provider, ENTRY)
+                raise Crash()
+
+            with self.assertRaises(Crash):
+                guard.guarded(guard.lease(), None, interrupt)
+            provider.return_value.__exit__.side_effect = ValueError("private")
+            with self.assertRaises(Crash):
+                guard.guarded(guard.lease(), None, interrupt)
+            self.assertEqual(guard.cleanups.pop(), guards.Cleanup("resource", "ValueError"))
+
+            def blocked():
+                guard.section().retain(provider, ENTRY)
+                return Outcome.BLOCKED
+
+            self.assertIs(guard.guarded(guard.lease(), None, blocked), Outcome.BLOCKED)
+            self.assertEqual(guard.cleanups, [guards.Cleanup("resource", "ValueError")])
 
     def test_one_owner_holds_both_locks_from_intent_through_the_settled_receipt(self):
         seen, settled, transition = [], [], deploys.transition

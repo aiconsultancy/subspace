@@ -40,7 +40,8 @@ The rules:
   the held locks, its own token still valid in its own thread (and nowhere else) until it ends, so it can observe,
   retain and settle what it did. Its answer is work's; a refusal is False, having run nothing. Once work has
   returned an Outcome, a failure of the pause hold's exit or of the pin's descriptor release no longer replaces it:
-  the outcome stands and a Cleanup (the step and the exception's type name) is added to cleanups. Before that (a
+  the outcome stands and a Cleanup (the step (including resource release) and the exception's type name) is added to cleanups. When work and resource release both fail, the work error wins and the resource failure is recorded.
+  For pause and lease cleanup before settlement (a
   refusal, any other answer, or work raising) such a failure is raised as it always was; BaseException never stops.
 - The locks are held for all of work, from the intent's commit through the effect, its observation, the durable
   receipt and the committed settlement, because the descriptions stay open for the guard's lifetime: a contender
@@ -77,7 +78,7 @@ LOCK_PATHS = (SETUP_LOCK, INSTALL_LOCK)  # in the broker's order (engineer_reapp
 
 class Cleanup(NamedTuple):
     """A cleanup step that failed after work established its Outcome: the pause hold's exit ("pause") or the pin's
-    deferred descriptor release ("release"), and the exception's type name only, never its message."""
+    deferred descriptor release ("release") or guarded resource cleanup ("resource"), and the exception's type name only, never its message."""
     step: str
     error: str
 
@@ -108,6 +109,29 @@ def identity(descriptor):
     return info.st_dev, info.st_ino
 
 
+class _Section:
+    """One exclusive resource, acquired lazily and held until work settles."""
+
+    def __init__(self, owner, lease, generation):
+        self.owner = owner
+        self.lease, self.generation = lease, generation
+        self._resources = ExitStack()
+        self._resource = None
+
+    def close(self):
+        self._resources.close()
+
+    def retain(self, provider, key):
+        if self.owner.section() is not self:
+            raise RuntimeError("Expired deployment section")
+        if self._resource is None:
+            self._resource = (provider, key, self._resources.enter_context(provider(key)))
+        source, captured, value = self._resource
+        if source is not provider or captured != key:
+            raise ValueError("Guarded resource changed")
+        return value
+
+
 class InstallationGuard:
     """engineer_deploy_apply.Guard over one entered installation lease (the module docstring)."""
 
@@ -116,7 +140,8 @@ class InstallationGuard:
         self._pause, self._store, self._handoff, self._db = pause, store, handoff, db
         self._owner, self._section = threading.get_ident(), threading.Lock()
         self._token = self._held = None
-        self.cleanups = []  # Cleanup failures after an established outcome, oldest first
+        self._active = None
+        self.cleanups = []  # Resource failures also preserve an interrupted work exception.
         try:
             acquisition = lease.acquisition if type(lease) is Lease else None
             descriptors = (lease.held(acquisition) or ()) if acquisition is not None else ()
@@ -197,8 +222,26 @@ class InstallationGuard:
             # final admission, ordered with its exit, is the last step before work, and nothing runs between.
             if not self._lease.admitted(acquisition):
                 return False
-            done.append(work())
-            return done[0]
+            self._active = section = _Section(self, lease, generation)
+            try:
+                done.append(work())
+                return done[0]
+            finally:
+                self._active = None
+                # close() never gives the provider a chance to suppress a work exception.
+                try:
+                    section.close()
+                except Exception as error:
+                    if not done:
+                        self.cleanups.append(Cleanup("resource", type(error).__name__))
+                    else:
+                        self.settled(done, "resource", error)
+
+    def section(self) -> _Section:
+        """Only the current owner can acquire a resource inside admitted work."""
+        if self.lease() is None or self._active is None or self._db.in_transaction:
+            raise RuntimeError("Outside guarded deployment work")
+        return self._active
 
     def settled(self, done, step, error):
         """work's Outcome when a cleanup step failed after it, with a sanitised Cleanup kept in cleanups; otherwise
