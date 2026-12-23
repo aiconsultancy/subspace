@@ -463,7 +463,8 @@ class Rollouts:
         status, reason = f"rollout {rollout.key} {name}", None
         if found is not None and other != plan.id:
             reason = (f"{name}: incompatible receipt binding: deploy {str(key)[:12]} was made for plan {other}, "
-                      f"not plan {plan.id}; it is never reused for this plan and needs a new rollout or operator action")
+                      f"not plan {plan.id}; it is never reused for this plan and needs a new rollout or operator "
+                      "action")
         if self.store.journal.status(status) != reason:
             self.store.journal.set_status(status, reason)
         return reason is None

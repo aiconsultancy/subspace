@@ -36,7 +36,7 @@ from engineer_deploy_model import DeployState
 from engineer_deploy_proof_reader import MAX_ID, Check, Deploy, PlanRow, Refusal, read
 from engineer_deploy_recheck import Settled
 from engineer_deploy_scope_verify import Held, Proof, Request
-from engineer_journal import contention
+from engineer_journal import Journal, contention
 from engineer_plan_model import PlanState
 from engineer_plans import digest
 from engineer_rollout_coordinator import RUN_FIELDS
@@ -310,6 +310,12 @@ class DeployRecord:
             return engineer_deploys.submit(db, plan, target_digest, components, rollout, retry, now,
                                            config=self.config, clock=self.clock,
                                            authorised=authorised)
+        except engineer_deploys.PlanMismatch as refusal:
+            status, reason = f"rollout {rollout} deploy", f"incompatible receipt binding: {refusal}"
+            journal = Journal(db, self.clock)
+            if journal.status(status) != reason:  # A bounded local diagnostic, written once; nothing is published.
+                journal.set_status(status, reason)
+            return None
         except engineer_deploys.DeployRefused:
             return None
 

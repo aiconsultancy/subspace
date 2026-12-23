@@ -571,9 +571,10 @@ class ProofTest(Harness):
             run = (((exchange.read_status("fleet-a").document or {}).get("targets") or {}).get("fleet-a") or {})
             self.assertIsNone(run.get("run"), "the other plan's done receipt is never shown")
         second = ticking["fleet-a"].store.rollouts("WHERE scope=? ORDER BY id DESC LIMIT 1", other)[0]
-        reason = ticking["fleet-a"].store.journal.status(f"rollout {second.key} fleet-a")
-        self.assertIn(f"incompatible receipt binding: deploy {deploys.deploy_key('fleet-a', 'fleet', DIGEST)[:12]} "
-                      f"was made for plan {a.plan.id}, not plan {second.plan}", reason)
+        # A refuses the admission itself (engineer_deploys.PlanMismatch), before any write; the port says why.
+        reason = ticking["fleet-a"].store.journal.status(f"rollout {second.key} deploy")
+        self.assertIn(f"incompatible receipt binding: Deploy {deploys.deploy_key('fleet-a', 'fleet', DIGEST)[:12]} "
+                      f"is done for plan {a.plan.id}, not plan {second.plan}", reason)
         canary = ticking["fleet-a"].store.target(second.id, "fleet-a")
         self.assertEqual((canary.state, canary.deploy_key), (TargetState.PENDING, None), "never STARTED on it")
         self.assertEqual({name: self.all_rows(name) for name in fleet}, rows, "nothing is deployed again")
