@@ -399,8 +399,9 @@ class Rollouts:
         if not reserved or not self.still_ready(plan.id, document["targetDigest"]):
             raise PlanUnavailable("The published plan was withdrawn")
         rollout = self.store.create(plan.id, self.settings.scope, document["targetDigest"], waves, shared)
-        # DONE can be durable locally before its publication wins. Keep serving the new
-        # holder fresh evidence, without starting more work on a finished rollout.
+        # A legacy local completion cannot vouch for a still-active shared rollout.
+        if rollout.state is RolloutState.DONE and document["state"] != RolloutState.DONE.value:
+            return {}
         finished = rollout.state is RolloutState.DONE
         if rollout.state in FINAL and not finished:
             return {}
@@ -432,6 +433,11 @@ class Rollouts:
             run = (self.deploy.get(self.db, key=target.deploy_key, consumer=(rollout.id, rollout.key))
                    if target.deploy_key and self.own_plan(rollout, name, target.deploy_key, plan) else None)
             if name == self.settings.fleet and name in canary:
+                # A member that never holds the lease may have no local shared timestamp.
+                requested = (target.verification or {}).get("proofRequested")
+                if (type(requested) is int and type(document["sharedAt"]) is int
+                        and requested <= document["sharedAt"] and gate(run) is TargetState.HEALTHY):
+                    run = None
                 target = self.recovered(rollout, target, local, snapshot)
             if run is None and name == self.settings.fleet and target.deploy_key:
                 run = self.withheld_drift(target, plan, local, snapshot, name in canary)
@@ -722,17 +728,9 @@ class Rollouts:
             if not mine or lease.get("holder") != self.settings.fleet:
                 return
             if rollout.state is RolloutState.DONE:
-                if self.drifted_canary(rollout):
-                    # An older writer finalised locally before publication. A terminal row cannot renew its proof.
-                    return
-                # A standby may have found drift after our final write lost the lease.
-                # Never replace its halt with an old success. The terminal local row is immutable.
-                if document["state"] == RolloutState.CANARY_VERIFY.value and (
-                        self.verdict(rollout, RolloutState.CANARY_VERIFY) is not Verdict.PASSED):
-                    return
-                if self.deferred() or any(self.fleet_verdict(rollout, fleet) is not Verdict.PASSED
-                                          for wave in rollout.waves for fleet in wave):
-                    return
+                # Legacy writers could finish locally before publication and erase the drift marker.
+                # A terminal row cannot supply fresh evidence or supersede an active shared rollout.
+                return
             # Its step's report waited for this publication.
             self.unpublished.append((RolloutState(document["state"]), rollout.state, rollout.state.value, "monitor",
                                      None))

@@ -544,6 +544,20 @@ class ProofTest(Harness):
         self.assertEqual(a.store.get(context.rollout).state, S.ROLLING)
         return a, target, context
 
+    def test_member_observes_shared_publication_without_importing_the_lease(self):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        document = {**self.document(), "sharedAt": settled.verdict.at}
+        self.assertIsNone(a.store.get(context.rollout).shared_at)
+        member = a.rollouts.member_step(document, WAVES, (), a.plan, a.snapshot(a.db), {})
+        self.assertIsNone(member["targets"]["fleet-a"]["run"])
+        newer, bound = self.request(a, a.target("fleet-a"))
+        self.assertTrue(a.record.accept_proof(a.db, newer, bound))
+        member = a.rollouts.member_step(document, WAVES, (), a.plan, a.snapshot(a.db), {})
+        self.assertEqual(member["targets"]["fleet-a"]["run"]["verification"]["at"], newer.verdict.at)
+
     def test_partial_survey_still_invalidates_a_winning_check_on_known_failure(self):
         a, target = self.drifted()
         settled, context = self.request(a, target)
