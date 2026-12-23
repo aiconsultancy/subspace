@@ -132,6 +132,9 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, p
                           (deploy, key)).fetchone()
 
     try:
+        # No restore driver has shipped. Refuse old component-only restore receipts,
+        # including a replay that now omits a previously selected deployment.
+        selected = handoff.restore_revisions(canonical) if restore else digest(canonical)
         deployment = handoff.deployment if restore else handoff.desired_deployment
         needed = port.needed(handoff, Revisions(pins, deployment))
         if type(needed) is not bool:
@@ -141,7 +144,7 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, p
         return Result.UNKNOWN
     if seen is None:
         return Result.UNKNOWN
-    proof = {"kind": kind, "intent": intent, "revisions": digest(canonical),
+    proof = {"kind": kind, "intent": intent, "revisions": selected,
              "binding": seen.binding, "needed": needed}
     step = read()
     pending = step is None or tuple(step) == ("pending", None, None)

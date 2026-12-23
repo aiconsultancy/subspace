@@ -133,6 +133,14 @@ class Handoff:
     deployment: DeploymentRevision | None = None  # captured baseline
     desired_deployment: DeploymentRevision | None = None  # compatibility input for retirement
 
+    def restore_revisions(self, components):
+        """Bind the captured origin even for a confirmed absent deployment. Never journal a raw repository."""
+        pin = self.deployment
+        if pin is not None and not deployment_revision(pin):
+            raise ValueError("Invalid captured deployment")
+        return digest({"components": components, "deployment": None if pin is None else
+                       {"origin": digest(pin.repository), "commit": recorded(pin.commit)}})
+
 
 @dataclass(frozen=True)
 class Intent:
