@@ -5,11 +5,11 @@
  */
 import { projectDocumentKey } from "@/integrations/documents/read-keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
-import { projectKeys } from "@/integrations/projects/keys.ts";
+import { projectReads } from "@/integrations/projects/read-keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
-import type { Initiative } from "@/integrations/initiatives/types.ts";
+import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
 /** The initiative's name, or "Projects". */
@@ -19,20 +19,19 @@ export function projectsTitle(
 ) {
   if (initiativeId === undefined) return "Projects";
 
-  const initiatives = queryClient.getQueryData<readonly Initiative[]>(
-    initiativeKeys.list,
+  const detail = queryClient.getQueryState<InitiativeDetail>(
+    initiativeKeys.detail(initiativeId),
   );
 
-  return (
-    initiatives?.find((initiative) => initiative.id === initiativeId)?.name ??
-    "Projects"
-  );
+  return detail?.status === "error"
+    ? "Projects"
+    : (detail?.data?.name ?? "Projects");
 }
 
 /** The project's name, or its key in capitals. */
 export function projectTitle(queryClient: QueryClient, projectKey: string) {
   const project = queryClient.getQueryData<Project>(
-    projectKeys.detail(projectKey),
+    projectReads.detail(projectKey),
   );
 
   return project?.name ?? projectKey.trim().toUpperCase();

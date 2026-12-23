@@ -1,4 +1,5 @@
-import { Schema } from "effect";
+import { Schema, SchemaGetter } from "effect";
+import { commentKinds } from "./comment-kinds";
 import { OptionalRelay, RelayedCrew } from "./crew";
 import { HumanApprovalStatus } from "./human-approvals";
 import { Version } from "./initiative-contract";
@@ -278,7 +279,30 @@ export const IssueGroups = Schema.Struct({
     }),
   ),
 }).annotate({ identifier: "IssueGroups" });
+const CommentKind = Schema.Literals(commentKinds);
+export const CommentFilters = {
+  from: Schema.optionalKey(Schema.Literals(["people", "agents"])),
+  kind: Schema.optionalKey(Schema.Array(CommentKind).check(Schema.isMinLength(1))),
+};
+export const CommentListQuery = Schema.Struct({
+  ...PageQuery,
+  archived: Schema.optional(Schema.Literals(["true", "false"])),
+  from: CommentFilters.from,
+  kind: Schema.optionalKey(
+    Schema.ArrayEnsure(Schema.String).pipe(
+      Schema.decodeTo(Schema.Array(Schema.String), {
+        decode: SchemaGetter.transform((values: readonly string[]) =>
+          values.flatMap((value) => value.split(",").map((kind) => kind.trim())),
+        ),
+        encode: SchemaGetter.passthrough(),
+      }),
+      Schema.decodeTo(Schema.Array(CommentKind).check(Schema.isMinLength(1))),
+    ),
+  ),
+});
 export const Comment = Schema.Struct({
+  kind: CommentKind,
+  needsAttention: Schema.Boolean,
   id: Uuid,
   issueId: Uuid,
   parentCommentId: Schema.NullOr(Uuid),
@@ -301,14 +325,19 @@ export const Comment = Schema.Struct({
   mentions: Schema.Array(Mention),
 }).annotate({ identifier: "Comment" });
 export const CommentInput = Schema.Struct({
+  needsAttention: Schema.optionalKey(Schema.Boolean),
   relayedCrew: OptionalRelay,
   body: Paragraph(50_000).check(Schema.isPattern(/\S/u)),
   parentCommentId: Schema.optional(Schema.NullOr(Uuid)),
 });
-export const EditComment = Schema.Struct({
+export const StatusComment = Schema.Struct({
   relayedCrew: OptionalRelay,
   body: CommentInput.fields.body,
   version: Schema.optional(Version),
+});
+export const EditComment = Schema.Struct({
+  ...StatusComment.fields,
+  needsAttention: CommentInput.fields.needsAttention,
 });
 export const RemoveComment = Schema.Struct({
   version: Schema.optional(Version),

@@ -1,4 +1,5 @@
 import { useServices } from "@/app/services-context.ts";
+import { documentReads } from "@/integrations/documents/read-keys.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
 import { isApiError } from "@/lib/api/errors.ts";
@@ -82,13 +83,16 @@ async function writeSettings(
 
 async function refreshSettings(client: QueryClient, projectKey: string) {
   await Promise.all(
-    [projectKeys.directory, projectKeys.project(projectKey), issueKeys.all].map(
-      async (queryKey) => client.invalidateQueries({ queryKey }),
-    ),
+    [
+      projectKeys.directory,
+      projectKeys.project(projectKey),
+      issueKeys.all,
+      documentReads,
+    ].map(async (queryKey) => client.invalidateQueries({ queryKey })),
   );
 }
 
-/** Refresh both the project and any issues moved by changes to workflow or estimates. */
+/** Project settings can affect issues, document approvals and model review status. */
 export function settingsCallbacks(
   queryClient: QueryClient,
   projectKey: string,

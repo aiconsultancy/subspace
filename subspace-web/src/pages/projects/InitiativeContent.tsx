@@ -1,18 +1,21 @@
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 
 import { DailyUpdates } from "./components/DailyUpdates.tsx";
 import { InitiativeCrumbs } from "./components/InitiativeCrumbs.tsx";
 import { ProjectsTable } from "./components/ProjectsTable.tsx";
 import { RoleLine } from "./components/RoleLine.tsx";
 import { SubInitiatives } from "./components/SubInitiatives.tsx";
+import { InitiativeHeader } from "./initiative-settings/InitiativeHeader.tsx";
 
-import type { Initiative } from "@/integrations/initiatives/types.ts";
+import type {
+  Initiative,
+  InitiativeDetail,
+} from "@/integrations/initiatives/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 import type { RowProgress } from "./components/IssuesCell.tsx";
 
 export interface InitiativeContentProps {
-  readonly initiative: Initiative;
+  readonly initiative: InitiativeDetail;
   readonly initiatives: readonly Initiative[];
   /** Every readable project, to count sub-initiatives' projects. */
   readonly allProjects: readonly Project[];
@@ -36,10 +39,7 @@ export function InitiativeContent({
 }: InitiativeContentProps) {
   return (
     <>
-      <PageHeader
-        title={initiative.name}
-        description={`Projects in the ${initiative.name} initiative.`}
-      />
+      <InitiativeHeader initiative={initiative} />
       <InitiativeCrumbs initiative={initiative} nameOf={nameOf} />
       {admin ? null : <RoleLine initiative={initiative} nameOf={nameOf} />}
       {projects.length === 0 ? (

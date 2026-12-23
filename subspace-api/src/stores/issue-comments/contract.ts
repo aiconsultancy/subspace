@@ -1,5 +1,6 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
+import type { commentKinds } from "../../comment-kinds";
 import type { Member } from "../../identity";
 import type { mediaDescriptor } from "../../issue-media";
 import type { InboxCursorAnchor } from "../../paging";
@@ -40,6 +41,12 @@ export type CommentDecisionRef = {
 /** A managed file a comment body links to, as the DTO returns it. */
 export type CommentMedia = ReturnType<typeof mediaDescriptor>;
 
+export type RootFilters = {
+  readonly archived?: boolean;
+  readonly from?: "people" | "agents";
+  readonly kind?: readonly (typeof commentKinds)[number][];
+};
+
 /** The reads a comment operation makes inside the caller's transaction. */
 export type IssueCommentReadStore = {
   readonly issueByReference: (reference: string) => Query<CommentIssue | undefined, ScopeProblem>;
@@ -50,8 +57,13 @@ export type IssueCommentReadStore = {
     issueId: string,
     commentIds: readonly string[],
   ) => Query<readonly CommentRecord[]>;
-  /** All comments in the active or archived discussion on an issue. */
-  readonly discussionRows: (issueId: string, archived: boolean) => Query<readonly CommentRecord[]>;
+  /** Filter and page roots only. A matching thread counts all its replies. */
+  readonly discussionRows: (
+    issueId: string,
+    filters: RootFilters,
+    after: InboxCursorAnchor | undefined,
+    limit: number,
+  ) => Query<readonly (CommentRecord & { replyCount: number })[]>;
   /** A root and its direct replies, including removed comments, each with its author. */
   readonly threadRows: (issueId: string, rootId: string) => Query<readonly CommentRecord[]>;
   /** The live root comment that a reply names as its parent. */
@@ -84,6 +96,7 @@ export type IssueCommentStore = IssueCommentReadStore &
   ProjectReads & {
     /** Lock before reading issue or thread state. SQLite already holds its write lock. */
     readonly lockForWrite: () => Query<void>;
+    readonly activeStatus: (issueId: string, authorId: string) => Query<CommentRow | undefined>;
     readonly insertComment: (values: CommentInsert) => Query<CommentRow | undefined>;
     /** Writes the change and the version it leaves, and returns the row. */
     readonly updateComment: (

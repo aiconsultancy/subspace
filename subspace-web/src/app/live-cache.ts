@@ -16,7 +16,7 @@ import {
 import { hashKey } from "@tanstack/react-query";
 
 import { identityKeys } from "@/integrations/identity/keys.ts";
-import { projectKeys } from "@/integrations/projects/keys.ts";
+import { projectReads } from "@/integrations/projects/read-keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -67,7 +67,7 @@ export function watchStreamScope(
 ) {
   const inputs = new Set([
     hashKey(identityKeys.all),
-    hashKey(projectKeys.directory),
+    hashKey(projectReads.directory),
   ]);
 
   const scopeNow = () => {

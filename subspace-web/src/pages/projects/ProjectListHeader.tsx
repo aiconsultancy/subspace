@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { valueLinkClass } from "@/components/patterns/classes.ts";
 
+import { DocumentTypes } from "./document-types/DocumentTypes.tsx";
 import { listDescription } from "./initiative-view.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
@@ -18,6 +19,7 @@ export function ProjectListHeader({
 }) {
   const [showArchived, setShowArchived] = useState(false);
 
+  const [showTypes, setShowTypes] = useState(false);
   const hasArchived = archived.length > 0;
 
   return (
@@ -27,20 +29,33 @@ export function ProjectListHeader({
         description={listDescription(scoped)}
         width="full"
         actions={
-          hasArchived ? (
+          <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
               size="sm"
-              aria-pressed={showArchived}
+              aria-expanded={showTypes}
               onClick={() => {
-                setShowArchived(!showArchived);
+                setShowTypes(!showTypes);
               }}
             >
-              Archived projects
+              Document types
             </Button>
-          ) : null
+            {hasArchived ? (
+              <Button
+                variant="outline"
+                size="sm"
+                aria-pressed={showArchived}
+                onClick={() => {
+                  setShowArchived(!showArchived);
+                }}
+              >
+                Archived projects
+              </Button>
+            ) : null}
+          </div>
         }
       />
+      {showTypes ? <DocumentTypes /> : null}
       {showArchived && hasArchived ? (
         <ul
           aria-label="Archived projects"

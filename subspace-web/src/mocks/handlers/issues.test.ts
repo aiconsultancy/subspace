@@ -434,6 +434,7 @@ describe("the issue mock", () => {
     );
 
     const rootByRui = at(body.items, 0);
+    expect(rootByRui).toMatchObject({ kind: "comment", needsAttention: false });
 
     const asAdmin = await request(`/issues/PLAT-31/comments/${rootByRui.id}`, {
       method: "PUT",

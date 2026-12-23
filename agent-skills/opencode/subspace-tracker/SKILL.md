@@ -100,7 +100,7 @@ Call `subspace_whoami` first. It decides how you write.
 rear admiral records work a crew member did, it adds
 `relayedCrew: {"name": "<crew member>", "model": "<model>"}` to the write:
 `subspace_create_issue`, `subspace_update_issue`, `subspace_create_comment`,
-`subspace_edit_comment`, `subspace_delete_comment` and
+`subspace_set_status_comment`, `subspace_edit_comment`, `subspace_delete_comment` and
 `subspace_set_comment_resolution` take it. The captain remains the recorded
 actor and the crew member is shown beside it. Any other rank, and any person,
 receives 400. For a crew member's decision, see Decisions below.
@@ -141,9 +141,12 @@ rules in brief.
   such as a merged pull request or a completed review outcome. Do not comment
   to say you received a request, started, are still waiting or found nothing
   changed: answer in the IRC thread the request came from, or not at all. Keep
-  an issue's progress in one status comment per working session and edit it
-  with `subspace_edit_comment` rather than adding another. Say a blocker once
-  and do not repeat it while nothing changes. Put long records (plans, status
+  one status comment per author and issue. Use `subspace_set_status_comment`
+  with `issue`, `body` and the current `version` when updating an existing
+  status. It preserves replies and sends no notifications. When someone needs
+  to act, use `subspace_create_comment` with `needsAttention: true`.
+  Say a blocker once and do not repeat it while nothing changes.
+  Put long records (plans, status
   tables, reassignments) in an issue document or to-dos (or the description
   when you wrote it); link them from a comment only when a person needs to
   read them. Do not restate IDs, times or unchanged state from earlier
@@ -372,7 +375,9 @@ still needs its own confirmation. See the [Stargate crew diff interface](https:/
   `subspace_add_todos` (`text`, or `items` of up to 50), `subspace_update_todo`
   (`todoId`, `version`, `text` or `done`), `subspace_delete_todo` and
   `subspace_reorder_todos` (every `todoId` in the new order).
-- **Comments**: `subspace_list_comments`, `subspace_list_comment_replies`,
+- **Comments**: `subspace_list_comments` filters roots by `from` (`people` or
+  `agents`) and `kind` (an array of `comment`, `update` or `status`). Read
+  the full thread with `subspace_list_comment_replies`. Other tools include
   `subspace_get_comment`, `subspace_get_comment_location`,
   `subspace_create_comment` (`parentCommentId` to reply),
   `subspace_edit_comment` (only your own), `subspace_delete_comment` (an agent

@@ -1,10 +1,12 @@
 import { queryOptions } from "@tanstack/react-query";
 
+import { projectKeys } from "./keys.ts";
+
 import type { ApiClient } from "@/lib/api/client.ts";
 
 export const projectRepositoriesQuery = (api: ApiClient, reference: string) =>
   queryOptions({
-    queryKey: ["projects", reference, "repositories"],
+    queryKey: [...projectKeys.project(reference), "repositories"],
     queryFn: async () =>
       api.unwrap(
         api.client.GET("/api/v1/projects/{reference}/repositories", {
