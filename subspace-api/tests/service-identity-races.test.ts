@@ -106,8 +106,9 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     const out = (await new Response(disabling.stdout).text()).trim();
     return { exit, output: out ? JSON.parse(out) : null };
   };
-  const spawnDisable = (url = database.url) =>
-    Bun.spawn(["bun", "scripts/service-identities.ts", "disable"], {
+  const spawnDisable = (url = database.url) => spawnCommand(url, "disable");
+  const spawnCommand = (url: string, ...args: string[]) =>
+    Bun.spawn(["bun", "scripts/service-identities.ts", ...args], {
       cwd: join(import.meta.dir, ".."),
       env: {
         PATH: process.env.PATH ?? "",
@@ -548,4 +549,41 @@ describe.skipIf(!testDatabase)("disable racing requests on PostgreSQL", () => {
     ]);
     expect(await response.json()).toMatchObject({ assigneeId: next });
   });
+  test("two retirement intents with the same prior receipt cannot both win", async () => {
+    const { agentId } = await enrolled("Engineer-retirement-race");
+    const ids = ["d".repeat(32), "e".repeat(32)];
+    // Hold the switch until both deployment processes are blocked on the same row.
+    await holder.query("BEGIN");
+    const running: ReturnType<typeof outcome>[] = [];
+    try {
+      await holder.query("SELECT id FROM service_identity_switch WHERE id=1 FOR UPDATE");
+      for (const id of ids) running.push(outcome(spawnCommand(database.url, "retire", id, "-")));
+      await waitForLocks(
+        (rows) =>
+          rows.filter(
+            (r) =>
+              r.application_name === disableApplication &&
+              r.query.includes("service_identity_switch"),
+          ).length === 2,
+      );
+    } finally {
+      await release();
+      await Promise.allSettled(running);
+    }
+    const results = await Promise.all(running);
+    expect(results.map((r) => r.exit).sort()).toEqual([0, 1]);
+    const winner = ids[results.findIndex((r) => r.exit === 0)]!;
+    const loser = ids[results.findIndex((r) => r.exit === 1)]!;
+    expect(results.find((r) => r.exit === 0)?.output).toMatchObject({
+      receipt: winner,
+      enabled: false,
+      active: 0,
+      activeKeys: 0,
+    });
+    expect(await retired(agentId)).toEqual({ active: false, activeKeys: 0 });
+    expect((await outcome(spawnCommand(database.url, "retire", loser, "-"))).exit).toBe(1);
+    expect((await outcome(spawnCommand(database.url, "retire", winner, "-"))).output).toMatchObject(
+      { receipt: winner },
+    );
+  }, 30000);
 });

@@ -166,7 +166,7 @@ def snapshot(db, config=None, *, clock=time.time):
             "WHERE answered IS NULL AND identifier IS NOT NULL ORDER BY d.plan DESC LIMIT ?", DECISIONS)))) if plans
         else [],
     }
-    if "deploy_decisions" in present:
+    if {"deploy_decisions", "deploys"} <= present:
         pending = db.execute("SELECT c.identifier FROM deploy_decisions c JOIN deploys d ON d.id=c.deploy "
                              "WHERE c.disposition='open' AND c.attempt=d.attempts AND c.identifier IS NOT NULL "
                              "AND d.state IN ('failed','restored') ORDER BY c.deploy DESC LIMIT ?", (DECISIONS,))
