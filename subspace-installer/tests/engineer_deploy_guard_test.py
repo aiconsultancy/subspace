@@ -28,6 +28,7 @@ import engineer_deploys as deploys  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
 import engineer_reapply_unit as broker  # noqa: E402
+from engineer_retirement_cli import Pinned, RetirementCLI, guarded_binding  # noqa: E402
 import engineer_retirement as retirement  # noqa: E402
 
 COMPONENTS = ("auth-proxy", "subspace")
@@ -206,6 +207,68 @@ class Guarded(unittest.TestCase):
     def step(self):
         return self.db.execute("SELECT state, receipt FROM deploy_steps WHERE deploy=? AND step=?",
                                (self.deploy, f"apply:{ENTRY}")).fetchone()
+
+    def test_retirement_pin_lasts_through_the_committed_transition(self):
+        events = []
+        reply = dict(available=True, enabled=True, identities=1, active=1, activeKeys=1, receipt=None)
+
+        def command(verb, *args):
+            events.append(verb)
+            if verb == "retire":
+                reply.update(enabled=False, active=0, activeKeys=0, receipt=args[0])
+            return json.dumps(reply).encode()
+
+        @contextmanager
+        def pin(handoff):
+            events.append("enter")
+            try:
+                yield Pinned("d" * 64, "e" * 64, command)
+            finally:
+                events.append((self.state(), self.db.in_transaction, self.pause.holding,
+                               self.contend(0), self.contend(1)))
+
+        with self.held() as guard:
+            identities = RetirementCLI(guarded_binding(guard, pin), lambda *_: False)
+            self.installation.during = lambda: events.append("apply")
+            self.assertIs(tick(self.db, self.deploy, Ports(guard, self.installation, identities), clock=self.clock),
+                          Outcome.MIGRATING)
+        self.assertEqual(events, ["enter", "retirement-status", "retire", "retirement-status", "retirement-status",
+                                  "apply", ("migrating", False, True, False, False)])
+
+    def test_retirement_refuses_wrong_owner_pause_or_handoff_and_releases_on_failure(self):
+        h = self.handoff(deploys.get(self.db, id=self.deploy, clock=self.clock), True)
+        events = []
+
+        @contextmanager
+        def pin(handoff):
+            events.append("enter")
+            try:
+                yield Pinned("a" * 64, "b" * 64, MagicMock())
+            finally:
+                events.append("exit")
+
+        with self.held() as guard:
+            lease = guard.lease()
+            intent = retirement.Retire("a" * 32, lease, GENERATION, "e" * 64, None, h)
+
+            def work():
+                for wrong in (replace(intent, lease="other"), replace(intent, generation=None)):
+                    with self.assertRaises(ValueError):
+                        guard.retirement_pin(h, wrong, pin)
+                self.assertEqual(events, [])
+                guard.retirement_pin(h, intent, pin)
+                with self.assertRaises(ValueError):
+                    guard.retirement_pin(replace(h, recovery="other"), None, pin)
+                raise Crash()
+
+            with self.assertRaises(Crash):
+                guard.guarded(lease, GENERATION, work)
+            with self.assertRaises(RuntimeError):
+                guard.retirement_pin(h, intent, pin)
+            self.pause.generation = "lost"
+            restore = replace(intent, generation=None)
+            self.assertIsInstance(guard.guarded(lease, None, lambda: guard.retirement_pin(h, restore, pin)), Pinned)
+        self.assertEqual(events, ["enter", "exit", "enter", "exit"])
 
     def test_one_owner_holds_both_locks_from_intent_through_the_settled_receipt(self):
         seen, settled, transition = [], [], deploys.transition

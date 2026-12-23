@@ -14,8 +14,8 @@ return bounded stdout bytes on success and raise on failure. It must not invoke 
 from dataclasses import dataclass
 import json
 from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager
-from typing import Protocol
+from contextlib import AbstractContextManager, contextmanager
+from typing import NamedTuple, Protocol
 
 from engineer_deploy_apply import DIGEST, RECEIPT, DeploymentRevision, Handoff, Prior, plain
 from engineer_plans import digest
@@ -24,6 +24,27 @@ from engineer_retirement import Identities, IdentityState, Retire, Revisions
 
 class Run(Protocol):
     def __call__(self, *args: str) -> bytes: ...
+
+
+class Pinned(NamedTuple):
+    generation: str
+    recovery: str
+    run: Run
+
+
+def guarded_binding(guard, pin):
+    """Adapt an installation's exclusive pin(handoff) context to RetirementCLI.bind.
+
+    The pin provider must exclude database rebind, service grants and recovery
+    changes until exit. One pin per guarded section covers all observations,
+    retirement, replacement and journal settlement. Only the guard releases it.
+    """
+    @contextmanager
+    def bind(handoff, intent):
+        pinned = guard.retirement_pin(handoff, intent, pin)
+        yield pinned.generation, pinned.recovery, pinned.run
+
+    return bind
 
 
 def unique(pairs):

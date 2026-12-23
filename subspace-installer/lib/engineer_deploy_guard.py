@@ -116,6 +116,7 @@ class InstallationGuard:
         self._pause, self._store, self._handoff, self._db = pause, store, handoff, db
         self._owner, self._section = threading.get_ident(), threading.Lock()
         self._token = self._held = None
+        self._active = self._retirement = None
         self.cleanups = []  # Cleanup failures after an established outcome, oldest first
         try:
             acquisition = lease.acquisition if type(lease) is Lease else None
@@ -197,8 +198,28 @@ class InstallationGuard:
             # final admission, ordered with its exit, is the last step before work, and nothing runs between.
             if not self._lease.admitted(acquisition):
                 return False
-            done.append(work())
-            return done[0]
+            self._active = (stack, generation)
+            try:
+                done.append(work())
+                return done[0]
+            finally:
+                self._active = self._retirement = None
+
+    def retirement_pin(self, handoff, intent, pin):
+        """The owner's admitted work only. Retained resources unwind before the pause and lease."""
+        if self.lease() is None or self._active is None or self._db.in_transaction:
+            raise RuntimeError("Outside guarded deployment work")
+        stack, pause = self._active
+        if (pause is not None and pause != handoff.generation
+                or intent is not None and (intent.handoff != handoff or intent.generation != pause
+                                           or intent.lease != self.lease())):
+            raise ValueError("Retirement ownership changed")
+        if self._retirement is None:
+            self._retirement = (handoff, pin, stack.enter_context(pin(handoff)))
+        captured, provider, pinned = self._retirement
+        if captured != handoff or provider is not pin or self.lease() is None or self._db.in_transaction:
+            raise ValueError("Retirement binding changed")
+        return pinned
 
     def settled(self, done, step, error):
         """work's Outcome when a cleanup step failed after it, with a sanitised Cleanup kept in cleanups; otherwise
