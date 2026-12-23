@@ -21,9 +21,14 @@ import {
 import type { CommentRecord, IssueRecord, TodoRecord } from "./issues-store.ts";
 
 function childrenOf(issue: IssueRecord) {
-  return issueStore().issues.filter(
-    (child) => child.parentId === issue.id && child.archivedAt === null,
-  );
+  return issueStore()
+    .issues.filter(
+      (child) =>
+        child.parentId === issue.id &&
+        child.archivedAt === null &&
+        canRead(child),
+    )
+    .toSorted((a, b) => a.subIssueRank - b.subIssueRank);
 }
 
 function progressOf(issue: IssueRecord) {
@@ -136,8 +141,8 @@ export function summaryOf(issue: IssueRecord) {
     labels: labelsOf(issue),
     milestoneId: issue.milestoneId,
     parentId: issue.parentId,
-    projectRank: issue.number,
-    subIssueRank: issue.parentId === null ? null : issue.number,
+    projectRank: issue.projectRank,
+    subIssueRank: issue.parentId === null ? null : issue.subIssueRank,
     blocked: isBlocked(issue),
     archivedAt: issue.archivedAt,
     createdAt: issue.createdAt,
@@ -266,7 +271,7 @@ const detailRelations = 20;
  * person's subscription.
  */
 export function detailOf(issue: IssueRecord) {
-  const children = childrenOf(issue).filter((child) => canRead(child));
+  const children = childrenOf(issue);
   const firstPage = 50;
   const relations = relationsOf(issue);
   const me = signedInPerson().id;

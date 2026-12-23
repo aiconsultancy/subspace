@@ -75,6 +75,7 @@ export interface IssueListModel {
 
 export interface TreeOptions {
   readonly showSubIssues: boolean;
+  readonly manual?: boolean;
   /** Overrides the shared preference for individual trackers. */
   readonly trackerExpansion?: ReadonlyMap<string, boolean> | undefined;
   /** Trackers keep their visible children together in the parent's group. */
@@ -374,6 +375,13 @@ export function buildIssueList(
 
   const indexed = entries.map((entry, index) => ({ ...entry, index }));
   const children = childrenOf(indexed);
+
+  // Nested rows have their own order, independent of the project ranks.
+  if (options.manual)
+    for (const siblings of children.values())
+      siblings.sort(
+        (a, b) => (a.issue.subIssueRank ?? 0) - (b.issue.subIssueRank ?? 0),
+      );
 
   const layout = layOut(
     indexed,

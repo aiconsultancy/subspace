@@ -10,7 +10,13 @@ import { emitLive } from "@/mocks/state.ts";
 
 import { workflows } from "./project-store.ts";
 
-import { canEdit, issueById, issueStore, keyOf } from "./issues-store.ts";
+import {
+  canEdit,
+  findIssue,
+  issueById,
+  issueStore,
+  keyOf,
+} from "./issues-store.ts";
 
 import type { IssueRecord } from "./issues-store.ts";
 
@@ -193,4 +199,101 @@ export function liveTrackerEvidenceChange(tracker: IssueRecord) {
       data: { projectKey },
       trackerProjectKey: tracker.projectKey,
     });
+}
+
+function insertionIndex(rows: readonly IssueRecord[], position: unknown) {
+  if (position === undefined) return rows.length;
+
+  if (
+    typeof position === "object" &&
+    position !== null &&
+    Object.keys(position).length === 1
+  ) {
+    if ("at" in position && position.at === "first") return 0;
+
+    if ("at" in position && position.at === "last") return rows.length;
+
+    const before = "before" in position;
+
+    const after = "after" in position ? position.after : undefined;
+    const reference = before ? position.before : after;
+
+    if (typeof reference === "string") {
+      const anchor = findIssue(reference);
+
+      if (!anchor) return problem(404, "Issue not found.");
+
+      const index = rows.indexOf(anchor);
+
+      if (index === -1)
+        return problem(400, "Choose another issue in this list.");
+
+      return before ? index : index + 1;
+    }
+  }
+
+  return problem(400, "Choose one neighbour or one end of the list.");
+}
+
+/** Check both lists before changing either. The mock can re-space all ranks
+ * in memory without changing any neighbour's version or timestamp. */
+export function placeIssue(
+  issue: IssueRecord,
+  body: Readonly<Record<string, unknown>>,
+  previous?: IssueRecord,
+) {
+  const project = body["projectPosition"];
+  const sibling = body["subIssuePosition"];
+  const reparented = issue.parentId !== previous?.parentId;
+
+  if (sibling !== undefined && !issue.parentId)
+    return problem(400, "Only a child issue has a sibling position.");
+
+  if (issue.parentId && (sibling !== undefined || reparented)) {
+    const parent = findIssue(issue.parentId);
+
+    if (!parent) return problem(404, "Issue not found.");
+
+    if (!canEdit(parent.projectKey))
+      return problem(403, "You do not have permission to do that.");
+
+    if (parent.archivedAt !== null || parent.id === issue.id)
+      return problem(409, "The parent is archived or would create a cycle.");
+  }
+
+  const plans = [];
+
+  for (const column of ["projectRank", "subIssueRank"] as const) {
+    const isProject = column === "projectRank";
+    const position = isProject ? project : sibling;
+
+    if (!isProject && !issue.parentId) {
+      issue.subIssueRank = 0;
+      continue;
+    }
+
+    if (position === undefined && previous && (isProject || !reparented))
+      continue;
+
+    const rows = issueStore()
+      .issues.filter(
+        (row) =>
+          row.id !== issue.id &&
+          (isProject
+            ? row.projectKey === issue.projectKey
+            : row.parentId === issue.parentId),
+      )
+      .toSorted((a, b) => a[column] - b[column]);
+
+    const index = insertionIndex(rows, position);
+
+    if (typeof index !== "number") return index;
+    rows.splice(index, 0, issue);
+    plans.push({ column, rows });
+  }
+
+  for (const { column, rows } of plans)
+    for (const [index, row] of rows.entries()) row[column] = index + 1;
+
+  return null;
 }

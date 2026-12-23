@@ -115,7 +115,9 @@ export function IssueListSection({
       ) : null}
       {instead ?? (
         <IssueList
+          key={list.manualBacklog}
           model={list.model}
+          manualBacklog={list.manualBacklog !== undefined}
           error={list.error}
           refreshFailed={list.refreshFailed}
           what={what}

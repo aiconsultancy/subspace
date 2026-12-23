@@ -118,6 +118,8 @@ export function useIssueListView(
     trackerExpansion,
   } = options;
 
+  const manual = query?.order === "manual" && !rows.isPlaceholderData;
+
   const listItems = useMemo(() => {
     if (items === undefined || (childrenPending && items.length === 0))
       return null;
@@ -139,6 +141,7 @@ export function useIssueListView(
             showSubIssues,
             trackerExpansion,
             keepChildrenWithParents: withChildren,
+            manual,
             groupBy,
             states,
             isInitiallyFolded,
@@ -149,6 +152,7 @@ export function useIssueListView(
       showSubIssues,
       trackerExpansion,
       withChildren,
+      manual,
       groupBy,
       states,
       isInitiallyFolded,
@@ -158,6 +162,7 @@ export function useIssueListView(
 
   return {
     model,
+    manualBacklog: manual && !withChildren ? query.project : undefined,
     /** The rows as read, in the list's order (the board groups them itself). */
     items,
     /** Parents named from the trackers, for sub-issues whose parent is not listed. */

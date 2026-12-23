@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { call, request } from "@/test/mock-requests.ts";
 
-import { relateToWholeProject } from "@/test/issues.ts";
+import { relateToWholeProject, storedIssue } from "@/test/issues.ts";
 
 import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
 import { setPersona } from "@/mocks/state.ts";
@@ -463,5 +463,113 @@ describe("the issue mock", () => {
 
     expect(response.headers.get("Content-Type")).toBe("image/png");
     expect((await response.arrayBuffer()).byteLength).toBe(first.sizeBytes);
+  });
+});
+
+describe("issue positions", () => {
+  it("keeps project and sibling positions independent through paging and rejects stale versions", async () => {
+    const path = "/issues/PLAT-22";
+    const sibling = { before: "PLAT-21" };
+
+    const edit = {
+      method: "PATCH",
+      body: { version: 1, subIssuePosition: sibling },
+    };
+
+    await call(path, edit);
+    await expect(call(path, edit)).resolves.toMatchObject({
+      status: 409,
+      body: { currentVersion: 2 },
+    });
+
+    const list = "/issues?parent=PLAT-20&order=manual&limit=1";
+    const first = await call<Page>(list);
+
+    expect(keys(first.body)).toStrictEqual(["PLAT-22"]);
+    expect(
+      keys(
+        (await call<Page>(list + "&cursor=" + String(first.body.nextCursor)))
+          .body,
+      ),
+    ).toStrictEqual(["PLAT-21"]);
+    const parent = await call<IssueDetail>("/issues/PLAT-20");
+
+    expect(
+      parent.body.children?.items.map((child) => child.identifier),
+    ).toStrictEqual(["PLAT-22", "PLAT-21"]);
+
+    const project = await call<Page>(
+      "/issues?project=PLAT&stateType=backlog&order=manual",
+    );
+
+    expect(keys(project.body)).toStrictEqual([
+      "PLAT-6",
+      "PLAT-20",
+      "PLAT-21",
+      "PLAT-22",
+    ]);
+  });
+
+  it.each([
+    { subIssuePosition: { before: "PLAT-31" } },
+    { projectPosition: { after: "MOB-1" } },
+    { projectPosition: { before: "PLAT-21" } },
+    { projectPosition: { at: "first", after: "PLAT-20" } },
+    {
+      projectPosition: { at: "first" },
+      subIssuePosition: { after: "PLAT-31" },
+    },
+  ])(
+    "rejects an invalid position without applying any part of the edit",
+    async (change) => {
+      const response = await call("/issues/PLAT-21", {
+        method: "PATCH",
+        body: { version: 1, ...change },
+      });
+
+      expect(response.status).toBe(400);
+      expect(storedIssue("PLAT-21")).toMatchObject({
+        projectRank: 21,
+        subIssueRank: 21,
+        version: 1,
+      });
+    },
+  );
+
+  it("requires access to edit the parent as well as the child", async () => {
+    const child = storedIssue("MOB-2");
+    const parent = storedIssue("PLAT-1");
+
+    child.parentId = parent.id;
+    setPersona("owner");
+
+    const result = await call("/issues/MOB-2", {
+      method: "PATCH",
+      body: { version: 1, subIssuePosition: { at: "first" } },
+    });
+
+    expect(result.status).toBe(403);
+    expect(child.version).toBe(1);
+  });
+
+  it("breaks priority ties by due date, then oldest creation, with undated work last", async () => {
+    const first = storedIssue("PLAT-6");
+    const last = storedIssue("PLAT-22");
+
+    first.priority = 3;
+    first.dueDate = "2026-12-03";
+    last.priority = 3;
+    last.dueDate = "2026-12-01";
+
+    const project = await call<Page>(
+      "/issues?project=PLAT&stateType=backlog&order=priority",
+    );
+
+    expect(keys(project.body)).toStrictEqual([
+      "PLAT-22",
+      "PLAT-6",
+      "PLAT-20",
+      "PLAT-21",
+    ]);
   });
 });

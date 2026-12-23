@@ -153,8 +153,9 @@ describe("the issue preview", () => {
       "Index issue titles and summaries",
     );
 
-    // The next card, a tracker with no Move button, takes focus and the preview.
-    await user.tab();
+    // Equal priorities put the older tracker first. Tab back past the Move button.
+    await user.tab({ shift: true });
+    await user.tab({ shift: true });
 
     expect(cardLink("PLAT-20")).toHaveFocus();
     expect(screen.getByRole("tooltip")).toHaveTextContent(

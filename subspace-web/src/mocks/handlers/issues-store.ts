@@ -14,7 +14,7 @@ import {
 } from "@/mocks/fixtures/issues.ts";
 import { milestoneNamed } from "@/mocks/fixtures/milestones.ts";
 import { everyone, people, personOf } from "@/mocks/fixtures/people.ts";
-import { initiativeAccess, readableProjects } from "@/mocks/scope.ts";
+import { canEditProject, readableProjects } from "@/mocks/scope.ts";
 import { onMockReset } from "@/mocks/state.ts";
 
 import { projects, workflows } from "./project-store.ts";
@@ -26,6 +26,8 @@ import type { StateType } from "@/lib/format/statuses.ts";
 export interface IssueRecord {
   id: string;
   number: number;
+  projectRank: number;
+  subIssueRank: number;
   projectKey: string;
   type: "issue" | "tracker";
   title: string;
@@ -146,6 +148,8 @@ function seedIssues(): IssueRecord[] {
     return {
       id: issueIdFor(projectKey, number),
       number,
+      projectRank: number,
+      subIssueRank: number,
       projectKey,
       type: seed.type ?? "issue",
       title: seed.title,
@@ -270,10 +274,7 @@ export function canRead(issue: IssueRecord) {
 export function canEdit(projectKey: string) {
   const project = projects.find((item) => item.key === projectKey);
 
-  if (!project || project.archived || project.initiativeId === null)
-    return false;
-
-  return initiativeAccess(project.initiativeId)?.canEditWork === true;
+  return Boolean(project && !project.archived && canEditProject(project));
 }
 
 /** Finds a readable issue by key or id, ignoring case. */

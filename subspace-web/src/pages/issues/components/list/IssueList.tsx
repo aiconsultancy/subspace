@@ -6,12 +6,14 @@ import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 
 import { HiddenNote } from "./HiddenNote.tsx";
+import { useIssueOrder } from "./use-issue-order.tsx";
 import { IssueGroup } from "./IssueGroup.tsx";
 
 import type { IssueListModel } from "@/pages/issues/tree.ts";
 import type { ApiError } from "@/lib/api/errors.ts";
 
 export interface IssueListProps {
+  readonly manualBacklog: boolean;
   /** The grouped rows, or undefined before the first answer. */
   readonly model: IssueListModel | undefined;
   /** The failure when there are no rows to show. */
@@ -34,6 +36,7 @@ export interface IssueListProps {
 
 function IssueListContent({
   model,
+  manualBacklog,
   error,
   refreshFailed,
   what,
@@ -46,6 +49,15 @@ function IssueListContent({
   trackersOnly,
   onRetry,
 }: IssueListProps) {
+  const { order, notice } = useIssueOrder(
+    manualBacklog,
+    "projectPosition",
+    (id) =>
+      model?.groups
+        .flatMap((group) => group.rows)
+        .find((row) => row.issue.id === id)?.issue,
+  );
+
   if (model === undefined && error !== null)
     return <ProblemState error={error} what={what} onRetry={onRetry} />;
 
@@ -57,6 +69,7 @@ function IssueListContent({
   return (
     <div className="flex flex-col gap-4">
       <RefreshNotice failed={refreshFailed} />
+      {notice}
       {model.hiddenCount > 0 ? (
         <HiddenNote count={model.hiddenCount} onShow={onShowSubIssues} />
       ) : null}
@@ -77,6 +90,7 @@ function IssueListContent({
           <IssueGroup
             key={group.key}
             group={group}
+            order={order}
             onToggleTracker={onToggleTracker}
           />
         ))

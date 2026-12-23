@@ -18,6 +18,7 @@ import {
   labelProblem,
   liveChange,
   liveTrackerEvidenceChange,
+  placeIssue,
 } from "./issues-rules.ts";
 import { entries } from "./issues-evidence-store.ts";
 import { detailOf, relationsOf, summaryOf } from "./issues-shapes.ts";
@@ -113,10 +114,18 @@ function matching(url: URL): IssueRecord[] | Response {
     return items.toSorted(
       (a, b) =>
         (priorityRank[a.priority] ?? 5) - (priorityRank[b.priority] ?? 5) ||
-        b.updatedAt.localeCompare(a.updatedAt),
+        (a.dueDate ?? "z").localeCompare(b.dueDate ?? "z") ||
+        a.createdAt.localeCompare(b.createdAt) ||
+        a.id.localeCompare(b.id),
     );
 
-  if (order === "manual") return items.toSorted((a, b) => a.number - b.number);
+  if (order === "manual") {
+    const rank = parentIssue ? "subIssueRank" : "projectRank";
+
+    return items.toSorted(
+      (a, b) => a[rank] - b[rank] || a.id.localeCompare(b.id),
+    );
+  }
 
   return items.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
@@ -171,6 +180,8 @@ function createIssue(body: Record<string, unknown>) {
   const issue: IssueRecord = {
     id: nextId(),
     number,
+    projectRank: 0,
+    subIssueRank: 0,
     projectKey: project.key,
     type,
     title: String(body["title"]).trim(),
@@ -203,6 +214,9 @@ function createIssue(body: Record<string, unknown>) {
     followChoiceIds: new Set(),
   };
 
+  const refusal = placeIssue(issue, body);
+
+  if (refusal) return refusal;
   issueStore().issues.push(issue);
   liveChange(issue, "issueCreated");
 
@@ -296,7 +310,11 @@ export const handlers = [
       const previousTitle = issue.title;
       const previousType = issue.type;
 
-      Object.assign(issue, applyChange(issue, change));
+      const next = { ...issue, ...applyChange(issue, change) };
+      const placementProblem = placeIssue(next, change, issue);
+
+      if (placementProblem) return placementProblem;
+      Object.assign(issue, next);
       issue.version += 1;
       issue.updatedAt = new Date().toISOString();
 
