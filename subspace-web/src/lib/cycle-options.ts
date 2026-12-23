@@ -20,4 +20,6 @@ export const cycleFields = {
   lengthWeeks: "lengthWeeks",
   cyclesAhead: "cyclesAhead",
   carryOver: "carryOver",
-} as const;
+} as const satisfies { [Key in keyof Project["cycleSettings"]]: Key };
+
+export const cycleFieldKeys = Object.values(cycleFields);

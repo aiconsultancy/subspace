@@ -1,10 +1,10 @@
 import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { http } from "msw";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { projectKeys } from "@/integrations/projects/keys.ts";
+import { projects, saveProject } from "@/mocks/handlers/project-store.ts";
 import { problem } from "@/mocks/http.ts";
 import { call, send } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
@@ -25,6 +25,14 @@ const active = {
 const save = () => screen.getByRole("button", { name: "Save cycle settings" });
 const select = (name: string) => screen.getByRole("combobox", { name });
 
+function platform() {
+  const project = projects.find((item) => item.key === "PLAT");
+
+  if (!project) throw new Error("Missing PLAT fixture.");
+
+  return project;
+}
+
 async function open() {
   const user = userEvent.setup();
   const { services } = await renderApp(path);
@@ -34,6 +42,16 @@ async function open() {
 }
 
 describe("project cycles", () => {
+  it("keeps estimates available when an older API omits cycles", async () => {
+    const { cycleSettings: _cycles, ...project } = platform();
+    server.use(
+      http.get("*/api/v1/projects/PLAT", () => HttpResponse.json(project)),
+    );
+    await renderApp(path);
+    await screen.findByRole("region", { name: "Issue estimates" });
+    expect(screen.queryByRole("region", { name: "Issue cycles" })).toBeNull();
+  });
+
   it("shows the disabled defaults", async () => {
     await open();
     expect(save()).toBeDisabled();
@@ -119,6 +137,32 @@ describe("project cycles", () => {
     },
   );
 
+  it("reports released issues from the server when turning cycles off", async () => {
+    await send("PUT", endpoint, active);
+    const { user, panel } = await open();
+    const project = platform();
+    server.use(
+      http.put("*/api/v1" + endpoint, () =>
+        HttpResponse.json({
+          project: saveProject(project, {
+            cycleSettings: { ...project.cycleSettings, enabled: false },
+          }),
+          changes: {
+            cyclesCreated: 0,
+            cyclesRedated: 0,
+            cyclesRemoved: 2,
+            issuesReleased: 7,
+          },
+        }),
+      ),
+    );
+    await user.selectOptions(select("Schedule cycles"), "Off");
+    await user.click(save());
+    await user.click(screen.getByRole("button", { name: "Turn off cycles" }));
+    await within(panel).findByText(/Cycle settings saved/u);
+    expect(panel).toHaveTextContent("Issues released 7");
+  });
+
   it("refreshes on conflict and reapplies only the edited settings after review", async () => {
     await send("PUT", endpoint, active);
     const { user, panel } = await open();
@@ -181,9 +225,7 @@ describe("project cycles", () => {
     expect(screen.getByRole("alertdialog")).toBeVisible();
     await send("PUT", endpoint, { ...active, version: 2, cyclesAhead: 3 });
     await act(async () => {
-      await services.queryClient.invalidateQueries({
-        queryKey: projectKeys.detail("PLAT"),
-      });
+      await services.queryClient.invalidateQueries();
     });
 
     const keep = await screen.findByRole("button", {

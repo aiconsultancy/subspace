@@ -4,8 +4,7 @@ import { useChangeCycles } from "@/integrations/projects/cycles.ts";
 import { useProject } from "@/integrations/projects/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
-
-import { cycleFields } from "@/lib/cycle-options.ts";
+import { cycleFieldKeys, cycleFields } from "@/lib/cycle-options.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
 
@@ -42,7 +41,7 @@ export function useCycleSettings(project: Project) {
   const stale =
     draft !== undefined && (draft.version !== project.version || conflict);
 
-  const changed = Object.values(cycleFields).some(
+  const changed = cycleFieldKeys.some(
     (field) => current[field] !== saved[field],
   );
 
@@ -56,9 +55,7 @@ export function useCycleSettings(project: Project) {
 
   function update(next: Schedule) {
     // Only reapply choices that still differ after a project refresh.
-    const fields = Object.values(cycleFields).filter(
-      (key) => next[key] !== saved[key],
-    );
+    const fields = cycleFieldKeys.filter((key) => next[key] !== saved[key]);
 
     const changes: Partial<Schedule> = Object.fromEntries(
       fields.map((key) => [key, next[key]]),

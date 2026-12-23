@@ -36,6 +36,7 @@ export function PlanningSettings({
       <div id="estimates">
         <EstimateSettings project={project} editable={editable} />
       </div>
+      {/* Older API responses can omit cycles. Keep estimates available on those servers. */}
       {"cycleSettings" in project ? (
         <Panel title="Issue cycles" headingLevel={2}>
           <p className="text-sm text-muted-foreground">

@@ -1,7 +1,7 @@
 import { HttpResponse, http } from "msw";
 
 import {
-  cycleFields,
+  cycleFieldKeys,
   cycleLengths,
   cyclesAhead,
   startDays,
@@ -56,6 +56,7 @@ function changes(previous: Schedule, next: Schedule) {
     cyclesCreated: Math.max(0, after - before) + Number(startsNow),
     cyclesRemoved: Math.max(0, before - after),
     cyclesRedated: retimed ? Math.min(before, after) : 0,
+    // The mock has no issue enrolments, even when removing upcoming cycles.
     issuesReleased: 0,
   };
 }
@@ -82,7 +83,7 @@ export const handlers = [
       if (project instanceof Response) return project;
       const previous = project.cycleSettings;
 
-      const changed = Object.values(cycleFields).some(
+      const changed = cycleFieldKeys.some(
         (key) => previous[key] !== cycleSettings[key],
       );
 
