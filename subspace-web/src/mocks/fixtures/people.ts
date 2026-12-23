@@ -142,6 +142,7 @@ const projectContributor = { ...people.tom, projectMembershipRoles: true };
 /** The person each persona signs in as. */
 export const personaPeople: Readonly<Record<Persona, FixturePerson>> = {
   admin: people.ada,
+  "project-admin": { ...people.ada, projectMembershipRoles: true },
   contributor: people.rui,
   viewer: people.noor,
   waiting: people.tom,
@@ -156,6 +157,7 @@ export const personaPeople: Readonly<Record<Persona, FixturePerson>> = {
 /** How the mock tools name each persona. */
 export const personaLabels: Readonly<Record<Persona, string>> = {
   admin: `${people.ada.displayName}, administrator`,
+  "project-admin": `${people.ada.displayName}, project access administrator`,
   contributor: `${people.rui.displayName}, contributor`,
   viewer: `${people.noor.displayName}, viewer`,
   waiting: `${people.tom.displayName}, awaiting access`,

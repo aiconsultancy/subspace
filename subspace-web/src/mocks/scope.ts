@@ -159,6 +159,20 @@ export function readableProjects(): Project[] {
 
     if (access) return [{ ...project, access }];
 
+    if (mockState().persona === "project-admin")
+      return [
+        {
+          ...project,
+          access: {
+            ...organisationAccess(true),
+            source: "organisationAdmin",
+            canManageMembers:
+              !project.archived && project.initiativeId !== null,
+            canEditWork: !project.archived,
+          },
+        },
+      ];
+
     if (project.initiativeId === null)
       return accessMode() === "organisation" || signedInPerson().isAdmin
         ? [project]

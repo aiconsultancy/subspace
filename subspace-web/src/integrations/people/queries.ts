@@ -1,9 +1,14 @@
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useInfiniteQuery,
+  useQueries,
+  useQuery,
+} from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
-import { fetchPendingAccess, fetchUsers } from "./api.ts";
+import { fetchPendingAccess, fetchUserBatch, fetchUsers } from "./api.ts";
 import { peopleKeys } from "./keys.ts";
 
 import type { Identity } from "@/integrations/identity/identity.ts";
@@ -138,9 +143,20 @@ export function useProjectPeople(
 export function usePeople() {
   const { api } = useServices();
 
-  return useQuery({
-    ...usersQuery(api, { view: "initiativeAccess" }),
-    select: humans,
+  return useInfiniteQuery({
+    queryKey: peopleKeys.access,
+    initialPageParam: null as string | null,
+    queryFn: async ({ pageParam }) =>
+      fetchUserBatch(api, { view: "initiativeAccess" }, pageParam ?? undefined),
+    getNextPageParam: (page) => page.nextCursor,
+    select: ({ pages }) => {
+      const people = new Map<string, UserChoice>();
+
+      for (const page of pages)
+        for (const person of humans(page.items)) people.set(person.id, person);
+
+      return [...people.values()];
+    },
     staleTime: 0,
   });
 }

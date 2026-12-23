@@ -32,6 +32,7 @@ export function PeopleDrawers({ page }: { readonly page: PeoplePageState }) {
             if (!open) page.handleCloseChange();
           }}
           person={change.person}
+          initialProjectId={page.projectId}
           initiatives={page.initiatives}
           onChanged={page.handleChanged}
           onCloseAutoFocus={page.handleChangeClosed}
