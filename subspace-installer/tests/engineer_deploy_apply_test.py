@@ -335,7 +335,7 @@ class Tick(unittest.TestCase):
 
     def test_restore_selects_the_captured_deployment_even_when_component_pins_match(self):
         deploy_id = self.applying()
-        new = apply.DeploymentRevision("example.com/site", "a" * 40)
+        new = apply.DeploymentRevision("https://example.com/site", "a" * 40)
         old = replace(new, commit="b" * 40)
         pins = dict.fromkeys(COMPONENTS, "a" * 40)
         handoff = replace(self.guard.handoff(self.get(deploy_id)), deployment=old, desired_deployment=new,
@@ -368,6 +368,32 @@ class Tick(unittest.TestCase):
             self.assertEqual(calls, expected)
             self.assertEqual(data["enabled"], not restore)
 
+    def test_active_restore_receipt_binds_the_deployment(self):
+        self.check_restore_binding(True)
+
+    def test_passive_restore_receipt_binds_the_deployment(self):
+        self.check_restore_binding(False)
+
+    def check_restore_binding(self, required):
+        old = apply.DeploymentRevision("https://example.com/site", "a" * 40)
+        other = replace(old, repository="https://example.com/other")
+        absent = replace(old, commit=Prior.ABSENT)
+        self.guard.held = True
+        self.guard.generation = None
+        deploy_id = self.applying()
+        captured = self.guard.handoff(self.get(deploy_id))
+        port = Identities(self.guard)
+        port.required = required
+        def restore(pin):
+            return retirement.retire_once(self.db, deploy_id, port, replace(captured, deployment=pin),
+                                          "d" * 32, PREVIOUS, self.guard.token, self.clock, restore=True,
+                                          check=lambda: retirement.Result.READY)
+        self.assertIs(restore(replace(old, commit="bad")), retirement.Result.UNKNOWN)
+        self.assertIs(restore(old), retirement.Result.READY)
+        for changed in (other, replace(old, commit="b" * 40), absent, None):
+            self.assertIs(restore(changed), retirement.Result.CONTRADICTION)
+        self.assertIs(restore(old), retirement.Result.READY)
+        self.assertEqual(len(port.calls), int(required))
     def test_restore_cannot_reuse_apply_evidence_and_checks_the_lease_without_a_pause(self):
         deploy_id = self.applying()
         handoff = self.guard.handoff(self.get(deploy_id))
