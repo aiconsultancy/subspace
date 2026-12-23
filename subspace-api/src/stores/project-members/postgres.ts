@@ -2,20 +2,46 @@ import { sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { lockInitiativeWrites } from "../../organisation-lock";
-import { projectMemberships, projects, users } from "../../schema";
+import { projectMemberships, projectChatTopics, projects, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import type { ProjectRosterEdits, ProjectRosterStore } from "./contract";
 import { rosterEditsPostgres as initiativeEdits } from "../initiative-members/postgres";
+import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { rosterQueries } from "./query";
 
 const repeatableRead = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
-const query = rosterQueries({ users, projects, projectMemberships });
+const query = rosterQueries({ users, projects, projectMemberships, projectChatTopics });
 
 export function projectRosterEditsPostgres(
   tx: EffectPgDatabase,
   write: boolean,
 ): ProjectRosterEdits {
   return {
+    scopedPolicy: postgresInitiativeAuthorisation(tx).scoped,
+    topics: (organisationId, projectId, userId) =>
+      tx
+        .select({ topics: projectChatTopics.topics })
+        .from(projectChatTopics)
+        .where(query.topicScope(organisationId, projectId, userId))
+        .pipe(Effect.map(([row]) => row?.topics ?? [])),
+    setTopics: (organisationId, projectId, userId, topics) =>
+      topics.length === 0
+        ? tx
+            .delete(projectChatTopics)
+            .where(query.topicScope(organisationId, projectId, userId))
+            .pipe(Effect.asVoid)
+        : tx
+            .insert(projectChatTopics)
+            .values({ organisationId, projectId, userId, topics })
+            .onConflictDoUpdate({
+              target: [
+                projectChatTopics.organisationId,
+                projectChatTopics.projectId,
+                projectChatTopics.userId,
+              ],
+              set: { topics },
+            })
+            .pipe(Effect.asVoid),
     actor: (organisationId, userId) =>
       tx
         .select(query.actorFields)

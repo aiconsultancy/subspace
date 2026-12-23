@@ -6,7 +6,7 @@ import type { MembershipRole } from "../initiative-members/contract";
 
 type RosterTables = Pick<
   typeof postgres | typeof sqlite,
-  "users" | "projects" | "projectMemberships"
+  "users" | "projects" | "projectMemberships" | "projectChatTopics"
 >;
 
 /** The exact membership key, with native UUID codecs for either store. */
@@ -24,6 +24,7 @@ export function projectMembershipScope<
 
 /** Share roster SQL. Each store supplies its column codecs and keeps its clock and display key. */
 export function rosterQueries<S extends RosterTables>(tables: S) {
+  const chat = column(tables, "projectChatTopics");
   const users = column(tables, "users");
   const projects = column(tables, "projects");
   const memberships = column(tables, "projectMemberships");
@@ -40,6 +41,12 @@ export function rosterQueries<S extends RosterTables>(tables: S) {
   const membershipScope = projectMembershipScope(tables);
 
   return {
+    topicScope: (organisationId: string, projectId: string, userId: string) =>
+      and(
+        eq(chat.organisationId, organisationId),
+        eq(chat.projectId, projectId),
+        eq(chat.userId, userId),
+      ),
     actorFields: {
       role: column(users, "role"),
       tokenRole: column(users, "tokenRole"),

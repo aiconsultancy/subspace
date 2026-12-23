@@ -963,6 +963,29 @@ export const projectMemberships = sqliteTable(
   ],
 );
 
+export const projectChatTopics = sqliteTable(
+  "project_chat_topics",
+  {
+    organisationId: organisationId(),
+    projectId: uuid("project_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    topics: json<string[]>("topics").notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("project_chat_topics", t.organisationId, t.projectId, t.userId),
+    primaryKey({ columns: [t.organisationId, t.projectId, t.userId] }),
+    jsonCheck("project_chat_topics", t.topics, "array"),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const states = sqliteTable(
   "workflow_states",
   {

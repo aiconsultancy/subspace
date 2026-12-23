@@ -818,6 +818,28 @@ export const projectMemberships = pgTable(
   ],
 );
 
+export const projectChatTopics = pgTable(
+  "project_chat_topics",
+  {
+    organisationId: organisationId(),
+    projectId: uuid("project_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    topics: jsonb("topics").$type<string[]>().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organisationId, table.projectId, table.userId] }),
+    check("project_chat_topics_topics_json", sql`jsonb_typeof(${table.topics}) = 'array'`),
+    foreignKey({
+      columns: [table.organisationId, table.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.organisationId, table.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const states = pgTable(
   "workflow_states",
   {
