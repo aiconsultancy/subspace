@@ -903,6 +903,21 @@ during a rolling deployment, is given one on their next request, audited as
 and `GET /api/v1/users` report `username`. It is null only for an agent without
 an IRC nick.
 
+A human organisation administrator can read and change the username of an
+active person or agent on the main listener. Read
+`GET /api/v1/users/{userId}/username` and send the returned `version` with
+the new `username` to `PUT` at the same path. For example, send
+`{"username":"harbour_2","version":3}`. The server checks the administrator
+again in the transaction and audits the change. An agent's IRC nick changes
+with the username. An identical spelling leaves the version unchanged.
+A stale write returns 409 and `currentVersion`. Read again and review the
+current name before retrying. Changes through the command also advance the
+version. Sign in again to IRC to use the new account name.
+
+The remote operation excludes service identities and refuses reserved names.
+Only the local command can assign an operator-reserved name or release or
+transfer a retired name.
+
 To give a person a particular username, such as the name of an IRC account they
 already own, or an agent a particular IRC nick, an administrator runs the username
 command with the verified organisation and subject:

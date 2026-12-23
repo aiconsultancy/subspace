@@ -38,6 +38,7 @@ export function usernameEditsPostgres(db: Db): UsernameEdits {
   const { retiredName, ...reads } = usernameQueries(
     { fleets, retiredUsernames, serviceAgents, users },
     usernameKey,
+    sql`for no key update`,
     <Row extends object>(query: SQL) => db.execute<Row>(query, "objects"),
   );
   return {
@@ -69,17 +70,15 @@ export function usernameEditsPostgres(db: Db): UsernameEdits {
       }),
     changeUsername: (_organisationId, record, name) =>
       Effect.map(
-        record.agentRank
-          ? db
-              .update(users)
-              .set({
-                agentIrcNick: name,
-                username: name,
-                version: record.version + 1,
-                updatedAt: sql`now()`,
-              })
-              .where(eq(users.id, record.id))
-          : db.update(users).set({ username: name }).where(eq(users.id, record.id)),
+        db
+          .update(users)
+          .set({
+            agentIrcNick: record.agentRank ? name : undefined,
+            username: name,
+            version: sql`${users.version} + 1`,
+            updatedAt: sql`now()`,
+          })
+          .where(eq(users.id, record.id)),
         () => true,
       ),
     audit: (organisationId, fields) =>

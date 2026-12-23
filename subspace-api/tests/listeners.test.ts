@@ -184,9 +184,11 @@ describe("the API process with both listeners", () => {
     expect(await accepted.json()).toEqual({ success: false });
   });
 
-  test("agents' key credentials and fleet enrolment are served on the main port only", async () => {
+  test("Username administration, key credentials and fleet enrolment are served on the main port only", async () => {
     const agentId = "00000000-0000-4000-8000-000000000099";
     const routes: [string, string][] = [
+      ["GET", `/api/v1/users/${agentId}/username`],
+      ["PUT", `/api/v1/users/${agentId}/username`],
       ["GET", `/api/v1/agents/${agentId}/credentials`],
       ["POST", `/api/v1/agents/${agentId}/credentials`],
       ["DELETE", `/api/v1/agents/${agentId}/credentials/${agentId}`],
