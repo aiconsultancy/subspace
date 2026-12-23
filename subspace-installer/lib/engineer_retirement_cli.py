@@ -14,7 +14,7 @@ return bounded stdout bytes on success and raise on failure. It must not invoke 
 from dataclasses import dataclass
 import json
 from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager
 from typing import NamedTuple, Protocol
 
 from engineer_deploy_apply import DIGEST, RECEIPT, DeploymentRevision, Handoff, Prior, plain
@@ -41,6 +41,7 @@ def guarded_binding(guard, pin):
     One pin per guarded section covers all observations,
     retirement, replacement and journal settlement. Only the guard releases it.
     """
+    @contextmanager
     def bind(handoff, intent):
         section = guard.section()
         pause = section.generation
@@ -53,7 +54,16 @@ def guarded_binding(guard, pin):
             raise ValueError("Retirement ownership changed")
         if type(pinned) is not Pinned or not callable(pinned.run):
             raise ValueError("Invalid retirement provider")
-        return nullcontext(pinned)
+        def run(*args):
+            if not active or guard.section() is not section:
+                raise RuntimeError("Retirement command outside binding")
+            return pinned.run(*args)
+
+        active = True
+        try:
+            yield Pinned(pinned.generation, pinned.recovery, run)
+        finally:
+            active = False
 
     return bind
 
