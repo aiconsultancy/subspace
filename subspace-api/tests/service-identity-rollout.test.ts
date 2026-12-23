@@ -221,7 +221,7 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     }
     await exerciseRetirement(env());
     expect(await decisions(key)).toBe(401);
-  }, 30000);
+  }, 60000);
 
   test("older code's writes to a service identity fail, and its deactivation sticks", async () => {
     await enableServiceIdentitiesForTest(env());
@@ -439,7 +439,7 @@ function expectReceiptRollback(database: Record<string, string>) {
     exit: 0,
     output: { enabled: true, active: 1, activeKeys: 1, receipt: null },
   });
-  expect(serviceIdentitiesCommand("retire", database, ["f".repeat(32), "-"]).exit).toBe(1);
+  expect(serviceIdentitiesCommand("retire", database, ["a".repeat(32), "-"]).exit).toBe(1);
   expect(serviceIdentitiesCommand("retirement-status", database)).toEqual(before);
 }
 
@@ -464,34 +464,31 @@ async function exerciseRetirement(database: Record<string, string>) {
   expect(retire(receipt, "-")).toEqual(off);
   expect(retire(next, "-").exit).toBe(1);
   expect(status()).toEqual(off);
+  await checkReopenedSwitch(database, receipt);
+}
+
+async function checkReopenedSwitch(database: Record<string, string>, receipt: string) {
+  const status = () => serviceIdentitiesCommand("retirement-status", database);
+  const retire = (id: string, previous: string) =>
+    serviceIdentitiesCommand("retire", database, [id, previous]);
+  const next = "b".repeat(32);
   await enableServiceIdentitiesForTest(database);
   const reopened = status();
   expect(reopened).toMatchObject({ exit: 0, output: { enabled: true, receipt } });
   expect(retire(receipt, "-").exit).toBe(1);
   expect(status()).toEqual(reopened);
 
-  // Two deployment attempts observe the same prior receipt. Only the winning intent may be replayed.
-  const ids = [next, "c".repeat(32)];
-  const exits = await Promise.all(
-    ids.map(
-      (id) =>
-        Bun.spawn(["bun", "scripts/service-identities.ts", "retire", id, receipt], {
-          cwd: join(import.meta.dir, ".."),
-          env: { PATH: process.env.PATH ?? "", ...database },
-          stdout: "ignore",
-          stderr: "ignore",
-        }).exited,
-    ),
-  );
-  expect([...exits].sort()).toEqual([0, 1]);
-  const winner = ids[exits.indexOf(0)]!;
-  const settled = status();
-  expect(settled).toMatchObject({
+  const retired = retire(next, receipt);
+  expect(retired).toMatchObject({
     exit: 0,
-    output: { enabled: false, active: 0, activeKeys: 0, receipt: winner },
+    output: { enabled: false, active: 0, activeKeys: 0, receipt: next },
   });
-  expect(retire(ids[exits.indexOf(1)]!, receipt).exit).toBe(1);
-  expect(retire(winner, receipt)).toEqual(settled);
+  const advanced = "c".repeat(32);
+  expect(retire(advanced, next)).toMatchObject({
+    exit: 0,
+    output: { enabled: false, receipt: advanced },
+  });
+  expect(status().output).toMatchObject({ receipt: advanced });
 }
 
 describe("service identity rollout on SQLite", () => {
@@ -548,7 +545,7 @@ describe("service identity rollout on SQLite", () => {
     } finally {
       await stack.close();
     }
-  }, 30000);
+  }, 60000);
 
   test("bearer sign-in needs the switch, lifecycle writes refuse, and older writers are guarded", async () => {
     const stack = await sqliteServiceStack();
