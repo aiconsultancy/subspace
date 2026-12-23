@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { receiptStore } from "./receipts";
 import { Effect } from "effect";
 import { onBackend } from "../../db/selected";
 import type { Member } from "../../identity";
@@ -8,7 +8,7 @@ import { problem } from "../../problems";
 import type { TeamsRelay } from "../../teams-design-config";
 import { postgresRows, sqliteRows } from "../fleet-reads/queries";
 import { authorityPostgres, authoritySqlite } from "./authority";
-import { readsPostgres, readsSqlite } from "./reads";
+import { loadScreenshots, readsPostgres, readsSqlite } from "./reads";
 import { type TeamsReply, votePostgres, voteSqlite } from "./reply";
 
 type Relay = NonNullable<TeamsRelay>;
@@ -56,31 +56,34 @@ export function listReviews(relay: Relay, offset: number) {
   );
 }
 
-// Pin the first set of screenshots for each decision version. Never replace a previously issued view.
-function snapshot(store: Store, { target }: Relay, id: string, version: number, issue: boolean) {
-  return Effect.gen(function* () {
-    const current = yield* store.reads.snapshot(id, version);
-    const key = hash(["evidence", target, id, version]);
-    const digest = hash(current);
-    if (issue)
-      yield* store.rows(sql`insert into teams_review_receipts (organisation_id,receipt_key,decision_id,digest)
- values (${target.organisationId},${key},${id},${digest}) on conflict do nothing returning receipt_key`);
-    const [row] = yield* store.rows(
-      sql`select digest from teams_review_receipts where organisation_id=${target.organisationId} and receipt_key=${key}`,
-    );
-    if (row?.digest !== digest) return yield* stale();
-    return current;
-  });
+function evidenceKey({ target }: Relay, id: string, version: number) {
+  return hash(["evidence", target, id, version]);
 }
 
+// Do not hold database locks during object storage I/O. Recheck access and the
+// ordered image identities, lengths and digests before releasing the bytes.
 export function reviewEvidence(relay: Relay, id: string, version: number) {
-  return withReview(relay, (store) =>
-    Effect.gen(function* () {
-      yield* store.authority.check(relay.target);
-      const { screenshots } = yield* snapshot(store, relay, id, version, true);
-      return { screenshots };
-    }),
-  );
+  const { target } = relay;
+  return Effect.gen(function* () {
+    const view = yield* withReview(relay, (store) =>
+      Effect.andThen(store.authority.check(target), () => store.reads.metadata(id, version)),
+    );
+    const screenshots = yield* loadScreenshots(target.organisationId, view.files);
+    yield* withReview(relay, (store) =>
+      Effect.gen(function* () {
+        yield* store.authority.check(target);
+        const current = yield* store.reads.metadata(id, version);
+        const digest = hash(view);
+        if (hash(current) !== digest) return yield* stale();
+        yield* receiptStore(store.rows, target.organisationId).pinEvidence(
+          evidenceKey(relay, id, version),
+          id,
+          digest,
+        );
+      }),
+    );
+    return { screenshots };
+  });
 }
 
 export function recordReply(relay: Relay, reply: TeamsReply) {
@@ -98,11 +101,13 @@ export function recordReply(relay: Relay, reply: TeamsReply) {
         return yield* Effect.fail(problem(403, "Teams reply unavailable."));
       const member = yield* store.authority.reviewer(target, reply.approverObjectId, source);
       const key = hash(["reply", target.tenantId, target.conversationId, reply.replyMessageId]);
-      const [claim] = yield* store.rows(sql`insert into teams_review_receipts
- (organisation_id,receipt_key,decision_id,digest,request_message_id,reply_message_id)
- values (${target.organisationId},${key},${reply.decisionId},${hash(reply)},${reply.requestMessageId},${reply.replyMessageId}) on conflict do nothing returning receipt_key`);
-      if (!claim) return yield* stale();
-      const view = yield* snapshot(store, relay, reply.decisionId, reply.decisionVersion, false);
+      const receipts = receiptStore(store.rows, target.organisationId);
+      yield* receipts.claimReply(key, reply, hash(reply));
+      const view = yield* store.reads.metadata(reply.decisionId, reply.decisionVersion);
+      yield* receipts.verifyEvidence(
+        evidenceKey(relay, reply.decisionId, reply.decisionVersion),
+        hash(view),
+      );
       if (view.documentId !== reply.documentId || view.designRevision !== reply.designRevision)
         return yield* stale();
       yield* store.vote(member, reply);

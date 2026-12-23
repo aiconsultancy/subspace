@@ -33,7 +33,8 @@ export const ReviewList = Schema.Struct({
 const Screenshot = Schema.Struct({
   mime: Schema.Literals(imageTypes),
   base64: Schema.String.check(
-    Schema.isMinLength(4),
+    Schema.isMinCodePoints(4),
+    Schema.isPattern(/^[A-Za-z0-9+/]{2,}={0,2}$/u),
     Schema.isMaxLength(Math.ceil(maxImageBytes / 3) * 4),
   ),
 });
@@ -71,6 +72,7 @@ function openReviews({ organisationId, projectId }: Target) {
     join issue_document_revisions rev on rev.organisation_id = doc.organisation_id
       and rev.document_id = doc.id and rev.number = doc.current_revision
     where d.organisation_id = ${organisationId} and d.project_id = ${projectId}
+      and length(p.key) between 2 and 5 and length(doc.reference) between 1 and 200 and length(i.identifier) between 1 and 200
       and d.status = 'proposed' and d.withdrawn_at is null and d.superseded_by_id is null
       and p.archived_at is null and i.archived_at is null
       and doc.archived_at is null and doc.type = 'design'
@@ -134,7 +136,7 @@ function reads(rows: Rows, target: Target) {
         nextOffset: page.length > pageSize && next <= maximumOffset ? next : null,
       };
     });
-  const snapshot = (decisionId: string, version: number) =>
+  const metadata = (decisionId: string, version: number) =>
     Effect.gen(function* () {
       const [document] = yield* rows<{
         issueId: string;
@@ -167,22 +169,35 @@ function reads(rows: Rows, target: Target) {
           and content_type in (${types}) and id in (${uploads})`);
       if (files.length !== ids.length) return yield* unavailable();
       const byId = new Map(files.map((file) => [file.id, file]));
-      const screenshots = yield* Effect.forEach(ids, (id) =>
-        screenshot(target.organisationId, byId.get(id)!),
-      );
+      const ordered: Image[] = [];
+      for (const id of ids) {
+        const file = byId.get(id);
+        if (!file) return yield* unavailable();
+        ordered.push(file);
+      }
       return {
         documentId: document.documentId,
         designRevision: document.designRevision,
-        screenshots,
+        files: ordered,
       };
+    });
+  const snapshot = (id: string, version: number) =>
+    Effect.gen(function* () {
+      const { files, documentId, designRevision } = yield* metadata(id, version);
+      const screenshots = yield* loadScreenshots(target.organisationId, files);
+      return { documentId, designRevision, screenshots };
     });
   return {
     list,
+    metadata,
     snapshot,
-    evidence: (decisionId: string, version: number) =>
-      Effect.map(snapshot(decisionId, version), ({ screenshots }) => ({ screenshots })),
+    evidence: (id: string, version: number) =>
+      Effect.map(snapshot(id, version), ({ screenshots }) => ({ screenshots })),
   };
 }
+
+export const loadScreenshots = (org: string, files: readonly Image[]) =>
+  Effect.forEach(files, (file) => screenshot(org, file));
 
 export const readsPostgres = (tx: EffectPgDatabase, target: Target) =>
   reads(postgresRows(tx), target);

@@ -1,4 +1,3 @@
-import { teamsDesignConfig } from "./teams-design-config";
 import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Redacted } from "effect";
@@ -7,6 +6,7 @@ import { canonicalName } from "./usernames";
 import { githubConfig } from "./github-app";
 import { mcpAccess } from "./mcp-access";
 import { projectChatRelayConfig } from "./project-chat-relay";
+import { teamsDesignConfig } from "./teams-design-config";
 import { slackDecisionRelayConfig } from "./slack-decision-relay";
 import { organisations } from "./schema";
 import { isUuid } from "./validation";

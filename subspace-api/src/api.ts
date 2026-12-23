@@ -1,4 +1,3 @@
-import { teamsDesignGroup, teamsDesignHandlers } from "./teams-design";
 import { purgeChannelHistory } from "./stores/channel-status";
 import {
   channelStatusEndpoints,
@@ -81,6 +80,7 @@ import { databaseLayer } from "./db";
 import { onBackend, SelectedDatabase } from "./db/selected";
 import type { SqliteError } from "./db/sqlite";
 import { sqliteRuntimeLayer } from "./db/sqlite-runtime";
+import { teamsDesignGroup, teamsDesignHandlers } from "./teams-design";
 import { fleetAccessGroup, fleetAccessHandlers } from "./fleet-access";
 import { managementCheck, managementGroup, managementHandlers } from "./fleet-management";
 import {
@@ -538,7 +538,6 @@ const api = HttpApi.make("subspace")
     githubGroup,
     githubEventGroup,
     slackDecisionGroup,
-    teamsDesignGroup,
     projectChatGroup,
     chatTopicsGroup,
     todoGroup,
@@ -554,6 +553,7 @@ const api = HttpApi.make("subspace")
     inviteGroup,
     usernameGroup,
     linkedIdentityGroup,
+    teamsDesignGroup,
     fleetAccessGroup,
     managementGroup,
     openCodePairingGroup,
@@ -1009,6 +1009,7 @@ function routes(
         headscale: options.headscale,
       }),
     ),
+    HttpApiBuilder.group(api, "teamsDesign", teamsDesignHandlers(options.teamsDesignRelay)),
     HttpApiBuilder.group(api, "devices", deviceHandlers),
     HttpApiBuilder.group(
       api,
@@ -1023,7 +1024,6 @@ function routes(
       }),
     ),
     HttpApiBuilder.group(api, "linkedIdentities", linkedIdentityHandlers(verify)),
-    HttpApiBuilder.group(api, "teamsDesign", teamsDesignHandlers(options.teamsDesignRelay)),
     HttpApiBuilder.group(api, "projectChat", projectChatHandlers(options.projectChatRelay)),
     HttpApiBuilder.group(api, "chatTopics", chatTopicsHandlers),
     HttpApiBuilder.group(
