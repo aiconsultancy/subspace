@@ -21,7 +21,7 @@ type ReadPeople<E> = (ids: string[]) => Effect.Effect<readonly Member[], E>;
 
 export function classifyComment<E>(
   readPeople: ReadPeople<E>,
-  author: Member,
+  author: Pick<Member, "agentRank">,
   body: string,
   needsAttention: boolean,
   parentAuthor?: string,

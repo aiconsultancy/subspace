@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef } from "react";
 
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { issueThreadArchiveFeature } from "@/integrations/identity/types.ts";
@@ -9,7 +9,10 @@ import {
 } from "@/integrations/issues/queries.ts";
 import { toApiError, unlessGone } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
-import { useTargetComment } from "@/lib/hooks/use-comment-anchor.ts";
+import {
+  useCommentChoice,
+  useTargetComment,
+} from "@/lib/hooks/use-comment-anchor.ts";
 
 import type { Thread } from "@/integrations/issues/api.ts";
 import type { Comment, EvidenceIssue } from "@/integrations/issues/types.ts";
@@ -41,16 +44,7 @@ export function useThreadArchive(
   const headingRef = useRef<HTMLHeadingElement>(null);
   const target = useTargetComment();
 
-  const [choice, setChoice] = useState<{
-    target: string | undefined;
-    view: View;
-  }>();
-
-  const selection = choice?.target === target ? choice?.view : undefined;
-
-  const setSelection = (view: View) => {
-    setChoice({ target, view });
-  };
+  const [selection, setSelection] = useCommentChoice<View>(target);
 
   const lookup =
     selection === undefined &&

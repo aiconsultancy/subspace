@@ -1,11 +1,11 @@
-import { useTargetComment } from "@/lib/hooks/use-comment-anchor.ts";
-import { useState } from "react";
-
-import type { Comment } from "@/integrations/issues/types.ts";
+import {
+  useCommentChoice,
+  useTargetComment,
+} from "@/lib/hooks/use-comment-anchor.ts";
 
 export type CommentFilter = "all" | "people" | "agents";
 
-type AuthorKind = Comment["actualAuthor"]["kind"];
+type AuthorKind = "human" | "agent";
 
 const defaultCommentFilter: CommentFilter = "all";
 
@@ -42,32 +42,17 @@ export function filterShowing(
 export function useCommentFilter() {
   const target = useTargetComment();
 
-  const [selection, setSelection] = useState<{
-    target: string | undefined;
-    filter: CommentFilter;
-  }>();
+  const [selection, handleFilterChange] =
+    useCommentChoice<CommentFilter>(target);
 
-  const filter =
-    selection && selection.target === target
-      ? selection.filter
-      : defaultCommentFilter;
+  const filter = selection ?? defaultCommentFilter;
 
   return {
     target,
     filter,
-    handleFilterChange: (choice: CommentFilter) => {
-      setSelection({ target, filter: choice });
-    },
+    handleFilterChange,
     handlePosted: (kind: AuthorKind) => {
-      setSelection((current) => ({
-        target,
-        filter: filterShowing(
-          current?.target === target
-            ? (current?.filter ?? defaultCommentFilter)
-            : defaultCommentFilter,
-          kind,
-        ),
-      }));
+      handleFilterChange(filterShowing(filter, kind));
     },
   };
 }

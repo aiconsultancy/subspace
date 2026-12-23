@@ -1,3 +1,4 @@
+import { NeedsAttentionBadge } from "@/components/patterns/NeedsAttentionBadge.tsx";
 import { Avatar } from "@/components/patterns/Avatar.tsx";
 import { DateText } from "@/components/patterns/DateText.tsx";
 
@@ -16,9 +17,7 @@ export function CommentAuthor({ comment }: { readonly comment: Comment }) {
       />
       <strong className="font-semibold">{author.displayName}</strong>
       {comment.needsAttention && comment.deletedAt === null ? (
-        <span className="rounded bg-muted px-2 py-0.5 font-semibold text-warning">
-          Needs attention
-        </span>
+        <NeedsAttentionBadge />
       ) : null}
       <span className="text-muted-foreground">
         <DateText

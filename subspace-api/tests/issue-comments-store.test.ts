@@ -28,6 +28,7 @@ import {
   locateCommentSqlite,
   setStatusCommentSqlite,
 } from "../src/stores/issue-comments/sqlite";
+import { classifyComment } from "../src/stores/comment-lifecycle";
 import type { CommentChange, CommentQuery } from "../src/stores/issue-comments/policy";
 import { acrossOrganisationLock, isolatedDatabase, testDatabase } from "./entra-stack";
 import { isIssueChange } from "./issue-channel";
@@ -183,6 +184,23 @@ type Engine = {
 };
 
 const id = () => crypto.randomUUID();
+
+test("keeps an agent reply visible when the parent author is outside the lookup scope", async () => {
+  const parent = id();
+  const kind = await Effect.runPromise(
+    classifyComment(
+      (ids) => {
+        expect(ids).toEqual([parent]);
+        return Effect.succeed([]);
+      },
+      { agentRank: "crew" },
+      "Ready to proceed.",
+      false,
+      parent,
+    ),
+  );
+  expect(kind).toBe("comment");
+});
 
 function plan() {
   const org = id();

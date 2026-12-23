@@ -1,3 +1,4 @@
+import { NeedsAttentionBadge } from "@/components/patterns/NeedsAttentionBadge.tsx";
 import { Markdown } from "@/components/content/index.ts";
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -46,9 +47,7 @@ export function DecisionCommentRow({
           }
         />
         {comment.needsAttention && deletedAt === null ? (
-          <span className="rounded bg-muted px-2 py-0.5 text-[13px] font-semibold text-warning">
-            Needs attention
-          </span>
+          <NeedsAttentionBadge />
         ) : null}
         {deletedAt === null ? (
           <div className="flex items-center gap-1">

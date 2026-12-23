@@ -1,7 +1,10 @@
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 
-import { useTargetComment } from "@/lib/hooks/use-comment-anchor.ts";
+import {
+  useCommentChoice,
+  useTargetComment,
+} from "@/lib/hooks/use-comment-anchor.ts";
 
 import type { ReactElement } from "react";
 import type { DecisionComment } from "@/integrations/decisions/comments.ts";
@@ -93,7 +96,7 @@ export function CommentRuns<T>(props: CommentRunsProps<T>) {
   const { root, renderThread, className } = props;
   const target = useTargetComment();
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
-  const [dismissed, setDismissed] = useState<string>();
+  const [dismissed, setDismissed] = useCommentChoice<boolean>(target);
 
   return (
     <ol className={className}>
@@ -110,10 +113,10 @@ export function CommentRuns<T>(props: CommentRunsProps<T>) {
         const linked = target !== undefined && ids.includes(target);
 
         const expanded =
-          (linked && dismissed !== target) || ids.some((id) => opened.has(id));
+          (linked && !dismissed) || ids.some((id) => opened.has(id));
 
         const toggle = () => {
-          if (linked) setDismissed(expanded ? target : undefined);
+          if (linked) setDismissed(expanded);
 
           setOpened((previous) => {
             const next = new Set(previous);

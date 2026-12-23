@@ -47,6 +47,40 @@ function replaceRoots(read: () => readonly unknown[]) {
 }
 
 describe("routine updates", () => {
+  it("reveals the same linked post again after leaving a collapsed, filtered run", async () => {
+    const link = decision + "#comment-00000000-0000-4000-8000-000000000910";
+    const { router } = await renderLive(link);
+
+    const panel = within(
+      await screen.findByRole("region", { name: "Comments" }),
+    );
+
+    const toggle = await panel.findByRole("button", { name: updates });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(toggle);
+    await userEvent.click(panel.getByRole("button", { name: /^People/u }));
+    expect(
+      panel.queryByRole("button", { name: updates }),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      await router.navigate({ href: decision });
+    });
+    await panel.findByRole("button", { name: updates });
+    await act(async () => {
+      await router.navigate({ href: link });
+    });
+    await waitFor(() => {
+      expect(panel.getByRole("button", { name: updates })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(
+        panel.getByText("Started the restart test.").closest("article"),
+      ).toHaveFocus();
+    });
+  });
+
   it("counts attention on an edited status, keeping questions and human replies visible", async () => {
     await renderLive(issue);
     const panel = await issuePanel();

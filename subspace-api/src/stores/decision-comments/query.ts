@@ -103,6 +103,8 @@ function commentSelection(scope: CommentScope, lookup: Lookup, fragments: QueryF
   `;
 }
 
+const boolSql = (value: boolean) => (value ? sql`true` : sql`false`);
+
 function insertComment(
   scope: CommentScope,
   id: string,
@@ -114,14 +116,14 @@ function insertComment(
     insert into decision_comments (id, organisation_id, decision_id, author_user_id, body,
       parent_comment_id, kind, needs_attention)
     values (${id}, ${scope.org}, ${scope.decisionId}, ${author}, ${fields.body}, ${root},
-      ${fields.kind}, ${fields.needsAttention ? sql`true` : sql`false`})
+      ${fields.kind}, ${boolSql(fields.needsAttention)})
   `;
 }
 
 function changeComment(scope: CommentScope, id: string, fields: CommentFields | null, now: SQL) {
   const change = fields
     ? sql`body = ${fields.body}, kind = ${fields.kind},
-        needs_attention = ${fields.needsAttention ? sql`true` : sql`false`}, edited_at = ${now}`
+        needs_attention = ${boolSql(fields.needsAttention)}, edited_at = ${now}`
     : sql`body = '', deleted_at = ${now}`;
   return sql`
     update decision_comments set version = version + 1, ${change}

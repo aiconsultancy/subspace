@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useCommentChoice } from "@/lib/hooks/use-comment-anchor.ts";
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { useDecisionComments } from "@/integrations/decisions/comments.ts";
@@ -40,19 +41,8 @@ export function DecisionThread({
   busy,
   write,
 }: DecisionThreadProps) {
-  const [expansion, setExpansion] = useState<{
-    target: string | undefined;
-    shown: boolean;
-  }>();
-
-  const expanded =
-    expansion?.target === linkedReply?.id && expansion?.shown !== undefined
-      ? expansion.shown
-      : linkedReply !== undefined;
-
-  const setExpanded = (shown: boolean) => {
-    setExpansion({ target: linkedReply?.id, shown });
-  };
+  const [expansion, setExpanded] = useCommentChoice<boolean>(linkedReply?.id);
+  const expanded = expansion ?? linkedReply !== undefined;
 
   const [editor, setEditor] = useState<Editor | null>(null);
   const [error, setError] = useState<string | null>(null);

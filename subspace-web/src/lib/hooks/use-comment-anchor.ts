@@ -1,5 +1,5 @@
 import { useLocation } from "@tanstack/react-router";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 
 export function useTargetComment() {
   return useLocation({
@@ -28,4 +28,21 @@ export function useCommentAnchor(id: string) {
   );
 
   return { id: `comment-${id}`, tabIndex: anchored ? -1 : undefined, ref };
+}
+
+/** Reset only the view choice on each new target, including a return to a previous link. */
+export function useCommentChoice<T>(target: string | undefined) {
+  const [choice, setChoice] = useState<{
+    target: string | undefined;
+    value: T;
+  }>();
+
+  if (choice && choice.target !== target) setChoice(undefined);
+
+  return [
+    choice?.target === target ? choice?.value : undefined,
+    (value: T) => {
+      setChoice({ target, value });
+    },
+  ] as const;
 }
