@@ -3,7 +3,7 @@ import { RowPreview } from "@/pages/issues/components/preview/RowPreview.tsx";
 
 import { OrderedRows } from "./OrderedRows.tsx";
 
-import type { IssueOrder } from "./use-issue-order.tsx";
+import type { IssueOrder } from "./use-issue-order.ts";
 import type { IssueGroupModel } from "@/pages/issues/tree.ts";
 
 /**

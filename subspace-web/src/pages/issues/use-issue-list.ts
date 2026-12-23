@@ -162,7 +162,7 @@ export function useIssueListView(
 
   return {
     model,
-    manualBacklog: manual && !withChildren ? query.project : undefined,
+    manualProject: manual && !withChildren ? query.project : undefined,
     /** The rows as read, in the list's order (the board groups them itself). */
     items,
     /** Parents named from the trackers, for sub-issues whose parent is not listed. */

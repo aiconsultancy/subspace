@@ -467,6 +467,27 @@ describe("the issue mock", () => {
 });
 
 describe("issue positions", () => {
+  it("excludes unreadable children from both tracker progress and the ordered list", async () => {
+    const hidden = storedIssue("MOB-2");
+
+    hidden.parentId = storedIssue("PLAT-20").id;
+    const complete = await call<IssueDetail>("/issues/PLAT-20");
+
+    expect(complete.body.progress?.sample.map((child) => child.id)).toContain(
+      hidden.id,
+    );
+    setPersona("viewer");
+    const scoped = await call<IssueDetail>("/issues/PLAT-20");
+
+    expect(scoped.body.progress?.total).toBe(2);
+    expect(scoped.body.progress?.sample.map((child) => child.id)).not.toContain(
+      hidden.id,
+    );
+    expect(scoped.body.children?.items.map((child) => child.id)).not.toContain(
+      hidden.id,
+    );
+  });
+
   it("keeps project and sibling positions independent through paging and rejects stale versions", async () => {
     const path = "/issues/PLAT-22";
     const sibling = { before: "PLAT-21" };

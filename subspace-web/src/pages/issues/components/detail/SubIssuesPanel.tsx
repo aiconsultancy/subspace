@@ -2,7 +2,8 @@ import { useChildren } from "@/integrations/issues/queries.ts";
 import { flatRow } from "@/pages/issues/tree.ts";
 import { IssueRow } from "@/pages/issues/components/list/IssueRow.tsx";
 
-import { useIssueOrder } from "@/pages/issues/components/list/use-issue-order.tsx";
+import { useIssueOrder } from "@/pages/issues/components/list/use-issue-order.ts";
+import { OrderNotice } from "@/pages/issues/components/list/OrderNotice.tsx";
 import { OrderedRows } from "@/pages/issues/components/list/OrderedRows.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
@@ -23,10 +24,16 @@ export function SubIssuesPanel({
   const more = useChildren(issue.identifier, paged);
   const children = (paged ? more.data : undefined) ?? first?.items ?? [];
 
-  const { order, notice } = useIssueOrder(
+  const order = useIssueOrder(
     canEdit && (!paged || more.isSuccess),
     "subIssuePosition",
-    (id) => children.find((child) => child.id === id),
+  );
+
+  const notice = (
+    <OrderNotice
+      order={order}
+      findCurrent={(id) => children.find((child) => child.id === id)}
+    />
   );
 
   if (children.length === 0) return notice;

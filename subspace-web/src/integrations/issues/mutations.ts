@@ -34,7 +34,7 @@ import {
   refreshIssueEvidenceAfterWrite,
   removeCachedEvidenceEntry,
 } from "./evidence-cache.ts";
-import { issueKeys } from "./keys.ts";
+import { issueKeys, issueOrderReads } from "./keys.ts";
 import { refreshAfterIssueWrite, refreshIssueLists } from "./post-write.ts";
 import { useSessionMutation } from "./session-mutation.ts";
 import { issueUploadsFor } from "./uploads.ts";
@@ -477,11 +477,13 @@ export function useMoveIssue() {
   });
 }
 
+export type IssueOrderScope = "projectPosition" | "subIssuePosition";
+
 interface Reorder {
   readonly issue: IssueSummary;
   readonly anchor: IssueSummary;
   readonly direction: "up" | "down";
-  readonly scope: "projectPosition" | "subIssuePosition";
+  readonly scope: IssueOrderScope;
 }
 
 /** The server owns the ranks. Read both embedded and paged lists again,
@@ -492,11 +494,7 @@ export function useReorderIssue() {
   const refresh = async ({ issue }: Reorder) => {
     await Promise.all([
       refreshAfterIssueWrite(queryClient, [issue.projectKey]),
-      queryClient.invalidateQueries({
-        queryKey: issueKeys.details,
-        predicate: ({ queryKey }) =>
-          queryKey.length === 3 || queryKey[3] === "children",
-      }),
+      queryClient.invalidateQueries(issueOrderReads),
       queryClient.invalidateQueries({ queryKey: issueKeys.activity(issue.id) }),
     ]);
   };

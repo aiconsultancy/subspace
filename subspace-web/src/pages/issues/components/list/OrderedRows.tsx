@@ -1,7 +1,7 @@
 import { Fragment } from "react";
 
 import { OrderButtons } from "./OrderButtons.tsx";
-import type { IssueOrder } from "./use-issue-order.tsx";
+import type { IssueOrder } from "./use-issue-order.ts";
 import type { ReactNode } from "react";
 import type { IssueRowModel } from "@/pages/issues/tree.ts";
 

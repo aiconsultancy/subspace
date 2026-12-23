@@ -113,11 +113,12 @@ export function IssueListSection({
           activeCount={activeCount}
         />
       ) : null}
+      {/* Reset pending move notices when the manual ordering scope changes. */}
       {instead ?? (
         <IssueList
-          key={list.manualBacklog}
+          key={list.manualProject ?? "automatic"}
           model={list.model}
-          manualBacklog={list.manualBacklog !== undefined}
+          manualProject={list.manualProject}
           error={list.error}
           refreshFailed={list.refreshFailed}
           what={what}

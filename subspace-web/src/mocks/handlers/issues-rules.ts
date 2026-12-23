@@ -235,9 +235,9 @@ function insertionIndex(rows: readonly IssueRecord[], position: unknown) {
   return problem(400, "Choose one neighbour or one end of the list.");
 }
 
-/** Check both lists before changing either. The mock can re-space all ranks
- * in memory without changing any neighbour's version or timestamp. */
-export function placeIssue(
+/** Validate both lists before committing the write. Re-space the mock ranks
+ * with the issue in one step, preserving neighbour versions and timestamps. */
+export function savePositionedIssue(
   issue: IssueRecord,
   body: Readonly<Record<string, unknown>>,
   previous?: IssueRecord,
@@ -267,10 +267,7 @@ export function placeIssue(
     const isProject = column === "projectRank";
     const position = isProject ? project : sibling;
 
-    if (!isProject && !issue.parentId) {
-      issue.subIssueRank = 0;
-      continue;
-    }
+    if (!isProject && !issue.parentId) continue;
 
     if (position === undefined && previous && (isProject || !reparented))
       continue;
@@ -292,8 +289,13 @@ export function placeIssue(
     plans.push({ column, rows });
   }
 
+  if (!issue.parentId) issue.subIssueRank = 0;
+
   for (const { column, rows } of plans)
     for (const [index, row] of rows.entries()) row[column] = index + 1;
+
+  if (previous) Object.assign(previous, issue);
+  else issueStore().issues.push(issue);
 
   return null;
 }
