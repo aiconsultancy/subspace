@@ -42,13 +42,16 @@ for file in payload.tgz source.json; do
     [[ -f $upload/$file && ! -L $upload/$file && -O $upload/$file ]] || die "Invalid uploaded $file."
 done
 
-# safe_lock PATH [FD]: whether PATH may be a cooperating writer's lock: absolute and no symbolic link, under real
-# directories owned by root (or this account, which installed runs require to be root) that nobody else may write
-# unless sticky, as /run/lock is. With FD, also that FD holds PATH's own file now: a regular file of this account's
-# that nobody else may write. Ask it before opening, and with FD once locked or adopted, before any work.
+# safe_lock PATH [FD]: whether PATH may be a cooperating writer's lock: absolute, under real directories owned by
+# root (or this account, which installed runs require to be root) that nobody else may write unless sticky, as
+# /run/lock is, and naming a regular file of this account's: never a symbolic link, pipe or other entry, which is
+# refused before anything opens it. Without FD, a missing lock is first created as a private file published by
+# link(2), which never replaces an entry another writer made meanwhile; ask it before opening.
+# With FD, also that FD holds PATH's own file now and nobody else may write it; ask it once locked or adopted, before
+# any work.
 safe_lock() {
-    local dir=${1%/*} info
-    [[ $1 == /* && ! -L $1 ]] || return 1
+    local dir=${1%/*} info fresh
+    [[ $1 == /* ]] || return 1
     while :; do
         dir=${dir:-/}
         [[ -d $dir && ! -L $dir ]] && info=$(stat -c '%u %a' -- "$dir") || return 1
@@ -57,8 +60,14 @@ safe_lock() {
         [[ $dir == / ]] && break
         dir=${dir%/*}
     done
+    if [[ -z ${2:-} && ! -e $1 && ! -L $1 ]]; then
+        fresh=$(mktemp -- "${1%/*}/.${1##*/}.XXXXXX") || return 1
+        ln -- "$fresh" "$1" 2>/dev/null || true  # Another writer's entry, if any, stays and is checked below.
+        rm -f -- "$fresh"
+    fi
+    [[ -f $1 && ! -L $1 && $(stat -c %u -- "$1") == "$EUID" ]] || return 1  # Its mode is checked once held.
     [[ -n ${2:-} ]] || return 0
-    [[ -f $1 && /proc/self/fd/$2 -ef $1 ]] && info=$(stat -L -c '%u %a' -- "/proc/self/fd/$2") || return 1
+    [[ /proc/self/fd/$2 -ef $1 ]] && info=$(stat -L -c '%u %a' -- "/proc/self/fd/$2") || return 1
     [[ ${info% *} == "$EUID" ]] && (( ! (8#${info#* } & 8#022) ))
 }
 

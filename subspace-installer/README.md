@@ -3389,10 +3389,12 @@ timers (`runtime.py maintenance`) and the Chief Engineer's lease broker
 (`lib/engineer_reapply_unit.py`, which passes both locks to the deploy
 executor).
 
-Each of them creates a missing lock without truncating it, and never replaces,
-moves or removes one. Before opening a lock, each checks that every folder
-above it is a real directory that root owns and no one else can write, unless
-the folder is sticky, as `/run/lock` is. Once the lock is held, after any wait
+Each of them creates a missing lock without truncating or replacing anything,
+and never replaces, moves or removes one. Before opening a lock, each checks
+that every folder above it is a real directory that root owns and no one else
+can write, unless the folder is sticky, as `/run/lock` is, and that the path
+names a regular file of root's, not a link, pipe or other entry. Once the lock
+is held, after any wait
 and when adopting a descriptor it inherited, each checks that the path still
 names the file it locked: a regular file of root's that no one else can write.
 A writer that finds anything else stops before it changes the fleet. These

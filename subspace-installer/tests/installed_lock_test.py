@@ -5,6 +5,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -51,9 +52,9 @@ class Folder(unittest.TestCase):
 class InstallLock(Folder):
     """install.sh's acquire_install_lock: normal, the reapply's inherited descriptor 9 and a prepared apply's."""
 
-    def run_install(self, wait=True, action="install", replace=False, fds=(), env=None):
+    def run_install(self, wait=True, action="install", replace=False, fds=(), env=None, before=""):
         program = (f"action={action} wait_for_install_lock={str(wait).lower()} installer_lock_busy=false\n" + DIE
-                   + REPLACING + function(INSTALL, "safe_lock") + function(INSTALL, "acquire_install_lock")
+                   + REPLACING + before + function(INSTALL, "safe_lock") + function(INSTALL, "acquire_install_lock")
                    + 'acquire_install_lock "$1"\n[[ /proc/self/fd/9 -ef $1 ]] && echo held\n')
         environment = {**os.environ, **(env or {}), **({"REPLACE": str(self.lock)} if replace else {})}
         return subprocess.run(["bash", "-euc", program, "install-test", str(self.lock)], capture_output=True,
@@ -65,6 +66,28 @@ class InstallLock(Folder):
         self.lock.write_text("kept\n")
         self.assertEqual(self.run_install().stdout, "held\n")
         self.assertEqual((inode(self.lock), self.lock.read_text()), (identity, "kept\n"), "never replaced or truncated")
+
+    def test_an_existing_entry_is_checked_before_it_is_opened_and_a_missing_one_never_replaces_another(self):
+        os.mkfifo(self.lock, 0o600)  # A pipe: opening it for writing would wait for a reader for ever.
+        fifo = self.run_install()
+        self.assertEqual((fifo.returncode, fifo.stdout), (1, ""))
+        self.lock.unlink()
+        self.lock.touch(mode=0o644)
+        self.lock.chmod(0o664)  # Writable by its group.
+        self.assertEqual(self.run_install().returncode, 1)
+        self.lock.unlink()
+        # Another writer creates the lock between the check and the link: its file is kept, not replaced.
+        other = self.root / "other"
+        racing = f'ln() {{ : > {other}; command ln -- {other} "$3"; command ln "$@"; }}\n'
+        made = self.run_install(before=racing)
+        self.assertEqual(made.stdout, "held\n", made.stderr)
+        self.assertEqual(inode(self.lock), inode(other), "the other writer's file, kept")
+        self.assertEqual([path.name for path in self.root.iterdir() if path.name.startswith(".")], [],
+                         "no private file left behind")
+        self.lock.unlink()
+        piped = self.run_install(before=f'ln() {{ mkfifo -- "$3"; command ln "$@"; }}\n')
+        self.assertEqual((piped.returncode, piped.stdout), (1, ""))
+        self.assertTrue(stat.S_ISFIFO(os.lstat(self.lock).st_mode), "refused, and left as it was")
 
     def test_a_held_lock_is_contention(self):
         with self.held():
@@ -144,6 +167,12 @@ class SetupLock(Folder):
         unsafe = self.run_take()
         self.assertEqual((unsafe.returncode, self.lock.exists()), (1, False), unsafe.stderr)
 
+    def test_a_pipe_at_the_setup_lock_is_refused_before_it_is_opened(self):
+        os.mkfifo(self.lock, 0o600)
+        refused = self.run_take()
+        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+        self.assertTrue(stat.S_ISFIFO(os.lstat(self.lock).st_mode))
+
     def test_the_launcher_adopts_descriptor_8_only_while_the_path_names_it(self):
         self.lock.touch(mode=0o600)
         handle = os.open(self.lock, os.O_RDWR)
@@ -193,14 +222,18 @@ class SetupInputsLock(Folder):
                 self.fail("never entered")
         self.assertFalse(self.lock.exists())
 
-    def test_an_inherited_lock_is_adopted_only_while_the_path_names_it(self):
+    def test_an_inherited_lock_is_adopted_only_while_the_path_names_it_with_its_private_mode(self):
         self.lock.touch(mode=0o600)
-        for replace in (False, True):
+        for replace in (False, True, "mode"):
             with self.subTest(replace=replace):
                 descriptor = os.open(self.lock, os.O_RDWR)
                 try:
                     with patch.dict(os.environ, {"SUBSPACE_SETUP_LOCK_FD": str(descriptor)}):
-                        if replace:
+                        if replace == "mode":
+                            self.lock.chmod(0o644)  # Readable by others: not as the launcher leaves it.
+                            with self.assertRaisesRegex(setup_inputs.Refused, "not this account's setup lock"):
+                                setup_inputs.adopt_inherited_lock(self.lock)
+                        elif replace:
                             with self.replacing(), self.assertRaisesRegex(setup_inputs.Refused, "replaced"):
                                 setup_inputs.adopt_inherited_lock(self.lock)
                         else:

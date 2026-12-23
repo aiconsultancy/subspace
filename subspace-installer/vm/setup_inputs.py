@@ -48,9 +48,11 @@ def protected_parents(path):
 
 
 def is_path_file(descriptor, path):
-    """Whether descriptor holds path's own file now: a regular file of this account's, path no symbolic link."""
+    """Whether descriptor holds path's own file now: a regular file of this account's that only it may use (0600, as
+    the launcher and receiver leave it), path no symbolic link."""
     opened, current = os.fstat(descriptor), os.stat(path, follow_symlinks=False)
-    return stat.S_ISREG(current.st_mode) and os.path.samestat(opened, current) and opened.st_uid == os.getuid()
+    return (stat.S_ISREG(current.st_mode) and os.path.samestat(opened, current) and opened.st_uid == os.getuid()
+            and not opened.st_mode & 0o077)
 
 
 def adopt_inherited_lock(path):
@@ -90,6 +92,8 @@ def lock(path, waiting):
     try:
         if os.fstat(descriptor).st_uid != os.getuid():
             raise Refused(f"The lock {path} belongs to another account: remove it, then run setup again.")
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise Refused(f"The lock {path} is not a regular file.")
         os.fchmod(descriptor, 0o600)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
