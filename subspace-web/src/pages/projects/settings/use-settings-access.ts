@@ -20,13 +20,13 @@ export function useSettingsAccess(project: Project) {
     (project.access?.canManageSettings ??
       ((me.isAdmin || lead) && canEditWorkIn(identity, project)));
 
-  // Archived projects advertise no edit capabilities. Recovery follows the archive endpoint's separate rules.
-  const canArchive =
-    (me.isAdmin || (lead && me.initiativeAccessMode === "organisation")) &&
-    (editable || project.archived);
+  const adminOrLeadInOrganisationMode =
+    me.isAdmin || (lead && me.initiativeAccessMode === "organisation");
 
   return {
-    canArchive,
+    canAssign: editable && me.kind === "human" && adminOrLeadInOrganisationMode,
+    // Archived projects advertise no edit capabilities. Recovery follows the archive endpoint's separate rules.
+    canArchive: adminOrLeadInOrganisationMode && (editable || project.archived),
     editable,
     initiative,
     canManageRepositories: editable && me.isAdmin,

@@ -22,6 +22,9 @@ export interface ProjectProgress {
 /** A file attached to a project rather than one of its issues. */
 export type ProjectAttachment = components["schemas"]["ProjectAttachment"];
 
+export type ProjectAssignment =
+  operations["projects.assignProject"]["requestBody"]["content"]["application/json"];
+
 export type ProjectUpdate =
   operations["projects.updateProject"]["requestBody"]["content"]["application/json"];
 

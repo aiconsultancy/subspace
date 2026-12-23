@@ -5,6 +5,7 @@ import { everyone } from "@/mocks/fixtures/people.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
+import { readableInitiatives } from "./admin.ts";
 import { policyChanges } from "./approval-policy.ts";
 import { writable } from "./project-guard.ts";
 import { saveProject } from "./project-store.ts";
@@ -22,7 +23,7 @@ function archive(archived: boolean) {
     const project = writable(
       params.reference,
       isRecord(body) ? body["version"] : null,
-      true,
+      "archive",
     );
 
     if (project instanceof Response) return project;
@@ -131,6 +132,50 @@ function update(project: Project, body: Record<string, unknown>) {
 }
 
 export const handlers = [
+  http.put<Params>(
+    `${path}/initiative`,
+    mockRoute(async ({ params, request }) => {
+      const body: unknown = await request.json();
+
+      if (!isRecord(body)) return problem(400, "Expected project assignment.");
+      const version = body["version"];
+
+      if (
+        typeof version !== "number" ||
+        !Number.isInteger(version) ||
+        version < 1 ||
+        version > 2_147_483_647
+      )
+        return problem(400, "Supply the current project version.");
+
+      const project = writable(params.reference, version, "assign");
+
+      if (project instanceof Response) return project;
+
+      const initiativeId = body["initiativeId"];
+
+      if (
+        initiativeId !== project.initiativeId &&
+        (Object.keys(project.humanApprovalApprovers).length > 0 ||
+          Object.keys(project.humanApprovalRules).length > 0)
+      )
+        return problem(409, "Clear named approvers before moving the project.");
+
+      if (
+        initiativeId !== null &&
+        (typeof initiativeId !== "string" ||
+          !readableInitiatives().some(
+            (item) =>
+              item.id === initiativeId &&
+              !item.archived &&
+              (item.status === "active" || item.status === "planned"),
+          ))
+      )
+        return problem(400, "Select an active or planned initiative.");
+
+      return HttpResponse.json(saveProject(project, { initiativeId }));
+    }),
+  ),
   http.put<Params>(
     path,
     mockRoute(async ({ params, request }) => {

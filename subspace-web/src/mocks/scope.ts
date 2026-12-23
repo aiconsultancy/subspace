@@ -82,6 +82,7 @@ function organisationAccess(admin: boolean) {
 
 function directProjectAccess(project: Project) {
   if (
+    project.initiativeId === null ||
     accessMode() !== "scoped" ||
     !signedInPerson().contributingProjectKeys?.includes(project.key)
   )
@@ -158,10 +159,12 @@ export function readableProjects(): Project[] {
 
     if (access) return [{ ...project, access }];
 
-    return project.initiativeId !== null &&
-      initiativeAccess(project.initiativeId) !== undefined
-      ? [project]
-      : [];
+    if (project.initiativeId === null)
+      return accessMode() === "organisation" || signedInPerson().isAdmin
+        ? [project]
+        : [];
+
+    return initiativeAccess(project.initiativeId) ? [project] : [];
   });
 }
 
