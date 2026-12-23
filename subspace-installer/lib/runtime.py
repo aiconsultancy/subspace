@@ -174,6 +174,7 @@ OPUS_SOL_COMPACTION_INPUT_LIMIT = 941_176
 LONG_CONTEXT_MODELS = {
     "claude-fable-5-2": (1_000_000, 882_352),
     "claude-opus-5-5": (1_000_000, OPUS_SOL_COMPACTION_INPUT_LIMIT),
+    "claude-opus-5-6": (1_000_000, OPUS_SOL_COMPACTION_INPUT_LIMIT),
     "gpt-6.2-sol": (1_050_000, OPUS_SOL_COMPACTION_INPUT_LIMIT),
 }
 OPENCODE_PDF_MODELS = {
@@ -2623,7 +2624,8 @@ def model_provider(cfg, family, models):
     catalogue = {model: {"name": model} for model in models}
     # An unrecognised custom model keeps its provider defaults.
     for model, entry in catalogue.items():
-        if model in {"claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "gpt-5.4", "gpt-6.2-sol"}:
+        if model in {"claude-fable-5-2", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5",
+                     "gpt-5.4", "gpt-6.2-sol", "gpt-6.3-astra"}:
             inputs = ["text", "image"]
             if (family, model) in OPENCODE_PDF_MODELS:
                 inputs.append("pdf")

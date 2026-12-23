@@ -5,8 +5,8 @@ mise amd64 2026.11.5 jdx/mise mise-v2026.11.5-linux-x64 7a5b051d6f17d335c502f804
 mise arm64 2026.11.5 jdx/mise mise-v2026.11.5-linux-arm64 3cb907fc1d3f033afab40b4a8efca4fd71440bf91b63bfca3beb3302b0f3a6d5 -
 opencode amd64 2.3.2 anomalyco/opencode opencode-linux-x64-baseline.tar.gz 563b5d663637226b6e3bb4bb6803281bc39b0d2cd88db06d674b6420aab009b0 opencode
 opencode arm64 2.3.2 anomalyco/opencode opencode-linux-arm64.tar.gz 9d10185acdb72336e086e699ca363a6065f410fd3c1caed0dc8046e95ac06ccb opencode
-cli-proxy-api amd64 8.1.29 router-for-me/CLIProxyAPI CLIProxyAPI_8.1.29_linux_amd64_no-plugin.tar.gz 0f45577270319665621631090eb806849d4b4455c8abc5356546f2921b392ecb cli-proxy-api
-cli-proxy-api arm64 8.1.29 router-for-me/CLIProxyAPI CLIProxyAPI_8.1.29_linux_aarch64_no-plugin.tar.gz c26684054e15d36c8ecda54385a487a342a662da95db0ef1a5e0248e3b617cfb cli-proxy-api
+cli-proxy-api amd64 8.1.36 router-for-me/CLIProxyAPI CLIProxyAPI_8.1.36_linux_amd64_no-plugin.tar.gz ae206e2bcbc43dd935f1938b5518d9e52de5d0a73146eaabe7872a3675b44f6d cli-proxy-api
+cli-proxy-api arm64 8.1.36 router-for-me/CLIProxyAPI CLIProxyAPI_8.1.36_linux_aarch64_no-plugin.tar.gz bd8be5280db4972b0766e0b8da8ae5ed06a957e5de1de21bff89a87ab2d5cd2c cli-proxy-api
 agentsview amd64 0.51.0 kenn-io/agentsview agentsview_0.51.0_linux_amd64.tar.gz da370af547cf244d7365ffb59625f9d28a0c7b85ba66b3fc58fae5f7c409283a agentsview
 agentsview arm64 0.51.0 kenn-io/agentsview agentsview_0.51.0_linux_arm64.tar.gz 51986982082b1258f4f309ac4857910bec169033783e336bc43f943e982d1818 agentsview
 mesij amd64 0.1.0 withakay/mesij mesij_0.1.0_linux_amd64.tar.gz 1d384f032e2a92ec61b53a22085365fb902837f79256a66a57c7200478be28ec mesij
