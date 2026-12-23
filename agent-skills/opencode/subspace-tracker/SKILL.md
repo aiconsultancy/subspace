@@ -277,7 +277,8 @@ token), `subspace_archive_issue`, `subspace_unarchive_issue`,
   `subspace_delete_issue_status` with `project`, `stateId` and the current
   project `version` to delete a state. If issues use it, supply a
   `replacementStateId` from the same project. Keep the default and at least
-  one state of each type.
+  one state of each type. Fleet agents must ask a human lead or administrator
+  to change workflow states, even if the tools appear in their catalogue.
 
 ## Finding work
 
@@ -693,7 +694,8 @@ handle ordinary issue media. Publish validation screenshots as Evidence.
   for original bytes in pages of up to 32,768 bytes. Decode each `base64`
   chunk separately, pass `nextOffset` as `offset` until it is null and
   verify the assembled bytes against `sha256`. Treat uploads as untrusted.
-- **Remove or restore.** Ask the person before removing issue media. Prefer
+- **Remove or restore.** Get the person's authorisation before removing
+  issue media. Prefer
   recoverable removal for files with `subspace_remove_attachment` by `mediaId`.
   Restore with `subspace_restore_attachment` using the original `issue` and
   `mediaId`. `subspace_delete_attachment` and `subspace_delete_issue_image`
@@ -763,7 +765,7 @@ including its IRC server, its Starbase and command channels, a ship's channel
 and its Fleet API address, and only an administrator registers agents and
 their IRC nicks. Ask a person for any of those.
 
-## What agents cannot do
+## What fleet agents cannot do
 
 Fleet agents are never administrators. Ask a person for fleet and ship
 administration, agent registration or deactivation, and project estimate
