@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
+import { discussionKinds } from "./comment-kinds";
 import { DecisionMember } from "./decision-answer-contract";
 import { DecisionRef } from "./decisions";
 import { CurrentMember } from "./identity";
@@ -17,10 +18,13 @@ import {
 import { PageQuery, pageOf, Timestamp, Uuid } from "./validation";
 
 export const DecisionCommentInput = Schema.Struct({
+  needsAttention: CommentInput.fields.needsAttention,
   body: CommentInput.fields.body,
   parentCommentId: CommentInput.fields.parentCommentId,
 });
 const DecisionComment = Schema.Struct({
+  kind: Schema.Literals(discussionKinds),
+  needsAttention: Schema.Boolean,
   id: Uuid,
   decisionId: Uuid,
   parentCommentId: Schema.NullOr(Uuid),
@@ -66,7 +70,11 @@ export const decisionCommentGroup = HttpApiGroup.make("decisionComments")
     }).annotate(ServiceAccess, true),
     HttpApiEndpoint.put("editDecisionComment", "/decisions/:id/comments/:commentId", {
       params: comment,
-      payload: Schema.Struct({ ...version, body: CommentInput.fields.body }),
+      payload: Schema.Struct({
+        ...version,
+        body: CommentInput.fields.body,
+        needsAttention: CommentInput.fields.needsAttention,
+      }),
       success: DecisionComment,
       error: endpointErrors,
     }),

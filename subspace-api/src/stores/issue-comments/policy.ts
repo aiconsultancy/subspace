@@ -9,7 +9,7 @@ import type {
   ResolveComment,
   StatusComment,
 } from "../../issue-contract";
-import { markdownMentions, validatedMentionsWith } from "../../mentions";
+import { validatedMentionsWith } from "../../mentions";
 import {
   ascendingTimeKey,
   byKey,
@@ -22,7 +22,11 @@ import {
 import { problem } from "../../problems";
 import { person } from "../../projects";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
-import { commentContentsWith, prepareCommentChangeWith } from "../comment-lifecycle";
+import {
+  classifyComment,
+  commentContentsWith,
+  prepareCommentChangeWith,
+} from "../comment-lifecycle";
 import { issueActivityInput } from "../issue-activity/activity";
 import { readIssueProjectForWriteWith } from "../project-access/policy";
 import { activityDto } from "../issue-summary/summary";
@@ -352,23 +356,6 @@ function prepareCommentWrite(
   });
 }
 
-function classifyComment(
-  store: IssueCommentStore,
-  author: Member,
-  body: string,
-  needsAttention: boolean,
-  parentAuthor?: string,
-) {
-  return Effect.gen(function* () {
-    if (!author.agentRank || needsAttention) return "comment" as const;
-    const ids = markdownMentions(body).map(({ userId }) => userId);
-    if (parentAuthor) ids.push(parentAuthor);
-    if (!ids.length) return "update" as const;
-    const people = yield* store.mentionPeople(ids);
-    return people.some((person) => !person.agentRank) ? ("comment" as const) : ("update" as const);
-  });
-}
-
 export function createCommentWith(
   store: IssueCommentStore,
   member: Member,
@@ -394,7 +381,13 @@ export function createCommentWith(
     return yield* insertCommentWith(store, actor, issue, {
       body: payload.body,
       parentCommentId: payload.parentCommentId ?? null,
-      kind: yield* classifyComment(store, member, payload.body, needsAttention, parentAuthor),
+      kind: yield* classifyComment(
+        store.mentionPeople,
+        member,
+        payload.body,
+        needsAttention,
+        parentAuthor,
+      ),
       needsAttention,
     });
   });
@@ -548,7 +541,7 @@ function applyCommentChange(
           comment.kind === "status"
             ? "status"
             : yield* classifyComment(
-                store,
+                store.mentionPeople,
                 actor,
                 plan.body,
                 needsAttention,

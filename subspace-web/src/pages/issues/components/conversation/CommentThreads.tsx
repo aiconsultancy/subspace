@@ -1,15 +1,18 @@
+import { CommentRuns } from "@/components/patterns/CommentRuns.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 
 import { CommentThread } from "./CommentThread.tsx";
 import { CommentWriter } from "./CommentWriter.tsx";
 import { ThreadNotice } from "./ThreadNotice.tsx";
-import { commentFilters, filterThreads } from "./comment-filter.ts";
+
+import { filterChoices, filterThreads, isStatus } from "./comment-filter.ts";
 import { commentOrders, orderThreads } from "./thread-order.ts";
 
-import type { CommentFilter } from "./comment-filter.ts";
 import type { Conversation } from "./use-conversation.ts";
 import type { Thread } from "@/integrations/issues/api.ts";
 import type { CommentOrder } from "@/lib/comment-order.ts";
+
+type CommentFilter = ReturnType<typeof filterChoices>[number]["id"];
 
 export interface CommentThreadsProps {
   readonly threads: readonly Thread[];
@@ -59,7 +62,24 @@ export function CommentThreads({
   const { archive } = conversation;
   const { archived, headingRef, supported, handleSelect } = archive;
   const threads = archived ? (archive.threads ?? []) : active;
-  const shown = orderThreads(filterThreads(threads, filter), order);
+  const shown = new Set(filterThreads(threads, filter));
+
+  const ordered = orderThreads(threads, order);
+
+  const statuses = ordered.filter(
+    (thread) => shown.has(thread) && isStatus(thread),
+  );
+
+  const renderThread = (thread: Thread, hidden: boolean) => (
+    <CommentThread
+      key={thread.root.id}
+      hidden={hidden}
+      thread={thread}
+      conversation={conversation}
+      canDiscuss={canDiscuss}
+      userId={userId}
+    />
+  );
 
   const empty = archived
     ? archiveEmpty(archive.threads)
@@ -81,10 +101,7 @@ export function CommentThreads({
         </h4>
         <ToggleTabs
           label="Whose comments"
-          items={commentFilters.map((choice) => ({
-            ...choice,
-            count: filterThreads(threads, choice.id).length,
-          }))}
+          items={filterChoices(threads)}
           current={filter}
           onSelect={onFilterChange}
         />
@@ -111,23 +128,30 @@ export function CommentThreads({
       </div>
       <ThreadNotice conversation={conversation} />
       {order === "newest" ? writer : null}
-      {shown.length === 0 ? (
+      {statuses.length > 0 ? (
+        <section
+          aria-label="Status threads"
+          className="rounded-lg border border-line bg-card px-3 pt-3"
+        >
+          <h5 className="text-sm font-semibold text-strong">
+            {archived ? "Archived statuses" : "Current status"}
+          </h5>
+          <ol>{statuses.map((thread) => renderThread(thread, false))}</ol>
+        </section>
+      ) : null}
+      {shown.size === 0 ? (
         <p className="text-[13px] text-muted-foreground empty:hidden">
           {empty}
         </p>
-      ) : (
-        <ol className="flex flex-col">
-          {shown.map((thread) => (
-            <CommentThread
-              key={thread.root.id}
-              thread={thread}
-              conversation={conversation}
-              canDiscuss={canDiscuss}
-              userId={userId}
-            />
-          ))}
-        </ol>
-      )}
+      ) : null}
+      <CommentRuns
+        className="flex flex-col"
+        items={ordered}
+        root={(thread) => thread.root}
+        replies={(thread) => thread.replies}
+        visible={(thread) => shown.has(thread) && !isStatus(thread)}
+        renderThread={renderThread}
+      />
       {order === "oldest" ? writer : null}
     </div>
   );

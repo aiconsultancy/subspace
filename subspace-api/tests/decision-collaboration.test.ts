@@ -314,6 +314,84 @@ for (const engine of ["sqlite", "postgres"] as const) {
         }
       });
 
+      test("classifies discussion on create and edit without hiding requests for a person", async () => {
+        const { recorder, dispatcher, reader, json, mcp } = fixture;
+        const decision = await create();
+        const discussion = `${path(decision)}/comments`;
+        const body = "Two checks passed.";
+        const routine = (await mcp(recorder, "subspace_create_decision_comment", {
+          decisionId: decision.identifier,
+          body,
+        })) as Comment;
+        expect(routine).toMatchObject({ kind: "update", needsAttention: false });
+        const item = `${discussion}/${routine.id}`;
+        const edit = (version: number, fields: object, code = 200) =>
+          json<Comment>(code, recorder, item, "PUT", { version, body, ...fields });
+        expect(await edit(1, { needsAttention: true })).toMatchObject({
+          kind: "comment",
+          needsAttention: true,
+          version: 2,
+        });
+        expect(await edit(2, {})).toMatchObject({ version: 2, needsAttention: true });
+        await edit(1, { needsAttention: false }, 409);
+        await edit(2, { needsAttention: "yes" }, 400);
+        expect(await edit(2, { body: "Please review." })).toMatchObject({
+          version: 3,
+          kind: "comment",
+          needsAttention: true,
+        });
+        expect(
+          await edit(3, {
+            needsAttention: false,
+            body: `@[Alex](member:${reader.id}) please review.`,
+          }),
+        ).toMatchObject({
+          kind: "comment",
+          needsAttention: false,
+          version: 4,
+        });
+        expect(
+          await edit(4, { body: `@[Recorder](member:${dispatcher.id}) completed.` }),
+        ).toMatchObject({
+          kind: "update",
+          needsAttention: false,
+          version: 5,
+        });
+        expect(await json(200, reader, item)).toMatchObject({ kind: "update", version: 5 });
+        const person = await json<Comment>(201, reader, discussion, "POST", { body });
+        expect(person).toMatchObject({ kind: "comment", needsAttention: false });
+        const reply = await json<Comment>(201, recorder, discussion, "POST", {
+          body,
+          parentCommentId: person.id,
+        });
+        expect(reply).toMatchObject({ kind: "comment" });
+        expect(
+          await json(200, recorder, `${discussion}/${reply.id}`, "PUT", {
+            body: "Updated.",
+            version: 1,
+          }),
+        ).toMatchObject({ kind: "comment", version: 2 });
+        expect(
+          await json(201, dispatcher, discussion, "POST", { body, parentCommentId: routine.id }),
+        ).toMatchObject({ kind: "update" });
+        expect(
+          await mcp(recorder, "subspace_create_decision_comment", {
+            decisionId: decision.id,
+            body,
+            needsAttention: true,
+          }),
+        ).toMatchObject({ kind: "comment", needsAttention: true });
+        expect(
+          await mcp(reader, "subspace_list_decision_comments", { decisionId: decision.id }),
+        ).toMatchObject({
+          items: [
+            { kind: "update", replyCount: 1 },
+            { kind: "comment", replyCount: 1 },
+            { kind: "comment", needsAttention: true },
+          ],
+        });
+      });
+
       test("threads comments, preserves versions and sends only new mentions on edit", async () => {
         const { admin, assignee, maker, reader, recorder, dispatcher, json, mcp } = fixture;
         const proposed = await create({

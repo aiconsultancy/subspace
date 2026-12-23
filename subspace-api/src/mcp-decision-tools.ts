@@ -60,7 +60,7 @@ export const decisionTools = {
     (member, { decisionId, ...query }) => listDecisionComments(member, decisionId, query),
   ),
   subspace_create_decision_comment: tool(
-    "Comment on a decision or reply to a root comment using parentCommentId, when a person needs to read or act on it. Not for acknowledgements or unchanged state.",
+    "Comment on a decision or reply to a root comment using parentCommentId, when a person needs to read or act on it. Set needsAttention when asking a person to act. Agent posts without attention, a human mention or a reply to a person are grouped as updates. Not for acknowledgements or unchanged state.",
     false,
     Schema.Struct({ ...decision, ...DecisionCommentInput.fields }),
     (member, { decisionId, ...input }) => createDecisionComment(member, decisionId, input),

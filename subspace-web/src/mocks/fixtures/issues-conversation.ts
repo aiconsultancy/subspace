@@ -2,11 +2,14 @@
 import { decisionId } from "./decisions.ts";
 import { sampleFiles } from "./files.ts";
 
+import type { Comment } from "@/integrations/issues/types.ts";
 import type { PersonKey } from "./issues.ts";
 
 export interface CommentSeed {
   readonly id: string;
   readonly issue: string;
+  readonly kind?: Comment["kind"];
+  readonly needsAttention?: boolean;
   /** The root comment's id, for a reply. */
   readonly parent?: string;
   readonly author: PersonKey;
@@ -74,6 +77,55 @@ export const commentSeeds: readonly CommentSeed[] = [
     author: "lynx",
     body: "Lists refresh after a change in under a second on the test project.",
     at: "2026-12-02T14:00:00Z",
+  },
+  {
+    id: commentId(7),
+    issue: "PLAT-3",
+    author: "lynx",
+    kind: "status",
+    body: "The stream reconnects after a network drop. Testing a longer outage now.",
+    at: "2026-12-01T10:00:00Z",
+    editedAt: "2026-12-01T11:23:00Z",
+  },
+  {
+    id: commentId(8),
+    issue: "PLAT-3",
+    author: "rui",
+    parent: commentId(7),
+    body: "Can you check whether queued events arrive in order?",
+    at: "2026-12-01T11:24:00Z",
+  },
+  {
+    id: commentId(9),
+    issue: "PLAT-3",
+    author: "lynx",
+    kind: "update",
+    body: "Paused the test connection for one minute.",
+    at: "2026-12-01T11:28:00Z",
+  },
+  {
+    id: commentId(10),
+    issue: "PLAT-3",
+    author: "lynx",
+    kind: "update",
+    body: "Queued five changes during the outage.",
+    at: "2026-12-01T11:29:00Z",
+  },
+  {
+    id: commentId(11),
+    issue: "PLAT-3",
+    author: "lynx",
+    kind: "update",
+    body: "All five events arrived in order.",
+    at: "2026-12-01T11:31:00Z",
+  },
+  {
+    id: commentId(12),
+    issue: "PLAT-3",
+    author: "perseus",
+    needsAttention: true,
+    body: "Should we also test a five-minute outage before release?",
+    at: "2026-12-01T11:34:00Z",
   },
 ];
 

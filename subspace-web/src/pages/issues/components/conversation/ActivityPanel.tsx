@@ -3,7 +3,7 @@ import { Panel } from "@/components/patterns/Panel.tsx";
 
 import { ActivityList } from "./ActivityList.tsx";
 import { CommentThreads } from "./CommentThreads.tsx";
-import { useCommentFilter } from "./comment-filter.ts";
+import { useCommentFilter } from "@/lib/hooks/use-comment-filter.ts";
 import { useThreadOrder } from "./thread-order.ts";
 import { useConversation } from "./use-conversation.ts";
 
@@ -33,7 +33,11 @@ export function ActivityPanel({
 }: ActivityPanelProps) {
   const comments = useCommentFilter();
   const { order, handleOrderChange } = useThreadOrder();
-  const conversation = useConversation(issue, states, comments.handlePosted);
+
+  const conversation = useConversation(issue, states, (comment) => {
+    comments.handlePosted(comment.actualAuthor.kind);
+  });
+
   const { lines, threads, problem } = conversation;
 
   if (problem)

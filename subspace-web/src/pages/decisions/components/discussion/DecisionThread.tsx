@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useCommentChoice } from "@/lib/hooks/use-comment-anchor.ts";
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { useDecisionComments } from "@/integrations/decisions/comments.ts";
@@ -20,7 +21,8 @@ type Editor = { readonly body: string } & (
 interface DecisionThreadProps {
   readonly project: string;
   readonly root: DecisionComment;
-  readonly linkedReply?: string | undefined;
+  readonly hidden: boolean;
+  readonly linkedReply?: DecisionComment | undefined;
   readonly user: string;
   readonly administrator: boolean;
   readonly writable: boolean;
@@ -31,6 +33,7 @@ interface DecisionThreadProps {
 export function DecisionThread({
   project,
   root,
+  hidden,
   linkedReply,
   user,
   administrator,
@@ -38,25 +41,21 @@ export function DecisionThread({
   busy,
   write,
 }: DecisionThreadProps) {
-  const [expansion, setExpansion] = useState<{
-    target: string | undefined;
-    shown: boolean;
-  }>();
-
-  const expanded =
-    expansion?.target === linkedReply && expansion?.shown !== undefined
-      ? expansion.shown
-      : linkedReply !== undefined;
-
-  const setExpanded = (shown: boolean) => {
-    setExpansion({ target: linkedReply, shown });
-  };
+  const [expansion, setExpanded] = useCommentChoice<boolean>(linkedReply?.id);
+  const expanded = expansion ?? linkedReply !== undefined;
 
   const [editor, setEditor] = useState<Editor | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<DecisionComment | null>(null);
   const replies = useDecisionComments(root.decisionId, root.id, expanded);
-  const rows = replies.data?.items ?? [];
+  const loaded = replies.data?.items ?? [];
+
+  const rows =
+    replies.data?.more &&
+    linkedReply &&
+    !loaded.some((item) => item.id === linkedReply.id)
+      ? [...loaded, linkedReply]
+      : loaded;
 
   function edit(comment: DecisionComment) {
     setError(null);
@@ -118,7 +117,7 @@ export function DecisionThread({
   }
 
   return (
-    <li className="flex min-w-0 flex-col gap-2">
+    <li hidden={hidden} className="flex min-w-0 flex-col gap-2">
       {row(root)}
       <div className="flex flex-wrap gap-1">
         {root.replyCount > 0 ? (

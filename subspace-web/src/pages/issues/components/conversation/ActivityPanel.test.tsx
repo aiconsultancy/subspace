@@ -35,15 +35,19 @@ describe("the conversation", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows people's comments first, counting each kind's threads", async () => {
-    const { panel } = await activity();
+  it("opens on all threads and keeps the people filter available", async () => {
+    const { panel, user } = await activity();
     const whose = within(panel).getByRole("group", { name: "Whose comments" });
 
+    expect(
+      within(whose).getByRole("button", { name: /^All/u }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(within(panel).getByText(/sends a keepalive/u)).toBeVisible();
+    await user.click(within(whose).getByRole("button", { name: /^People/u }));
     expect(
       within(whose).getByRole("button", { name: /^People/u }),
     ).toHaveAttribute("aria-pressed", "true");
     expect(whose).toHaveTextContent("All3People2Agents1");
-    expect(within(panel).getByText(/Should the stream share/u)).toBeVisible();
     expect(
       within(panel).queryByText(/sends a keepalive/u),
     ).not.toBeInTheDocument();
@@ -75,6 +79,9 @@ describe("the conversation", () => {
       { timeout: 4000 },
     );
 
+    await userEvent.click(
+      await within(panel).findByRole("button", { name: /^People/u }),
+    );
     await expect(
       within(panel).findByText("No comments from people yet."),
     ).resolves.toBeInTheDocument();

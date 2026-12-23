@@ -29,6 +29,9 @@ export function liveTestTransport() {
     transport,
     /** The project keys the newest connection watches. */
     watched: () => streams.at(-1)?.projectKeys ?? [],
+    reconnect: () => {
+      streams.at(-1)?.onEvent({ event: "ready", data: "{}", id: null });
+    },
     decisionChanged: () => {
       streams
         .at(-1)

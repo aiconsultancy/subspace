@@ -1,5 +1,11 @@
+import {
+  commentFilters,
+  showsAuthor,
+  useCommentFilter,
+} from "@/lib/hooks/use-comment-filter.ts";
+import { CommentRuns } from "@/components/patterns/CommentRuns.tsx";
 import { useDecisionComment } from "@/integrations/decisions/comments.ts";
-import { useTargetComment } from "@/lib/hooks/use-comment-anchor.ts";
+
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
@@ -35,17 +41,41 @@ export function DecisionDiscussion({
     add,
   } = useDecisionDiscussion(decision);
 
-  const target = useTargetComment();
+  const { target, filter, handleFilterChange, handlePosted } =
+    useCommentFilter();
 
   const linkedComment = useDecisionComment(
     decision.id,
     supported ? target : undefined,
   );
 
+  const items = comments.data?.items ?? [];
+  const linked = linkedComment.data;
+  const parent = linked?.parentCommentId;
+
+  const missingParent = useDecisionComment(
+    decision.id,
+    comments.data?.more && parent && !items.some((item) => item.id === parent)
+      ? parent
+      : undefined,
+  );
+
+  const extra = parent ? missingParent.data : linked;
+
+  const loaded =
+    comments.data?.more && extra && !items.some((item) => item.id === extra.id)
+      ? [...items, extra]
+      : items;
+
   if (!supported || failure?.kind === "notFound") return null;
 
-  const items = comments.data?.items ?? [];
-  const roots = order === "newest" ? items.toReversed() : items;
+  const roots = order === "newest" ? loaded.toReversed() : loaded;
+
+  const filters = commentFilters.map((choice) => ({
+    ...choice,
+    count: roots.filter((item) => showsAuthor(choice.id, item.author.kind))
+      .length,
+  }));
 
   const composer = writable ? (
     <DiscussionForm
@@ -57,7 +87,9 @@ export function DecisionDiscussion({
       notice={notice}
       onChange={setDraft}
       onSubmit={() => {
-        void add();
+        void add(() => {
+          handlePosted(me.kind);
+        });
       }}
     />
   ) : (
@@ -68,7 +100,13 @@ export function DecisionDiscussion({
 
   return (
     <Panel title="Comments">
-      <div className="flex justify-end">
+      <div className="flex flex-wrap justify-between gap-2">
+        <ToggleTabs
+          label="Whose comments"
+          items={filters}
+          current={filter}
+          onSelect={handleFilterChange}
+        />
         <ToggleTabs
           label="Comment order"
           items={orders}
@@ -92,25 +130,32 @@ export function DecisionDiscussion({
       {comments.isSuccess && items.length === 0 ? (
         <p className="text-sm text-muted-foreground">No comments yet.</p>
       ) : null}
-      <ol className="flex flex-col gap-3">
-        {roots.map((root) => (
+      {items.length > 0 &&
+      !roots.some((root) => showsAuthor(filter, root.author.kind)) ? (
+        <p className="text-sm text-muted-foreground">
+          No threads match this filter.
+        </p>
+      ) : null}
+      <CommentRuns
+        visible={(item) => showsAuthor(filter, item.author.kind)}
+        className="flex flex-col gap-3"
+        items={roots}
+        root={(item) => item}
+        renderThread={(root, hidden) => (
           <DecisionThread
             key={root.id}
+            hidden={hidden}
             project={decision.projectKey}
             root={root}
-            linkedReply={
-              linkedComment.data?.parentCommentId === root.id
-                ? target
-                : undefined
-            }
+            linkedReply={parent === root.id ? linked : undefined}
             user={me.userId}
             administrator={me.isAdmin}
             writable={writable}
             busy={busy}
             write={write}
           />
-        ))}
-      </ol>
+        )}
+      />
       {comments.data?.more ? (
         <p className="text-sm text-muted-foreground">
           Only the first 2,000 comments are shown.

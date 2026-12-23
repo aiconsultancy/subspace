@@ -1,3 +1,4 @@
+import { NeedsAttentionBadge } from "@/components/patterns/NeedsAttentionBadge.tsx";
 import { Markdown } from "@/components/content/index.ts";
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -45,6 +46,9 @@ export function DecisionCommentRow({
             </time>
           }
         />
+        {comment.needsAttention && deletedAt === null ? (
+          <NeedsAttentionBadge />
+        ) : null}
         {deletedAt === null ? (
           <div className="flex items-center gap-1">
             {canEdit ? (

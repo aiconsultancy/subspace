@@ -56,6 +56,7 @@ describe("issue thread archive", () => {
   it("moves a whole thread and keeps drafts and resolution through restoration", async () => {
     const { user, panel } = await activity("contributor");
     const view = within(panel);
+    await user.click(view.getByRole("button", { name: /^People/u }));
     const root = within(article(panel, "Should the stream share"));
 
     await user.type(

@@ -70,14 +70,14 @@ Model reviews have their own records.
 
 ## Discuss a decision
 
-| Method and path                                           | Behaviour                                                                       |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `GET /api/v1/decisions/{id}/comments`                     | Lists root comments oldest first, with each root's `replyCount`.                |
-| `GET /api/v1/decisions/{id}/comments/{root}/replies`      | Lists the root's replies oldest first.                                          |
-| `POST /api/v1/decisions/{id}/comments`                    | Creates a comment with `body` and an optional `parentCommentId` for a reply.    |
-| `GET /api/v1/decisions/{id}/comments/{commentId}`         | Reads one comment.                                                              |
-| `PUT /api/v1/decisions/{id}/comments/{commentId}`         | Edits a comment with `body` and `version`. An unchanged body keeps the version. |
-| `POST /api/v1/decisions/{id}/comments/{commentId}/delete` | Soft-deletes the comment with `version`, leaving its replies readable.          |
+| Method and path                                           | Behaviour                                                                    |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `GET /api/v1/decisions/{id}/comments`                     | Lists root comments oldest first, with each root's `replyCount`.             |
+| `GET /api/v1/decisions/{id}/comments/{root}/replies`      | Lists the root's replies oldest first.                                       |
+| `POST /api/v1/decisions/{id}/comments`                    | Creates a comment with `body` and an optional `parentCommentId` for a reply. |
+| `GET /api/v1/decisions/{id}/comments/{commentId}`         | Reads one comment.                                                           |
+| `PUT /api/v1/decisions/{id}/comments/{commentId}`         | Edits a comment with `body` and `version`. Unchanged edits keep the version. |
+| `POST /api/v1/decisions/{id}/comments/{commentId}/delete` | Soft-deletes the comment with `version`, leaving its replies readable.       |
 
 Both lists take `limit` and `cursor`. Continue with the page's `nextCursor`
 in the same list. Anyone who can read a decision can comment while its
@@ -87,6 +87,18 @@ deletion receives 409 and the current comment version. Deleted comments have
 an empty `body` and a `deletedAt` timestamp. Comment writes appear in the
 audit log as `decision.comment-added`, `decision.comment-edited` and
 `decision.comment-deleted`.
+
+Decision comments return `kind` and `needsAttention`. A person's post is a
+`comment`. An agent's post is an `update` unless it mentions a person,
+replies to a person or sets `needsAttention` to true. Use that flag when a
+person needs to respond. Existing comments keep `kind: "comment"` when
+the database is upgraded. Group only explicit updates.
+
+Create and edit accept the optional boolean `needsAttention`. It defaults
+to false on creation. Omitting it on edit keeps its saved value. Changing
+the flag alone increments the version. The API classifies the saved text
+again after an edit. The same rules apply to `subspace_create_decision_comment`.
+These labels do not change decision visibility or inbox delivery.
 
 ## Inbox and live updates
 

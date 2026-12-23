@@ -218,6 +218,29 @@ export function useThreads(key: string, enabled: boolean, archived = false) {
   });
 }
 
+/** A scoped window for a link outside the bounded list of roots or replies. */
+export function useCommentLocation(
+  issue: EvidenceIssue,
+  commentId: string | undefined,
+) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: [...issueKeys.threads(issue.identifier), "location", commentId],
+    enabled: commentId !== undefined,
+    queryFn: async ({ signal }) => {
+      const location = await api.unwrap(
+        api.client.GET("/api/v1/issue-comments/{commentId}/location", {
+          params: { path: { commentId: commentId ?? "" } },
+          signal,
+        }),
+      );
+
+      return location.issueId === issue.id ? location : null;
+    },
+  });
+}
+
 export function useWorkflow(projectKey: string | null, staleTime?: number) {
   const { api } = useServices();
 

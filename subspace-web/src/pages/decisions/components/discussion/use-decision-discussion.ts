@@ -34,14 +34,16 @@ export function useDecisionDiscussion(decision: DecisionDetail) {
     }
   }
 
-  async function add() {
+  async function add(onPosted: () => void) {
     const body = draft;
     const refusal = await write({ action: "add", body });
 
     setNotice(refusal);
 
-    if (refusal === null)
+    if (refusal === null) {
+      onPosted();
       setDraft((current) => (current === body ? "" : current));
+    }
   }
 
   function changeOrder(next: CommentOrder) {

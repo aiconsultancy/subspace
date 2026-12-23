@@ -1,4 +1,4 @@
-import { commentKinds } from "./comment-kinds";
+import { commentKinds, discussionKinds } from "./comment-kinds";
 import type { ApprovalProgress, HumanApprovalRules } from "./human-approval-rules";
 import type { ChatAnswerSource, DecisionChoices } from "./decision-choices";
 import type { AnswerProvenance } from "./decision-provenance";
@@ -1800,6 +1800,8 @@ export const decisionComments = pgTable(
     decisionId: uuid("decision_id").notNull(),
     parentCommentId: uuid("parent_comment_id"),
     authorUserId: uuid("author_user_id").notNull(),
+    kind: text("kind", { enum: discussionKinds }).notNull().default("comment"),
+    needsAttention: boolean("needs_attention").notNull().default(false),
     body: text("body").notNull(),
     version: integer().default(1).notNull(),
     createdAt: createdAt(),
@@ -1807,6 +1809,10 @@ export const decisionComments = pgTable(
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (table) => [
+    check(
+      "decision_comments_kind",
+      sql`${table.kind} in ('comment','update') and (${table.kind} <> 'update' or not ${table.needsAttention})`,
+    ),
     unique().on(table.organisationId, table.decisionId, table.id),
     foreignKey({
       columns: [table.organisationId, table.decisionId, table.parentCommentId],

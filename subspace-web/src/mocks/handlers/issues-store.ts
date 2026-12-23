@@ -19,6 +19,7 @@ import { onMockReset } from "@/mocks/state.ts";
 
 import { projects, workflows } from "./project-store.ts";
 
+import type { Comment } from "@/integrations/issues/types.ts";
 import type { RelationSeed } from "@/mocks/fixtures/issues-relations.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 
@@ -55,6 +56,8 @@ export interface IssueRecord {
 }
 
 export interface CommentRecord {
+  kind: Comment["kind"];
+  needsAttention: boolean;
   id: string;
   issueId: string;
   parentCommentId: string | null;
@@ -183,6 +186,8 @@ function seedComments(): CommentRecord[] {
       issueId: issueIdFor(projectKey, number),
       parentCommentId: seed.parent ?? null,
       authorId: people[seed.author].id,
+      kind: seed.kind ?? "comment",
+      needsAttention: seed.needsAttention ?? false,
       body: seed.deleted === true ? "" : seed.body,
       version: 1,
       createdAt: seed.at,
