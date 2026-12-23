@@ -6,21 +6,21 @@ import json
 from pathlib import Path
 import socket
 import sys
-import threading
-from time import monotonic, sleep
+from time import monotonic
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_round_trip as trip  # noqa: E402
+import fake_irc  # noqa: E402
 from fixture import example_config, officer_secrets  # noqa: E402
 import irc_client  # noqa: E402
 import runtime  # noqa: E402
 
 WIRE = json.loads((Path(__file__).with_name("fixtures") / "engineer-probe-wire.json").read_text())
 ENGINEER, OFFICER = "engineer-test", "mira_ra"  # An officer account with an underscore, as ACCOUNT allows.
-CONFIG = SimpleNamespace(irc=irc_client.IrcSettings("irc.example.com", 6697, True, ENGINEER, "pw", "#starbase"))
+IRC_SETTINGS = irc_client.IrcSettings("irc.example.com", 6697, True, ENGINEER, "pw", "#starbase")
 ABSENT = f":srv 401 {ENGINEER} {OFFICER} :No such nick"
 FAILED = f"failed,{WIRE['nonce']},model"  # A valid answer that a wrongly accepted line would hide.
 
@@ -40,59 +40,31 @@ def rendered_settings():
 SETTINGS = rendered_settings()
 
 
-def fake_server(sock, *args, **kwargs):
-    try:
-        serve(sock, *args, **kwargs)
-    except OSError:
-        pass  # The client closed the connection at its deadline.
+def answers(reply):
+    """fake_irc's TAGMSG handler: the nth ask gets reply(nonce, n)'s raw lines, or (tag value, account[, target])
+    answers from the officer. The account tag is added only when account-tag was acknowledged, as Ergo does."""
+    asks = 0
 
+    def handle(line, account_tag):
+        nonlocal asks
+        asks += 1
+        nonce = line.split("=ask,", 1)[1].split(" ", 1)[0]
+        for out in reply(nonce, asks):
+            if isinstance(out, str):
+                yield out
+                continue
+            value, account, target = (*out, ENGINEER)[:3]
+            value = value.replace(WIRE["nonce"], nonce)
+            yield f"@{f'account={account};' if account_tag else ''}{trip.TAG}={value} :{OFFICER}!m@h TAGMSG {target}"
 
-def serve(sock, reply, *, caps="ACK", sent=None, stall=None, trickle=0.0):
-    """Register the Engineer, then answer the nth TAGMSG with reply(nonce, n)'s (tag value, account[, target]) tuples
-    or raw lines. The account tag is added only once account-tag is negotiated, as Ergo does. stall names the client
-    line after which the server stops answering."""
-    stream, account_tag, asks = sock.makefile("rb"), False, 0
-
-    def send(line):
-        data = (line + "\r\n").encode()
-        if not trickle:
-            return sock.sendall(data)
-        for byte in data:  # One byte at a time, as a slow or hostile server may.
-            sock.sendall(bytes([byte]))
-            sleep(trickle)
-
-    for raw in stream:
-        line = raw.decode().rstrip("\r\n")
-        if sent is not None:
-            sent.append(line)
-        if stall is not None and line.startswith(stall):
-            continue
-        if line == "CAP REQ :sasl message-tags account-tag":
-            account_tag = caps == "ACK"
-            send(f":srv CAP * {caps} :sasl message-tags account-tag")
-        elif line == "AUTHENTICATE PLAIN":
-            send("AUTHENTICATE +")
-        elif line.startswith("AUTHENTICATE "):
-            send(f":srv 903 {ENGINEER} :ok")
-        elif line == "CAP END":
-            send(f":srv 001 {ENGINEER} :welcome")
-        elif " TAGMSG " in line:
-            asks += 1
-            nonce = line.split("=ask,", 1)[1].split(" ", 1)[0]
-            for out in reply(nonce, asks):
-                if isinstance(out, str):
-                    send(out)
-                    continue
-                value, account, target = (*out, ENGINEER)[:3]
-                value = value.replace(WIRE["nonce"], nonce)
-                tags = (f"account={account};" if account_tag else "") + f"{trip.TAG}={value}"
-                send(f"@{tags} :{OFFICER}!m@h TAGMSG {target}")
+    return handle
 
 
 class RoundTripTest(unittest.TestCase):
-    def run_trip(self, reply, *, deadline=1.5, settings=SETTINGS, config=CONFIG, **server):
+    def run_trip(self, reply, *, deadline=1.5, settings=SETTINGS, sent=None, **server):
+        """round_trip against fake_irc; the lines the client sent are appended to sent."""
         client, server_end = socket.socketpair()
-        threading.Thread(target=fake_server, args=(server_end, reply), kwargs=server, daemon=True).start()
+        lines = fake_irc.start(server_end, ENGINEER, tagmsg=answers(reply), **server)
 
         class Connected:
             def __enter__(self):
@@ -102,9 +74,13 @@ class RoundTripTest(unittest.TestCase):
                 client.close()
                 server_end.close()
 
-        with patch.object(irc_client, "server_socket", lambda *_a, **_k: Connected()), \
-                patch.object(trip, "RETRY", 0.2):
-            return trip.round_trip(config, OFFICER, deadline=deadline, settings=settings)
+        try:
+            with patch.object(irc_client, "server_socket", lambda *_a, **_k: Connected()), \
+                    patch.object(trip, "RETRY", 0.2):
+                return trip.round_trip(IRC_SETTINGS, OFFICER, deadline=deadline, settings=settings)
+        finally:
+            if sent is not None:
+                sent.extend(lines)
 
     def test_the_request_is_the_fixtures_line_with_a_fresh_nonce_and_no_announcement_prerequisites(self):
         sent = []
@@ -115,13 +91,16 @@ class RoundTripTest(unittest.TestCase):
         self.assertEqual(ask, WIRE["request"]["line"].replace(WIRE["nonce"], nonce).replace("example-officer", OFFICER))
         self.assertFalse(any(line.startswith("JOIN") or "echo-message" in line for line in sent))
 
-    def test_each_stargate_reply_maps_to_its_fixture_result(self):
+    def test_each_stargate_reply_maps_to_its_fixture_result_as_soon_as_it_arrives(self):
         self.assertEqual(sorted(trip.REASONS), sorted(WIRE["reasons"]))
         pairs = {tuple(case["value"].split(",")[::2]): case["result"] for case in WIRE["replies"]}
         self.assertEqual(trip.OUTCOMES, pairs, "the outcome table is exactly the pairs Stargate emits")
         for case in WIRE["replies"]:
             with self.subTest(reply=case["value"]):
-                self.assertIs(self.run_trip(lambda n, _, v=case["value"]: [(v, OFFICER)]), case["result"])
+                # Well inside a long deadline: the answer decided, so an unknown is the reply's, not a timeout's.
+                start = monotonic()
+                self.assertIs(self.run_trip(lambda n, _, v=case["value"]: [(v, OFFICER)], deadline=10), case["result"])
+                self.assertLess(monotonic() - start, 2)
 
     def test_invalid_foreign_or_misaddressed_answers_are_ignored_before_a_valid_one(self):
         ok = WIRE["replies"][0]["value"]
@@ -155,38 +134,116 @@ class RoundTripTest(unittest.TestCase):
         self.assertIsNone(self.run_trip(lambda n, _: [(WIRE["replies"][0]["value"], OFFICER)], caps="NAK", sent=sent))
         self.assertFalse(any(" TAGMSG " in line for line in sent), "no ask without the capabilities")
 
-    def test_an_absent_nick_proves_nothing_however_long_it_lasts(self):
-        # ERR_NOSUCHNICK says only that the nick is absent, not that the officer's account is down.
+    def test_an_absent_nick_is_never_down_however_long_it_lasts(self):
+        # ERR_NOSUCHNICK says only that the nick is absent, not that the officer's account is down. The deadline is
+        # off the ask schedule (RETRY 0.2 s), so no ask lines up with it.
         asks = []
-        self.assertIsNone(self.run_trip(lambda n, count: asks.append(count) or [ABSENT]))
+        self.assertIsNone(self.run_trip(lambda n, count: asks.append(count) or [ABSENT], deadline=1.39))
         self.assertGreater(len(asks), 3, "it asks again within the deadline")
 
-    def test_an_officer_back_within_the_deadline_still_answers(self):
+    def test_an_officer_back_within_the_deadline_gives_its_answer(self):
         # Absent at the first asks, then back: its answer counts, a failed one included; silence is unknown.
         def back(answer):
             return lambda n, count: [ABSENT] if count < 4 else answer
 
-        self.assertIs(self.run_trip(back([(WIRE["replies"][0]["value"], OFFICER)])), True)
-        self.assertIs(self.run_trip(back([(FAILED, OFFICER)])), False)
-        self.assertIsNone(self.run_trip(back([])))
+        for answer, result in (([(WIRE["replies"][0]["value"], OFFICER)], True), ([(FAILED, OFFICER)], False),
+                               ([(f"unknown,{WIRE['nonce']},busy", OFFICER)], None), ([], None)):
+            with self.subTest(answer=answer):
+                self.assertIs(self.run_trip(back(answer), deadline=1.39), result)
 
     def test_a_stalled_server_never_holds_the_call_past_its_deadline(self):
         for stall in ("CAP REQ", "AUTHENTICATE PLAIN", "CAP END"):
             with self.subTest(stall=stall):
                 start = monotonic()
-                self.assertIsNone(self.run_trip(lambda n, _: [], deadline=0.5, stall=stall))
+                self.assertIsNone(self.run_trip(lambda n, _: [], deadline=0.5, override={stall: None}))
                 self.assertLess(monotonic() - start, 1.0)
 
-    def test_malformed_or_foreign_settings_never_connect(self):
-        bad_irc = SimpleNamespace(irc={"host": "irc.example.com", "port": "6697", "tls": True})
-        cases = [(CONFIG, {}), (CONFIG, None), (CONFIG, {"irc": 5}), (CONFIG, {"irc": [{"account": OFFICER}]}),
-                 (CONFIG, {"irc": [{"account": OFFICER, "engineerProbe": {"account": "someone-else"}}]}),
-                 (bad_irc, SETTINGS), (SimpleNamespace(), SETTINGS)]
+    def test_no_ask_is_repeated_without_retry_left_for_its_answer(self):
+        # RETRY is 0.2 s: an ask is repeated, RETRY after a 401, only while over 2 * RETRY is left, so every ask has
+        # at least RETRY for its answer and none is sent in the last RETRY.
+        for deadline, count in ((0.35, 1), (0.5, 2), (0.7, 3)):
+            with self.subTest(deadline=deadline):
+                start, asks = monotonic(), []
+                self.assertIsNone(self.run_trip(lambda n, _: asks.append(monotonic() - start) or [ABSENT],
+                                                deadline=deadline))
+                self.assertEqual(len(asks), count)
+                self.assertTrue(all(at <= deadline - 0.2 for at in asks), asks)
+
+    def test_an_answer_received_but_not_read_by_the_deadline_is_not_counted(self):
+        # Deterministically unknown: the deadline is checked before each line, buffered lines included.
+        client, server = socket.socketpair()
+        self.addCleanup(client.close)
+        self.addCleanup(server.close)
+        irc = irc_client.IRC(client)
+        nonce = "a" * 32
+        server.sendall(f"@account={OFFICER};{trip.TAG}=ok,{nonce},ok :{OFFICER}!m@h TAGMSG {ENGINEER}\r\n".encode())
+        irc.buffer = client.recv(4096)  # Already received, as if read with an earlier line.
+        self.assertIsNone(trip.listen(irc, nonce, ENGINEER, OFFICER, OFFICER, monotonic()))
+        self.assertIs(trip.listen(irc, nonce, ENGINEER, OFFICER, OFFICER, monotonic() + 1), True)
+
+    def test_the_ask_goes_to_the_rendered_nick_and_the_answer_must_carry_the_account(self):
+        self.assertEqual(trip.officer_nick(SETTINGS, OFFICER, ENGINEER), OFFICER, "the installer renders no nick")
+        self.assertNotIn("nick", next(e for e in SETTINGS["irc"] if e["account"] == OFFICER))
+        settings = {"irc": [{"account": OFFICER, "nick": "mira-desk", "engineerProbe": {"account": ENGINEER}}]}
+        sent = []
+        self.assertIs(self.run_trip(lambda n, _: [(WIRE["replies"][0]["value"], "mira-desk"), (FAILED, OFFICER)],
+                                    settings=settings, sent=sent), False)
+        self.assertTrue(any(line.endswith(" TAGMSG mira-desk") for line in sent))
+        # Its 401 is the nick's; another nick's 401 is not the officer's.
+        absent = f":srv 401 {ENGINEER} mira-desk :No such nick"
+        self.assertIsNone(self.run_trip(lambda n, _: [ABSENT, absent], settings=settings, deadline=0.3))
+        for bad in ({"nick": 5}, {"nick": "bad nick"}):
+            entry = {"account": OFFICER, "engineerProbe": {"account": ENGINEER}, **bad}
+            self.assertIsNone(trip.officer_nick({"irc": [entry]}, OFFICER, ENGINEER))
+
+    def test_an_immediate_refusal_ends_at_once(self):
+        refusals = ({"caps": "NAK"}, {"override": {"AUTHENTICATE PLAIN": f":srv 904 {ENGINEER} :SASL failed"}},
+                    {"override": {"CAP END": "ERROR :Closing link"}},
+                    {"override": {"CAP END": f":srv 001 {ENGINEER} :welcome", "@": "ERROR :Closing link"}})
+        for server in refusals:
+            with self.subTest(server=server):
+                start = monotonic()
+                self.assertIsNone(self.run_trip(lambda n, _: [(WIRE["replies"][0]["value"], OFFICER)], deadline=10,
+                                                **server))
+                self.assertLess(monotonic() - start, 2)
+
+    def test_an_account_tag_that_only_unicode_folds_to_the_officer_is_foreign(self):
+        kelvin = "\u212a"  # KELVIN SIGN: Unicode lower() makes it "k".
+        officer = "kira"
+        settings = {"irc": [{"account": officer, "engineerProbe": {"account": ENGINEER}}]}
+        client, server_end = socket.socketpair()
+        reply = answers(lambda n, _: [(WIRE["replies"][0]["value"], kelvin + officer[1:]), (FAILED, officer)])
+        fake_irc.start(server_end, ENGINEER, tagmsg=reply)
+
+        class Connected:
+            def __enter__(self):
+                return client
+
+            def __exit__(self, *_):
+                client.close()
+                server_end.close()
+
+        with patch.object(irc_client, "server_socket", lambda *_a, **_k: Connected()):
+            self.assertIs(trip.round_trip(IRC_SETTINGS, officer, deadline=1.5, settings=settings), False)
+
+    def test_foreign_or_other_shaped_settings_never_connect(self):
+        cases = [{}, None, {"irc": 5}, {"irc": [5]}, {"irc": [{"account": OFFICER}]},
+                 {"irc": [{"account": OFFICER, "engineerProbe": "engineer-test"}]},
+                 {"irc": [{"account": OFFICER, "engineerProbe": {"account": "someone-else"}}]}]
         with patch.object(trip, "connection", side_effect=AssertionError("connected")):
-            for config, settings in cases:
-                with self.subTest(settings=settings, config=config):
-                    self.assertIsNone(trip.round_trip(config, OFFICER, settings=settings))
-            self.assertIsNone(trip.round_trip(CONFIG, "bad name", settings=SETTINGS))
+            for settings in cases:
+                with self.subTest(settings=settings):
+                    self.assertIsNone(trip.round_trip(IRC_SETTINGS, OFFICER, settings=settings))
+
+    def test_wrong_arguments_raise(self):
+        with patch.object(trip, "connection", side_effect=AssertionError("connected")):
+            with self.assertRaises(TypeError):
+                trip.round_trip({"host": "irc.example.com"}, OFFICER, settings=SETTINGS)
+            with self.assertRaises(TypeError):
+                trip.round_trip(SimpleNamespace(irc=IRC_SETTINGS), OFFICER, settings=SETTINGS)
+            for officer in ("bad name", None, ""):
+                with self.subTest(officer=officer), self.assertRaises(ValueError):
+                    trip.round_trip(IRC_SETTINGS, officer, settings=SETTINGS)
 
 
 if __name__ == "__main__":

@@ -108,26 +108,43 @@ REGISTRATION_ERRORS = ("410", "421", "431", "432", "433", "436", "437", "461", "
 
 
 class IRC:
-    def __init__(self, sock):
+    def __init__(self, sock, deadline=None):
+        """deadline, if given, is a monotonic cutoff for the whole connection: no send or read goes past it."""
         self.sock = sock
+        self.deadline = deadline
         self.buffer = b""  # Bytes received after the last complete line.
         self.caps = frozenset()
 
     def send(self, line):
+        """Send one line; with a connection deadline, refuse to start past it and bound the write by it."""
         if any(char in line for char in ("\r", "\n", "\0")):
             raise IrcError("IRC command contains a line break or NUL.")
         payload = (line + "\r\n").encode()
         if len(payload) > LINE_LIMIT:
             raise IrcError("IRC command is too long.")
-        self.sock.sendall(payload)
+        if self.deadline is None:
+            return self.sock.sendall(payload)
+        if (remaining := self.deadline - monotonic()) <= 0:
+            raise IrcError("IRC deadline passed before sending.")
+        self.sock.settimeout(remaining)
+        try:
+            self.sock.sendall(payload)
+        finally:
+            self.sock.settimeout(TIMEOUT)
 
     def read(self, deadline):
         """The next server Line, answering PING, or None at the monotonic deadline. Each receive waits only for the
         time left, so a server trickling bytes cannot hold it past the deadline; a line still incomplete then is
         dropped (IrcError). A line longer than IRCv3 allows (TAGS_LIMIT of tags, LINE_LIMIT for the rest), EOF and
-        ERROR end the connection (IrcError). The socket keeps TIMEOUT for other callers afterwards."""
+        ERROR end the connection (IrcError). The deadline is checked before every line, buffered or not: at it, a
+        complete line already received is not returned but kept for a later read, so the connection stays usable,
+        and the socket gets TIMEOUT back for other callers. The connection deadline, if earlier, applies instead."""
+        if self.deadline is not None:
+            deadline = min(deadline, self.deadline)
         try:
             while True:
+                if monotonic() >= deadline:
+                    return None if b"\n" in self.buffer else self.cut_off()
                 end = self.buffer.find(b"\n")
                 if end < 0:
                     if len(self.buffer) > SERVER_LINE_LIMIT:
@@ -243,13 +260,15 @@ def open_socket(config, deadline):
     for family, kind, proto, _, address in resolve(config.host, config.port, deadline):
         if (remaining := deadline - monotonic()) <= 0:
             break
-        sock = socket.socket(family, kind, proto)
+        sock = None
         try:
+            sock = socket.socket(family, kind, proto)
             sock.settimeout(remaining)
             sock.connect(address)
             return sock
-        except OSError as failed:
-            sock.close()
+        except OSError as failed:  # Creating the socket or connecting: try the next address.
+            if sock is not None:
+                sock.close()
             error = failed
     raise error or TimeoutError("The IRC connection did not open in time.")
 
@@ -279,7 +298,7 @@ def connection(config: IrcSettings, realname, *, caps=ANNOUNCE_CAPS, join=True, 
     """A signed-in connection that has joined the configured channel unless join is False. With a monotonic deadline,
     connecting and every registration step end by it (IrcError or OSError)."""
     with server_socket(config, deadline=deadline) as sock:
-        irc = IRC(sock)
+        irc = IRC(sock, deadline)
         irc.register(config.account, config.password, config.channel if join else None, realname, caps=caps,
                      deadline=deadline)
         yield irc

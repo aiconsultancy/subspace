@@ -10,6 +10,7 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import fake_irc  # noqa: E402
 import irc_client  # noqa: E402
 
 
@@ -35,13 +36,15 @@ class Socketpair(unittest.TestCase):
 
 
 class FramingTest(Socketpair):
-    def test_ping_is_answered_and_the_timeout_restored(self):
+    def test_ping_is_answered_and_a_read_past_its_deadline_leaves_the_connection_usable(self):
         self.server.sendall(b"PING :srv\r\n:srv NOTICE x :hi\r\n")
         self.assertEqual(self.irc.read(monotonic() + 1).verb, "NOTICE")
         self.assertEqual(self.server.recv(100), b"PONG :srv\r\n")
         self.assertEqual(self.client.gettimeout(), irc_client.TIMEOUT)
         self.assertIsNone(self.irc.read(monotonic() + 0.05))
         self.assertEqual(self.client.gettimeout(), irc_client.TIMEOUT)
+        self.server.sendall(b":srv NOTICE x :again\r\n")
+        self.assertEqual(self.irc.read(monotonic() + 1).args, "x :again")
 
     def test_incomplete_oversized_and_closing_lines_end_the_connection(self):
         for data in (b":srv NOTICE x :" + b"a" * 600 + b"\r\n", b"@" + b"t" * 8200 + b" PING x\r\n",
@@ -91,6 +94,44 @@ class FramingTest(Socketpair):
             self.irc.wait(lambda *_: True, deadline=monotonic() + 0.1)
         self.assertLess(monotonic() - start, 1)
 
+    def test_a_connection_deadline_bounds_every_send_and_read(self):
+        irc = irc_client.IRC(self.client, deadline=monotonic() - 0.01)
+        with self.assertRaisesRegex(irc_client.IrcError, "deadline passed before sending"):
+            irc.send("PING :x")
+        self.server.sendall(b"PING :srv\r\n")
+        self.assertIsNone(irc.read(monotonic() + 1), "no line and no PONG past the connection deadline")
+        self.server.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            self.server.recv(100)
+
+    def test_a_write_the_server_never_reads_is_bounded_by_the_deadline(self):
+        irc = irc_client.IRC(self.client, deadline=monotonic() + 0.2)
+        start = monotonic()
+        with self.assertRaises(OSError):  # The socketpair buffer fills: the write times out.
+            while True:
+                irc.send("PRIVMSG x :" + "a" * 400)
+        self.assertLess(monotonic() - start, 1)
+
+    def test_a_line_already_received_is_kept_past_the_deadline(self):
+        self.server.sendall(b":srv NOTICE x :one\r\n:srv NOTICE x :two\r\n")
+        self.assertEqual(self.irc.read(monotonic() + 1).args, "x :one")
+        self.assertIsNone(self.irc.read(monotonic()))
+        self.assertEqual(self.irc.read(monotonic() + 1).args, "x :two")
+
+    def test_an_address_whose_socket_cannot_be_made_falls_through_to_the_next(self):
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        addresses = [(-1, socket.SOCK_STREAM, 0, "", ("bogus", 0)),
+                     (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", port))]
+        config = irc_client.IrcSettings("irc.example.com", port, False, "eng", "pw", "#room")
+        with unittest.mock.patch.object(irc_client, "resolve", lambda *_: addresses):
+            sock = irc_client.open_socket(config, monotonic() + 2)
+        self.addCleanup(sock.close)
+        self.assertEqual(sock.getpeername()[1], port)
+
     def test_tagmsg_needs_message_tags(self):
         with self.assertRaises(irc_client.IrcError):
             self.irc.tagmsg("mira", {"+x": "y"})
@@ -98,26 +139,7 @@ class FramingTest(Socketpair):
 
 class RegisterTest(Socketpair):
     def serve(self, caps):
-        sent = []
-
-        def run():
-            send = lambda line: self.server.sendall((line + "\r\n").encode())  # noqa: E731
-            for raw in self.server.makefile("rb"):
-                line = raw.decode().rstrip("\r\n")
-                sent.append(line)
-                if line.startswith("CAP REQ :"):
-                    send(f":srv CAP * {caps} :{line.split(':', 1)[1]}")
-                elif line == "AUTHENTICATE PLAIN":
-                    send("AUTHENTICATE +")
-                elif line.startswith("AUTHENTICATE "):
-                    send(":srv 903 eng :ok")
-                elif line == "CAP END":
-                    send(":srv 001 eng :welcome")
-                elif line.startswith("JOIN "):
-                    send(":srv 366 eng #room :end")
-
-        threading.Thread(target=run, daemon=True).start()
-        return sent
+        return fake_irc.start(self.server, "eng", caps=caps)
 
     def test_requested_capabilities_are_recorded_when_acknowledged(self):
         sent = self.serve("ACK")
