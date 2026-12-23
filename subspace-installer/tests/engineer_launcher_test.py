@@ -53,7 +53,7 @@ if "run" in args:
     assert json.loads(diagnostics.read_text())["operatorRequest"] == "Check the fixture service"
     assert key.encode() not in subprocess.check_output([config["shell"], "-c", "env"])
     if mode == "oversize":
-        print("x" * (1024 * 1024))
+        print("x" * (4 * 1024 * 1024))
         sys.exit(0)
     if mode == "home-result":
         (home / "result.json").write_text("not a launcher receipt")
@@ -137,7 +137,7 @@ class LauncherTest(unittest.TestCase):
         self.transients.append(args)
         self.assertEqual(args[0], "/usr/bin/systemd-run")
         self.assertIn(f"--property=User={ENGINEER_USER}", args)
-        self.assertIn("--property=RuntimeMaxSec=300", args)
+        self.assertIn("--property=RuntimeMaxSec=1200", args)
         self.assertIn("--property=LogNamespace=subspace-fleet", args)
         self.assertIn("--property=StandardError=journal", args)
         self.assertIn("--unit=subspace-fleet-engineer-attempt-4.service", args)
@@ -328,6 +328,18 @@ class LauncherTest(unittest.TestCase):
             launcher.main(directory, self.settings)
         self.assertEqual(launcher.read_receipt(directory).status, ModelStatus.UNVERIFIED)
         self.assertNotIn(self.secret, stderr.getvalue())
+
+    def test_engineer_can_invoke_setup_without_waiting_on_its_own_locks(self):
+        private = launcher.attempt_path(self.state, 4)
+        private.mkdir(parents=True)
+
+        def operate(*_):
+            self.lease.__exit__.assert_called_once()
+            return launcher.ModelResult(ModelStatus.VERIFIED, "recovered")
+
+        with patch.object(launcher, "attempt", side_effect=operate):
+            launcher.main(private, self.settings)
+        self.assertEqual(launcher.recover(private).answer, "recovered")
 
     def test_installer_winning_the_race_after_claim_prevents_inference(self):
         private = launcher.attempt_path(self.state, 4)

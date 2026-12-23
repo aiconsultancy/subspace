@@ -35,6 +35,13 @@ acceptable. Turning it on gives no officer or crew member sudo. The
 [privacy audit](../../INSTALL.md#check-that-the-fleet-is-private) checks
 the rule.
 
+The Engineer can update the VM and repair it directly with `sudo -n`.
+It checks for a busy installer before starting a model job and releases
+the locks so setup and upgrade can take them. It follows the site's
+repositories and pins, preserves local settings, verifies health and
+restores the working version when compatible. Ask an administrator to
+choose when a change to behaviour, access or data is unavoidable.
+
 ## Before you start
 
 You need:
@@ -559,8 +566,8 @@ The Engineer's own checks and repairs need only the VM itself.
   target is not queued for the model again until its backoff has run out
   and a check has found it healthy.
 - **The model proxy or provider down.** Local repairs carry on without the
-  model. Each model attempt runs in its own transient unit, for at most 8
-  steps and 5 minutes.
+  model. Each model attempt runs in its own transient unit, for at most 30
+  steps and 20 minutes.
 
 While a model attempt may still be active, local repairs wait. The Engineer
 checks the existing attempt after a restart. Failures before inference

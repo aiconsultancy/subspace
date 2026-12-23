@@ -798,7 +798,7 @@ class PassResult:
         return status
 
 MODEL_AGENT = "engineer"
-MODEL_STEPS = 8
+MODEL_STEPS = 30
 ENGINEER_USER = "ss-fleet-engineer"
 ENGINEER_CHECK_GROUP = "ss-fleet-engineer-check"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

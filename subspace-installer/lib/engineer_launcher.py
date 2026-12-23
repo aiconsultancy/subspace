@@ -23,9 +23,9 @@ from fleet_proxy import PROXY_KEY_ENV
 from fleet_validate import absolute, mapping, require
 
 INSTALL_ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_LIMIT, RECEIPT_LIMIT = 512 * 1024, ATTEMPT_RECEIPT_BYTES
-EXPORT_LIMIT = (MODEL_STEPS + 1) * OUTPUT_LIMIT  # Run stream plus the stored native steps and metadata.
-RUNTIME_SECONDS = 300
+OUTPUT_LIMIT, RECEIPT_LIMIT = MODEL_STEPS * 128 * 1024, ATTEMPT_RECEIPT_BYTES
+EXPORT_LIMIT = (MODEL_STEPS + 1) * 512 * 1024  # Run stream plus the stored native steps and metadata.
+RUNTIME_SECONDS = 1200
 ATTEMPT_STARTED = "started"
 PROJECT_FILES = (".git", ".opencode", ".claude", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md")
 MANAGED_CONFIG = Path("/etc/opencode")
@@ -63,7 +63,9 @@ def bounded(argv, directory, env, limit):
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
         data = child.stdout.read(limit + 1)
         if len(data) > limit:
-            child.kill()
+            # Drain without interrupting an active repair. Keep only the bounded prefix.
+            while child.stdout.read(65536):
+                pass
             raise ValueError("Oversized OpenCode output")
         return child.wait(), data
 
@@ -139,7 +141,7 @@ def attempt(private, settings):
         env = harness_env(home, profile)
         cli = [str(INSTALL_ROOT / "bin/opencode"), "--standalone", "--log-level", "none"]
         code, output = bounded([*cli, "run", "--format", "json", "--file", str(private / "diagnostics.json"),
-                                "--", "Diagnose this Engineer job."], home, {**env, PROXY_KEY_ENV: key}, OUTPUT_LIMIT)
+                                "--", "Complete this Chief Engineer job and verify the result."], home, {**env, PROXY_KEY_ENV: key}, OUTPUT_LIMIT)
         result = classify(output, code)
         if isinstance(result, ModelStatus):
             return ModelResult(result)
@@ -285,12 +287,12 @@ def model_run(settings, state_dir, context, job_id, root, *, run=command, sleep=
 def main(directory, settings):
     if claim(directory):
         try:
-            # Hold both installer locks in the transient service itself, so a worker
-            # restart cannot let an installer race a repair still running in this unit.
+            # Defer to an active installer. Release before invoking the Engineer:
+            # setup and upgrade acquire these same locks for their own writes.
             with Lease(subprocess.Popen) as lease:
-                result = (attempt(directory, settings) if lease.lock is LockState.FREE
-                          else ModelResult(ModelStatus.UNAVAILABLE))
-                write_receipt(directory, result)
+                idle = lease.lock is LockState.FREE
+            result = attempt(directory, settings) if idle else ModelResult(ModelStatus.UNAVAILABLE)
+            write_receipt(directory, result)
         except OSError as error:
             print(f"Engineer model receipt could not be written ({type(error).__name__}).", file=sys.stderr)
 
