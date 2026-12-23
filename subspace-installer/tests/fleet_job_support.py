@@ -13,6 +13,7 @@ import sys
 import time
 
 SCRIPT = Path(__file__).resolve().parents[1] / "lib" / "fleet_job.py"
+KEEPER = SCRIPT.with_name("fleet_job_keeper.py")
 sys.path.insert(0, str(SCRIPT.parent))
 import fleet_job  # noqa: E402,F401 (for the test modules)
 OFFICERS = ("alpha", "beta")
@@ -37,10 +38,11 @@ def flock_holder(path):
     return None
 
 
-def fleet_processes(root=None):
-    """The PIDs of this suite's fleet-job processes, launchers, supervisors and their jobs: every process whose
-    environment names a test ledger (FLEET_JOB_STATE, under root if given) and that runs this checkout's script,
-    or whose parent chain does."""
+def fleet_processes(root=None, scripts_only=None):
+    """The PIDs of this suite's fleet-job processes, launchers, supervisors, keepers and their jobs: every process
+    whose environment names a test ledger (FLEET_JOB_STATE, under root if given) and that runs this checkout's
+    fleet_job.py or fleet_job_keeper.py; under root, every such process whatever it runs, unless scripts_only."""
+    scripts_only = root is None if scripts_only is None else scripts_only
     found = []
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit() or int(entry.name) == os.getpid():
@@ -54,7 +56,7 @@ def fleet_processes(root=None):
                      None)
         if state is None or (root is not None and state != os.fsencode(str(root))):
             continue
-        if root is not None or os.fsencode(str(SCRIPT)) in cmdline:
+        if not scripts_only or any(os.fsencode(str(script)) in cmdline for script in (SCRIPT, KEEPER)):
             found.append(int(entry.name))
     return found
 
@@ -74,13 +76,37 @@ def stop_fleet_processes(root):
             return
 
 
-def no_leftover_processes():
-    """Each test module's tearDownModule: no fleet_job.py process of the suite outlives it."""
-    deadline = time.monotonic() + 15
-    while (left := fleet_processes()) and time.monotonic() < deadline:
+def no_leftover_processes(root=None, timeout=15):
+    """Each test module's tearDownModule: no fleet_job.py or fleet_job_keeper.py process of the suite (under root,
+    if given) outlives it."""
+    deadline = time.monotonic() + timeout
+    while (left := fleet_processes(root, scripts_only=True)) and time.monotonic() < deadline:
         time.sleep(0.1)
     if left:
-        raise AssertionError(f"fleet_job.py processes outlived the tests: {left}")
+        raise AssertionError(f"fleet_job.py or fleet_job_keeper.py processes outlived the tests: {left}")
+
+
+def marked(marker):
+    """The PIDs of every process whose command line carries marker."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            try:
+                if marker.encode() in (entry / "cmdline").read_bytes():
+                    found.append(int(entry.name))
+            except OSError:
+                pass
+    return found
+
+
+def kill_marked(marker):
+    """Cleanup: SIGKILL whatever carries marker, then check that nothing does."""
+    for pid in marked(marker):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    wait_for(lambda: not marked(marker), timeout=15, message=f"the processes marked {marker} to be gone")
 
 
 class Fleet:
@@ -111,7 +137,10 @@ class Fleet:
         self.held = None
 
     def env(self, officer, policy="flock", extra=None):
-        return {**os.environ, "FLEET_JOB_STATE": str(self.root), "FLEET_JOB_OFFICER": officer,
+        """The officer's environment, without the job this suite may itself run in (FLEET_JOB_ID and _EVENTS), so
+        it runs nested in fleet-job as it does directly."""
+        inherited = {key: value for key, value in os.environ.items() if key not in ("FLEET_JOB_ID", "FLEET_JOB_EVENTS")}
+        return {**inherited, "FLEET_JOB_STATE": str(self.root), "FLEET_JOB_OFFICER": officer,
                 "FLEET_JOB_FLEET_LOCK": str(self.fleet_lock), "HOME": str(self.base / f"home-{officer}"),
                 "FLEET_JOB_POLICY": policy, **(extra or {})}
 

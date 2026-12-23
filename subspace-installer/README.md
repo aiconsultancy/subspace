@@ -4542,17 +4542,49 @@ records it in a job ledger:
   SHA in full. The rear admiral may run only this verb.
 
 A detached supervisor runs each job, so the job finishes if the shell that
-started it ends. When the job ends or is stopped, the supervisor stops the
-job's whole process group and waits for it before it releases its locks; a
-process that left the group with `setsid`, or a job whose supervisor was
-killed with `SIGKILL`, can outlive it. Its output goes to a private log in the officer's home. A job
-can report its current step by appending a step name to the file
+started it ends. Between them a keeper (`lib/fleet_job_keeper.py`) starts the
+job and is its subreaper: every process the job starts, whatever its process
+group or session, becomes the keeper's child once its own parent has gone.
+When the job ends, normally or not, when it is stopped, and when the
+supervisor dies (even killed with `SIGKILL`), the keeper sends each of those
+processes `SIGTERM`, then `SIGKILL` after ten seconds, until its own wait has
+reaped every one. The job's, ship's, checkout's and fleet's locks stay held
+until then, however long that takes, by the keeper as well as the supervisor,
+which never kills it; the job never inherits them. Where the system gives no
+pidfds to signal with, the keeper starts no job and the log says why. While
+the sweep lasts, the record shows it (`sweeping`, and `fleet-job status` says
+so), with any signal it cannot send (`signalFailed`), which the log also
+notes. Each ending records what was stopped, as a count and the command names
+(`swept` in the record), and says so in the job's log. When the supervisor is
+gone, the keeper writes the sweep and the ending down through `fleet_job.py
+_sweeping` and `_ended`, which write only the calling officer's own ledger
+directory, as its configuration names it, and only for a caller that passes
+the job's lock it holds and whose parent is a keeper. That last check reads a
+command line, so it only guards against running them by hand by accident; they
+grant nothing an officer cannot already do to its own ledger. Two things it
+cannot stop: the processes left once the keeper itself is killed with
+`SIGKILL`, or another signal it does not handle such as `SIGQUIT` or `SIGUSR1`
+(the job then gets `SIGTERM`, but its other descendants keep running), and
+work started through another service, such as a container engine,
+`systemd-run`, `at` or `ssh`, which is not the job's descendant. If a sweep
+never ends, the operator path of the one gate in the shared build capacity
+guidance applies: the operator stops the ship's processes, or its engine, and
+verifies that none can restart. The keeper is the supervisor's alone: it
+refuses to start anything unless its parent is the fleet-job supervisor that
+started it, as run on its own it would run outside the ledger and the locks,
+and it is no substitute for `fleet-job run`. The job's output goes to a
+private log in the officer's home. A job can report its current step by
+appending a step name to the file
 `FLEET_JOB_EVENTS` names. Each officer writes its own directory under
 `/var/lib/subspace-fleet/jobs/`, owned by it in the `ss-fleet-jobs` group
 that every officer's engine, or Claude Agent SDK gateway, joins: directories
 0750, files 0640. The ledger records labels, repository keys, branches,
 heads, steps, exit statuses and times, never command lines, environment or
-output.
+output. Each record is written whole, as JSON with no trailing line feed,
+into a temporary file that is synced and renamed over the record, and then
+the directory is synced. A step is advisory: one the ledger cannot take is
+noted in the job's log and the job runs on. The first stop signal wins, and
+the supervisor exits with it however recording the ending goes.
 
 ## Verification
 
@@ -4583,6 +4615,7 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/crew_mapping_test.py`,
 `python3 -B subspace-installer/tests/fleet_job_test.py`,
 `python3 -B subspace-installer/tests/fleet_job_push_test.py`,
+`python3 -B subspace-installer/tests/fleet_job_keeper_test.py`,
 `python3 -B subspace-installer/tests/fleet_checkout_test.py`,
 `python3 -B subspace-installer/tests/setup_test.py`,
 `python3 -B subspace-installer/tests/memory_test.py`,

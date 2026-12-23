@@ -19,7 +19,10 @@ the most recent ten as text, every one with --json.
 The ledger is /var/lib/subspace-fleet/jobs/<officer>/<job>.json: owned by the officer, in the group every officer
 shares (GROUP), directories 0750 and files 0640. It records what job ran where and how it ended, never a command
 line, environment or output; each job's output goes to a private log in the officer's home. A job may report its
-current step by appending a step name as a line to the file FLEET_JOB_EVENTS names.
+current step by appending a step name as a line to the file FLEET_JOB_EVENTS names. Each record is written whole,
+as JSON with no trailing line feed, into a temporary file that is synced and renamed over the record, and then its
+directory is synced. A step is advisory: one the ledger cannot take is noted in the log and the job runs on. The
+first stop signal wins, and the supervisor exits with it however recording the ending goes.
 
 A push resolves its remote's one push URL (rewriting applied, and refused if a second pass of rewriting would
 change it) and checks the head there, takes its checkout's lock, then reads the checkout once: that snapshot must
@@ -36,9 +39,17 @@ them again.
 The URL check reads the URL, not the network: it cannot see where SSH really connects, as the officer's SSH
 configuration (Host mappings, core.sshCommand, GIT_SSH_COMMAND) is trusted and used as it is.
 
-When a job ends or is stopped, its supervisor stops the job's whole process group, waits until none of it is
-left, and only then exits and so releases its locks. A process that left the group (setsid) is not tracked, and a
-supervisor killed with SIGKILL stops only the job itself (PR_SET_PDEATHSIG).
+A keeper between the supervisor and the job (lib/fleet_job_keeper.py) is the job's subreaper
+(PR_SET_CHILD_SUBREAPER): every process the job starts, whatever its process group or session, becomes the keeper's
+child once its own parent has gone. When the job ends, normally or not, when it is stopped and when the supervisor
+dies (the keeper gets SIGTERM then, PR_SET_PDEATHSIG), the keeper sends SIGTERM to each of its children and SIGKILL
+after KEEP_GRACE seconds, until its own wait reports that none is left. It holds the job's, ship's, checkout's and
+fleet's locks with the supervisor, so they stay held until that sweep ends, however long it takes (the supervisor
+never kills the keeper), a dead supervisor's included; the job never inherits them. A sweep under way shows in the
+record ("sweeping"). Each ending records what the sweep stopped, as a count and the command names ("swept"), and the
+log says so too. What it cannot stop: anything left once the keeper itself is killed with SIGKILL, or another signal
+it does not handle (the job then gets SIGTERM, its other descendants are left running), and work started through
+another service, such as a container engine, systemd-run, at or ssh, which is no descendant of the job.
 
 `push --signed` is refused for now: Stargate's signed adapter publishes the checkout's HEAD, not an expected head,
 so it could publish a commit other than the one checked. Use `subspace-github-officer push` directly until it
@@ -46,6 +57,7 @@ accepts one.
 """
 
 import argparse
+import contextlib
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -60,6 +72,8 @@ import signal
 import subprocess
 import sys
 import time
+
+import fleet_job_keeper
 
 COMMAND = "fleet-job"
 GROUP = "ss-fleet-jobs"
@@ -82,6 +96,7 @@ ENDED_SHOWN = 10  # The ended jobs status's text lists, the most recent; --json 
 # The exit status of a job that ended without its own (an interrupted job's derived ending among them).
 EXIT = {"finished": 0, "skipped": 0, "refused": EXIT_BUSY, "left-queue": EXIT_BUSY, "interrupted": 1, "failed": 1}
 POLL = 0.2
+STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)  # The signals that stop a job.
 GIT_TIMEOUT = 300  # Seconds for any one git read, ls-remote and fetch included.
 # The transports any git command of a push may use, in the one setting that overrides every protocol.* one:
 # no plain HTTP, git:// or remote helper (`name::url`, `name://`, remote.<name>.vcs).
@@ -158,18 +173,50 @@ def share(fd, directory):
         os.fchown(fd, -1, group)
 
 
+class NotSynced(OSError):
+    """write_record renamed the record into place, but syncing its directory failed: readers see the new record,
+    though it may not be on disk yet. An OSError, so every caller that handles one still does."""
+
+
+def sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def write_record(directory, record):
-    """Rewrite <job>.json atomically, shared with the fleet's officers."""
+    """Rewrite <job>.json atomically and durably, shared with the fleet's officers: the whole record into this
+    process's own temporary file, synced, renamed over the record, then the directory synced. The record is JSON
+    with no trailing line feed (every reader parses JSON), so a write that fits the record is the whole write. A
+    write that fails or makes no progress before the rename leaves the previous record in place, and removes the
+    temporary file; once renamed, the record is published, and a failed sync of the directory raises NotSynced to
+    say so."""
     target = directory / f"{record['job']}.json"
     temporary = directory / f".{record['job']}.{os.getpid()}.tmp"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
     try:
-        share(fd, directory)
-        os.write(fd, (json.dumps(record, sort_keys=True) + "\n").encode())
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(temporary, target)
+        try:
+            share(fd, directory)
+            data = memoryview(json.dumps(record, sort_keys=True).encode())
+            while data:
+                written = os.write(fd, data)
+                if written <= 0:
+                    raise OSError(f"writing {temporary} made no progress")
+                data = data[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        raise
+    try:
+        sync_directory(directory)
+    except OSError as error:
+        raise NotSynced(error.errno, f"{target} was replaced, but its directory was not synced: {error}") from error
 
 
 def lock_free(path):
@@ -189,7 +236,8 @@ def lock_free(path):
 
 def abandoned(record):
     """How an active job whose supervisor is gone ended: interrupted once it had started, else out of the queue."""
-    return {**record, "state": "interrupted" if record.get("startedAt") else "left-queue", "reason": "supervisor-gone"}
+    return {**{key: value for key, value in record.items() if key != "sweeping"},
+            "state": "interrupted" if record.get("startedAt") else "left-queue", "reason": "supervisor-gone"}
 
 
 def derive(record, directory):
@@ -246,7 +294,7 @@ def settle(directory, job):
         except (OSError, ValueError):
             return
         if current.get("state") in ACTIVE:
-            write_record(directory, {**abandoned(current), "endedAt": now()})
+            write_record(directory, with_sweep({**abandoned(current), "endedAt": now()}))
     finally:
         os.close(fd)
 
@@ -278,23 +326,45 @@ class Supervisor:
         self.spec, self.root = spec, Path(spec["root"])
         self.directory = self.root / spec["record"]["officer"]
         self.record = dict(spec["record"])
-        self.child = None
+        self.child = None  # The keeper, which starts the job and stops everything it leaves.
+        self.keeper_fd = None  # Its pidfd while it runs: a stop then only signals it, never waits for it.
+        self.attempted_sweep = None  # The sweep's last report tried, saved or not.
+        self.lock_fds = []  # The job's, ship's, checkout's and fleet's lock descriptors, which the keeper holds too.
+        self.job_lock = None  # The job's own, among them.
+        self.attempted_event = None  # The (line, text) of the last step event tried, saved or not.
+        self.stopping = None  # The stop signal, once one has arrived: whatever fails after it, the supervisor exits.
+        self.ended = None  # The exit status, once an ending is published: nothing writes another after it.
         self.destination = None  # The checked push URL, as git push takes it and the reads name it.
         self.redirect_rules = None  # A private config file with the checked URL's own redirect rule.
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
 
     def save(self, **changes):
+        """Take changes into the record, then write it, as on main: a stop that lands during the write records them
+        too, and a save that fails keeps them, the ending written next among them. A record that was renamed into
+        place but whose directory did not sync is published: noted, never raised, so no fallback overwrites it."""
         self.record.update(changes)
-        write_record(self.directory, self.record)
+        try:
+            write_record(self.directory, self.record)
+        except NotSynced as error:
+            with contextlib.suppress(OSError):
+                self.say(str(error))
 
     def say(self, message):
         print(f"{COMMAND}: {message}", file=sys.stderr, flush=True)
 
     def end(self, state, reason=None, code=None):
-        """Record how the job ended; returns its exit status."""
+        """Record how the job ended; returns its exit status. A stop that comes meanwhile waits until the ending is
+        published, synced and latched (self.ended), so it never overwrites the ending nor cuts its sync short."""
         code = EXIT[state] if code is None else code
-        self.save(state=state, reason=reason, exitStatus=code, endedAt=now(), waitingOn=None)
-        self.say(f"{self.record['job']} {state}" + (f" ({reason})" if reason else ""))
+        self.record.pop("sweeping", None)  # Ended: whatever the sweep still had, it waited for.
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+        try:
+            self.save(state=state, reason=reason, exitStatus=code, endedAt=now(), waitingOn=None)
+            self.ended = code  # save() returns once the ending is published (NotSynced, it notes).
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        with contextlib.suppress(OSError):  # Published: a log that cannot take the line (full) changes nothing.
+            self.say(f"{self.record['job']} {state}" + (f" ({reason})" if reason else ""))
         return code
 
     def acquire(self, name, path):
@@ -313,6 +383,7 @@ class Supervisor:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 self.record["holding"] = [*self.record.get("holding", []), name]
+                self.lock_fds.append(fd)
                 return None
             except BlockingIOError:
                 pass
@@ -510,29 +581,62 @@ class Supervisor:
                 "--receive-pack=git-receive-pack", "--end-of-options", remote, f"{commit(head)}:refs/heads/{branch}"]
 
     def stop(self, signum, _frame):
-        if self.child is not None:
-            terminate(self.child)
-        self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
-        sys.exit(128 + signum)
+        """The stop signal's handler, which never waits. While the keeper runs it only signals the keeper, through
+        its pidfd, and returns: the supervisor's own wait for the keeper sees it go and ends the job then
+        (wait_for_keeper()). Otherwise it ends the job itself (stopped()). The first signal wins: a second one is
+        ignored."""
+        if self.stopping:
+            return
+        self.stopping = signum
+        if self.keeper_fd is None:
+            self.stopped()
+        with contextlib.suppress(OSError):
+            signal.pidfd_send_signal(self.keeper_fd, signal.SIGTERM)
+
+    def stopped(self):
+        """End the stopped job, unless its ending is published already; whatever recording it does, even failing,
+        the supervisor exits as stopped (SystemExit), so a stop that lands in a step's save is never taken for that
+        save failing."""
+        try:
+            if self.ended is None:
+                self.take_sweep()
+                self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
+        finally:
+            sys.exit(128 + self.stopping)
 
     def run(self):
-        """The job, then whatever is left of its process group stopped before the supervisor exits, which is
-        when its locks are released."""
+        """The job, then whatever is left of it stopped before the supervisor exits, which is when its locks are
+        released."""
         try:
             return self.supervise()
         except (JobError, OSError, ValueError):
-            return self.end("failed", "supervisor-error")
+            if self.ended is not None and not self.stopping:  # An error after the ending was published: it stands.
+                return self.ended
+            # The job's processes stopped first, so the ending says what was swept; after a stop, it is the stop's.
+            self.wait_for_keeper()
+            try:
+                return self.end("failed", "supervisor-error")
+            except OSError:
+                if self.stopping:  # A stop that landed in this ending, then an error that replaced it.
+                    sys.exit(128 + self.stopping)
+                raise
         finally:
-            if self.child is not None:
-                terminate(self.child)
-            if self.redirect_rules:
-                self.redirect_rules.unlink(missing_ok=True)
+            try:
+                if self.child is not None:
+                    terminate(self.child, self.see_sweep)
+                if self.redirect_rules:
+                    self.redirect_rules.unlink(missing_ok=True)
+            except OSError:
+                if not self.stopping:  # After a stop, its exit status wins over a cleanup that fails.
+                    raise
 
     def supervise(self):
         job_lock = os.open(self.directory / f"{self.record['job']}.lock", os.O_RDONLY | os.O_CREAT, 0o640)
         share(job_lock, self.directory)
         fcntl.flock(job_lock, fcntl.LOCK_EX)
-        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        self.lock_fds.append(job_lock)
+        self.job_lock = job_lock
+        for signum in STOPS:
             signal.signal(signum, self.stop)
         self.save(state="queued", queuedAt=now(), holding=[], waitingOn=None)
         is_push = self.record["kind"] == "push"
@@ -580,14 +684,27 @@ class Supervisor:
         env = {**inherited, **extra_env, "FLEET_JOB_EVENTS": str(events), "FLEET_JOB_ID": self.record["job"]}
         if baseline is not None:
             env = self.git_environment(env)
+        # The keeper starts the job, holds the locks with the supervisor, and stops everything the job leaves.
+        # It imports only the standard library, so it runs isolated (-I) from the caller's PYTHON* settings.
+        # Once the supervisor is gone, the keeper writes its sweep and the ending down through these commands.
+        own, log = [sys.executable, str(Path(__file__).resolve())], self.record["log"]
+        keep = {"command": command, "locks": self.lock_fds, "jobLock": self.job_lock,
+                "swept": str(fleet_job_keeper.swept_path(log)), "marker": str(fleet_job_keeper.marker_path(log)),
+                "sweeping": [*own, "_sweeping", self.record["job"]], "ending": [*own, "_ended", self.record["job"]]}
+        keeper = Path(fleet_job_keeper.__file__).resolve()
         with open(self.record["log"], "ab") as log:
-            self.child = subprocess.Popen(command, cwd=self.spec["cwd"], env=env, stdin=subprocess.DEVNULL,
-                                          stdout=log, stderr=subprocess.STDOUT, preexec_fn=job_session)
+            self.child = subprocess.Popen([sys.executable, "-I", str(keeper), str(os.getpid())],
+                                          cwd=self.spec["cwd"], env=env, stdin=subprocess.PIPE, stdout=log,
+                                          stderr=subprocess.STDOUT, start_new_session=True, pass_fds=self.lock_fds)
+        self.keeper_fd = os.pidfd_open(self.child.pid)  # Not yet reaped: it can only be the keeper's.
+        self.child.stdin.write(json.dumps(keep).encode())
+        self.child.stdin.close()
         while (status := self.child.poll()) is None:
             self.follow_step(events)
+            self.see_sweep()
             time.sleep(POLL)
-        self.follow_step(events)
-        terminate(self.child)  # What the job left behind in its group, before the locks are released.
+        self.follow_step(events, final=True)
+        self.wait_for_keeper()  # The keeper has swept by now: this takes in its report.
         if baseline is not None:
             self.save(remoteSha=self.remote_sha())
             if Path(extra_env["FLEET_JOB_REFUSED"]).exists():
@@ -602,14 +719,76 @@ class Supervisor:
             return self.end("finished")
         return self.end("failed", "signal" if status < 0 else "exit-status", status if status > 0 else 128 - status)
 
-    def follow_step(self, events):
+
+    def see_sweep(self):
+        """Record that the keeper is sweeping, once it says so (its marker): a job that has ended, or been stopped,
+        and whose locks are held until what it left has gone; and what it reports meanwhile, signals it could not
+        send among it. Advisory, like a step: each report is tried once, and a save that fails is noted."""
+        if not fleet_job_keeper.marker_path(self.record["log"]).exists():
+            return
+        report = fleet_job_keeper.read_sweep(fleet_job_keeper.swept_path(self.record["log"]))
+        if report == self.attempted_sweep and self.record.get("sweeping"):
+            return
+        self.attempted_sweep = report
+        previous = {key: self.record.get(key) for key in ("sweeping", "swept")}
         try:
-            lines = events.read_text(errors="replace").split()
+            self.save(sweeping=previous["sweeping"] or now(), **({"swept": report} if report else {}))
+        except OSError as error:
+            self.record.update(previous)
+            with contextlib.suppress(OSError):
+                self.say(f"the sweep was not recorded: {error}")
+
+    def wait_for_keeper(self):
+        """Have the keeper sweep, if it is still there, and wait for it however long that takes (terminate()), in
+        the supervisor's own flow, never a handler's; take what it stopped into the record. A stop that came while
+        the keeper ran (stop()) ends the job here, once the keeper's pidfd is closed."""
+        if self.child is not None:
+            with contextlib.suppress(OSError):
+                terminate(self.child, self.see_sweep)
+        if self.keeper_fd is not None:
+            fd, self.keeper_fd = self.keeper_fd, None
+            os.close(fd)
+        if self.stopping:
+            self.stopped()
+        self.take_sweep()
+
+    def take_sweep(self):
+        """What the keeper's sweep stopped, as it reported it, into the record the ending writes."""
+        if (swept := fleet_job_keeper.read_sweep(fleet_job_keeper.swept_path(self.record["log"]))) is not None:
+            self.record["swept"] = swept
+
+    def follow_step(self, events, final=False):
+        """Record the last step the job reported: the last word of the events file that is a step name, as on main.
+        While the job runs only whole lines count (a line feed ends each), as a word still being written could be
+        the start of another name; once the job has ended (final) its last line counts too.
+        A step only informs: an event is tried once, by its line and text, so the same name reported again is tried
+        again; one the ledger cannot take (a full disk) is noted in the supervisor's own log, the record keeps its
+        last step and the job runs on. Every other save still ends the job if it fails."""
+        try:
+            data = events.read_bytes()
         except OSError:
             return
-        step = next((line for line in reversed(lines) if STEP.fullmatch(line)), None)
-        if step and step != self.record.get("step"):
+        if not final:
+            data = data[:data.rfind(b"\n") + 1]
+        lines = data.decode(errors="replace").split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        number, step = next(((number, word) for number in range(len(lines) - 1, -1, -1)
+                             for word in reversed(lines[number].split()) if STEP.fullmatch(word)), (None, None))
+        if number is None or (number, lines[number]) == self.attempted_event:
+            return
+        self.attempted_event = (number, lines[number])
+        previous = self.record.get("step")
+        if step == previous:
+            return
+        try:
             self.save(step=step)
+        except OSError as error:  # The step's own save only: a stop that lands in it exits (stop()).
+            if self.stopping:  # An error that replaced the stop while it unwound.
+                raise SystemExit(128 + self.stopping) from error
+            self.record["step"] = previous  # Not published: the record keeps its last step.
+            with contextlib.suppress(OSError):
+                self.say(f"the step {step} was not recorded: {error}")
 
 
 def transport(url):
@@ -631,45 +810,100 @@ def commit(sha):
     return f"{sha}^{{commit}}"
 
 
-def job_session():
-    """In the job, before it starts: a process group of its own, and SIGTERM if the supervisor dies first, so a
-    killed supervisor does not leave its job running unrecorded (descendants it starts may outlive it)."""
-    os.setsid()
-    try:
-        import ctypes
-        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
-    except (OSError, AttributeError):
-        pass
-
-
-def terminate(process, grace=10):
-    """Stop the job's whole process group, the job and anything it left in it: SIGTERM, then SIGKILL whatever is
-    left after grace seconds, then wait until none of it is left (the job reaped, the rest reaped by init)."""
-
-    def gone():
-        process.poll()
-        try:
-            os.killpg(process.pid, 0)
-        except ProcessLookupError:
-            return True
-        return False
-
-    for signum in (signal.SIGTERM, signal.SIGKILL):
-        if gone():
-            return
-        try:
-            os.killpg(process.pid, signum)
-        except ProcessLookupError:
-            return
-        deadline = time.monotonic() + grace
-        while not gone() and time.monotonic() < deadline:
-            time.sleep(POLL / 4)
+def terminate(process, waiting=lambda: None):
+    """Stop the keeper: SIGTERM through its Popen, which signals nothing once the keeper has been reaped (so never a
+    process that took its PID since), and which makes it sweep everything the job left; then wait until it is gone,
+    however long its sweep takes, calling waiting each time round. It is never killed: the locks it holds stay held
+    until its own wait has reaped every process, so a process that will not die keeps them, and the record shows the
+    job sweeping, rather than freeing them. A supervisor that is killed meanwhile leaves the keeper holding them."""
+    if process.poll() is not None:
+        return
+    with contextlib.suppress(ProcessLookupError):
+        process.terminate()
+    while process.poll() is None:
+        waiting()
+        time.sleep(POLL / 4)
 
 
 def supervise():
     spec = json.loads(sys.stdin.read())
     sys.stdin.close()
     return Supervisor(spec).run()
+
+
+def with_sweep(record):
+    """record with the keeper's report of what it stopped (fleet_job_keeper.read_sweep()), where it reported one: the
+    latest, whatever partial report the record has."""
+    if record.get("log") and \
+            (swept := fleet_job_keeper.read_sweep(fleet_job_keeper.swept_path(record["log"]))) is not None:
+        return {**record, "swept": swept}
+    return record
+
+
+def called_by_keeper():
+    """Whether this process's parent runs fleet_job_keeper.py. It reads a command line, which any process of the
+    officer can set: it keeps _ended and _sweeping from being run by hand by accident, and proves no identity
+    (holds_job_lock() is the check that does)."""
+    try:
+        parent = Path(f"/proc/{os.getppid()}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return os.fsencode(str(Path(fleet_job_keeper.__file__).resolve())) in parent
+
+
+def holds_job_lock(fd, path):
+    """Whether fd is the lock file at path (the same inode) and its holder may lock it now: on the keeper's own
+    open file, which the keeper passed, that succeeds; on any other while the keeper holds the lock, it does not.
+    With no holder at all it succeeds too, and the ending written then is the one a reader derives anyway."""
+    try:
+        held, lock = os.fstat(fd), os.stat(path)
+        if (held.st_dev, held.st_ino) != (lock.st_dev, lock.st_ino):
+            return False
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def keeper_writes(job, fd, change):
+    """What a keeper writes down once its supervisor is gone (fleet_job_keeper.Keeper.record()): change applied to
+    the job's record, written if it changes it. Only in the calling officer's own ledger directory, as its
+    configuration (settings()) names it; only for a caller that runs as a keeper (called_by_keeper(), which guards
+    against accidents) and passes, as fd, the job's lock it holds (holds_job_lock()). It grants nothing an officer
+    cannot already do: it writes only the officer's own ledger, which the officer may write anyway."""
+    config = settings(os.environ)
+    if not JOB.fullmatch(job) or config["officer"] is None:
+        print(f"{COMMAND}: a keeper writes only its own officer's job records", file=sys.stderr)
+        return 2
+    own = config["root"] / config["officer"]
+    if not called_by_keeper():
+        print(f"{COMMAND}: only a job's keeper writes its ending down", file=sys.stderr)
+        return 2
+    if not holds_job_lock(fd, own / f"{job}.lock"):
+        print(f"{COMMAND}: only the holder of the job's lock writes its ending down", file=sys.stderr)
+        return 2
+    current = json.loads((own / f"{job}.json").read_text())
+    if current.get("job") != job:
+        print(f"{COMMAND}: the record of {job} names another job", file=sys.stderr)
+        return 2
+    if (changed := change(current)) != current:
+        write_record(own, changed)
+    return 0
+
+
+def sweeping(record):
+    """A keeper's sweep under way, its supervisor gone: an active record shows it, with what the keeper reports so
+    far; any other is left as it is."""
+    return with_sweep({**record, "sweeping": record.get("sweeping") or now()}) if record.get("state") in ACTIVE \
+        else record
+
+
+def ended(record):
+    """A keeper's ending, its supervisor gone and its sweep done: an active record abandoned, with what the sweep
+    stopped; an ended one keeps its ending as it is, with nothing added."""
+    if record.get("state") not in ACTIVE:
+        return record
+    return with_sweep({**abandoned(record), "endedAt": now()})
 
 
 # --- The launcher --------------------------------------------------------------------------------------------------
@@ -785,7 +1019,8 @@ def status(config, since_hours):
     running, waiting, ended, now_stamp = [], [], [], at.strftime("%Y-%m-%dT%H:%M:%SZ")
     for record, _ in read_records(config["root"]):
         entry = {key: record.get(key) for key in ("job", "officer", "crew", "label", "repository", "branch", "head",
-                                                    "state", "step", "waitingOn", "reason", "exitStatus",
+                                                    "state", "step", "sweeping", "swept", "waitingOn", "reason",
+                                                    "exitStatus",
                                                     "remoteSha", "holder", "queuedAt", "startedAt", "endedAt")}
         if record["state"] == "started":
             entry["elapsedSeconds"] = seconds_since(record["startedAt"], at)
@@ -820,7 +1055,11 @@ def who(entry):
 def status_text(report):
     lines = ["Running:"]
     lines += [f"  {e['job']}  {who(e)}  {e['label']}  for {duration(e['elapsedSeconds'])}"
-              + (f"  step {e['step']}" if e.get("step") else "") for e in report["running"]] or ["  none"]
+              + (f"  step {e['step']}" if e.get("step") else "")
+              + ("  sweeping what it left (locks held until it is gone)" if e.get("sweeping") else "")
+              + (f", signals to {failed} of them failing" if (failed := (e.get("swept") or {}).get("signalFailed"))
+                 else "")
+              for e in report["running"]] or ["  none"]
     if report["unrecordedHolder"]:
         lines.append("  the fleet lock is held by a job outside the ledger")
     lines.append("Waiting, in the order they joined the queue:")
@@ -884,6 +1123,8 @@ def main(argv=None, env=None):
         argv = sys.argv[1:]
     if argv[:1] == ["_supervise"]:
         return supervise()
+    if argv[:1] in (["_sweeping"], ["_ended"]) and len(argv) == 3 and argv[2].isdigit():
+        return keeper_writes(argv[1], int(argv[2]), sweeping if argv[0] == "_sweeping" else ended)
     args = parser().parse_args(argv)
     if args.verb == "push" and args.signed:
         # Before any lock or record: the adapter would publish HEAD, not the checked head.

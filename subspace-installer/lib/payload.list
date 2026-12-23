@@ -103,6 +103,7 @@ lib/officer_code.py lib/officer_code.py 0755
 lib/web.py lib/web.py 0755
 lib/crew_mapping.py lib/crew_mapping.py 0755
 lib/fleet_job.py lib/fleet_job.py 0755
+lib/fleet_job_keeper.py lib/fleet_job_keeper.py 0755
 lib/fleet_checkout.py lib/fleet_checkout.py 0755
 lib/fleet_drain.py lib/fleet_drain.py 0644
 lib/fleet_proxy.py lib/fleet_proxy.py 0755
