@@ -4636,10 +4636,17 @@ class OfficerModelTests(setup_stubs.OfflineStargateTest):
             catalogue = runtime.model_provider(cfg, harness["family"], [harness["model"]])["models"]
             self.assertEqual(catalogue[harness["model"]]["capabilities"]["input"], ["text", "image", "pdf"])
 
+    def test_new_officer_models_accept_images_without_implying_pdf_support(self):
+        cfg = validate(self.config(), officer_secrets("example-vireo"))
+        for family, model in (("claude", "claude-opus-5-6"), ("codex", "gpt-6.3-astra")):
+            entry = runtime.model_provider(cfg, family, [model])["models"][model]
+            self.assertEqual(entry["capabilities"]["input"], ["text", "image"])
+
     def test_known_model_limits_set_the_expected_compaction_trigger(self):
         cfg = validate(self.config(), officer_secrets("example-vireo"))
         for family, models in (
-            ("claude", {"claude-fable-5-2": (1_000_000, 750_000), "claude-opus-5-5": (1_000_000, 800_000)}),
+            ("claude", {"claude-fable-5-2": (1_000_000, 750_000), "claude-opus-5-5": (1_000_000, 800_000),
+                        "claude-opus-5-6": (1_000_000, 800_000)}),
             ("codex", {"gpt-6.2-sol": (1_050_000, 800_000)}),
         ):
             catalogue = runtime.model_provider(cfg, family, [*models, "custom-model"])["models"]
