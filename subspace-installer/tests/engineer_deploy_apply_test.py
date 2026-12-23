@@ -352,7 +352,8 @@ class Tick(unittest.TestCase):
 
     def test_passive_retirement_drift_before_apply_is_external_only_with_intact_evidence(self):
         for required, change, reason in ((False, "binding", "outside"), (True, "binding", "outside"),
-                                         (True, "enabled", "outside"), (True, "corrupt", "apply"),
+                                         (True, "enabled", "outside"), (True, "flag", "apply"),
+                                         (True, "invalid", "apply"), (True, "compatibility", "outside"),
                                          (True, "missing", "apply")):
             with self.subTest(required=required, change=change):
                 self.setUp()
@@ -368,17 +369,52 @@ class Tick(unittest.TestCase):
                         return first
                     if change == "missing":
                         self.db.execute("DELETE FROM deploy_steps WHERE deploy=? AND step=?", (deploy_id, key))
-                    if change == "corrupt":
-                        proof = dict(json.loads(row[0]), binding="bad", needed=1)
+                    if change in ("invalid", "flag"):
+                        proof = json.loads(row[0])
+                        if change == "invalid":
+                            proof["binding"] = "bad"
+                        else:
+                            proof["needed"] = 1
                         self.db.execute("UPDATE deploy_steps SET evidence=? WHERE deploy=? AND step=?",
                                         (json.dumps(proof), deploy_id, key))
                     self.db.commit()
+                    if change == "compatibility":
+                        return first
                     return replace(first, enabled=True) if change == "enabled" else replace(first, binding="f" * 64)
 
+                if change == "compatibility":
+                    answers = iter([True, False])
+                    self.identities.needed = lambda *_: next(answers)
                 self.identities.observe = observe
                 self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
                 self.assertEqual(self.get(deploy_id)["failure"], reason)
                 self.assertFalse(self.port.applied or self.identities.calls)
+
+    def test_passive_retirement_drift_on_restart_depends_on_apply_intent(self):
+        for applied, reason in ((False, "outside"), (True, "apply")):
+            with self.subTest(applied=applied):
+                self.setUp()
+                deploy_id = self.applying()
+                self.identities.required = True
+                off = replace(self.identities.state, enabled=False, active=0, active_keys=0)
+                if applied:
+                    self.port.crash = "after"
+                    self.identities.state = off
+                else:
+                    def observe(_handoff):
+                        if self.db.execute("SELECT 1 FROM deploy_steps WHERE deploy=? AND step=?",
+                                           (deploy_id, f"service-identities-off:{ENTRY}")).fetchone():
+                            raise Crash
+                        return off
+
+                    self.identities.observe = observe
+                with self.assertRaises(Crash):
+                    self.tick(deploy_id)
+                self.identities.observe = lambda _: replace(off, enabled=True)
+                self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+                self.assertEqual(self.get(deploy_id)["failure"], reason)
+                self.assertEqual(len(self.port.applied), int(applied))
+                self.assertFalse(self.identities.calls)
 
     def test_already_off_requires_no_write_to_the_service_database(self):
         deploy_id = self.applying()

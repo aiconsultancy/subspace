@@ -464,7 +464,8 @@ class Driver:
             return retirement.Result.READY
 
         status = retirement.retire_once(self.db, self.id, self.ports.identities, handoff, intent.id, intent.pins,
-                                        self.lease, self.clock, started=kind != "none", check=admitted)
+                                        self.lease, self.clock, check=admitted,
+                                        phase=retirement.Phase.ADMIT if kind == "none" else retirement.Phase.RECONCILE)
         if status is not retirement.Result.READY:
             return self.refused(status, entry, attempts)
         if kind != "none":
@@ -484,7 +485,7 @@ class Driver:
         # Re-read the retirement receipt after external admission reads. Reconciliation
         # never starts a disable. The guard keeps this verified binding stable through apply.
         status = retirement.retire_once(self.db, self.id, self.ports.identities, handoff, intent.id, intent.pins,
-                                        self.lease, self.clock, check=None)
+                                        self.lease, self.clock, phase=retirement.Phase.BEFORE_APPLY)
         if status is not retirement.Result.READY:
             return self.refused(status, entry, attempts)
         current = deploys.get(self.db, id=self.id, clock=self.clock)
