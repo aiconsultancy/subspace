@@ -5,8 +5,9 @@ import { decodePull, recordPullRequestEvent } from "../src/github";
 import { githubConfig } from "../src/github-app";
 import { githubPollState, pollGitHubPass } from "../src/github-poll";
 import { recordReview } from "../src/stores/pull-reviews";
-import type { Publication } from "../src/stores/channel-maintenance";
+import type { Maintenance, Publication, RequestLedger } from "../src/stores/channel-maintenance";
 import { channelStatus, channelStatuses, reconcileChannelStatus } from "../src/channel-status";
+import { digest } from "../src/channel-status-sources";
 import { Database, databaseLayer } from "../src/db";
 import { postgresRows, sqliteRows } from "../src/stores/fleet-reads/queries";
 import { SelectedDatabase, onBackend } from "../src/db/selected";
@@ -189,10 +190,10 @@ function fence(view: {
   if (!audienceVersion || !workVersion) throw new Error("Missing officer write tokens");
   return { baseRevision, audienceVersion, workVersion };
 }
-function alter(statement: SQL) {
+function alter<Row extends Record<string, unknown> = Record<string, unknown>>(statement: SQL) {
   return onBackend({
-    postgres: (db) => postgresRows(db)(statement),
-    sqlite: ({ db }) => sqliteRows(db)(statement),
+    postgres: (db) => postgresRows(db)<Row>(statement),
+    sqlite: ({ db }) => sqliteRows(db)<Row>(statement),
   });
 }
 function verifyBatch(owner: Member, admiral: Member) {
@@ -237,6 +238,9 @@ function verifyBatch(owner: Member, admiral: Member) {
       actions: [request],
     });
     expect(result).toMatchObject({ changed: false, nextDueAt: new Date(due).toISOString() });
+    yield* alter(
+      sql`update channel_statuses set headline='Release checks passed.' where channel_key<>'starbase' returning revision`,
+    );
     expect((yield* post()).changed).toBe(true);
     const headline = "Waiting for the release window.";
     yield* post({
@@ -330,7 +334,12 @@ function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
       });
     const sha = "a".repeat(40);
     const closedAt = new Date().toISOString();
-    const rawPull = (state: "open" | "closed", head = sha, merged = true) => ({
+    const rawPull = (
+      state: "open" | "closed",
+      head = sha,
+      merged = true,
+      updatedAt = state === "open" ? "2026-01-03T10:00:00Z" : closedAt,
+    ) => ({
       number: 9,
       title: "WEB-1 review",
       body: null,
@@ -339,15 +348,15 @@ function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
       base: { ref: "main" },
       state,
       draft: false,
-      updated_at: state === "open" ? "2026-01-03T10:00:00Z" : closedAt,
+      updated_at: updatedAt,
       merged_at: state === "open" || !merged ? null : closedAt,
       closed_at: null,
     });
-    const observe = (state: "open" | "closed", head = sha, merged = true) =>
+    const observe = (state: "open" | "closed", head = sha, merged = true, updatedAt?: string) =>
       recordPullRequestEvent(
         {
           repository: { full_name: "example/app" },
-          pull_request: Option.getOrThrow(decodePull(rawPull(state, head, merged))),
+          pull_request: Option.getOrThrow(decodePull(rawPull(state, head, merged, updatedAt))),
         },
         owner.organisationId,
       );
@@ -584,30 +593,42 @@ function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
       expect((yield* read()).actions.map((a) => a.kind)).toEqual(["question"]);
       setSystemTime(now + 4 * minute);
       yield* reconcileChannelStatus(signed(captain), fleet, {});
-      const expired = yield* read();
-      expect(expired.freshness).toBe("unverified");
-      expect(expired.actions.map((a) => a.kind).sort()).toEqual(["merge", "question", "review"]);
-      // A repeated event is not a new verification. Only the authoritative
-      // poll may attest that an unchanged closure is still in force.
-      yield* observe("closed", sha, false);
-      expect((yield* read()).actions).toEqual(expired.actions);
-      expect((yield* starbase()).actions).toEqual(expired.actions);
+      const closed = yield* read();
+      expect(closed.actions.map((a) => a.kind)).toEqual(["question"]);
+      // Old or equally dated open deliveries cannot restore a closed request.
+      yield* observe("open");
+      yield* observe("open", sha, false, closedAt);
+      expect((yield* read()).actions).toEqual(closed.actions);
+      yield* pollGitHubPass(pollState, owner.organisationId, {
+        async pulls() {
+          throw new Error("offline");
+        },
+      });
+      expect((yield* read()).freshness).toBe("unverified");
+      expect((yield* read()).actions).toEqual(closed.actions);
+      expect((yield* starbase()).actions).toEqual(closed.actions);
       yield* pollGitHubPass(pollState, owner.organisationId, {
         async pulls() {
           return { rows: [], next: false };
         },
-        async requestEvidence() {
-          return { pull: rawPull("closed", sha, false), reviews: [] };
-        },
       });
-      expect((yield* read()).actions.map((a) => a.kind)).toEqual(["question"]);
       setSystemTime(now + 7 * minute);
+      yield* observe("open", sha, false, new Date(now + minute).toISOString());
+      expect((yield* read()).actions.map((a) => a.kind).sort()).toEqual([
+        "merge",
+        "question",
+        "review",
+      ]);
       yield* observe("closed", sha, false);
-      expect((yield* read()).actions).toEqual(expired.actions);
+      expect((yield* starbase()).actions.map((a) => a.kind).sort()).toEqual([
+        "merge",
+        "question",
+        "review",
+      ]);
     } finally {
       setSystemTime();
     }
-    yield* observe("closed");
+    yield* observe("closed", sha, true, new Date(now + 2 * minute).toISOString());
     expect((yield* read()).confirmed).toBe(false);
     expect((yield* read()).actions.map((a) => a.kind)).toEqual(["question"]);
     yield* pollGitHubPass(pollState, owner.organisationId, {
@@ -634,6 +655,7 @@ function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
     expect((yield* read()).current).toEqual(before);
     expect((yield* starbase()).actions.map((a) => a.kind)).toEqual(["decision"]);
     expect((yield* read()).actions.map((a) => a.kind)).toEqual(["decision"]);
+    yield* reconcileChannelStatus(signed(admiral), fleet, { intervalMinutes: 240, refresh: true });
     yield* verifyBatch(owner, admiral);
     yield* publish({
       ...base,
@@ -658,6 +680,170 @@ function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
     expect((yield* channelStatus(signed(admiral), fleet, { shipId })).actions).toHaveLength(0);
     yield* publish({ ...base, ...fence(restored), resolve: [manual.id] });
     expect((yield* read()).actions.some((a) => a.title === manual.title)).toBe(false);
+    yield* alter(sql`delete from channel_requests returning channel_key`);
+  });
+}
+
+function verifyPullBindings(owner: Member, admiral: Member, captain: Member) {
+  return Effect.gen(function* () {
+    const fleet = admiral.agentFleetId!;
+    const shipId = captain.agentShipId!;
+    const start = Date.now() - minute;
+    const observe = (number: number, state: "open" | "closed", offset = 0, head = "a") =>
+      recordPullRequestEvent(
+        {
+          repository: { full_name: "example/app" },
+          pull_request: Option.getOrThrow(
+            decodePull({
+              number,
+              title: "WEB-1 release",
+              body: null,
+              user: null,
+              head: { ref: "task", sha: head.repeat(40) },
+              base: { ref: "main" },
+              state,
+              draft: false,
+              updated_at: new Date(start + offset).toISOString(),
+              merged_at: null,
+              closed_at: null,
+            }),
+          ),
+        },
+        owner.organisationId,
+      );
+    const base = {
+      headline: "Ready after example/app#20.",
+      body: "",
+      nextStep: "",
+      confirmed: true,
+      issueReferences: ["WEB-1"],
+    };
+    const read = () => channelStatus(owner, fleet, { shipId });
+    const starbase = () => channelStatus(owner, fleet, {});
+    const publish = (officer: Member, draft: Partial<Publication>) =>
+      Effect.gen(function* () {
+        const view = yield* channelStatus(signed(officer), fleet, {
+          shipId: officer.agentShipId ?? undefined,
+        });
+        return yield* reconcileChannelStatus(signed(officer), fleet, {
+          ...(officer.agentShipId ? {} : { intervalMinutes: 240 }),
+          briefing: { ...base, ...draft, ...fence(view) },
+        });
+      });
+    yield* observe(20, "open");
+    yield* observe(21, "open");
+    const [pull] = yield* alter<{ id: string }>(
+      sql`select id from github_pull_requests where number=20`,
+    );
+    const legacy = {
+      authored: true,
+      request: "",
+      confirmedAt: null,
+      issueReferences: ["WEB-1"],
+      observed: "",
+      dependencies: [digest([pull!.id, "WEB-1", "example/app#20"])],
+    } satisfies Maintenance;
+    const legacyHeadline = "Review the update.";
+    yield* publish(captain, { headline: legacyHeadline });
+    yield* alter(sql`update channel_statuses set maintenance=${JSON.stringify(legacy)}
+      where channel_key=${shipId} returning revision`);
+    expect((yield* read()).current?.headline).toBe(legacyHeadline);
+    const unlink = (pullId: string) =>
+      alter(sql`update issue_pull_request_links set active=false
+        where pull_request_id=${pullId} returning issue_id`);
+    yield* unlink(pull!.id);
+    expect(yield* read()).toMatchObject({ current: null, history: [] });
+    yield* observe(20, "open", 1);
+    expect((yield* read()).current?.headline).toBe(legacyHeadline);
+
+    expect(yield* Effect.flip(publish(captain, { issueReferences: [] }))).toMatchObject({
+      status: 400,
+    });
+    yield* publish(captain, {});
+    yield* publish(admiral, { headline: "Release coordination continues." });
+    const ship = (yield* read()).current;
+    const before = yield* starbase();
+    expect(before).toMatchObject({ confirmed: true, current: { body: base.headline } });
+
+    // Both narratives remain available after an uncited PR changes.
+    yield* observe(21, "closed", 10);
+    yield* reconcileChannelStatus(signed(captain), fleet, {});
+    yield* reconcileChannelStatus(signed(admiral), fleet, { intervalMinutes: 240, refresh: true });
+    expect(yield* read()).toMatchObject({ current: ship, confirmed: false });
+    expect(yield* starbase()).toMatchObject({ current: before.current, confirmed: false });
+
+    // Only the cited ship narrative and its Starbase excerpt are withdrawn.
+    yield* observe(20, "open", 10, "b");
+    expect(yield* read()).toMatchObject({ current: null, history: [], confirmed: false });
+    expect(yield* starbase()).toMatchObject({
+      current: { headline: before.current?.headline, body: "" },
+    });
+    yield* publish(captain, { headline: "The new head awaits review." });
+    yield* reconcileChannelStatus(signed(admiral), fleet, { intervalMinutes: 240, refresh: true });
+    expect((yield* read()).history.some((b) => b.headline === base.headline)).toBe(false);
+    expect((yield* starbase()).history.some((b) => b.body.includes(base.headline))).toBe(false);
+
+    yield* publish(admiral, { headline: "Watching example/app#20." });
+    yield* unlink(pull!.id);
+    expect(yield* starbase()).toMatchObject({ current: null, history: [] });
+    yield* observe(20, "open", 20, "b");
+    yield* observe(21, "open", 20);
+
+    const merge = {
+      id: crypto.randomUUID(),
+      kind: "merge" as const,
+      assigneeId: owner.id,
+      reference: "example/app#21",
+      title: "Merge the update",
+    };
+    const question = () => ({
+      ...merge,
+      id: crypto.randomUUID(),
+      kind: "question" as const,
+      reference: "channel",
+      title: "Confirm timing",
+    });
+    const questions = Array.from({ length: 31 }, question);
+    const changeRequests = (actions: Publication["actions"], resolve?: Publication["resolve"]) =>
+      publish(captain, {
+        headline: "",
+        confirmed: false,
+        issueReferences: actions?.some((a) => a.kind === "merge") ? ["WEB-1"] : [],
+        actions,
+        resolve,
+      });
+    yield* changeRequests([merge, ...questions]);
+    const [stored] = yield* alter<{ requests: string }>(
+      sql`select requests from channel_requests where channel_key=${shipId}`,
+    );
+    const ledger = JSON.parse(stored!.requests) as RequestLedger;
+    const legacyActions = ledger.actions.map(({ pullId: _pullId, ...action }) => action);
+    yield* alter(sql`update channel_requests set requests=${JSON.stringify(legacyActions)}
+      where channel_key=${shipId} returning channel_key`);
+    const readerId = `request:${shipId}:${merge.id}`;
+    expect((yield* read()).actions).toContainEqual(expect.objectContaining({ id: readerId }));
+    expect(yield* Effect.flip(changeRequests([question()]))).toMatchObject({ status: 400 });
+    yield* observe(21, "closed", 30);
+    expect((yield* read()).actions.some((a) => a.id === readerId)).toBe(false);
+    // A close frees capacity even after the linked issue leaves this ship.
+    yield* alter(sql`update issues set assignee_id=${admiral.id} returning id`);
+    const extra = question();
+    yield* changeRequests([extra]);
+    yield* observe(21, "open", 40);
+    const reopened = (yield* read()).actions.filter((a) => a.kind !== "decision");
+    expect(reopened).toHaveLength(33);
+    expect(reopened).toContainEqual(expect.objectContaining({ id: readerId }));
+    expect((yield* starbase()).actions.filter((a) => a.kind !== "decision")).toEqual(reopened);
+    expect((yield* channelStatus(signed(admiral), fleet, {})).actions).toHaveLength(0);
+    expect(yield* Effect.flip(changeRequests([question()]))).toMatchObject({ status: 400 });
+    yield* changeRequests([{ ...extra, title: "Confirm revised timing" }]);
+    expect((yield* read()).actions.some((a) => a.title === "Confirm revised timing")).toBe(true);
+    yield* changeRequests(
+      [question()],
+      questions.slice(0, 2).map((a) => a.id),
+    );
+    expect((yield* read()).actions.filter((a) => a.kind !== "decision")).toHaveLength(32);
+    yield* alter(sql`update issues set assignee_id=${captain.id} returning id`);
     yield* alter(sql`delete from channel_requests returning channel_key`);
   });
 }
@@ -772,6 +958,13 @@ test("SQLite scopes officers and reconciles each channel independently", () =>
         repository: "example/app",
       });
       yield* verifyOfficer(owner!, ra!, captain!).pipe(
+        Effect.provideService(SelectedDatabase, {
+          backend: "sqlite",
+          ...sqliteIssueActivity(db, () => Effect.void),
+        }),
+      );
+      yield* db.delete(sqlite.channelStatuses);
+      yield* verifyPullBindings(owner!, ra!, captain!).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
           ...sqliteIssueActivity(db, () => Effect.void),
@@ -1084,6 +1277,8 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
           });
           yield* verifyConcurrentRenewal(database.client, captain!);
           yield* verifyOfficer(owner!, ra!, captain!);
+          yield* db.delete(postgres.channelStatuses);
+          yield* verifyPullBindings(owner!, ra!, captain!);
           yield* db.delete(postgres.channelStatuses);
           yield* verify(
             owner!,

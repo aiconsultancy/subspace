@@ -26,6 +26,8 @@ export function isSuperseded(
   );
 }
 
+// Keep writing this timestamp for older API replicas and rollback. Current
+// channel reads use the stored PR state until an observed reopen.
 // Receiving the same closure again says nothing about whether it is still
 // closed. A newer event is evidence only as of its GitHub timestamp. An
 // authoritative poll rechecks the state even when that timestamp is unchanged.
@@ -94,6 +96,16 @@ export function observePullWith(
     const githubUpdatedAt = new Date(pull.updated_at.epochMilliseconds);
     const mergedAt = pull.merged_at ? new Date(pull.merged_at.epochMilliseconds) : null;
     if (isSuperseded(prior, { githubUpdatedAt, mergedAt })) return;
+    // At equal GitHub timestamps a delayed open delivery cannot prove a
+    // reopen. Accept that transition only from a poll started after closure.
+    if (
+      prior?.state === "closed" &&
+      pull.state === "open" &&
+      !mergedAt &&
+      prior.githubUpdatedAt.getTime() === githubUpdatedAt.getTime() &&
+      (polledAt === undefined || prior.lastObservedAt.getTime() >= polledAt)
+    )
+      return;
     const fields: PullFields = {
       title: pull.title,
       authorLogin: pull.user?.login ?? null,

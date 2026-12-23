@@ -3176,10 +3176,13 @@ after retrieving the current revision, assigned issue and recipient.
 }
 ```
 
-Keep URLs and pull request identifiers out of the prose. Use structured
-request targets instead. The headline, body and next step together may contain up to 60 words
-and 480 Unicode code points. The headline is required. Cite only work
-assigned to the channel and shared with its audience. Use an empty
+Keep URLs out of the prose. To cite a pull request, use
+`owner/repository#number` and list an actively linked issue in
+`issueReferences`. A pull request action submitted with shared prose also
+binds that revision to its target. The headline, body and next step
+together may contain up to 60 words and 480 Unicode code points. The
+headline is required. Cite only work assigned to the channel and shared
+with its audience. Use an empty
 `issueReferences` list for work outside the tracker. If readers cannot
 share the routed projects, the API refuses officer-authored prose.
 Do not retry with text from a narrower project. To deliver an action
@@ -3187,8 +3190,11 @@ without publishing shared prose, send empty strings for all three fields
 and `"confirmed": false`. Private requests do not create public revisions.
 
 - Reuse each request UUID for edits. An edit cannot change its recipient,
-  kind, target or reviewer. Omitting a request keeps it open. Supply up
-  to 32 references, 32 open actions and 32 resolution IDs.
+  kind, target or reviewer. Omitting a request preserves it. Supply up
+  to 32 references, action updates and resolution IDs per write. Each
+  officer assignment can admit 32 open requests. If verified reopening or
+  approval expiry takes it over capacity, edits and resolutions still work.
+  Adding a request requires enough room for the resulting open requests.
 - Decisions come directly from Subspace. Use `question` or `approval`
   with a cited issue key or the literal `channel`. Add their IDs to
   `briefing.resolve` when the work turn confirms resolution.
@@ -3198,10 +3204,10 @@ and `"confirmed": false`. Private requests do not create public revisions.
   `reviewerLogin` for automatic review clearance. Only a matching approval
   on the current head counts. Without a reviewer login the officer must
   explicitly resolve the review. The GitHub poller checks the current
-  head and refreshes approval evidence for active requests. After three
-  minutes without verification, an unmerged closure or matching approval
-  becomes uncertain and the request returns. Replaying a closure event
-  cannot extend its verification period. A merge is final.
+  head and refreshes approval evidence for active requests. A matching
+  approval on an open pull request expires after three minutes without
+  verification. A verified closure stays cleared during polling delays and
+  failures. A verified reopen restores unresolved requests. A merge is final.
 - The owning officer can read their registered actions. The recipient
   sees the same action on the ship and Starbase, with one stable reader
   ID and the originating `shipId`. Acknowledgement does not resolve it.
@@ -3215,9 +3221,12 @@ Preserve known requests on a failed check. Only indicate that nothing
 is needed when coverage is current, `confirmed` is true and the reader
 has no actions. Older responses and generated fallback summaries do not
 establish confirmation. A changed source invalidates the confirmation
-until the officer updates the briefing. The scheduled Starbase roll-up
-uses the shared ship briefings available at its cut-off and preserves valid
-admiral prose. Requests bypass the schedule. The recipient retains access
+until the officer updates the briefing. An uncited pull request's state or
+head change preserves the narrative. A cited pull request's state, head or
+binding change withdraws the affected text, including any Starbase excerpt.
+The scheduled Starbase roll-up uses the shared ship briefings available at
+its cut-off and preserves valid admiral prose. Requests bypass the
+schedule. The recipient retains access
 to unresolved requests during a vacancy. A replacement officer does not
 inherit the previous officer's personal requests. Historical text is
 withheld on source or audience revocation. An hourly cleanup replaces
