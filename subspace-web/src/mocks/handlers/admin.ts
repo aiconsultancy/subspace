@@ -25,7 +25,7 @@ import type { FixtureTreeInitiative } from "@/mocks/fixtures/initiatives-tree.ts
 type Role = "viewer" | "contributor";
 
 interface RosterState {
-  readonly ownerId: string;
+  ownerId: string;
   version: number;
   readonly members: Map<string, Role>;
 }
@@ -41,6 +41,7 @@ export type MockInitiativeEdit = Partial<
   Pick<
     EditableInitiative,
     | "name"
+    | "ownerId"
     | "description"
     | "status"
     | "targetDate"
@@ -190,7 +191,7 @@ function initiativeDto(
     id: item.id,
     name: item.name,
     channels: item.channels,
-    stakeholders: [],
+    stakeholders: item.stakeholders,
     access:
       access && (item.archived || ancestorArchived)
         ? {
@@ -263,7 +264,21 @@ export function applyMockInitiativeEdit(
   if (!item) return;
 
   initiativeTree[index] = { ...item, ...change };
+  const roster = rosters.get(id);
+
+  if (roster && change.ownerId) roster.ownerId = change.ownerId;
   bumpMockInitiativeVersion(id);
+}
+
+export function setMockStakeholders(
+  id: string,
+  stakeholders: EditableInitiative["stakeholders"],
+) {
+  const index = initiativeTree.findIndex((entry) => entry.id === id);
+  const item = initiativeTree[index];
+
+  // The stakeholder endpoints do not increment the initiative version.
+  if (item) initiativeTree[index] = { ...item, stakeholders };
 }
 
 export function bumpMockInitiativeVersion(id: string) {

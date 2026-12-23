@@ -5,8 +5,10 @@ import {
   possibleParents,
 } from "@/lib/initiative-hierarchy.ts";
 import { isRecord } from "@/lib/is-record.ts";
+import { everyone } from "@/mocks/fixtures/people.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 import { accessMode, signedInPerson } from "@/mocks/scope.ts";
+import { emitLive } from "@/mocks/state.ts";
 
 import {
   applyMockInitiativeEdit,
@@ -152,9 +154,23 @@ export const handlers = [
 
       if (archivedBranch(current))
         return problem(409, "Unarchive the initiative branch before editing.");
-      const edit = editFields(body);
 
-      if (!edit)
+      const edit = editFields(body) ?? {};
+      const ownerId = body["ownerId"];
+
+      const owner =
+        ownerId === undefined
+          ? undefined
+          : everyone.find(
+              (person) =>
+                person.id === ownerId &&
+                (accessMode() !== "scoped" || person.kind === "human"),
+            );
+
+      if (ownerId !== undefined && !owner)
+        return problem(400, "The owner must be an active organisation member.");
+
+      if (Object.keys(edit).length === 0 && !owner)
         return problem(400, "Supply a valid initiative field to update.");
 
       if (
@@ -168,7 +184,12 @@ export const handlers = [
           400,
           "Select an available parent within the five-level hierarchy.",
         );
+
+      if (owner) edit.ownerId = owner.id;
       applyMockInitiativeEdit(params.id, edit);
+
+      if (owner && owner.id !== current.ownerId)
+        emitLive({ event: "accessChanged", data: {} });
 
       return HttpResponse.json(mockInitiativeDetail(params.id));
     }),

@@ -31,10 +31,15 @@ function choice(person: FixturePerson): UserChoice {
 /** The directory, or with `project` those who reach it under scoped access. */
 function directory(url: URL) {
   const reference = url.searchParams.get("project");
+  const kind = url.searchParams.get("kind");
+
+  const matching = everyone.filter(
+    (person) => kind === null || person.kind === kind,
+  );
 
   if (reference === null)
     return pageResponse(
-      everyone.map((person) => choice(person)),
+      matching.map((person) => choice(person)),
       url,
     );
 
@@ -48,7 +53,7 @@ function directory(url: URL) {
 
   const initiativeId = project.initiativeId ?? "";
 
-  const reach = everyone.filter(
+  const reach = matching.filter(
     (person) =>
       accessMode() !== "scoped" ||
       person.isAdmin ||

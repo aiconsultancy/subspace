@@ -3,26 +3,27 @@ import { useState } from "react";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { useIdentity } from "@/integrations/identity/queries.ts";
 
 import { ChannelsEditor } from "./ChannelsEditor.tsx";
 import { DetailsEditor } from "./DetailsEditor.tsx";
 import { InitiativeArchive } from "./InitiativeArchive.tsx";
-import { canManageInitiative } from "./permissions.ts";
+import { InitiativePeople } from "./InitiativePeople.tsx";
 
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 
 export function InitiativeHeader({
   initiative,
+  admin,
+  canManage,
+  scoped,
 }: {
   readonly initiative: InitiativeDetail;
+  readonly admin: boolean;
+  readonly canManage: boolean;
+  readonly scoped: boolean;
 }) {
-  const { me } = useIdentity();
   const [settings, setSettings] = useState(false);
   const [visited, setVisited] = useState(false);
-  const admin = me.kind === "human" && me.isAdmin;
-
-  const canManage = canManageInitiative(me, initiative);
 
   const editable = !initiative.archived && !initiative.ancestorArchived;
   const archivedParent = initiative.path.find(({ archived }) => archived);
@@ -61,6 +62,9 @@ export function InitiativeHeader({
           hidden={!settings}
           className="mb-4 space-y-3"
         >
+          {editable ? (
+            <InitiativePeople initiative={initiative} scoped={scoped} />
+          ) : null}
           {editable ? <DetailsEditor initiative={initiative} /> : null}
           {editable && admin ? (
             <ChannelsEditor initiative={initiative} />

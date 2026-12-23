@@ -25,6 +25,8 @@ export interface InitiativeContentProps {
   readonly nameOf: (id: string) => string | undefined;
   /** Administrators see no role line or role suffixes. */
   readonly admin: boolean;
+  readonly canManage: boolean;
+  readonly scoped: boolean;
 }
 
 /** The initiative page once its initiative and projects have loaded. */
@@ -36,10 +38,17 @@ export function InitiativeContent({
   rowProgress,
   nameOf,
   admin,
+  canManage,
+  scoped,
 }: InitiativeContentProps) {
   return (
     <>
-      <InitiativeHeader initiative={initiative} />
+      <InitiativeHeader
+        initiative={initiative}
+        admin={admin}
+        canManage={canManage}
+        scoped={scoped}
+      />
       <InitiativeCrumbs initiative={initiative} nameOf={nameOf} />
       {admin ? null : <RoleLine initiative={initiative} nameOf={nameOf} />}
       {projects.length === 0 ? (

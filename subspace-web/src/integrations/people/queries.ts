@@ -36,9 +36,20 @@ export function usersQuery(api: ApiClient, query: UserQuery) {
   });
 }
 
-/** People only: the API lists agents too, and has no filter for kind. */
+/** Leave agents out of unfiltered directory responses. */
 function humans(items: readonly UserChoice[]) {
   return items.filter((person) => person.kind === "human");
+}
+
+/** Active members in the organisation directory, as seen by the current person. */
+export function useActivePeople(kind: UserQuery["kind"]) {
+  const { api } = useServices();
+
+  return useQuery({
+    ...usersQuery(api, kind === undefined ? {} : { kind }),
+    // Recheck eligibility when the settings mount or the window regains focus.
+    staleTime: 0,
+  });
 }
 
 /** People and agents who can be assigned issues in a project. */

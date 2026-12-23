@@ -23,3 +23,11 @@ export type DailyUpdate = DailyUpdatePage["items"][number];
 export type DailyUpdateQuery = NonNullable<
   operations["planning.listInitiativeDailyUpdates"]["parameters"]["query"]
 >;
+
+export type Stakeholder = components["schemas"]["InitiativeStakeholder"];
+
+export type NewStakeholder =
+  operations["stakeholders.create"]["requestBody"]["content"]["application/json"];
+
+export type EditStakeholder =
+  operations["stakeholders.edit"]["requestBody"]["content"]["application/json"];
