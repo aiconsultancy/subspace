@@ -3329,6 +3329,7 @@ export interface components {
             currentVersion?: number | null;
             memberId?: string | null;
             currentRevision?: number | null;
+            currentMediaRevision?: number;
         };
         Problem404: {
             type: string;
@@ -27480,6 +27481,7 @@ export interface operations {
             content: {
                 "application/json": {
                     version: number;
+                    expectedMediaRevision?: number;
                     title?: string | null;
                     note?: string | null;
                     pullRequestUrl?: string | null;
@@ -27696,6 +27698,8 @@ export interface operations {
                     /** Format: binary */
                     file: string;
                     idempotencyKey?: string;
+                    version?: string;
+                    expectedMediaRevision?: string;
                 };
             };
         };

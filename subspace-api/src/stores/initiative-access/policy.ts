@@ -296,6 +296,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
         "issueThreadArchive",
         "fleetOfferRotation",
         "projectEvidence",
+        "projectEvidenceMediaPrecondition",
         ...(member.agentRank ? [] : ["fleetAccess"]),
         "globalSearch",
       ],

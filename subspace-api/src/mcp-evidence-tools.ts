@@ -51,7 +51,7 @@ export const evidenceTools = {
       ),
   ),
   subspace_update_issue_evidence: tool(
-    `Edit an evidence entry with its current version. Use null to clear an optional text field, addUploads to copy screenshots, and removeMediaIds to remove screenshots by UUID. Reuse an idempotencyKey to retry an edit that adds screenshots. ${screenshotGuidance}`,
+    `Edit an evidence entry with its current version. Pass expectedMediaRevision to also check the screenshot collection you read. Use null to clear an optional text field, addUploads to copy screenshots, and removeMediaIds to remove screenshots by UUID. Reuse an idempotencyKey to retry an edit that adds screenshots. ${screenshotGuidance}`,
     false,
     UpdateInput,
     (

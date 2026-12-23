@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { HttpApiSchema } from "effect/http-api";
-import { Uuid } from "./validation";
+import { MediaRevision, Uuid } from "./validation";
 
 const titles = {
   400: "Bad Request",
@@ -50,6 +50,7 @@ export const Missing = problemSchema(404, {});
 export const Conflict = problemSchema(409, {
   memberId: Schema.optional(Uuid),
   currentRevision: Schema.optional(Schema.Int),
+  currentMediaRevision: Schema.optionalKey(MediaRevision),
 });
 export const Gone = problemSchema(410, {});
 export const TooManyRequests = problemSchema(429, {});
@@ -84,6 +85,11 @@ export function problem<Status extends ProblemStatus>(
 ) {
   return { ...problemDetails(status, detail), currentVersion };
 }
+
+export const staleMediaRevision = (currentMediaRevision: number) => ({
+  ...problemDetails(409, "The evidence screenshots changed. Reload the evidence and retry."),
+  currentMediaRevision,
+});
 
 /** A change made against an older version of a resource (409), naming the current one. */
 export const staleVersion = (resource: string, version: number) =>

@@ -291,6 +291,22 @@ payloads, different callers and entries, activity counts, media separation
 and replays at the screenshot limit. HTTP tests send both kinds of keys and
 check the original response and invalid-key errors.
 
+### Screenshot revision checks
+
+The `projectEvidenceMediaPrecondition` feature, advertised by `/api/v1/me`
+and `subspace_whoami`, lets a client send `expectedMediaRevision` with a
+REST or MCP entry edit. The write checks the entry's `version` first and
+its `mediaRevision` second. A stale media revision returns 409 with
+`currentMediaRevision` and leaves the entry and activity unchanged.
+
+A multipart screenshot upload accepts optional decimal fields `version`
+and `expectedMediaRevision`. Uploads and MCP edits that copy screenshots
+check preconditions both when reserving slots and when publishing. If
+another write wins during the upload, the server discards the staged
+copies. A completed keyed replay still returns the saved result after that
+request advances the media revision. If a multipart replay supplies
+`version`, it must match.
+
 ### Follow-ups (SUB-163)
 
 - An Add resolves and checks the requested issue before it looks for a
