@@ -1,5 +1,4 @@
-import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
-import type { EnrolmentEdits, RestorationEdits } from "../service-agents/contract";
+import type { Confinement, IssueServiceKey } from "../service-agents/contract";
 import { requireServiceWrite, type ServiceWrite } from "../service-switch/guard";
 import { Effect } from "effect";
 import {
@@ -121,48 +120,67 @@ function auditCredential(
   });
 }
 
-/** Construct both writes from the transaction holding the switch and organisation locks. */
+function issueServiceKey(
+  edits: CredentialEdits,
+  actor: Member,
+  userId: string,
+  certificate: ParsedCertificate,
+  label: string | null,
+  summary: string,
+) {
+  return Effect.gen(function* () {
+    const credential = yield* insertCredential(edits, {
+      organisationId: actor.organisationId,
+      userId,
+      certificate,
+      label,
+      scopes: ["decisions"],
+      createdById: actor.id,
+    });
+    yield* auditCredential(edits, actor, credential, summary);
+    return credential;
+  });
+}
+
 export function initialServiceCredential<T extends Parameters<typeof requireServiceWrite>[0]>(
   tx: T,
   lease: ServiceWrite,
-  actor: Member,
   credentials: (transaction: T) => CredentialEdits,
-  confine: (
+  insert: (
     transaction: T,
-    row: Parameters<EnrolmentEdits["confineAndIssue"]>[0],
-  ) => Effect.Effect<unknown, EffectDrizzleQueryError>,
-): EnrolmentEdits["confineAndIssue"] {
-  return (row, certificate, label) =>
+    row: Confinement,
+  ) => Effect.Effect<unknown, import("drizzle-orm/effect-core/errors").EffectDrizzleQueryError>,
+): IssueServiceKey<Confinement> {
+  return (row, certificate, label, actor) =>
     Effect.gen(function* () {
-      yield* requireServiceWrite(tx, row.organisationId, lease);
-      yield* confine(tx, row);
+      yield* requireServiceWrite(tx, actor.organisationId, lease);
+      if (row.organisationId !== actor.organisationId || row.createdById !== actor.id)
+        return yield* Effect.fail(serviceIdentitiesDisabled());
+      yield* insert(tx, row);
       const edits = credentials(tx);
-      const credential = yield* insertCredential(edits, {
-        organisationId: row.organisationId,
-        userId: row.userId,
-        certificate,
-        label,
-        scopes: ["decisions"],
-        createdById: actor.id,
-      });
-      yield* auditCredential(
+      const userId = row.userId;
+      if (
+        !(yield* edits.isServiceAgent(actor.organisationId, userId)) ||
+        (yield* edits.listCredentials(actor.organisationId, userId)).length !== 0
+      )
+        return yield* Effect.fail(serviceIdentitiesDisabled());
+      return yield* issueServiceKey(
         edits,
         actor,
-        credential,
+        userId,
+        certificate,
+        label,
         "Added a key credential to a service identity.",
       );
-      return credential;
     });
 }
 
-/** Restore only a retired agent. A fresh key and the reactivation commit together. */
 export function reissueServiceCredential<T extends Parameters<typeof requireServiceWrite>[0]>(
   tx: T,
   lease: ServiceWrite,
-  actor: Member,
   credentials: (transaction: T) => CredentialEdits,
-): RestorationEdits["reissue"] {
-  return (userId, certificate, label) =>
+): IssueServiceKey<string> {
+  return (userId, certificate, label, actor) =>
     Effect.gen(function* () {
       const organisationId = actor.organisationId;
       yield* requireServiceWrite(tx, organisationId, lease);
@@ -178,21 +196,14 @@ export function reissueServiceCredential<T extends Parameters<typeof requireServ
         return yield* Effect.fail(
           problem(409, "Retire existing service keys before issuing a replacement."),
         );
-      const credential = yield* insertCredential(edits, {
-        organisationId,
+      return yield* issueServiceKey(
+        edits,
+        actor,
         userId,
         certificate,
         label,
-        scopes: ["decisions"],
-        createdById: actor.id,
-      });
-      yield* auditCredential(
-        edits,
-        actor,
-        credential,
         "Issued a new key to a retired service identity.",
       );
-      return credential;
     });
 }
 

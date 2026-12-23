@@ -1,6 +1,5 @@
 import { eq } from "drizzle-orm";
 import { signedInAs } from "../src/identity";
-import { enrolServiceAgentWith } from "../src/stores/service-agents/policy";
 import { users } from "../src/schema";
 import { serviceAgentStorePostgres } from "../src/stores/service-agents/postgres";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -160,9 +159,9 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
           projectId: own,
           certificate: key.certificate,
         };
-        const agent = yield* enrolServiceAgentWith(store, caller, input);
+        const agent = yield* store.enrolServiceAgent(caller, input);
         const duplicate = yield* Effect.flip(
-          enrolServiceAgentWith(store, caller, { ...input, name: "Engineer-copy" }),
+          store.enrolServiceAgent(caller, { ...input, name: "Engineer-copy" }),
         );
         expect(duplicate).toMatchObject({ status: 409 });
         expect(
