@@ -44,6 +44,8 @@ export type DocumentReviewStatus = Json<"reviews.documentStatus">;
 export type ReviewRequirement = DocumentReviewStatus["requirements"][number];
 
 /** `GET /issues/{reference}/human-approval-status`. */
+export type RevisionApprovalStatus = Json<"documents.revisionApprovalStatus">;
+
 export type HumanApprovalStatus = Json<"issues.humanApprovalStatus">;
 
 export type HumanApprovalItem = HumanApprovalStatus["items"][number];

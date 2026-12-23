@@ -1,14 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
-import { SelectedDatabase, type SelectedDatabaseValue } from "../src/db/selected";
+import { onBackend, SelectedDatabase, type SelectedDatabaseValue } from "../src/db/selected";
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { decisionTextValues } from "../src/db/sqlite-decision-text";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import { approveDocument, requestDesignChanges } from "../src/decision-constants";
 import { changeDecisionAnswer } from "../src/decisions";
-import { listRevisionApprovalEvidence } from "../src/documents";
+import { listRevisionApprovalEvidence, revisionApprovalStatus } from "../src/documents";
 import { type Member } from "../src/identity";
 import * as postgres from "../src/schema";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
@@ -92,6 +93,8 @@ const issue = {
   summary: "Plan the navigation.",
   createdById: owner,
 };
+const frontend = { id: id(70), organisationId, name: "Frontend", color: "#123456" };
+const labelled = { organisationId, issueId: work, labelId: frontend.id };
 const document = {
   id: doc,
   organisationId,
@@ -210,6 +213,8 @@ function seedPostgres(db: PgDb) {
       yield* tx.insert(postgres.states).values(states);
       yield* tx.insert(postgres.initiativeMemberships).values(memberships);
       yield* tx.insert(postgres.issues).values(issue);
+      yield* tx.insert(postgres.labels).values(frontend);
+      yield* tx.insert(postgres.issueLabels).values(labelled);
       yield* tx.insert(postgres.issueDocuments).values(document);
       yield* tx.insert(postgres.documentRevisions).values(revisions);
       yield* tx.insert(postgres.decisions).values(decisions);
@@ -234,6 +239,8 @@ function seedSqlite(db: SqliteDb) {
         .values(states.map((state) => ({ ...state, ...workflowStateNameValues(state) })));
       yield* tx.insert(sqlite.initiativeMemberships).values(memberships);
       yield* tx.insert(sqlite.issues).values({ ...issue, ...issueTextValues(issue) });
+      yield* tx.insert(sqlite.labels).values(frontend);
+      yield* tx.insert(sqlite.issueLabels).values(labelled);
       yield* tx.insert(sqlite.issueDocuments).values(document);
       yield* tx.insert(sqlite.documentRevisions).values(revisions);
       yield* tx
@@ -246,10 +253,142 @@ function seedSqlite(db: SqliteDb) {
   );
 }
 
+function statusScenarios(reader: Member, members: readonly Omit<Member, "source">[]) {
+  const updateProject = (change: Partial<typeof postgres.projects.$inferInsert>) =>
+    onBackend({
+      postgres: (db) =>
+        db.update(postgres.projects).set(change).where(eq(postgres.projects.id, current)),
+      sqlite: ({ db }) =>
+        db.update(sqlite.projects).set(change).where(eq(sqlite.projects.id, current)),
+    });
+  const updateDecision = (change: Partial<typeof postgres.decisions.$inferInsert>) =>
+    onBackend({
+      postgres: (db) =>
+        db.update(postgres.decisions).set(change).where(eq(postgres.decisions.id, newer.id)),
+      sqlite: ({ db }) =>
+        db.update(sqlite.decisions).set(change).where(eq(sqlite.decisions.id, newer.id)),
+    });
+  const updateDocument = (change: Partial<typeof postgres.issueDocuments.$inferInsert>) =>
+    onBackend({
+      postgres: (db) =>
+        db.update(postgres.issueDocuments).set(change).where(eq(postgres.issueDocuments.id, doc)),
+      sqlite: ({ db }) =>
+        db.update(sqlite.issueDocuments).set(change).where(eq(sqlite.issueDocuments.id, doc)),
+    });
+  const latest = () => revisionApprovalStatus(reader, "nav1-doc-1", 2);
+  return Effect.gen(function* () {
+    expect(yield* latest()).toMatchObject({
+      required: false,
+      status: "approved",
+      satisfiesCurrentRule: null,
+    });
+    expect(yield* Effect.flip(revisionApprovalStatus(reader, doc, 3))).toMatchObject({
+      status: 404,
+    });
+    const outsider = { ...members.find((m) => m.id === second)!, source: "rest" as const };
+    expect(yield* Effect.flip(revisionApprovalStatus(outsider, doc, 2))).toMatchObject({
+      status: 404,
+    });
+    expect(
+      yield* Effect.flip(revisionApprovalStatus({ ...reader, organisationId: id(100) }, doc, 2)),
+    ).toMatchObject({ status: 404 });
+
+    yield* updateProject({ requiredHumanApprovalTypes: ["spec"] });
+    expect(yield* latest()).toMatchObject({
+      required: true,
+      appliesToCurrentRevision: true,
+      satisfiesCurrentRule: true,
+    });
+    const older = yield* revisionApprovalStatus(reader, doc, 1);
+    expect(older).toMatchObject({
+      required: true,
+      previousProject: true,
+      appliesToCurrentRevision: false,
+      satisfiesCurrentRule: null,
+    });
+    expect(older.decisionReference).not.toBe(restricted.identifier);
+
+    yield* updateProject({ humanApprovalApprovers: { spec: second } });
+    expect(yield* latest()).toMatchObject({
+      satisfiesCurrentRule: false,
+      mode: "any",
+      approvers: [{ userId: second, eligible: false, approved: false }],
+    });
+    const { mode, ruleVersion, approvers } = progress;
+    yield* updateProject({
+      humanApprovalApprovers: {},
+      humanApprovalRules: { spec: { mode, approvers, ruleVersion } },
+    });
+    expect(yield* latest()).toMatchObject({
+      satisfiesCurrentRule: false,
+      mode: "all",
+      approvers: [
+        { userId: owner, eligible: true, approved: false },
+        { userId: second, approved: false },
+      ],
+    });
+    yield* updateDecision({ approvalProgress: progress });
+    expect(yield* latest()).toMatchObject({
+      satisfiesCurrentRule: true,
+      approvers: [{ approved: true }, { approved: true }],
+    });
+    const any = { mode: "any" as const, approvers, ruleVersion: id(41) };
+    yield* updateProject({ humanApprovalRules: { spec: any } });
+    expect(yield* latest()).toMatchObject({ status: "approved", satisfiesCurrentRule: false });
+    yield* updateDecision({ approvalProgress: { ...any, approvedBy: [owner] } });
+    expect(yield* latest()).toMatchObject({
+      mode: "any",
+      satisfiesCurrentRule: true,
+      approvers: [{ approved: true }, { approved: false }],
+    });
+
+    yield* updateProject({ humanApprovalRules: {}, humanApprovalApprovers: { spec: second } });
+    expect(yield* latest()).toMatchObject({ satisfiesCurrentRule: false });
+    yield* updateProject({ humanApprovalApprovers: {} });
+    expect(yield* latest()).toMatchObject({ satisfiesCurrentRule: true, approvers: [] });
+    yield* updateDecision({ status: "superseded" });
+    expect(yield* latest()).toMatchObject({ status: "missing", satisfiesCurrentRule: false });
+    yield* updateDecision({ status: "accepted" });
+    yield* updateDocument({ archivedAt: answeredAt });
+    expect(yield* latest()).toMatchObject({
+      required: true,
+      appliesToCurrentRevision: false,
+      satisfiesCurrentRule: null,
+    });
+    yield* updateDocument({ archivedAt: null, type: "design" });
+    yield* updateProject({ requireFrontendDesignApproval: true });
+    expect(yield* latest()).toMatchObject({
+      required: true,
+      missingScreenshot: true,
+      status: "missing",
+      satisfiesCurrentRule: false,
+    });
+    yield* updateDocument({ type: "spec" });
+    yield* updateProject({ requireFrontendDesignApproval: false });
+
+    yield* updateDecision({ projectId: original });
+    expect(yield* latest()).toMatchObject({
+      previousProject: true,
+      status: "approved",
+      satisfiesCurrentRule: false,
+    });
+    yield* updateDecision({ projectId: intermediate });
+    expect(yield* latest()).toMatchObject({
+      previousProject: false,
+      status: "missing",
+      decisionReference: null,
+      satisfiesCurrentRule: false,
+    });
+    yield* updateDecision({ projectId: current, approvalProgress: null });
+    yield* updateProject({ requiredHumanApprovalTypes: [], humanApprovalRules: {} });
+  });
+}
+
 function scenarios(members: readonly Omit<Member, "source">[]) {
   return Effect.gen(function* () {
     const human = { ...members.find(({ id }) => id === owner)!, source: "rest" as const };
     const reader = { ...members.find(({ id }) => id === captain)!, source: "rest" as const };
+    yield* statusScenarios(reader, members);
     const first = yield* listRevisionApprovalEvidence(reader, "nav1-doc-1", 1, { limit: 1 });
     expect(first.items).toMatchObject([
       {
@@ -295,6 +434,10 @@ function scenarios(members: readonly Omit<Member, "source">[]) {
       status: "proposed",
       version: 1,
       reason: "Review the fallback again.",
+    });
+    expect(yield* revisionApprovalStatus(reader, doc, 2)).toMatchObject({
+      status: "proposed",
+      decisionReference: newer.identifier,
     });
     const reopenedLatest = yield* listRevisionApprovalEvidence(reader, doc, 2, {});
     expect(reopenedLatest.items).toMatchObject([

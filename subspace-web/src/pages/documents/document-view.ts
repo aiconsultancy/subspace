@@ -5,8 +5,6 @@ import type {
   DocumentReviewStatus,
   DocumentRevision,
   DocumentRevisionDetail,
-  HumanApprovalItem,
-  HumanApprovalStatus,
   IssueDocument,
   ReviewRequirement,
 } from "@/integrations/documents/types.ts";
@@ -85,24 +83,6 @@ const approvalStates: Readonly<Record<string, string>> = {
 
 export function approvalStateLabel(state: string) {
   return approvalStates[state] ?? state;
-}
-
-/**
- * The approval the API names for exactly this revision. The API reports
- * only each document's current revision, so an older one never matches.
- */
-export function approvalFor(
-  status: HumanApprovalStatus | undefined,
-  reference: string,
-  revision: number,
-): HumanApprovalItem | undefined {
-  const wanted = reference.toUpperCase();
-
-  return status?.items.find(
-    (item) =>
-      item.documentReference.toUpperCase() === wanted &&
-      item.revision === revision,
-  );
 }
 
 /** A revision's author, marked when an agent wrote it. */

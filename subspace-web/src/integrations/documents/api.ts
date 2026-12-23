@@ -116,12 +116,20 @@ export async function fetchReviewStatus(
   );
 }
 
-/** The approval decisions for the current revisions of an issue's documents. */
-export async function fetchApprovals(api: ApiClient, issue: string) {
+export async function fetchApprovalStatus(
+  api: ApiClient,
+  reference: string,
+  number: number,
+  signal: AbortSignal,
+) {
   return api.unwrap(
-    api.client.GET("/api/v1/issues/{reference}/human-approval-status", {
-      params: { path: { reference: issue } },
-    }),
+    api.client.GET(
+      "/api/v1/documents/{reference}/revisions/{number}/human-approval-status",
+      {
+        params: { path: { reference, number: String(number) } },
+        signal,
+      },
+    ),
   );
 }
 

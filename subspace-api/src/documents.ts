@@ -14,6 +14,15 @@ import {
   RevisionApprovalEvidence,
   revisionApprovalEvidenceWith,
 } from "./stores/document-approval-evidence/policy";
+import {
+  RevisionApprovalStatus,
+  revisionApprovalStatusWith,
+} from "./stores/document-approval-evidence/status";
+import type { approvalCandidatesWith } from "./stores/approval-approvers/policy";
+import { approvalCandidatesPostgres } from "./stores/approval-approvers/postgres";
+import { approvalCandidatesSqlite } from "./stores/approval-approvers/sqlite";
+import { humanApprovalStorePostgres } from "./stores/human-approvals/postgres";
+import { humanApprovalReadsSqlite } from "./stores/human-approvals/sqlite";
 import { approvalEvidenceReads } from "./stores/document-approval-evidence/queries";
 import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
 import {
@@ -149,23 +158,45 @@ export function listRevisionApprovalEvidence(
   number: number,
   query: { readonly limit?: number; readonly cursor?: string },
 ) {
+  return withApprovalReads(member, (docs, reads) =>
+    revisionApprovalEvidenceWith(docs, reads, member, reference, number, query),
+  );
+}
+
+export function revisionApprovalStatus(member: Member, reference: string, number: number) {
+  return withApprovalReads(member, (docs, reads, approvals, candidates) =>
+    revisionApprovalStatusWith(docs, reads, approvals, candidates, reference, number),
+  );
+}
+
+function withApprovalReads<A, E, R>(
+  member: Member,
+  use: (
+    docs: DocumentReadStore,
+    reads: ReturnType<typeof approvalEvidenceReads>,
+    approvals: ReturnType<typeof humanApprovalReadsSqlite>,
+    candidates: (
+      initiativeId: string | null,
+      projectId: string,
+    ) => ReturnType<typeof approvalCandidatesWith>,
+  ) => Effect.Effect<A, E, R>,
+) {
   return onBackend({
     postgres: (db) =>
       db.transaction(
         (tx) =>
           Effect.gen(function* () {
             const policy = yield* postgresInitiativeAuthorisation(tx).scoped(member);
-            return yield* revisionApprovalEvidenceWith(
+            return yield* use(
               documentReadStorePostgres(tx, member),
               approvalEvidenceReads(
                 (statement) => tx.execute(statement, "objects"),
                 member.organisationId,
                 policy ? readableProjectIds(member, policy) : undefined,
               ),
-              member,
-              reference,
-              number,
-              query,
+              humanApprovalStorePostgres(tx, member),
+              (initiativeId, projectId) =>
+                approvalCandidatesPostgres(tx, member, initiativeId, undefined, projectId),
             );
           }),
         { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -175,17 +206,16 @@ export function listRevisionApprovalEvidence(
         db.transaction((tx) =>
           Effect.gen(function* () {
             const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
-            return yield* revisionApprovalEvidenceWith(
+            return yield* use(
               documentReadStoreSqlite(tx, member),
               approvalEvidenceReads(
                 (statement) => tx.all(statement),
                 member.organisationId,
                 policy ? readableProjectIdsSqlite(member, policy) : undefined,
               ),
-              member,
-              reference,
-              number,
-              query,
+              humanApprovalReadsSqlite(tx, member),
+              (initiativeId, projectId) =>
+                approvalCandidatesSqlite(tx, member, initiativeId, undefined, projectId),
             );
           }),
         ),
@@ -294,6 +324,15 @@ export const documentGroup = HttpApiGroup.make("documents")
       error: endpointErrors,
     }),
     HttpApiEndpoint.get(
+      "revisionApprovalStatus",
+      "/documents/:reference/revisions/:number/human-approval-status",
+      {
+        params: { ...params, number: Version },
+        success: RevisionApprovalStatus,
+        error: endpointErrors,
+      },
+    ),
+    HttpApiEndpoint.get(
       "revisionApprovalEvidence",
       "/documents/:reference/revisions/:number/human-approval-evidence",
       {
@@ -357,6 +396,13 @@ export const documentHandlers = (
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
           listDocumentRevisions(member, params.reference, query),
+        ),
+      ),
+    )
+    .handle("revisionApprovalStatus", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          revisionApprovalStatus(member, params.reference, params.number),
         ),
       ),
     )

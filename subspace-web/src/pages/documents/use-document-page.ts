@@ -55,11 +55,6 @@ export function useDocumentPage(
     void queryClient.invalidateQueries({
       queryKey: documentKeys.approvalEvidence(reference),
     });
-
-    if (issueId !== undefined)
-      void queryClient.invalidateQueries({
-        queryKey: documentKeys.approvals(reference, issueId),
-      });
   });
 
   const found =
