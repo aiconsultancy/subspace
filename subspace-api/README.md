@@ -1538,8 +1538,65 @@ The API reads status and permissions from one database snapshot. Ask a
 plain-language question, then revoke access and repeat it to verify denial.
 The gateway must check again before delivering an answer and target only
 the person who asked. Each call checks current access, including retries.
-These reads do not create receipts or admissions. Explicit commands that
-use admission, including `/project status`, and chat writes remain unavailable.
+These reads do not create receipts or admissions.
+
+### Enable signed chat operations
+
+Apply the database migration before enabling operations. Existing routes
+remain read-only. Add an `operations` object to each participating route,
+with `platform` (`slack` for an `im`, `teams` for a `personal` or `groupChat`),
+`officerId` and `fleetId` (lowercase UUIDs). Use the active rear admiral
+with a current API credential and a fleet assigned directly to the project's
+initiative. Rotate the route generation and restart all instances. Enable
+permissions on the corresponding gateway route. The relay is trusted to
+verify provider events. Keep group membership appropriate for everything
+the gateway posts, including issue references, status and questions.
+
+The `people` map restricts who can link. Every permission check on an
+upgraded route also requires the live officer, assignment and account link.
+
+- As the mapped human, POST `/api/v1/project-chat/slack/{workspace}/challenge`.
+  Send `pair <code>` privately to the Slack bot within ten minutes. A new
+  code replaces the previous one. The relay signs `pair` with input
+  `{"code":"…"}`. The user or a human administrator can DELETE
+  `/api/v1/project-chat/slack/{workspace}/links/{userId}` before re-pairing.
+- A human administrator can PUT `{"enabled":true}` to
+  `/api/v1/project-chat/teams/bindings/{userId}`. The user needs one
+  verified Entra identity matching the route tenant and object ID. Set
+  `enabled` to false to revoke access.
+
+Sign each operation as above. Send `admit` with a stable event ID in
+`requestId`. For `apply` and `deliver`, repeat the event, timestamp, action
+and input with the returned `admissionId` and a fresh `observedAt`.
+Apply commits the result and receipt together. Retry delivery after an
+uncertain response. A receipt cannot authorise another action. Every phase
+rechecks permissions and refuses a changed binding. Expired admissions
+are pruned on new admissions after 24 hours. Event freshness still applies.
+
+- `status` takes null input. `issue-request` takes a title, summary and
+  optional description. `draft-document` in Teams group chat takes title,
+  summary, content and a boolean `requestApproval`. It creates an issue
+  and a draft. Requesting approval queues a separate decision and requires
+  an unambiguous eligible approval rule. Chat cannot approve the draft.
+- A human administrator can PUT `{text, recipientUserId, topic?}` to
+  `/api/v1/integrations/project-chat/routes/{id}/questions/{questionId}`
+  with a fresh UUID. Only that administrator can GET the answer there.
+  Group chats require an explicit recipient. Questions expire after 24 hours.
+  Expiry stops delivery and replies. Question and answer text remain in
+  the database for the issuing administrator. Apply your retention policy.
+  The gateway signs `prepare-question`, `claim-question`, `question-delivery`
+  and `record-question` as both purpose and action with `{questionId}`,
+  adding `messageId` for the final step. Only the first claim returns text.
+  Stop on uncertain delivery to avoid posting twice.
+- Admit, apply and deliver `reply` or `advice` with `{questionId, messageId, text}`.
+  Use the delivered message ID in direct chat and null in a group. Replies
+  require write access. Advice requires the configured topic and a current
+  grant. Neither counts as a vote.
+
+To verify setup, pair a test account, send `/project status`, then send
+`issue request` followed by a title and summary on separate lines. Repeat
+delivery and check that only one issue exists. Revoke the link and verify
+that another status request fails.
 
 ## Initiative access
 

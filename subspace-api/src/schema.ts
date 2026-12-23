@@ -818,6 +818,106 @@ export const projectMemberships = pgTable(
   ],
 );
 
+export const projectChatLinks = pgTable(
+  "project_chat_links",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    platform: text({ enum: ["slack", "teams"] }).notNull(),
+    tenantId: text("tenant_id").notNull(),
+    actorId: text("actor_id").notNull(),
+  },
+  (t) => [
+    unique("project_chat_links_actor").on(t.organisationId, t.platform, t.tenantId, t.actorId),
+    unique("project_chat_links_user").on(t.organisationId, t.platform, t.tenantId, t.userId),
+    check("project_chat_links_platform", sql`${t.platform} in ('slack','teams')`),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const projectChatChallenges = pgTable(
+  "project_chat_challenges",
+  {
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    workspace: text().notNull(),
+    digest: text().notNull(),
+    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const projectChatQuestions = pgTable(
+  "project_chat_questions",
+  {
+    organisationId: organisationId(),
+    id: uuid("id").notNull(),
+    routeId: uuid("route_id").notNull(),
+    generation: uuid("generation").notNull(),
+    projectId: uuid("project_id").notNull(),
+    operatorId: uuid("operator_id").notNull(),
+    officerId: uuid("officer_id").notNull(),
+    recipientId: uuid("recipient_id").notNull(),
+    actorId: text("actor_id").notNull(),
+    bindingId: text("binding_id").notNull(),
+    topic: text(),
+    text: text().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    claimId: text("claim_id"),
+    deliveryChecked: boolean("delivery_checked").notNull().default(false),
+    messageId: text("message_id"),
+    admissionId: uuid("admission_id"),
+    answer: text(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.id] }),
+
+    uniqueIndex("project_chat_questions_message").on(
+      t.organisationId,
+      t.routeId,
+      t.generation,
+      t.messageId,
+    ),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    ...[t.operatorId, t.officerId, t.recipientId].map((column) =>
+      foreignKey({
+        columns: [t.organisationId, column],
+        foreignColumns: [users.organisationId, users.id],
+      }).onDelete("cascade"),
+    ),
+  ],
+);
+
+export const projectChatAdmissions = pgTable(
+  "project_chat_admissions",
+  {
+    organisationId: organisationId(),
+    id: uuid("id").notNull(),
+    eventKey: text("event_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    receipt: text(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.id] }),
+    uniqueIndex("chat_admissions_event").on(t.organisationId, t.eventKey),
+    index("chat_admissions_expiry").on(t.organisationId, t.expiresAt),
+  ],
+);
+
 export const projectChatTopics = pgTable(
   "project_chat_topics",
   {

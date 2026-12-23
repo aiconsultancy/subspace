@@ -17,6 +17,13 @@ const Route = Schema.Struct({
   ...binding,
   id: Uuid,
   projectId: Uuid,
+  operations: Schema.optionalKey(
+    Schema.Struct({
+      platform: Schema.Literals(["slack", "teams"]),
+      officerId: Uuid,
+      fleetId: Uuid,
+    }).annotate(strict),
+  ),
   sharedReads: Schema.optionalKey(Schema.Boolean),
   adviceTopic: Schema.optionalKey(Topic),
   people: Schema.Record(Line(256), Uuid),
@@ -42,6 +49,20 @@ export function projectChatRelayConfig(raw: string | undefined, source: RoleSour
       throw new Error();
     if (routes.some((route) => route.sharedReads && route.conversationKind !== "groupChat"))
       throw new Error();
+    for (const route of routes) {
+      if (
+        route.operations &&
+        [route.id, route.generation, route.operations.fleetId, route.operations.officerId].some(
+          (id) => id !== id.toLowerCase(),
+        )
+      )
+        throw new Error();
+      if (
+        route.operations &&
+        (route.operations.platform === "slack") !== (route.conversationKind === "im")
+      )
+        throw new Error();
+    }
     const bindings = new Map(routes.map((route) => [route.id, route]));
     const conversations = new Set(
       routes.map((r) => JSON.stringify([r.appId, r.tenantId, r.conversationId])),
@@ -62,7 +83,7 @@ export function projectChatRelayConfig(raw: string | undefined, source: RoleSour
 }
 export type ChatRelay = ReturnType<typeof projectChatRelayConfig>;
 
-export const Envelope = Schema.Struct({ payload: Line(16384), signature: Line(88) }).annotate(
+export const Envelope = Schema.Struct({ payload: Line(174764), signature: Line(88) }).annotate(
   strict,
 );
 const event = {
@@ -94,17 +115,31 @@ const Claim = Schema.Union([
     input: Schema.Null,
   }),
 ]);
-const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Claim), strict.parseOptions);
+const decode = Schema.decodeUnknownSync(Claim, strict.parseOptions);
+const signedFields = Schema.Struct({
+  ...event,
+  purpose: Line(64),
+  action: Line(64),
+  input: Schema.Unknown,
+  admissionId: Schema.optionalKey(Uuid),
+});
+const decodeEvent = Schema.decodeUnknownSync(
+  Schema.fromJsonString(signedFields),
+  strict.parseOptions,
+);
+export const chatDenied = () => problem(403, "Project chat access denied.");
 
 /** Verify the exact signed bytes. Only the operator's bindings can select a project or person. */
-export const verifiedChat = Effect.fnUntraced(function* (
+export const signedEvent = Effect.fnUntraced(function* (
   relay: ChatRelay,
   authorization: string | undefined,
   id: string,
   envelope: typeof Envelope.Type,
-  purpose: (typeof Claim.Type)["purpose"],
+  purpose: string,
 ) {
   if (!relay) return yield* Effect.fail(problem(404, "Project chat is unavailable."));
+  if (["check", "authorise", "conversation"].includes(purpose) && envelope.payload.length > 16384)
+    return yield* Effect.fail(chatDenied());
   if (!authorization || !timingSafeEqual(relay.credential, digest(authorization)))
     return yield* Effect.fail(problem(401, "Invalid relay credential."));
   return yield* Effect.try({
@@ -116,13 +151,14 @@ export const verifiedChat = Effect.fnUntraced(function* (
         !verify("sha256", bytes, { key: relay.key, dsaEncoding: "ieee-p1363" }, signature)
       )
         throw new Error();
-      const claim = decode(bytes.toString("utf8"));
+      const claim = decodeEvent(bytes.toString("utf8"));
       const route = relay.bindings.get(id);
       const now = Date.now();
       if (
         !route ||
         claim.purpose !== purpose ||
-        (purpose !== "authorise" && !route.sharedReads) ||
+        bytes.length > 131072 ||
+        !Number.isSafeInteger(claim.sourceAt) ||
         claim.routeId !== id ||
         claim.generation !== route.generation ||
         claim.appId !== route.appId ||
@@ -132,16 +168,13 @@ export const verifiedChat = Effect.fnUntraced(function* (
         !Object.hasOwn(route.people, claim.actorId) ||
         Math.abs(now - claim.observedAt * 1000) > 60_000 ||
         claim.sourceAt > now + 30_000 ||
-        claim.sourceAt < now - 300_000 ||
-        (claim.action === "advice"
-          ? !route.adviceTopic || claim.input?.topic !== route.adviceTopic
-          : claim.input !== null)
+        claim.sourceAt < now - 300_000
       )
         throw new Error();
       return {
         source: relay.source,
-        action: claim.purpose === "authorise" ? claim.action : ("enquiry" as const),
-        topic: claim.input?.topic,
+        route,
+        claim,
         target: {
           organisationId: relay.organisationId,
           projectId: route.projectId.toLowerCase(),
@@ -149,6 +182,42 @@ export const verifiedChat = Effect.fnUntraced(function* (
         },
       };
     },
-    catch: () => problem(403, "Project chat access denied."),
+    catch: chatDenied,
+  });
+});
+
+export const verifiedChat = Effect.fnUntraced(function* (
+  relay: ChatRelay,
+  authorization: string | undefined,
+  id: string,
+  envelope: typeof Envelope.Type,
+  purpose: (typeof Claim.Type)["purpose"],
+) {
+  const {
+    source,
+    route,
+    claim: raw,
+    target,
+  } = yield* signedEvent(relay, authorization, id, envelope, purpose);
+  return yield* Effect.try({
+    try: () => {
+      const claim = decode(raw);
+      if (
+        (purpose !== "authorise" && !route.sharedReads) ||
+        (claim.action === "advice"
+          ? !route.adviceTopic || claim.input?.topic !== route.adviceTopic
+          : claim.input !== null)
+      )
+        throw new Error();
+      return {
+        source,
+        target,
+        route,
+        actorId: claim.actorId,
+        action: claim.purpose === "authorise" ? claim.action : ("enquiry" as const),
+        topic: claim.input?.topic,
+      };
+    },
+    catch: chatDenied,
   });
 });

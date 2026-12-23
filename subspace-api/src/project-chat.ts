@@ -1,3 +1,4 @@
+import { transaction } from "./stores/chat-operations/store";
 import { Effect, Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, type HttpApiBuilder } from "effect/http-api";
 import { onBackend } from "./db/selected";
@@ -11,7 +12,7 @@ import {
   projectChatAccess,
   projectConversation,
 } from "./stores/project-members/chat";
-import type { ProjectRosterStore } from "./stores/project-members/contract";
+import type { ProjectRosterEdits, ProjectRosterStore } from "./stores/project-members/contract";
 import { projectRosterStorePostgres } from "./stores/project-members/postgres";
 import { projectRosterStoreSqlite } from "./stores/project-members/sqlite";
 import { Uuid } from "./validation";
@@ -21,6 +22,22 @@ const withRoster = <A, E, R>(use: (store: ProjectRosterStore) => Effect.Effect<A
     postgres: (db) => use(projectRosterStorePostgres(db)),
     sqlite: (activity) => use(projectRosterStoreSqlite(activity)),
   });
+
+function linkedRoster<A, E>(
+  claim: Effect.Success<ReturnType<typeof verifiedChat>>,
+  use: (edits: ProjectRosterEdits) => Effect.Effect<A, E>,
+) {
+  const { route, target, actorId } = claim;
+  const operations = route.operations;
+  if (!operations)
+    return withRoster((store) => store.transaction(use, target.organisationId, "read"));
+  return transaction(target.organisationId, (store) =>
+    Effect.andThen(
+      store.links.verify({ ...target, ...operations, tenantId: route.tenantId, actorId }),
+      () => use(store.questions.roster),
+    ),
+  );
+}
 
 const path = "/projects/:projectId/chat-topics/:userId";
 const params = { projectId: Uuid, userId: Uuid };
@@ -107,7 +124,7 @@ export const projectChatHandlers =
         handleDb(
           Effect.flatMap(
             verifiedChat(relay, request.headers.authorization, params.id, payload, "authorise"),
-            (claim) => withRoster((store) => projectChatAccess(store, claim)),
+            (claim) => linkedRoster(claim, (store) => projectChatAccess(store, claim)),
           ),
         ),
       )
@@ -116,7 +133,7 @@ export const projectChatHandlers =
           Effect.flatMap(
             verifiedChat(relay, request.headers.authorization, params.id, payload, "check"),
             (claim) =>
-              withRoster((store) =>
+              linkedRoster(claim, (store) =>
                 Effect.as(projectChatAccess(store, claim), { outcome: "available" as const }),
               ),
           ),
@@ -126,7 +143,7 @@ export const projectChatHandlers =
         handleDb(
           Effect.flatMap(
             verifiedChat(relay, request.headers.authorization, params.id, payload, "conversation"),
-            (claim) => withRoster((store) => projectConversation(store, claim)),
+            (claim) => linkedRoster(claim, (store) => projectConversation(store, claim)),
           ),
         ),
       );
