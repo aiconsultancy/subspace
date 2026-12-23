@@ -2,6 +2,7 @@
 """Exercise the deploy executor's apply step (engineer_deploy_apply.py, SUB-DOC-10 revision 6 §2) against the real
 deploy record on a synthetic SQLite journal, with fake guard and apply ports and no other side effects."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import engineer_retirement_cli as cli  # noqa: E402
 import engineer_retirement as retirement  # noqa: E402
 import engineer_deploy_apply as apply  # noqa: E402
 from engineer_deploy_apply import Handoff, Installed, Outcome, Ports, Prior  # noqa: E402
@@ -330,6 +332,41 @@ class Tick(unittest.TestCase):
         deploys.mark_step = lambda *args, **kwargs: False
         self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
         self.assertEqual((self.identities.calls, self.port.applied), ([], []))
+
+    def test_restore_selects_the_captured_deployment_even_when_component_pins_match(self):
+        deploy_id = self.applying()
+        new = apply.DeploymentRevision("example.com/site", "a" * 40)
+        old = replace(new, commit="b" * 40)
+        pins = dict.fromkeys(COMPONENTS, "a" * 40)
+        handoff = replace(self.guard.handoff(self.get(deploy_id)), deployment=old, desired_deployment=new,
+                          previous=pins)
+        calls = []
+        data = dict(available=True, identities=1, enabled=True, active=1, activeKeys=1, receipt=None)
+
+        @contextmanager
+        def bind(current, retire):
+            self.assertEqual(current, handoff)
+
+            def run(*args):
+                calls.append(args[0])
+                if retire:
+                    self.assertIsNone(retire.generation)
+                    self.assertEqual(args, ("retire", retire.id, "-"))
+                    data.update(enabled=False, active=0, activeKeys=0, receipt=retire.id)
+                return json.dumps(data).encode()
+
+            yield "1" * 64, "2" * 64, run
+
+        port = cli.RetirementCLI(bind, lambda deployment, _: deployment == new)
+        for restore in (False, True):
+            calls.clear()
+            result = retirement.retire_once(self.db, deploy_id, port, handoff, "d" * 32, pins,
+                                            self.guard.token, self.clock, restore=restore,
+                                            check=lambda: retirement.Result.READY)
+            self.assertIs(result, retirement.Result.READY)
+            expected = ["retirement-status", "retire", "retirement-status"] if restore else ["retirement-status"]
+            self.assertEqual(calls, expected)
+            self.assertEqual(data["enabled"], not restore)
 
     def test_restore_cannot_reuse_apply_evidence_and_checks_the_lease_without_a_pause(self):
         deploy_id = self.applying()
