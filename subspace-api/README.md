@@ -1404,6 +1404,56 @@ must authenticate Slack interactions and keep the relay secret out of agent
 processes. On a version conflict it rereads the proposal before showing new
 controls.
 
+## Project chat permissions
+
+Run `bun run db:migrate` before starting the updated API on either store.
+The main listener supports two independent controls.
+
+- Human organisation administrators can `GET` and `PUT`
+  `/api/v1/projects/{projectId}/chat-topics/{userId}`. Use UUIDs. PUT the
+  project version from GET and the complete list, for example
+  `{"version":4,"topics":["design"]}`. Send up to 64 lower-case slugs of at
+  most 64 characters. An empty list revokes all topics for that member on
+  this project. Changes advance the project version and write an audit entry.
+  Reload on 409. Topic grants survive loss of membership but have no effect
+  without current read access. Remove them separately to retire expertise.
+- A trusted relay can `POST`
+  `/api/v1/integrations/project-chat/routes/{id}/operations/authorise`.
+  Enquiries require project read access. Advice also requires the route's
+  topic and a matching grant. Orders require project write access. Archived
+  projects and archived initiative branches refuse chat. A grant never adds
+  membership or confers execution, voting or approval rights.
+
+The relay is off by default. Supply `PROJECT_CHAT_RELAY` as server-side JSON
+with a random `secret` (32–512 characters), a P-256 SPKI PEM `publicKey`,
+`organisationId` and a non-empty `routes` array. Each route binds UUIDs
+`id`, `generation` and `projectId` to an `appId`, `tenantId` (Slack workspace
+or Teams tenant), `conversationId`, `conversationKind` (`im`, `personal` or
+`groupChat`) and `people`, a map from verified provider actor IDs to human
+member UUIDs. Set `adviceTopic` to enable advice. Verify these identities
+before enrolment. Change generation when updating bindings and restart all
+instances. Keep the bearer secret and signing key out of agents' reach.
+
+Point the gateway at `/api/v1/integrations/project-chat` over HTTPS. Send the
+secret as a bearer token. The request has a base64 `payload` and a base64
+`signature` over its decoded bytes (ES256, IEEE P1363). The UTF-8 JSON payload
+uses audience `subspace:project-chat:v1`, purpose `authorise`, `routeId`,
+the generation, app, tenant and conversation fields above, `actorId`,
+`requestId`, `observedAt` (Unix seconds within one minute), `sourceAt`
+(Unix milliseconds, up to five minutes old or 30 seconds ahead), `action`
+(`enquiry`, `advice` or `order`) and `input` (`{"topic":"design"}` for advice,
+otherwise `null`).
+
+A successful check returns `{"outcome":"allowed","project":"NAV","canWrite":false}`
+for a viewer on NAV. The signed `requestId` identifies the message. A caller
+with both the bearer credential and a signed envelope can repeat the check
+within 60 seconds of `observedAt` while the source event is still fresh.
+Every repeat reads current permissions, including revocations.
+Never cache a positive result. The check issues no credential, performs no
+action and supplies no conversation handler. An action service must still
+verify the actor and run its own permission checks at the point of use.
+Keep unsupported operations disabled.
+
 ## Initiative access
 
 See the [initiative access contract](docs/changes/initiative-access/README.md)

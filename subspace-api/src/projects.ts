@@ -32,6 +32,7 @@ import {
   stateTypes,
 } from "./schema";
 import {
+  canEditProjectWork,
   projectGrant,
   type InitiativeCaller,
   type InitiativePolicy,
@@ -309,9 +310,7 @@ export function projectDto(
 ) {
   const grant = policy ? projectGrant(policy, project) : undefined;
   const admin = member !== undefined && isAdministrator(member);
-  const canEditWork =
-    !project.archivedAt &&
-    (!policy || (grant !== undefined && !grant.archived && grant.role !== "viewer"));
+  const canEditWork = canEditProjectWork(project, policy, grant);
   const from = grant?.fromInitiativeId;
   const initiativeId =
     !policy || (project.initiativeId && policy.grants.has(project.initiativeId))

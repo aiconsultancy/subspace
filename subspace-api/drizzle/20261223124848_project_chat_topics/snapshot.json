@@ -1,0 +1,267 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "008b9a14-e308-4ac8-9f7b-2586284440c8",
+  "prevIds": [
+    "79c2e087-e88d-43a7-bd2f-9207c1116c88"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_topics"
+      ],
+      "writes": [
+        "s|tbl|public.project_chat_topics",
+        "n|tbl|public.project_chat_topics",
+        "e|tbl|public.project_chat_topics",
+        "n|rel|public.project_chat_topics",
+        "n|type|public.project_chat_topics",
+        "n|rel|public.project_chat_topics_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_topics"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_topics.project_chat_topics_organisation_id_organisations_id_fkey",
+        "n|fk|public.project_chat_topics.project_chat_topics_organisation_id_organisations_id_fkey",
+        "e|fk|public.project_chat_topics.project_chat_topics_organisation_id_organisations_id_fkey",
+        "n|con|public.project_chat_topics.project_chat_topics_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_topics",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.project_chat_topics.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_topics"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_topics.project_chat_topics_xPAwABXuH7OK_fkey",
+        "n|fk|public.project_chat_topics.project_chat_topics_xPAwABXuH7OK_fkey",
+        "e|fk|public.project_chat_topics.project_chat_topics_xPAwABXuH7OK_fkey",
+        "n|con|public.project_chat_topics.project_chat_topics_xPAwABXuH7OK_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_topics",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.project_chat_topics.organisation_id",
+        "n|col|public.project_chat_topics.project_id",
+        "n|col|public.projects.organisation_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_topics"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_topics.project_chat_topics_dDpkzU4v80Rg_fkey",
+        "n|fk|public.project_chat_topics.project_chat_topics_dDpkzU4v80Rg_fkey",
+        "e|fk|public.project_chat_topics.project_chat_topics_dDpkzU4v80Rg_fkey",
+        "n|con|public.project_chat_topics.project_chat_topics_dDpkzU4v80Rg_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_topics",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.project_chat_topics.organisation_id",
+        "n|col|public.project_chat_topics.user_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "project_chat_topics",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_topics",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_topics",
+        "name": "project_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_topics",
+        "name": "user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_topics",
+        "name": "topics",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_topics",
+        "name": "project_chat_topics_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_topics",
+        "name": "project_chat_topics_xPAwABXuH7OK_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_topics",
+        "name": "project_chat_topics_dDpkzU4v80Rg_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_topics",
+        "name": "project_chat_topics_pkey",
+        "columns": [
+          "organisation_id",
+          "project_id",
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_topics",
+        "name": "project_chat_topics_topics_json",
+        "value": "jsonb_typeof(\"topics\") = 'array'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

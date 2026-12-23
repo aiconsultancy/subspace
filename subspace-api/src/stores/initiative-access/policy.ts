@@ -65,6 +65,18 @@ export function projectGrant(policy: InitiativePolicy, project: ProjectScopeTarg
     : (policy.projectGrants.get(project.id) ?? policy.grants.get(project.initiativeId));
 }
 
+/** Project work requires current contributor access and an active project and grant. */
+export function canEditProjectWork(
+  project: { archivedAt: Date | null },
+  policy: InitiativePolicy | null | undefined,
+  grant: ProjectGrant | undefined,
+) {
+  return (
+    !project.archivedAt &&
+    (!policy || (grant !== undefined && !grant.archived && grant.role !== "viewer"))
+  );
+}
+
 export function visibleProject(policy: InitiativePolicy | null, project: ProjectScopeTarget) {
   return !policy || projectGrant(policy, project) !== undefined;
 }

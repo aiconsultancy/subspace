@@ -61,6 +61,12 @@ import { reviewGroup, reviewHandlers } from "./reviews";
 import { cycleGroup, cycleHandlers } from "./cycles";
 import { decisionGroup, decisionHandlers } from "./decisions";
 import {
+  chatTopicsGroup,
+  chatTopicsHandlers,
+  projectChatGroup,
+  projectChatHandlers,
+} from "./project-chat";
+import {
   SlackDecisionRelay,
   slackDecisionGroup,
   slackDecisionHandlers,
@@ -529,6 +535,8 @@ const api = HttpApi.make("subspace")
     githubGroup,
     githubEventGroup,
     slackDecisionGroup,
+    projectChatGroup,
+    chatTopicsGroup,
     todoGroup,
     issueEvidenceGroup,
     mcpGroup,
@@ -995,6 +1003,8 @@ function routes(
       }),
     ),
     HttpApiBuilder.group(api, "linkedIdentities", linkedIdentityHandlers(verify)),
+    HttpApiBuilder.group(api, "projectChat", projectChatHandlers(options.projectChatRelay)),
+    HttpApiBuilder.group(api, "chatTopics", chatTopicsHandlers),
     HttpApiBuilder.group(
       api,
       "fleetAccess",

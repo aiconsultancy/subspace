@@ -5,6 +5,7 @@ import { databaseSettings } from "./db/settings";
 import { canonicalName } from "./usernames";
 import { githubConfig } from "./github-app";
 import { mcpAccess } from "./mcp-access";
+import { projectChatRelayConfig } from "./project-chat-relay";
 import { slackDecisionRelayConfig } from "./slack-decision-relay";
 import { organisations } from "./schema";
 import { isUuid } from "./validation";
@@ -561,6 +562,10 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
       total: integerSetting(env, "SSE_MAX_STREAMS", 256, 1, 10_000),
     },
     github: githubConfig(env),
+    projectChatRelay: projectChatRelayConfig(
+      env.PROJECT_CHAT_RELAY,
+      adminRole ? "lowerOfBoth" : "provisioned",
+    ),
     slackDecisionRelay: slackDecisionRelayConfig(
       env.SLACK_DECISION_RELAY,
       adminRole ? "lowerOfBoth" : "provisioned",

@@ -2,20 +2,32 @@ import { sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { lockInitiativeWrites } from "../../organisation-lock";
-import { projectMemberships, projects, users } from "../../schema";
+import { projectMemberships, projectChatTopics, projects, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import type { ProjectRosterEdits, ProjectRosterStore } from "./contract";
 import { rosterEditsPostgres as initiativeEdits } from "../initiative-members/postgres";
+import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { rosterQueries } from "./query";
 
 const repeatableRead = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
-const query = rosterQueries({ users, projects, projectMemberships });
+const query = rosterQueries({ users, projects, projectMemberships, projectChatTopics });
 
 export function projectRosterEditsPostgres(
   tx: EffectPgDatabase,
   write: boolean,
 ): ProjectRosterEdits {
   return {
+    scopedPolicy: postgresInitiativeAuthorisation(tx).scoped,
+    topics: (organisationId, projectId, userId) =>
+      tx
+        .select(query.topicFields)
+        .from(projectChatTopics)
+        .where(query.topicScope(organisationId, projectId, userId))
+        .pipe(Effect.map(([row]) => row?.topics ?? [])),
+    setTopics: (organisationId, projectId, userId, topics) =>
+      tx
+        .execute(query.setTopics(organisationId, projectId, userId, topics), "objects")
+        .pipe(Effect.asVoid),
     actor: (organisationId, userId) =>
       tx
         .select(query.actorFields)
