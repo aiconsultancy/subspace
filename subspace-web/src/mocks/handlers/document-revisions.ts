@@ -183,8 +183,15 @@ export const handlers = [
         previousProject: false,
         status: approval?.status ?? "missing",
         decisionReference: approval?.decisionReference ?? null,
-        mode: null,
-        approvers: [],
+        mode: required ? "any" : null,
+        approvers: required
+          ? [people.ada, people.rui].map(({ id, displayName }) => ({
+              userId: id,
+              displayName,
+              eligible: true,
+              approved: approval?.status === "approved" && id === people.ada.id,
+            }))
+          : [],
         missingScreenshot: false,
       } satisfies RevisionApprovalStatus);
     }),

@@ -1,4 +1,4 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { isApiError } from "@/lib/api/errors.ts";
@@ -107,10 +107,12 @@ export function useApprovalStatus(reference: string, number: number | null) {
   const { api } = useServices();
 
   return useQuery({
-    queryKey: [...documentKeys.approvalEvidence(reference), "status", number],
-    queryFn: async ({ signal }) =>
-      fetchApprovalStatus(api, reference, number ?? 0, signal),
-    enabled: number !== null,
+    queryKey: documentKeys.approvalStatus(reference, number),
+    queryFn:
+      number === null
+        ? skipToken
+        : async ({ signal }) =>
+            fetchApprovalStatus(api, reference, number, signal),
   });
 }
 

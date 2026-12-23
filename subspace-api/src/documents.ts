@@ -15,10 +15,11 @@ import {
   revisionApprovalEvidenceWith,
 } from "./stores/document-approval-evidence/policy";
 import {
+  type CandidateLookup,
   RevisionApprovalStatus,
   revisionApprovalStatusWith,
 } from "./stores/document-approval-evidence/status";
-import type { approvalCandidatesWith } from "./stores/approval-approvers/policy";
+import type { HumanApprovalReads } from "./stores/human-approvals/contract";
 import { approvalCandidatesPostgres } from "./stores/approval-approvers/postgres";
 import { approvalCandidatesSqlite } from "./stores/approval-approvers/sqlite";
 import { humanApprovalStorePostgres } from "./stores/human-approvals/postgres";
@@ -174,11 +175,8 @@ function withApprovalReads<A, E, R>(
   use: (
     docs: DocumentReadStore,
     reads: ReturnType<typeof approvalEvidenceReads>,
-    approvals: ReturnType<typeof humanApprovalReadsSqlite>,
-    candidates: (
-      initiativeId: string | null,
-      projectId: string,
-    ) => ReturnType<typeof approvalCandidatesWith>,
+    approvals: HumanApprovalReads,
+    candidates: CandidateLookup,
   ) => Effect.Effect<A, E, R>,
 ) {
   return onBackend({

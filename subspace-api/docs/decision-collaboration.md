@@ -44,7 +44,7 @@ A version mismatch receives 409 and leaves the queued outcome pending.
 An acknowledgement without `version` retains its existing behaviour.
 Reopening removes a pending outcome. The in-app inbox reports the reopen.
 
-## Human approval evidence for a document revision
+## Current approval status for a document revision
 
 Use `GET /api/v1/documents/{reference}/revisions/{number}/human-approval-status`
 to compare a published issue document revision with the current project rule.
@@ -70,6 +70,9 @@ revision returns 404.
   approval. An unrestricted rule accepts any valid human approval.
 
 This comparison does not change completed decisions or issue readiness.
+
+## Human approval evidence for a document revision
+
 Use `GET /api/v1/documents/{reference}/revisions/{number}/human-approval-evidence`
 to read human approval decisions for one published issue document revision.
 A document UUID or full reference is accepted. An unavailable document or

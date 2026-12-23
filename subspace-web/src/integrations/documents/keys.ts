@@ -27,6 +27,8 @@ export const documentKeys = {
     ["document", reference.toUpperCase(), "revision", number] as const,
   review: (reference: string, number: number) =>
     ["document", reference.toUpperCase(), "review", number] as const,
+  approvalStatus: (reference: string, number: number | null) =>
+    [...documentKeys.approvalEvidence(reference), "status", number] as const,
   approvalEvidence: (reference: string) =>
     ["document", reference.toUpperCase(), "approval-evidence"] as const,
 };

@@ -14,7 +14,8 @@ documents and issue documents. Open a result to read it, then use Back to
 return to the same project, tab, search and page. Document links open the
 revision listed in the result. Use **Revisions** to compare earlier versions
 and return to the latest. Human approval history belongs to the revision
-you are reading. Check the [current approval rule](docs/changes/approval-status/README.md) separately from the history. See the [revision reader](docs/changes/document-revision-reader/README.md)
+you are reading. Check the [current approval rule](docs/changes/approval-status/README.md)
+separately from the history. See the [revision reader](docs/changes/document-revision-reader/README.md)
 for examples.
 
 Choose **Edit document** to write a private draft in Markdown or formatted

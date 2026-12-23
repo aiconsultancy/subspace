@@ -1,7 +1,11 @@
 import { Effect, Option, Schema } from "effect";
 import { approveDesign, approveDocument } from "../../decision-constants";
 import { approvalType } from "../../document-approval-policy";
-import { ApprovalProgress, ApprovalRuleMode } from "../../human-approval-rules";
+import {
+  ApprovalProgress,
+  ApprovalRuleMode,
+  type HumanApprovalRules,
+} from "../../human-approval-rules";
 import { Version } from "../../initiative-contract";
 import { problem } from "../../problems";
 import { NullableString, Uuid } from "../../validation";
@@ -38,15 +42,28 @@ export const RevisionApprovalStatus = Schema.Struct({
 
 const decodeProgress = Schema.decodeUnknownOption(Schema.fromJsonString(ApprovalProgress));
 
+export type CandidateLookup = (
+  initiativeId: string | null,
+  projectId: string,
+) => ReturnType<typeof approvalCandidatesWith>;
+
+function currentVotes(
+  rule: HumanApprovalRules[string] | undefined,
+  stored: unknown,
+  actor: string | null | undefined,
+): readonly string[] {
+  if (!rule) return actor ? [actor] : [];
+  const progress = Option.getOrNull(decodeProgress(stored));
+  if (!rule.ruleVersion || rule.ruleVersion !== progress?.ruleVersion) return [];
+  return progress.approvedBy;
+}
+
 /** Evaluate today's rule without rewriting the answer or its original reviewer group. */
 export function revisionApprovalStatusWith(
   docs: DocumentReadStore,
   reads: ReturnType<typeof approvalEvidenceReads>,
   approvals: HumanApprovalReads,
-  candidates: (
-    initiativeId: string | null,
-    projectId: string,
-  ) => ReturnType<typeof approvalCandidatesWith>,
+  candidates: CandidateLookup,
   reference: string,
   revision: number,
 ) {
@@ -84,17 +101,10 @@ export function revisionApprovalStatusWith(
     const rule = required ? project.rules[type] : undefined;
     const single = required ? project.singles[type] : undefined;
     const ids = rule?.approvers ?? (single ? [single] : []);
-    const progress = Option.getOrNull(decodeProgress(decision?.progress));
     const votes =
-      previousProject || !appliesToCurrentRevision
-        ? []
-        : rule
-          ? rule.ruleVersion && rule.ruleVersion === progress?.ruleVersion
-            ? (progress?.approvedBy ?? [])
-            : []
-          : status === "approved"
-            ? [decision?.actor]
-            : [];
+      appliesToCurrentRevision && !previousProject
+        ? currentVotes(rule, decision?.progress, status === "approved" ? decision?.actor : null)
+        : [];
     const eligible = ids.length ? yield* candidates(project.initiativeId, project.id) : [];
     const approvers = ids.map((userId) => {
       const candidate = eligible.find((person) => person.userId === userId);

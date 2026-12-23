@@ -411,7 +411,7 @@ off work and leaves the issue's status as it was.
 For one published issue document, use
 `GET /api/v1/documents/{reference}/revisions/{number}/human-approval-status`.
 It compares that revision's visible decisions with the current project rule.
-See [revision status and history](docs/decision-collaboration.md#human-approval-evidence-for-a-document-revision)
+See [revision status and history](docs/decision-collaboration.md#current-approval-status-for-a-document-revision)
 for how to distinguish a missing decision, an outdated approval and a type
 that needs no approval.
 
