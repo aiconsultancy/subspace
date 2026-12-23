@@ -342,9 +342,13 @@ class RolloutStore:
                         and result["attempt"] >= (target.verification or {}).get("attempt", 0)):
                     imported = {k: result[k] for k in ("attempt", "driftAt") if k in result}
                     seen = target.verification or {}
-                    if (target.deploy_key == result["key"] and seen.get("attempt") == result["attempt"]
-                            and type(seen.get("unhealthyAt")) is int):
-                        imported["unhealthyAt"] = seen["unhealthyAt"]  # Same attempt: its local cutoff stays.
+                    if target.deploy_key == result["key"] and seen.get("attempt") == result["attempt"]:
+                        # The same attempt: its local fences stay, never lowered by an older or absent copy.
+                        drifts = [at for at in (seen.get("driftAt"), imported.get("driftAt")) if type(at) is int]
+                        if drifts:
+                            imported["driftAt"] = max(drifts)
+                        if type(seen.get("unhealthyAt")) is int:
+                            imported["unhealthyAt"] = seen["unhealthyAt"]
                     db.execute("UPDATE rollout_targets SET state=?, deploy_key=?, verification=?, updated=? "
                                "WHERE rollout=? AND target=?",
                                (TargetState.FAILED.value, result["key"], encoded(imported),

@@ -169,10 +169,15 @@ def off_target(selected, published):
 
 
 def owned(target, entry, run):
-    """Whether a fleet's published entry carries its own healthy receipt for the target's recorded deploy key: the
-    member shows none for a deploy it refuses (another plan's, or withheld)."""
-    return (gate(run) is TargetState.HEALTHY and isinstance(entry, dict) and entry.get("key") == target.deploy_key
-            and run.get("key") == target.deploy_key)
+    """Whether a fleet's published entry carries its own healthy receipt for the one deploy key that the target
+    records or (for a target recorded without one, as a takeover can import it) the entry names, and for the
+    attempt the target records, if any. Two keys that differ, or no run (the member shows none for a deploy it
+    refuses, another plan's or withheld), never pass."""
+    published = entry.get("key") if isinstance(entry, dict) else None
+    key = target.deploy_key or published
+    attempt = (target.verification or {}).get("attempt")
+    return (bool(key) and published == key and gate(run) is TargetState.HEALTHY and run.get("key") == key
+            and (attempt is None or run.get("attempts") == attempt))
 
 
 def kept_cutoff(target, verification):
@@ -491,7 +496,8 @@ class Rollouts:
 
     def after_request(self, rollout, target, local, snapshot):
         """target, noting locally a fresh, fully known observation of other pins (or of failing health) made after the
-        check behind the proof held for this rollout and attempt was requested, before that proof is shown: however
+        check behind the proof held for this rollout and attempt was requested (or in the same second, which whole
+        seconds cannot order), before that proof is shown: however
         late it arrives, and though it predates the proof's settlement, the proof no longer answers it. Never
         relayed; the private cutoff only moves forward."""
         seen = target.verification or {}
@@ -500,7 +506,7 @@ class Rollouts:
         health = snapshot.get("health") if isinstance(snapshot.get("health"), dict) else {}
         observed, cutoff = health.get("at"), seen.get("unhealthyAt")
         if (type(requested) is not int or type(observed) is not int or not self.recent(observed)
-                or observed <= requested or type(cutoff) is int and observed <= cutoff
+                or observed < requested or type(cutoff) is int and observed <= cutoff
                 or not off_target(local, snapshot)
                 or not self.store.note_verification(target, rollout.id, {**seen, "unhealthyAt": observed})):
             return target
@@ -905,7 +911,7 @@ class Rollouts:
                 return Verdict.FAILED
             if not self.recent(status["health"].get("at")):
                 return pending
-            if target.deploy_key and not owned(target, entry, run):
+            if (target.deploy_key or isinstance(entry, dict) and entry.get("key")) and not owned(target, entry, run):
                 return pending  # A keyed target passes only on its member's own receipt, never a survey alone.
             if after_shared and not checked_since(status["health"], rollout.shared_at):
                 return Verdict.WAITING

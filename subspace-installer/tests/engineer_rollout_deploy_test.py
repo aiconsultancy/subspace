@@ -581,6 +581,39 @@ class ProofTest(Harness):
                                kept["driftAt"], Held(a.plan.id, DIGEST), Request(check, run, requested))
         self.assertFalse(a.record.accept_proof(a.db, Settled(proof), context), "requested before the cutoff")
 
+    def test_a_negative_seen_in_the_same_second_as_the_request_ends_the_proof(self):
+        a, target = self.drifted()
+        record = deploys.get(a.db, key=target.deploy_key)
+        self.time += 20
+        run, check = status.check_now(a.db, clock=self.clock)
+        requested = status.check_result(a.db, check)["requested"]
+        pins = {name: pin["commit"] for name, pin in SELECTED["components"].items()}
+        self.time += 5
+        verification = {"at": self.time, "healthy": True, "revisions": pins, "checks": []}
+        a.db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=?", (self.time, json.dumps(verification),
+                                                                                  check))
+        a.db.commit()
+        proof = Proof(deploy=record["id"], key=record["key"], plan=a.plan.id, digest=DIGEST, check=check, run=run,
+                      requested=requested, at=self.time, pins=tuple(sorted(pins.items())))
+        rollout = a.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+        context = ProofContext(rollout.id, rollout.key, record["id"], record["key"], record["attempts"],
+                               target.verification["driftAt"], Held(a.plan.id, DIGEST), Request(check, run, requested))
+        self.assertTrue(a.record.accept_proof(a.db, Settled(proof), context))
+        for at, running in ((requested - 1, PREVIOUS), (requested, PREVIOUS)):  # older, then the same second
+            a.record._snapshot = lambda db, at=at, running=running: {
+                "fleet": "fleet-a", "components": {name: {"running": commit} for name, commit in running.items()},
+                "health": {"at": at, "ok": True, "failing": []}}
+            self.round()
+            if at < requested:
+                self.assertNotIn("unhealthyAt", a.target("fleet-a").verification, "an older survey fences nothing")
+        self.assertEqual(a.target("fleet-a").verification["unhealthyAt"], requested)
+        a.record._snapshot = lambda db: a.snapshot(db)
+        for _ in range(4):
+            self.round()
+        self.assertNotIn(self.state(), (S.ROLLING.value, S.DONE.value))
+        self.assertEqual(self.all_rows("fleet-b"), [], "no peer is released")
+        self.assertFalse(a.record.accept_proof(a.db, Settled(proof), context), "that request is fenced")
+
     def keyed_upgrade(self, shared, step):
         """fleet-b has a done fleet deploy of another plan with this plan's selection (the same key). This rollout
         reaches step; then both fleet-b's and the coordinator's records of fleet-b are as an older journal left
@@ -602,6 +635,35 @@ class ProofTest(Harness):
                               (key, json.dumps({"healthy": True, "at": self.time, "attempt": 1}), rollout.id))
             member.db.commit()
         return fleet, done, key
+
+    def test_a_standby_importing_a_keyless_healthy_label_never_passes_a_member_keyed_target_without_its_receipt(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-c",), ("fleet-b",)), shared=())
+        c = fleet["fleet-c"]
+        plans = PlanStore(c.db, self.clock)
+        old = plans.create("subspace+old", SELECTED, {"subspace": {"commit": "0" * 40}})
+        plans.transition(old, PlanState.READY, selected=SELECTED)
+        key = deploys.submit(c.db, old.id, DIGEST, config=c.config, clock=self.clock)[1]
+        c.execute()
+        done = self.row(c, key)
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        # Older journals: fleet-c's member HEALTHY with that key (its receipt withheld, another plan's); the standby's
+        # record HEALTHY with no key at all, as a takeover can import it.
+        for member, deploy_key in ((c, key), (fleet["fleet-b"], None)):
+            rollout = member.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+            member.db.execute("UPDATE rollout_targets SET state='healthy', deploy_key=?, verification=? "
+                              "WHERE rollout=? AND target='fleet-c'",
+                              (deploy_key, json.dumps({"healthy": True, "at": self.time, "attempt": 1}), rollout.id))
+            member.db.commit()
+        self.offline.add("fleet-a")
+        self.time += 600
+        self.run_until(lambda: (self.document().get("lease") or {}).get("holder") == "fleet-b")
+        for _ in range(8):  # fleet-c's surveys are healthy; its entry names the key and carries no run
+            self.round()
+            self.assertEqual((self.state(), self.document()["wave"]), (S.ROLLING.value, 1))
+            entry = self.exchange.read_status("fleet-c").document["targets"]["fleet-c"]
+            self.assertEqual((entry["key"], entry["run"]), (key, None))
+        self.assertEqual(self.all_rows("fleet-b"), [], "the next wave never starts")
+        self.assertEqual(self.row(c, key), done, "the receipt is never rewritten")
 
     def test_an_upgraded_keyed_healthy_target_on_another_plans_receipt_never_passes_rolling(self):
         fleet, done, key = self.keyed_upgrade((), lambda: self.state() == S.ROLLING.value)

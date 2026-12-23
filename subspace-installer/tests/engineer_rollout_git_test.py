@@ -1287,6 +1287,60 @@ class GitAcceptanceTest(GitRollout):
         self.assertEqual(self.deploy_row(a.db, original["id"]), row, "the done row is never rewritten")
         self.assertEqual(a.db.execute("SELECT count(*) FROM deploys").fetchone()[0], deploys)
 
+    def test_a_healed_canary_needs_a_new_winning_check_after_the_shared_step_to_pass_compatibility(self):
+        a = self.fleets()["fleet-a"]  # with the pipeline component api: a shared step, then compatibility
+        a.deploy.submit(a.db, a.plan.id, DIGEST)
+        a.deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        a.deploy.running = dict(TARGET)
+        local = a.local()
+        original, done, row = self.done_row(a, a.store.target(local.id, "fleet-a"))
+        identity, deploys = self.rollout_identity(), a.db.execute("SELECT count(*) FROM deploys").fetchone()[0]
+        proofs = WinningProofs(a.name, self.clock, a.rollouts.settings.stale_seconds)
+        get = a.deploy.get
+        a.deploy.get = lambda db, key=None, id=None, consumer=None: proofs.project(
+            db, get(db, key=key, id=id), consumer)
+        a.deploy.proof_request = lambda db, key, consumer, attempt: proofs.requested(key, consumer, attempt)
+
+        def winning():
+            """A real winning recheck for the canary's current drift and the context it was made for."""
+            target = a.store.target(local.id, "fleet-a")
+            recheck, _, request = self.recheck(a, original, target, done)
+            won = recheck()
+            self.assertIsInstance(self.committed_proof(won), Proof)
+            context = ProofContext(local.id, local.key, original["id"], target.deploy_key,
+                                   target.verification["attempt"], target.verification["driftAt"],
+                                   Held(a.plan.id, DIGEST), request)
+            self.assertTrue(proofs.accept(a.db, won, context))
+            return won
+
+        before = winning()  # heals the canary; the rollout goes on to its shared step
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.pins.health[1] = True
+        self.run_until(lambda: self.state() == S.COMPAT.value)
+        shared_at = a.local().shared_at
+        self.assertLess(before.verdict.requested, shared_at)
+        submissions = {name: list(self.submits(name)) for name in self.fleet}
+
+        def held():
+            for _ in range(4):  # fresh healthy surveys after the shared step; the old receipt is still recent
+                self.round()
+            self.assertEqual((self.state(), self.rollout_identity()), (S.COMPAT.value, identity))
+            self.assertEqual({name: list(self.submits(name)) for name in self.fleet}, submissions)
+            self.assertIsNone(self.exchange.read_status("fleet-a").document["targets"]["fleet-a"]["run"])
+
+        held()  # the proof from before the shared step proves nothing now
+        proofs.discard()  # nor after a restart or lost ownership
+        held()
+        after = winning()
+        self.assertGreater(after.verdict.requested, shared_at)
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.rollout_identity(), identity)
+        self.assertEqual(self.submits("fleet-a"), submissions["fleet-a"], "the canary is never deployed again")
+        self.assertEqual(self.deploy_row(a.db, original["id"]), row, "the done row is never rewritten")
+        self.assertEqual(a.db.execute("SELECT count(*) FROM deploys").fetchone()[0], deploys)
+
     @staticmethod
     def deploy_row(db, deploy):
         """Every column of the deploys row, as SQLite holds it."""

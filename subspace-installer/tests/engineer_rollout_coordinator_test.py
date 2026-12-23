@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_deploys import DeployRefused  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
-from engineer_rollout_coordinator import Rollouts, Settings, Verdict, accepted, gate  # noqa: E402
+from engineer_rollout_coordinator import Rollouts, Settings, Verdict, accepted, gate, owned  # noqa: E402
 from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakeDeploy, FakePins, MemoryExchange  # noqa: E402
 from engineer_rollout_exchange import INVALID, Read  # noqa: E402
 from engineer_rollout_model import Role, RolloutState, TargetState  # noqa: E402
@@ -1030,6 +1030,18 @@ class FinalTest(Rollout):
 class GateTest(unittest.TestCase):
     def target(self, state, attempt=None, key="k"):
         return Target("fleet-a", state, key, None if attempt is None else {"attempt": attempt}, None, 0)
+
+    def test_a_keyed_target_is_owned_only_by_its_members_healthy_receipt_for_one_key_and_attempt(self):
+        healthy = {"key": "k", "state": "done", "attempts": 1, "verification": {"healthy": True, "at": 1}}
+        recorded = Target("fleet-a", TargetState.HEALTHY, "k", {"attempt": 1}, None, 0)
+        legacy = Target("fleet-a", TargetState.HEALTHY, None, None, None, 0)
+        self.assertTrue(owned(recorded, {"key": "k"}, healthy))
+        self.assertTrue(owned(legacy, {"key": "k"}, healthy), "a key only the member names binds to its receipt")
+        self.assertFalse(owned(legacy, {"key": "k"}, None), "a withheld run is no receipt")
+        self.assertFalse(owned(recorded, {"key": "other"}, {**healthy, "key": "other"}), "two keys that differ")
+        self.assertFalse(owned(recorded, {"key": "k"}, {**healthy, "attempts": 2}), "another attempt")
+        self.assertFalse(owned(recorded, {"key": "k"}, {**healthy, "verification": {"healthy": False}}))
+        self.assertFalse(owned(legacy, {}, healthy), "nothing names a key: not this check's to pass")
 
     def test_only_healthy_evidence_between_the_drift_and_an_observation_reports_a_new_drift(self):
         failed = Target("fleet-a", TargetState.FAILED, "k", {"attempt": 1, "driftAt": 100, "recovered": 150}, None, 0)

@@ -73,12 +73,12 @@ class View(NamedTuple):
     """One coherent read of everything a proof rests on."""
     found: object  # engineer_deploy_proof_reader.Snapshot
     attempts: object
-    rollout: tuple  # (key, plan, target_digest, state, waves), or None
+    rollout: tuple  # (key, plan, target_digest, state, waves, shared_at), or None
     target: tuple  # (state, deploy_key, verification), or None
 
 
-ROLLOUT = ("SELECT r.key, r.plan, r.target_digest, r.state, r.waves, t.state, t.deploy_key, t.verification, "
-           "(SELECT attempts FROM main.deploys WHERE id = :deploy) FROM main.rollouts r "
+ROLLOUT = ("SELECT r.key, r.plan, r.target_digest, r.state, r.waves, r.shared_at, t.state, t.deploy_key, "
+           "t.verification, (SELECT attempts FROM main.deploys WHERE id = :deploy) FROM main.rollouts r "
            "LEFT JOIN main.rollout_targets t ON t.rollout = r.id AND t.target = :fleet WHERE r.id = :rollout")
 DRIFTED = ("SELECT t.state, t.verification, r.waves FROM main.rollouts r JOIN main.rollout_targets t "
            f"ON t.rollout = r.id WHERE r.state NOT IN ({FINAL_ROLLOUT}) AND t.target = ? AND t.deploy_key = ?")
@@ -134,7 +134,7 @@ def view(db, context, fleet):
         return View(Refusal.UNAVAILABLE, None, None, None)
     if row is None:
         return View(found, None, None, None)
-    return View(found, row[8], row[:5], None if row[5] is None else row[5:8])
+    return View(found, row[9], row[:6], None if row[6] is None else row[6:9])
 
 
 def holds(context, proof, fleet, seen, now, max_age):
@@ -155,10 +155,12 @@ def holds(context, proof, fleet, seen, now, max_age):
             or result.get("healthy") is not True or result.get("at") != proof.at or result.get("truncated")
             or any(revisions.get(name) != commit for name, commit in proof.pins)):
         return False
-    key, plan_id, target_digest, state, waves = seen.rollout
+    key, plan_id, target_digest, state, waves, shared_at = seen.rollout
     if ((key, plan_id, target_digest) != (context.rollout_key, *context.held) or state in FINAL_STATES
             or not canary(waves, fleet)):
         return False
+    if shared_at is not None and not (type(shared_at) is int and context.request.requested > shared_at):
+        return False  # Once the shared components are deployed, only a check requested since then proves anything.
     target, deploy_key, verification = seen.target
     verification = decoded(verification)
     if (deploy_key != context.key or type(verification) is not dict or verification.get("attempt") != context.attempt

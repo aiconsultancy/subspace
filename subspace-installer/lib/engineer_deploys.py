@@ -92,8 +92,8 @@ class DeployRefused(ValueError):
 
 
 class PlanMismatch(DeployRefused):
-    """A rollout's submit found this key's done deploy made for another plan (the key omits the plan): its receipt
-    never stands in for this plan's. Nothing was written."""
+    """A rollout's submit found this key's deploy, in any state, made for another plan (the key omits the plan): it
+    is never claimed, reopened or reused for this plan. Nothing was written."""
 
 
 class DeployWaiting(DeployRefused):
@@ -514,10 +514,11 @@ def admit_locked(journal, plan, target_digest, components, rollout, retry, now, 
     excluded = shared.keys() & pins.keys()
     key = deploy_key(fleet, scope, target_digest, excluded=excluded)
     if rollout is not None:
-        bound = db.execute("SELECT plan FROM deploys WHERE key=? AND state=?", (key, S.DONE.value)).fetchone()
+        bound = db.execute("SELECT plan, state FROM deploys WHERE key=?", (key,)).fetchone()
         if bound is not None and bound[0] != plan:
-            raise PlanMismatch(f"Deploy {key[:12]} is done for plan {bound[0]}, not plan {plan}: its receipt is never "
-                               "reused for another plan; this rollout needs a new target or operator action")
+            raise PlanMismatch(f"Deploy {key[:12]} is {bound[1]} for plan {bound[0]}, not plan {plan}: it is never "
+                               "claimed, reopened or reused for another plan; this rollout needs a new target or "
+                               "operator action")
     if authorised is not None and not authorised():  # Once, before any write; an exception rolls back too.
         raise Revoked
     expire(journal)

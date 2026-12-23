@@ -609,6 +609,21 @@ class PlanMismatchTest(Store):
                 self.assertEqual(self.get(key=key)["rollout"], claimed, "an unclaimed done row stays unclaimed")
                 self.assertEqual(self.submit(rollout="rollout-p1")[:2], (first, key), "its own plan still reads it")
 
+    def test_another_plans_deploy_in_any_state_is_never_claimed_or_reopened_for_a_rollout(self):
+        for case, states, retry in (("queued", (), False), ("running", (S.QUIESCING,), False),
+                                    ("failed, retried", (S.QUIESCING, S.FAILED), True),
+                                    ("restored, resubmitted", (*TO_APPLYING, S.RECOVERING, S.RESTORED), False)):
+            with self.subTest(case):
+                self.setUp()
+                first, key, _ = self.submit()  # unclaimed: outside any rollout
+                self.move(first, *states)
+                other = self.other_plan()
+                before, calls = self.tables(), []
+                with self.assertRaisesRegex(deploys.PlanMismatch, f"for plan {self.plan.id}, not plan {other.id}"):
+                    self.submit(other, rollout="rollout-p2", retry=retry, authorised=lambda: calls.append(1) or True)
+                self.assertEqual((calls, self.tables()), ([], before), "refused before authorising or any write")
+                self.assertIsNone(self.get(key=key)["rollout"])
+
     def test_a_submit_outside_a_rollout_is_unchanged(self):
         first, key, _ = self.submit()
         self.move(first, *TO_APPLYING, S.MIGRATING, S.VERIFYING, S.RESUMING, S.DONE)
