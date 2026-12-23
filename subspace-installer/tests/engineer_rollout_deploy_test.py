@@ -515,6 +515,97 @@ class ProofTest(Harness):
         self.assertEqual(self.shown(a, target.deploy_key, consumer=(context.rollout, context.rollout_key)),
                          settled.verdict.at, "the proof stays with the rollout it was taken for")
 
+    def restart(self, a):
+        a.db.close()
+        a.db = sqlite3.connect(Path(self.folder.name) / "fleet-a.sqlite3")
+        self.addCleanup(a.db.close)
+        a.record = DeployRecord(a.config, snapshot=a.snapshot, clock=self.clock)
+        a.rollouts = Rollouts(a.db, a.rollouts.settings, a.record, self.exchange, self.pins, self.clock)
+        a.store = a.rollouts.store
+
+    def interrupt_completion(self, accepted=False):
+        a, target = self.drifted()
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        write = self.exchange.write_rollout
+        lost = []
+
+        def interrupt(scope, document, version):
+            if document["state"] == S.DONE.value:
+                lost.append(document)
+                if accepted:
+                    self.assertTrue(write(scope, document, version))
+                return False
+            return write(scope, document, version)
+
+        self.exchange.write_rollout = interrupt
+        self.run_until(lambda: lost)
+        self.exchange.write_rollout = write
+        self.assertEqual(a.store.get(context.rollout).state, S.ROLLING)
+        return a, target, context
+
+    def test_lost_rolling_ack_reconciles_the_published_result(self):
+        a, _, context = self.interrupt_completion(accepted=True)
+        self.assertEqual(self.state(), S.DONE.value)
+        self.restart(a)
+        self.round()
+        self.assertEqual(a.store.get(context.rollout).state, S.DONE)
+        self.assertEqual(a.steps().count("done"), 1)
+
+    def test_older_local_completion_cannot_republish_the_original_receipt(self):
+        a, target, context = self.interrupt_completion()
+        self.assertTrue(a.store.transition(a.store.get(context.rollout), S.DONE))
+        self.restart(a)
+        for _ in range(3):
+            self.round()
+        self.assertIsNone(self.shown(a, target.deploy_key, consumer=(context.rollout, context.rollout_key)))
+        self.assertEqual(self.state(), S.ROLLING.value)
+
+    def test_lost_rolling_completion_needs_a_new_proof_after_restart(self):
+        a, _, _ = self.interrupt_completion()
+        self.restart(a)
+        for _ in range(3):
+            self.round()
+        self.assertNotEqual(self.state(), S.DONE.value)
+        newer, bound = self.request(a, a.target("fleet-a"))
+        self.assertTrue(a.record.accept_proof(a.db, newer, bound))
+        self.run_until(lambda: self.state() == S.DONE.value)
+
+    def late_failure(self, restart):
+        a, target = self.drifted()
+        done = self.row(a, target.deploy_key)
+        settled, context = self.request(a, target)
+        self.assertTrue(a.record.accept_proof(a.db, settled, context))
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        if restart:
+            self.restart(a)
+        else:
+            a.record.discard_proofs()
+        at = settled.verdict.at - 1
+        a.record._snapshot = lambda db: {
+            "fleet": "fleet-a", "components": {name: {"running": commit} for name, commit in PREVIOUS.items()},
+            "health": {"at": at, "ok": True, "failing": []}}
+        self.round()
+        self.assertEqual(a.target("fleet-a").verification.get("unhealthyAt"), at)
+        run = self.exchange.read_status("fleet-a").document["targets"]["fleet-a"]["run"]
+        self.assertFalse(run["verification"]["healthy"])
+        a.record._snapshot = a.snapshot
+        for _ in range(8):
+            self.round()
+        self.assertEqual(self.all_rows("fleet-c"), [])
+        self.assertNotEqual(self.state(), S.DONE.value)
+        self.assertFalse(a.record.accept_proof(a.db, settled, context))
+        newer, bound = self.request(a, a.target("fleet-a"))
+        self.assertTrue(a.record.accept_proof(a.db, newer, bound))
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.row(a, target.deploy_key), done)
+
+    def test_late_failure_after_restart(self):
+        self.late_failure(True)
+
+    def test_late_failure_after_discard(self):
+        self.late_failure(False)
+
     def test_a_delayed_survey_older_than_the_healing_proof_reopens_nothing(self):
         a, target = self.drifted()
         settled, context = self.request(a, target)

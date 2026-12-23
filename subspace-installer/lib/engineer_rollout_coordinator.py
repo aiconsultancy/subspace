@@ -185,10 +185,14 @@ def kept_cutoff(target, verification):
     key and attempt: a replacement on that attempt never lowers it. A new attempt starts without one."""
     seen = target.verification or {}
     cutoff, newer = seen.get("unhealthyAt"), (verification or {}).get("unhealthyAt")
-    if (type(cutoff) is not int or not isinstance(verification, dict) or type(seen.get("attempt")) is not int
+    if (not isinstance(verification, dict) or type(seen.get("attempt")) is not int
             or verification.get("attempt") != seen["attempt"]):
         return verification
-    return {**verification, "unhealthyAt": max(cutoff, newer) if type(newer) is int else cutoff}
+    if type(seen.get("proofRequested")) is int:
+        verification = {**verification, "proofRequested": seen["proofRequested"]}
+    if type(cutoff) is int:
+        verification = {**verification, "unhealthyAt": max(cutoff, newer) if type(newer) is int else cutoff}
+    return verification
 
 
 def passed(state):
@@ -505,10 +509,16 @@ class Rollouts:
                                               seen.get("attempt"))
         health = snapshot.get("health") if isinstance(snapshot.get("health"), dict) else {}
         observed, cutoff = health.get("at"), seen.get("unhealthyAt")
-        if (type(requested) is not int or type(observed) is not int or not self.recent(observed)
-                or observed < requested or type(cutoff) is int and observed <= cutoff
-                or not off_target(local, snapshot)
-                or not self.store.note_verification(target, rollout.id, {**seen, "unhealthyAt": observed})):
+        # Keep the request time, never the proof itself, across a restart or a discarded cache.
+        if requested is None:
+            requested = seen.get("proofRequested")
+        if type(requested) is not int:
+            return target
+        updated = {**seen, "proofRequested": requested}
+        if (type(observed) is int and self.recent(observed) and observed >= requested
+                and (type(cutoff) is not int or observed > cutoff) and off_target(local, snapshot)):
+            updated["unhealthyAt"] = observed
+        if updated == seen or not self.store.note_verification(target, rollout.id, updated):
             return target
         return self.store.target(rollout.id, target.name)
 
@@ -564,7 +574,10 @@ class Rollouts:
         floor = max(times + tuple(seen[k] for k in ("at", "unhealthyAt") if type(seen.get(k)) is int)) if all(
             type(at) is int for at in times) else None
         if (not isinstance(receipt, dict) or floor is None or type(seen.get("attempt")) is not int
-                or not self.recent(observed) or observed <= floor or running_target(local, snapshot) or (
+                or not self.recent(observed) or running_target(local, snapshot)
+                or observed <= floor and not (canary and observed == seen.get("unhealthyAt")
+                                              and type(seen.get("proofRequested")) is int
+                                              and observed >= seen["proofRequested"]) or (
                     receipt.get("key"), receipt.get("state"), receipt.get("plan"), receipt.get("scope"),
                     receipt.get("attempts")) != (target.deploy_key, "done", plan.id, "fleet", seen.get("attempt"))):
             return None
@@ -606,18 +619,23 @@ class Rollouts:
             return False
         completing = (expected and expected.state not in FINAL
                       and document["state"] == RolloutState.DONE.value)
-        if admitted and completing and expected.state is not RolloutState.CANARY_VERIFY:
+        replayable = completing and (expected.state is RolloutState.CANARY_VERIFY or self.drifted_canary(expected))
+        if admitted and completing and not replayable:
             # Rolling completion is durable once admitted even on a lost acknowledgement.
             admitted = self.move(expected, RolloutState.DONE, "done", "monitor")
         if admitted and self.exchange.write_rollout(self.settings.scope, document, version):
-            if completing and expected.state is RolloutState.CANARY_VERIFY:
-                self.complete_canary(expected)
+            if replayable:
+                self.complete_published(expected)
             return True
         if fresh and not claiming and expected is None:
             self.store.release_rejected(key, plan.id)
         return False
 
-    def complete_canary(self, rollout):
+    def drifted_canary(self, rollout):
+        target = self.store.target(rollout.id, rollout.waves[0][0])
+        return type((target.verification or {}).get("driftAt")) is int
+
+    def complete_published(self, rollout):
         return self.store.transition(rollout, RolloutState.DONE, lambda run: rollout_line(
             run, self.settings.scope, "done", self.settings.channel, "monitor"))
 
@@ -667,13 +685,13 @@ class Rollouts:
                 return
         if document and document["state"] == RolloutState.DONE.value:
             prior = self.store.find(document["key"])
-            if (prior and prior.state is RolloutState.CANARY_VERIFY
+            if (prior and prior.state in (RolloutState.CANARY_VERIFY, RolloutState.ROLLING, RolloutState.COMPAT)
                     and after(prior.state, prior) is RolloutState.DONE):
                 # Reconcile a previously accepted publication even after local withdrawal.
                 # This is not permission for new work. Require the exact intended terminal document.
                 expected = document_of(prior, self.store.targets(prior.id))
                 if document == {**expected, "state": RolloutState.DONE.value, "lease": lease}:
-                    self.complete_canary(prior)
+                    self.complete_published(prior)
         # A crash can separate a successful lease write from the local import.
         # Repeat that import before acting until publication clears the marker.
         rollout = self.rollout_for(document, adopt=adopting, version=read.version)
@@ -695,6 +713,9 @@ class Rollouts:
             if not mine or lease.get("holder") != self.settings.fleet:
                 return
             if rollout.state is RolloutState.DONE:
+                if self.drifted_canary(rollout):
+                    # An older writer finalised locally before publication. A terminal row cannot renew its proof.
+                    return
                 # A standby may have found drift after our final write lost the lease.
                 # Never replace its halt with an old success. The terminal local row is immutable.
                 if document["state"] == RolloutState.CANARY_VERIFY.value and (
@@ -867,7 +888,11 @@ class Rollouts:
         if state in (RolloutState.CANARY_VERIFY, RolloutState.ROLLING):
             canary = state is RolloutState.CANARY_VERIFY
             wave = rollout.waves[0 if canary else rollout.wave]
-            return worst(self.fleet_verdict(rollout, fleet, receipt=canary) for fleet in wave)
+            result = worst(self.fleet_verdict(rollout, fleet, receipt=canary) for fleet in wave)
+            if not canary and result is Verdict.PASSED:
+                # The current turn was already granted. Recheck the canary before granting another.
+                return self.fleet_verdict(rollout, rollout.waves[0][0], receipt=self.drifted_canary(rollout))
+            return result
         if state is RolloutState.SHARED:
             # A pins pull can merge independently. Do not open it until all hosted changes pass.
             if not self.covered(rollout):

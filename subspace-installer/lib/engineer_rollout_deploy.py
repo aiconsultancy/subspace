@@ -81,7 +81,7 @@ ROLLOUT = ("SELECT r.key, r.plan, r.target_digest, r.state, r.waves, r.shared_at
            "t.verification, (SELECT attempts FROM main.deploys WHERE id = :deploy) FROM main.rollouts r "
            "LEFT JOIN main.rollout_targets t ON t.rollout = r.id AND t.target = :fleet WHERE r.id = :rollout")
 DRIFTED = ("SELECT t.state, t.verification, r.waves FROM main.rollouts r JOIN main.rollout_targets t "
-           f"ON t.rollout = r.id WHERE r.state NOT IN ({FINAL_ROLLOUT}) AND t.target = ? AND t.deploy_key = ?")
+           "ON t.rollout = r.id WHERE t.target = ? AND t.deploy_key = ?")
 
 
 def decoded(text):
@@ -238,7 +238,8 @@ class WinningProofs:
             return self.fleet is not None
         try:
             if consumer is None:
-                rows = db.execute(DRIFTED, (self.fleet, run.get("key"))).fetchall()
+                rows = db.execute(DRIFTED + f" AND r.state NOT IN ({FINAL_ROLLOUT})",
+                                  (self.fleet, run.get("key"))).fetchall()
             else:
                 rows = db.execute(DRIFTED + " AND r.id = ? AND r.key = ?", (self.fleet, run.get("key"), *consumer))
                 rows = rows.fetchall()
