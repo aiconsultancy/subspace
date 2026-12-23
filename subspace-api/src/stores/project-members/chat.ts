@@ -32,7 +32,10 @@ type ChatRequest = {
   topic?: string;
 };
 
-function currentAccess(edits: ProjectRosterEdits, { target, source, action, topic }: ChatRequest) {
+export function currentAccess(
+  edits: ProjectRosterEdits,
+  { target, source, action, topic }: ChatRequest,
+) {
   const { organisationId, projectId, userId } = target;
   return Effect.gen(function* () {
     const actor = yield* edits.actor(organisationId, userId);

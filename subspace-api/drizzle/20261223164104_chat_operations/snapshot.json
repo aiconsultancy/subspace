@@ -1,0 +1,1412 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1eb419c0-8916-4d9c-83fb-1c987987e5ac",
+  "prevIds": [
+    "79a26e0a-e6b1-4d8d-bf4b-54193036ce79"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_admissions"
+      ],
+      "writes": [
+        "s|tbl|public.project_chat_admissions",
+        "n|tbl|public.project_chat_admissions",
+        "e|tbl|public.project_chat_admissions",
+        "n|rel|public.project_chat_admissions",
+        "n|type|public.project_chat_admissions",
+        "n|rel|public.project_chat_admissions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_challenges"
+      ],
+      "writes": [
+        "s|tbl|public.project_chat_challenges",
+        "n|tbl|public.project_chat_challenges",
+        "e|tbl|public.project_chat_challenges",
+        "n|rel|public.project_chat_challenges",
+        "n|type|public.project_chat_challenges",
+        "n|rel|public.project_chat_challenges_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_links"
+      ],
+      "writes": [
+        "s|tbl|public.project_chat_links",
+        "n|tbl|public.project_chat_links",
+        "e|tbl|public.project_chat_links",
+        "n|rel|public.project_chat_links",
+        "n|type|public.project_chat_links",
+        "n|rel|public.project_chat_links_pkey",
+        "n|rel|public.project_chat_links_actor",
+        "n|rel|public.project_chat_links_user"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_questions"
+      ],
+      "writes": [
+        "s|tbl|public.project_chat_questions",
+        "n|tbl|public.project_chat_questions",
+        "e|tbl|public.project_chat_questions",
+        "n|rel|public.project_chat_questions",
+        "n|type|public.project_chat_questions",
+        "n|rel|public.project_chat_questions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_chat_admissions",
+        "chat_admissions_event"
+      ],
+      "writes": [
+        "s|idx|public.chat_admissions_event",
+        "n|idx|public.chat_admissions_event",
+        "e|idx|public.chat_admissions_event",
+        "n|rel|public.chat_admissions_event"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_admissions",
+        "n|sch|public",
+        "n|col|public.project_chat_admissions.organisation_id",
+        "n|col|public.project_chat_admissions.event_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_chat_admissions",
+        "chat_admissions_expiry"
+      ],
+      "writes": [
+        "s|idx|public.chat_admissions_expiry",
+        "n|idx|public.chat_admissions_expiry",
+        "e|idx|public.chat_admissions_expiry",
+        "n|rel|public.chat_admissions_expiry"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_admissions",
+        "n|sch|public",
+        "n|col|public.project_chat_admissions.organisation_id",
+        "n|col|public.project_chat_admissions.expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_chat_questions",
+        "project_chat_questions_message"
+      ],
+      "writes": [
+        "s|idx|public.project_chat_questions_message",
+        "n|idx|public.project_chat_questions_message",
+        "e|idx|public.project_chat_questions_message",
+        "n|rel|public.project_chat_questions_message"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_questions",
+        "n|sch|public",
+        "n|col|public.project_chat_questions.organisation_id",
+        "n|col|public.project_chat_questions.route_id",
+        "n|col|public.project_chat_questions.generation",
+        "n|col|public.project_chat_questions.message_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_admissions"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_admissions.project_chat_admissions_organisation_id_organisations_id_fkey",
+        "n|fk|public.project_chat_admissions.project_chat_admissions_organisation_id_organisations_id_fkey",
+        "e|fk|public.project_chat_admissions.project_chat_admissions_organisation_id_organisations_id_fkey",
+        "n|con|public.project_chat_admissions.project_chat_admissions_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_admissions",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.project_chat_admissions.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_challenges"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_challenges.project_chat_challenges_organisation_id_organisations_id_fkey",
+        "n|fk|public.project_chat_challenges.project_chat_challenges_organisation_id_organisations_id_fkey",
+        "e|fk|public.project_chat_challenges.project_chat_challenges_organisation_id_organisations_id_fkey",
+        "n|con|public.project_chat_challenges.project_chat_challenges_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_challenges",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.project_chat_challenges.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_challenges"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_challenges.project_chat_challenges_J1pPX40AKHJg_fkey",
+        "n|fk|public.project_chat_challenges.project_chat_challenges_J1pPX40AKHJg_fkey",
+        "e|fk|public.project_chat_challenges.project_chat_challenges_J1pPX40AKHJg_fkey",
+        "n|con|public.project_chat_challenges.project_chat_challenges_J1pPX40AKHJg_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_challenges",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.project_chat_challenges.organisation_id",
+        "n|col|public.project_chat_challenges.user_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_links"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_links.project_chat_links_organisation_id_organisations_id_fkey",
+        "n|fk|public.project_chat_links.project_chat_links_organisation_id_organisations_id_fkey",
+        "e|fk|public.project_chat_links.project_chat_links_organisation_id_organisations_id_fkey",
+        "n|con|public.project_chat_links.project_chat_links_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_links",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.project_chat_links.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_links"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_links.project_chat_links_FzhxIYJGvt8t_fkey",
+        "n|fk|public.project_chat_links.project_chat_links_FzhxIYJGvt8t_fkey",
+        "e|fk|public.project_chat_links.project_chat_links_FzhxIYJGvt8t_fkey",
+        "n|con|public.project_chat_links.project_chat_links_FzhxIYJGvt8t_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_links",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.project_chat_links.organisation_id",
+        "n|col|public.project_chat_links.user_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_questions"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_questions.project_chat_questions_organisation_id_organisations_id_fkey",
+        "n|fk|public.project_chat_questions.project_chat_questions_organisation_id_organisations_id_fkey",
+        "e|fk|public.project_chat_questions.project_chat_questions_organisation_id_organisations_id_fkey",
+        "n|con|public.project_chat_questions.project_chat_questions_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_questions",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.project_chat_questions.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_questions"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_questions.project_chat_questions_2zxUlv9DLdo3_fkey",
+        "n|fk|public.project_chat_questions.project_chat_questions_2zxUlv9DLdo3_fkey",
+        "e|fk|public.project_chat_questions.project_chat_questions_2zxUlv9DLdo3_fkey",
+        "n|con|public.project_chat_questions.project_chat_questions_2zxUlv9DLdo3_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_questions",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.project_chat_questions.organisation_id",
+        "n|col|public.project_chat_questions.project_id",
+        "n|col|public.projects.organisation_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_questions"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_questions.project_chat_questions_xGajEvGuifJO_fkey",
+        "n|fk|public.project_chat_questions.project_chat_questions_xGajEvGuifJO_fkey",
+        "e|fk|public.project_chat_questions.project_chat_questions_xGajEvGuifJO_fkey",
+        "n|con|public.project_chat_questions.project_chat_questions_xGajEvGuifJO_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_questions",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.project_chat_questions.organisation_id",
+        "n|col|public.project_chat_questions.operator_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_questions"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_questions.project_chat_questions_Zv3NIQC2KTnE_fkey",
+        "n|fk|public.project_chat_questions.project_chat_questions_Zv3NIQC2KTnE_fkey",
+        "e|fk|public.project_chat_questions.project_chat_questions_Zv3NIQC2KTnE_fkey",
+        "n|con|public.project_chat_questions.project_chat_questions_Zv3NIQC2KTnE_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_questions",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.project_chat_questions.organisation_id",
+        "n|col|public.project_chat_questions.officer_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_questions"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_questions.project_chat_questions_rsIfugIyvaC7_fkey",
+        "n|fk|public.project_chat_questions.project_chat_questions_rsIfugIyvaC7_fkey",
+        "e|fk|public.project_chat_questions.project_chat_questions_rsIfugIyvaC7_fkey",
+        "n|con|public.project_chat_questions.project_chat_questions_rsIfugIyvaC7_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_questions",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.project_chat_questions.organisation_id",
+        "n|col|public.project_chat_questions.recipient_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "project_chat_admissions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "project_chat_challenges",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "project_chat_links",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "project_chat_questions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_admissions",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_admissions",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_admissions",
+        "name": "event_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_admissions",
+        "name": "request_digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_admissions",
+        "name": "receipt",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_admissions",
+        "name": "expires_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_challenges",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_challenges",
+        "name": "user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_challenges",
+        "name": "workspace",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_challenges",
+        "name": "digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_challenges",
+        "name": "expires_at",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_links",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_links",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_links",
+        "name": "user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_links",
+        "name": "platform",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_links",
+        "name": "tenant_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_links",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "route_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "generation",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "project_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "operator_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "officer_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "recipient_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "topic",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "text",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "expires_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "claim_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "delivery_checked",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "message_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "admission_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "answer",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_admissions",
+        "name": "chat_admissions_event",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "event_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_admissions",
+        "name": "chat_admissions_expiry",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "project_chat_questions_message",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "route_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "generation",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "message_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_admissions",
+        "name": "project_chat_admissions_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_challenges",
+        "name": "project_chat_challenges_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_challenges",
+        "name": "project_chat_challenges_J1pPX40AKHJg_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_links",
+        "name": "project_chat_links_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_links",
+        "name": "project_chat_links_FzhxIYJGvt8t_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "project_chat_questions_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "project_chat_questions_2zxUlv9DLdo3_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "project_chat_questions_xGajEvGuifJO_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "operator_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "project_chat_questions_Zv3NIQC2KTnE_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "officer_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "project_chat_questions_rsIfugIyvaC7_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "recipient_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_admissions",
+        "name": "project_chat_admissions_pkey",
+        "columns": [
+          "organisation_id",
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_challenges",
+        "name": "project_chat_challenges_pkey",
+        "columns": [
+          "organisation_id",
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_questions",
+        "name": "project_chat_questions_pkey",
+        "columns": [
+          "organisation_id",
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_links",
+        "name": "project_chat_links_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_links",
+        "name": "project_chat_links_actor",
+        "nameExplicit": true,
+        "columns": [
+          "organisation_id",
+          "platform",
+          "tenant_id",
+          "actor_id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_links",
+        "name": "project_chat_links_user",
+        "nameExplicit": true,
+        "columns": [
+          "organisation_id",
+          "platform",
+          "tenant_id",
+          "user_id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_links",
+        "name": "project_chat_links_platform",
+        "value": "\"platform\" in ('slack','teams')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

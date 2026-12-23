@@ -1,3 +1,6 @@
+import { chatOperationsGroup, chatOperationsHandlers } from "./chat-operations";
+import { chatQuestionsGroup, chatQuestionsHandlers } from "./chat-questions";
+import { chatLinksGroup, chatLinksHandlers } from "./chat-links";
 import { purgeChannelHistory } from "./stores/channel-status";
 import {
   channelStatusEndpoints,
@@ -537,6 +540,9 @@ const api = HttpApi.make("subspace")
     githubGroup,
     githubEventGroup,
     slackDecisionGroup,
+    chatLinksGroup,
+    chatQuestionsGroup,
+    chatOperationsGroup,
     projectChatGroup,
     chatTopicsGroup,
     todoGroup,
@@ -1021,6 +1027,9 @@ function routes(
       }),
     ),
     HttpApiBuilder.group(api, "linkedIdentities", linkedIdentityHandlers(verify)),
+    HttpApiBuilder.group(api, "chatLinks", chatLinksHandlers(options.projectChatRelay)),
+    HttpApiBuilder.group(api, "chatQuestions", chatQuestionsHandlers(options.projectChatRelay)),
+    HttpApiBuilder.group(api, "chatOperations", chatOperationsHandlers(options.projectChatRelay)),
     HttpApiBuilder.group(api, "projectChat", projectChatHandlers(options.projectChatRelay)),
     HttpApiBuilder.group(api, "chatTopics", chatTopicsHandlers),
     HttpApiBuilder.group(

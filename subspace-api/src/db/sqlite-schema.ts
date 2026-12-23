@@ -963,6 +963,122 @@ export const projectMemberships = sqliteTable(
   ],
 );
 
+export const projectChatLinks = sqliteTable(
+  "project_chat_links",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    platform: text({ enum: ["slack", "teams"] }).notNull(),
+    tenantId: text("tenant_id").notNull(),
+    actorId: text("actor_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id] }),
+    ...canonicalUuids("project_chat_links", t.id, t.organisationId, t.userId),
+    unique("project_chat_links_actor").on(t.organisationId, t.platform, t.tenantId, t.actorId),
+    unique("project_chat_links_user").on(t.organisationId, t.platform, t.tenantId, t.userId),
+    check("project_chat_links_platform", sql`${t.platform} in ('slack','teams')`),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const projectChatChallenges = sqliteTable(
+  "project_chat_challenges",
+  {
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    workspace: text().notNull(),
+    digest: text().notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("project_chat_challenges", t.organisationId, t.userId),
+    primaryKey({ columns: [t.organisationId, t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const projectChatQuestions = sqliteTable(
+  "project_chat_questions",
+  {
+    organisationId: organisationId(),
+    id: uuid("id").notNull(),
+    routeId: uuid("route_id").notNull(),
+    generation: uuid("generation").notNull(),
+    projectId: uuid("project_id").notNull(),
+    operatorId: uuid("operator_id").notNull(),
+    officerId: uuid("officer_id").notNull(),
+    recipientId: uuid("recipient_id").notNull(),
+    actorId: text("actor_id").notNull(),
+    bindingId: text("binding_id").notNull(),
+    topic: text(),
+    text: text().notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    claimId: text("claim_id"),
+    deliveryChecked: bool("delivery_checked").notNull().default(false),
+    messageId: text("message_id"),
+    admissionId: uuid("admission_id"),
+    answer: text(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.id] }),
+    ...canonicalUuids(
+      "project_chat_questions",
+      t.organisationId,
+      t.id,
+      t.routeId,
+      t.generation,
+      t.projectId,
+      t.operatorId,
+      t.officerId,
+      t.recipientId,
+      t.admissionId,
+    ),
+    boolCheck("project_chat_questions", t.deliveryChecked),
+    uniqueIndex("project_chat_questions_message").on(
+      t.organisationId,
+      t.routeId,
+      t.generation,
+      t.messageId,
+    ),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    ...[t.operatorId, t.officerId, t.recipientId].map((column) =>
+      foreignKey({
+        columns: [t.organisationId, column],
+        foreignColumns: [users.organisationId, users.id],
+      }).onDelete("cascade"),
+    ),
+  ],
+);
+
+export const projectChatAdmissions = sqliteTable(
+  "project_chat_admissions",
+  {
+    organisationId: organisationId(),
+    id: uuid("id").notNull(),
+    eventKey: text("event_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    receipt: text(),
+    expiresAt: timestamp("expires_at").notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("project_chat_admissions", t.organisationId, t.id),
+    primaryKey({ columns: [t.organisationId, t.id] }),
+    uniqueIndex("chat_admissions_event").on(t.organisationId, t.eventKey),
+    index("chat_admissions_expiry").on(t.organisationId, t.expiresAt),
+  ],
+);
+
 export const projectChatTopics = sqliteTable(
   "project_chat_topics",
   {
