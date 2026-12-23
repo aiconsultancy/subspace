@@ -78,16 +78,32 @@ class InstallLock(Folder):
         self.lock.unlink()
         # Another writer creates the lock between the check and the link: its file is kept, not replaced.
         other = self.root / "other"
-        racing = f'ln() {{ : > {other}; command ln -- {other} "$3"; command ln "$@"; }}\n'
+        racing = f'ln() {{ : > {other}; command ln -T -- {other} "${{@: -1}}"; command ln "$@"; }}\n'
         made = self.run_install(before=racing)
         self.assertEqual(made.stdout, "held\n", made.stderr)
         self.assertEqual(inode(self.lock), inode(other), "the other writer's file, kept")
         self.assertEqual([path.name for path in self.root.iterdir() if path.name.startswith(".")], [],
                          "no private file left behind")
         self.lock.unlink()
-        piped = self.run_install(before=f'ln() {{ mkfifo -- "$3"; command ln "$@"; }}\n')
+        piped = self.run_install(before='ln() { mkfifo -- "${@: -1}"; command ln "$@"; }\n')
         self.assertEqual((piped.returncode, piped.stdout), (1, ""))
         self.assertTrue(stat.S_ISFIFO(os.lstat(self.lock).st_mode), "refused, and left as it was")
+        self.lock.unlink()
+        # A directory, or a symbolic link to one, appears at the name: never a destination to link into.
+        target = self.root / "target"
+        target.mkdir()
+        for appearing in ('mkdir -- "${@: -1}"', f'command ln -s -- {target} "${{@: -1}}"'):
+            with self.subTest(appearing=appearing):
+                raced = self.run_install(before=f'ln() {{ {appearing}; command ln "$@"; }}\n')
+                self.assertEqual((raced.returncode, raced.stdout), (1, ""))
+                inside = self.lock if self.lock.is_dir() and not self.lock.is_symlink() else target
+                self.assertEqual(list(inside.iterdir()), [], "nothing was linked inside the directory")
+                self.assertEqual([path.name for path in self.root.iterdir() if path.name.startswith(".")], [],
+                                 "and the private file was removed")
+                if self.lock.is_symlink():
+                    self.lock.unlink()
+                else:
+                    self.lock.rmdir()
 
     def test_a_held_lock_is_contention(self):
         with self.held():

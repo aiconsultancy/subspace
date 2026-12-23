@@ -62,7 +62,7 @@ safe_lock() {
     done
     if [[ -z ${2:-} && ! -e $1 && ! -L $1 ]]; then
         fresh=$(mktemp -- "${1%/*}/.${1##*/}.XXXXXX") || return 1
-        ln -- "$fresh" "$1" 2>/dev/null || true  # Another writer's entry, if any, stays and is checked below.
+        ln -T -- "$fresh" "$1" 2>/dev/null || true  # Another writer's entry, if any, stays and is checked below.
         rm -f -- "$fresh"
     fi
     [[ -f $1 && ! -L $1 && $(stat -c %u -- "$1") == "$EUID" ]] || return 1  # Its mode is checked once held.

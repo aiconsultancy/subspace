@@ -3389,16 +3389,24 @@ timers (`runtime.py maintenance`) and the Chief Engineer's lease broker
 (`lib/engineer_reapply_unit.py`, which passes both locks to the deploy
 executor).
 
-Each of them creates a missing lock without truncating or replacing anything,
-and never replaces, moves or removes one. Before opening a lock, each checks
-that every folder above it is a real directory that root owns and no one else
-can write, unless the folder is sticky, as `/run/lock` is, and that the path
-names a regular file of root's, not a link, pipe or other entry. Once the lock
-is held, after any wait
-and when adopting a descriptor it inherited, each checks that the path still
-names the file it locked: a regular file of root's that no one else can write.
-A writer that finds anything else stops before it changes the fleet. These
-writers all run as root.
+None of them truncates, replaces, moves or removes a lock. Before opening a
+lock, each checks that every folder above it is a real directory that root
+owns and no one else can write, unless the folder is sticky, as `/run/lock`
+is.
+
+- The Bash writers (`install.sh` and the two setup scripts) also check,
+  before opening it, that the path names a regular file of root's, not a link,
+  pipe or other entry. A missing lock is first made as a private file and
+  linked to the name, which never replaces an entry that appeared meanwhile.
+- The Python writers (setup, the maintenance timers and the lease broker)
+  open the lock without following a link and without waiting on a pipe, then
+  check the descriptor they opened before they lock or use it.
+
+Once the lock is held, after any wait and when adopting a descriptor it
+inherited, each writer checks that the path still names the file it locked: a
+regular file of root's that no one else can write. A writer that finds
+anything else stops before it changes the fleet. These writers all run as
+root.
 
 These checks hold only among cooperating writers. They cannot stop another
 root process replacing a lock file out of band, and a reboot clears `/run`:
