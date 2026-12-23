@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_deploy_apply import DeploymentRevision, Handoff  # noqa: E402
-from engineer_retirement import Retire  # noqa: E402
+from engineer_retirement import Retire, Revisions  # noqa: E402
 from engineer_retirement_cli import RetirementCLI, state  # noqa: E402
 
 
@@ -21,12 +21,12 @@ class Commands(unittest.TestCase):
         self.recovery = "1" * 64
         self.calls = []
         self.reply = dict(available=True, identities=2, enabled=True, active=1, activeKeys=2, receipt=None)
-        self.port = RetirementCLI(self.handoff, self.bind, lambda _, pins: pins == self.pins)
-        self.intent = Retire("d" * 32, "lease", "pause", self.port.observe(self.handoff).binding, None)
+        self.port = RetirementCLI(self.bind, lambda _, pins: pins == self.pins)
+        self.intent = Retire("d" * 32, "lease", "pause", self.port.observe(self.handoff).binding, None, self.handoff)
 
     @contextmanager
     def bind(self, handoff, intent):
-        self.assertEqual(self.handoff, handoff)
+        self.assertEqual(self.handoff.entry, handoff.entry)
         if intent and intent.lease != "lease":
             raise ValueError("Lost lease")
 
@@ -41,17 +41,13 @@ class Commands(unittest.TestCase):
         yield self.generation, self.recovery, command
 
     def test_apply_and_restore_use_exact_pins_and_receipts(self):
-        self.assertFalse(self.port.needed(self.handoff, self.pins))
-        self.assertTrue(self.port.needed(self.handoff, {"subspace": "f" * 40}))
-        self.assertTrue(replace(self.port, compatible=lambda *_: 1).needed(self.handoff, self.pins))
+        self.assertFalse(self.port.needed(self.handoff, Revisions(self.pins, None)))
+        self.assertTrue(self.port.needed(self.handoff, Revisions({"subspace": "f" * 40}, None)))
+        self.assertTrue(replace(self.port, compatible=lambda *_: 1).needed(self.handoff, Revisions(self.pins, None)))
         self.reply.update(enabled=False, active=0, activeKeys=0, receipt=self.intent.id)
         self.port.disable(self.intent)
-        restore = replace(self.port, restore=True)
-        self.assertFalse(restore.needed(self.handoff, self.pins))
-        with self.assertRaises(ValueError):
-            restore.needed(self.handoff, {"subspace": "f" * 40})
         self.reply.update(receipt="e" * 32)
-        restore.disable(replace(self.intent, generation=None, previous=self.intent.id, id="e" * 32))
+        self.port.disable(replace(self.intent, generation=None, previous=self.intent.id, id="e" * 32))
         self.assertEqual(self.calls, [("retirement-status",), ("retire", "d" * 32, "-"),
                                       ("retire", "e" * 32, "d" * 32)])
 
@@ -59,17 +55,17 @@ class Commands(unittest.TestCase):
         old = DeploymentRevision("example.com/site", "a" * 40)
         new = replace(old, commit="b" * 40)
         handoff = replace(self.handoff, deployment=old, desired_deployment=new)
-        port = replace(self.port, handoff=handoff, compatible=lambda deployment, pins: deployment == new)
-        self.assertFalse(port.needed(handoff, self.pins))
-        self.assertTrue(replace(port, restore=True).needed(handoff, self.pins))
+        port = replace(self.port, compatible=lambda deployment, pins: deployment == new)
+        self.assertFalse(port.needed(handoff, Revisions(self.pins, new)))
+        self.assertTrue(port.needed(handoff, Revisions(self.pins, old)))
 
     def test_fence_change_never_issues_retire(self):
-        for fields in (dict(generation=None), dict(generation="other"), dict(lease="expired"),
+        for fields in (dict(generation="other"), dict(lease="expired"),
                        dict(previous="invalid"), dict(id="bad")):
             with self.assertRaises(ValueError):
                 self.port.disable(replace(self.intent, **fields))
         with self.assertRaises(ValueError):
-            self.port.observe(replace(self.handoff, recovery="other"))
+            self.port.disable(replace(self.intent, handoff=replace(self.handoff, recovery="other")))
         self.recovery = "2" * 64
         with self.assertRaises(ValueError):
             self.port.disable(self.intent)

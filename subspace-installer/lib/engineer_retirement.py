@@ -5,16 +5,37 @@ the operation that starts the selected images. The adapter binds the observation
 the handoff's database and recovery point and checks ownership at its first write.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 import json
 import re
 from types import MappingProxyType
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import engineer_deploys as deploys
 from engineer_deploy_model import Prior, StepState
 from engineer_plans import digest
+
+
+if TYPE_CHECKING:
+    from engineer_deploy_apply import DeploymentRevision, Handoff
+
+
+@dataclass(frozen=True, eq=False)
+class Revisions(Mapping):
+    """The immutable component map plus the deployment selected by the same apply or restore."""
+    pins: Mapping[str, str | Prior]
+    deployment: "DeploymentRevision | None"
+
+    def __getitem__(self, key):
+        return self.pins[key]
+
+    def __iter__(self):
+        return iter(self.pins)
+
+    def __len__(self):
+        return len(self.pins)
 
 
 @dataclass(frozen=True)
@@ -37,10 +58,11 @@ class Retire:
     generation: str | None
     binding: str
     previous: str | None
+    handoff: "Handoff"
 
 
 class Identities(Protocol):
-    def needed(self, handoff, revisions) -> bool:
+    def needed(self, handoff, revisions: Revisions) -> bool:
         """False only with positive compatibility evidence for every selected revision."""
         ...
 
@@ -119,7 +141,8 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, p
                           (deploy, key)).fetchone()
 
     try:
-        needed = port.needed(handoff, pins)
+        deployment = handoff.deployment if restore else handoff.desired_deployment
+        needed = port.needed(handoff, Revisions(pins, deployment))
         if type(needed) is not bool:
             return Result.UNKNOWN
         seen = observe(port, handoff)
@@ -158,7 +181,7 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, p
         if previous is not None and not (type(previous) is str and re.fullmatch("[0-9a-f]{32}", previous)):
             return Result.CONTRADICTION
     operation = {**proof, "previous": previous}
-    retire = Retire(digest(operation)[:32], lease, None if restore else handoff.generation, seen.binding, previous)
+    retire = Retire(digest(operation)[:32], lease, None if restore else handoff.generation, seen.binding, previous, handoff)
     active = {**operation, "retire": retire.id}
     terminal = StepState.DONE if needed else StepState.SKIPPED
     if pending:

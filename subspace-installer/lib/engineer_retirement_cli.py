@@ -13,13 +13,17 @@ return bounded stdout bytes on success and raise on failure. It must not invoke 
 
 from dataclasses import dataclass
 import json
-import re
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
+from typing import Protocol
 
-from engineer_deploy_apply import DeploymentRevision, Handoff, Prior
+from engineer_deploy_apply import DIGEST, RECEIPT, DeploymentRevision, Handoff, Prior, plain
 from engineer_plans import digest
-from engineer_retirement import Identities, IdentityState, Retire
+from engineer_retirement import Identities, IdentityState, Retire, Revisions
+
+
+class Run(Protocol):
+    def __call__(self, *args: str) -> bytes: ...
 
 
 def unique(pairs):
@@ -41,51 +45,35 @@ def state(binding, output):
             or data["available"] is not True or type(data["enabled"]) is not bool
             or any(type(data[k]) is not int or data[k] < 0 for k in ("active", "activeKeys", "identities"))
             or data["active"] > data["identities"]
-            or data["receipt"] is not None and not receipt(data["receipt"])):
+            or data["receipt"] is not None and not plain(data["receipt"], RECEIPT)):
         raise ValueError("Inconsistent retirement reply")
     return IdentityState(binding, data["enabled"], data["active"], data["activeKeys"], data["receipt"])
 
 
-def receipt(value):
-    return type(value) is str and re.fullmatch("[0-9a-f]{32}", value) is not None
-
-
 def binding(handoff, generation, recovery):
-    if type(generation) is not str or not re.fullmatch("[0-9a-f]{64}", generation):
-        raise ValueError("Missing database generation")
-    if type(recovery) is not str or not re.fullmatch("[0-9a-f]{64}", recovery):
-        raise ValueError("Missing recovery digest")
+    if not plain(generation, DIGEST) or not plain(recovery, DIGEST):
+        raise ValueError("Missing database generation or recovery digest")
     return digest([generation, handoff.entry, handoff.recovery, recovery])
 
 
 @dataclass(frozen=True)
 class RetirementCLI(Identities):
-    handoff: Handoff
-    bind: Callable[[Handoff, Retire | None], AbstractContextManager[tuple[str, str, Callable[..., bytes]]]]
+    bind: Callable[[Handoff, Retire | None], AbstractContextManager[tuple[str, str, Run]]]
     compatible: Callable[[DeploymentRevision | None, Mapping[str, str | Prior]], bool]
-    restore: bool = False
 
-    def needed(self, handoff, revisions):
-        if handoff != self.handoff or not revisions or set(revisions) != set(handoff.components):
-            raise ValueError("Wrong deployment")
-        if self.restore and dict(revisions) != dict(handoff.previous):
-            raise ValueError("Wrong restore revisions")
-        selected = handoff.deployment if self.restore else handoff.desired_deployment
-        return self.compatible(selected, revisions) is not True
+    def needed(self, handoff, revisions: Revisions):
+        return self.compatible(revisions.deployment, revisions.pins) is not True
 
     def observe(self, handoff):
-        if handoff != self.handoff:
-            raise ValueError("Wrong deployment")
         with self.bind(handoff, None) as (generation, recovery, run):
             return state(binding(handoff, generation, recovery), run("retirement-status"))
 
     def disable(self, retire: Retire):
-        expected = None if self.restore else self.handoff.generation
-        if (not receipt(retire.id) or retire.previous is not None and not receipt(retire.previous)
-                or not retire.lease or retire.generation != expected):
+        if (not plain(retire.id, RECEIPT) or retire.previous is not None and not plain(retire.previous, RECEIPT)
+                or not retire.lease or retire.generation is not None and retire.generation != retire.handoff.generation):
             raise ValueError("Invalid retirement intent")
-        with self.bind(self.handoff, retire) as (generation, recovery, run):
-            current = binding(self.handoff, generation, recovery)
+        with self.bind(retire.handoff, retire) as (generation, recovery, run):
+            current = binding(retire.handoff, generation, recovery)
             if current != retire.binding:
                 raise ValueError("Database or recovery point changed")
             result = state(current, run("retire", retire.id, retire.previous or "-"))
