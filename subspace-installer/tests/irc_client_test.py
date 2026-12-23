@@ -4,6 +4,7 @@
 from pathlib import Path
 import socket
 import sys
+import threading
 from time import monotonic
 import unittest
 
@@ -16,22 +17,26 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(irc_client.escape_tag("a;b c\\\r\n"), "a\\:b\\sc\\\\\\r\\n")
         self.assertEqual(irc_client.unescape_tag("a\\:b\\sc\\\\\\r\\n"), "a;b c\\\r\n")
 
-    def test_a_line_keeps_its_tags_source_and_arguments(self):
-        self.assertEqual(irc_client.parse_line("@account=mira;+x=a\\sb :mira!m@h TAGMSG engineer-test"),
-                         ({"account": "mira", "+x": "a b"}, "mira", "TAGMSG", "engineer-test"))
-        self.assertEqual(irc_client.parse_line("PING :srv"), ({}, "", "PING", ":srv"))
+    def test_a_line_keeps_its_tags_source_target_and_rest(self):
+        line = irc_client.parse_line("@account=mira;+x=a\\sb :mira!m@h TAGMSG engineer-test :more")
+        self.assertEqual(line, irc_client.Line({"account": "mira", "+x": "a b"}, "mira", "TAGMSG",
+                                               "engineer-test :more"))
+        self.assertEqual((line.target, line.rest), ("engineer-test", ":more"))
+        self.assertEqual(irc_client.parse_line("PING :srv"), irc_client.Line({}, "", "PING", ":srv"))
 
 
-class FramingTest(unittest.TestCase):
+class Socketpair(unittest.TestCase):
     def setUp(self):
         self.client, self.server = socket.socketpair()
         self.addCleanup(self.client.close)
         self.addCleanup(self.server.close)
         self.irc = irc_client.IRC(self.client)
 
+
+class FramingTest(Socketpair):
     def test_ping_is_answered_and_the_timeout_restored(self):
         self.server.sendall(b"PING :srv\r\n:srv NOTICE x :hi\r\n")
-        self.assertEqual(self.irc.read(monotonic() + 1)[2], "NOTICE")
+        self.assertEqual(self.irc.read(monotonic() + 1).verb, "NOTICE")
         self.assertEqual(self.server.recv(100), b"PONG :srv\r\n")
         self.assertEqual(self.client.gettimeout(), irc_client.TIMEOUT)
         self.assertIsNone(self.irc.read(monotonic() + 0.05))
@@ -50,10 +55,63 @@ class FramingTest(unittest.TestCase):
                 client.close()
                 server.close()
 
-    def test_wait_returns_the_matched_line(self):
+    def test_wait_returns_the_matched_line_and_honours_a_deadline(self):
         self.server.sendall(b":srv CAP * ACK :message-tags account-tag\r\n")
-        self.assertEqual(self.irc.wait(lambda verb, *_: verb == "CAP"),
-                         ("CAP", "* ACK :message-tags account-tag", "srv"))
+        line = self.irc.wait(lambda verb, *_: verb == "CAP")
+        self.assertEqual((line.verb, line.args, line.source), ("CAP", "* ACK :message-tags account-tag", "srv"))
+        start = monotonic()
+        with self.assertRaises(irc_client.IrcError):
+            self.irc.wait(lambda *_: True, deadline=monotonic() + 0.1)
+        self.assertLess(monotonic() - start, 1)
+
+    def test_tagmsg_needs_message_tags(self):
+        with self.assertRaises(irc_client.IrcError):
+            self.irc.tagmsg("mira", {"+x": "y"})
+
+
+class RegisterTest(Socketpair):
+    def serve(self, caps):
+        sent = []
+
+        def run():
+            send = lambda line: self.server.sendall((line + "\r\n").encode())  # noqa: E731
+            for raw in self.server.makefile("rb"):
+                line = raw.decode().rstrip("\r\n")
+                sent.append(line)
+                if line.startswith("CAP REQ :"):
+                    send(f":srv CAP * {caps} :{line.split(':', 1)[1]}")
+                elif line == "AUTHENTICATE PLAIN":
+                    send("AUTHENTICATE +")
+                elif line.startswith("AUTHENTICATE "):
+                    send(":srv 903 eng :ok")
+                elif line == "CAP END":
+                    send(":srv 001 eng :welcome")
+                elif line.startswith("JOIN "):
+                    send(":srv 366 eng #room :end")
+
+        threading.Thread(target=run, daemon=True).start()
+        return sent
+
+    def test_requested_capabilities_are_recorded_when_acknowledged(self):
+        sent = self.serve("ACK")
+        caps = ("sasl", "message-tags", "account-tag")
+        self.irc.register("eng", "pw", None, "x", caps=caps, deadline=monotonic() + 2)
+        self.assertEqual(self.irc.caps, {"sasl", "message-tags", "account-tag"})
+        self.assertIn("CAP REQ :sasl message-tags account-tag", sent)
+        self.assertFalse(any(line.startswith("JOIN") for line in sent))
+
+    def test_refused_capabilities_refuse_the_registration(self):
+        sent = self.serve("NAK")
+        with self.assertRaises(irc_client.IrcRejected):
+            self.irc.register("eng", "pw", "#room", "x", caps=("sasl", "message-tags", "account-tag"))
+        self.assertEqual(self.irc.caps, frozenset())
+        self.assertFalse(any(line.startswith(("AUTHENTICATE", "JOIN")) for line in sent))
+
+    def test_the_announcement_default_still_joins(self):
+        sent = self.serve("ACK")
+        self.irc.register("eng", "pw", "#room", "x")
+        self.assertIn("CAP REQ :sasl echo-message", sent)
+        self.assertIn("JOIN #room", sent)
 
 
 if __name__ == "__main__":

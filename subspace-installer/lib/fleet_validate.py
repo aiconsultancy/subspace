@@ -126,6 +126,11 @@ def irc_account_name(value, label, message=None):
     return checked_name(value, ACCOUNT, label, message)
 
 
+def same(a, b):
+    """Whether two IRC names are equal ignoring case; a missing name equals nothing."""
+    return isinstance(a, str) and isinstance(b, str) and a.lower() == b.lower()
+
+
 def fleet_slug(value, label, message=None):
     return checked_name(value, SLUG, label, message)
 
