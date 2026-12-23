@@ -11,7 +11,12 @@ import { isAdministrator, type Member } from "../../identity";
 import { problem, validationProblem } from "../../problems";
 import { dateTime, dateTimeOrNull } from "../../validation";
 import { serviceIdentitiesDisabled } from "../service-switch/refusal";
-import type { CredentialEdits, CredentialRow, CredentialStore } from "./contract";
+import type {
+  CredentialEdits,
+  CredentialRow,
+  CredentialStore,
+  RestorationCredentials,
+} from "./contract";
 
 export interface AddCredential {
   readonly certificate: string;
@@ -77,7 +82,12 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
   });
 }
 
-function insertCredential(edits: CredentialEdits, values: CertificateRegistration) {
+type Issuance = Pick<
+  CredentialEdits,
+  "activeCredential" | "revokedInOrganisation" | "audit" | "insert"
+>;
+
+function insertCredential(edits: Issuance, values: CertificateRegistration) {
   return Effect.gen(function* () {
     const { certificate } = values;
     const scopes = [...new Set(values.scopes)].sort();
@@ -106,7 +116,7 @@ function insertCredential(edits: CredentialEdits, values: CertificateRegistratio
 }
 
 function auditCredential(
-  edits: CredentialEdits,
+  edits: Pick<CredentialEdits, "audit">,
   actor: Member,
   row: CredentialRow,
   summary: string,
@@ -121,7 +131,7 @@ function auditCredential(
 }
 
 function issueServiceKey(
-  edits: CredentialEdits,
+  edits: Issuance,
   actor: Member,
   userId: string,
   certificate: ParsedCertificate,
@@ -178,7 +188,7 @@ export function initialServiceCredential<T extends Parameters<typeof requireServ
 export function reissueServiceCredential<T extends Parameters<typeof requireServiceWrite>[0]>(
   tx: T,
   lease: ServiceWrite,
-  credentials: (transaction: T) => CredentialEdits,
+  credentials: (transaction: T) => RestorationCredentials,
 ): IssueServiceKey<string> {
   return (userId, certificate, label, actor) =>
     Effect.gen(function* () {
@@ -197,7 +207,7 @@ export function reissueServiceCredential<T extends Parameters<typeof requireServ
           problem(409, "Retire existing service keys before issuing a replacement."),
         );
       return yield* issueServiceKey(
-        edits,
+        { ...edits, insert: edits.insertRestoration },
         actor,
         userId,
         certificate,

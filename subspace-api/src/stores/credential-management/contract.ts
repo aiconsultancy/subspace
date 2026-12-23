@@ -63,3 +63,9 @@ export interface CredentialStore {
     organisationId: string,
   ) => Effect.Effect<A, E | SqlError | EffectDrizzleQueryError>;
 }
+
+/** Only the guarded restoration path may insert a key which reactivates a retired service. */
+export interface RestorationCredentials extends CredentialReads {
+  readonly audit: CredentialEdits["audit"];
+  readonly insertRestoration: CredentialEdits["insert"];
+}
