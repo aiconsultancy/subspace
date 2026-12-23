@@ -38,16 +38,19 @@ export type SavedAsk = Ask & {
   issueId: string | null;
   createdAt: string;
   issue: string | null;
+  pullId?: string;
 };
-export type Maintenance = {
+export type Bindings = {
+  dependencies: readonly string[];
+  citations?: readonly [string, string][];
+};
+export type Maintenance = Bindings & {
   request: string;
   authored: boolean;
   confirmedAt: number | null;
   issueReferences: readonly string[];
-  dependencies: readonly string[];
   observed: string;
-  citations?: readonly [string, string][];
-  batch?: { through: number; summary: string };
+  batch?: { through: number; summary: string; bindings?: Bindings };
   receipt?: {
     baseRevision?: number;
     workVersion?: string;
@@ -59,9 +62,10 @@ export type Maintenance = {
 };
 type Task = { id: string; projectId: string; reference: string };
 type Pull = {
+  id: string;
+  issueId: string;
   head: string | null;
   failure: string | null;
-  closedExpired: number;
   approvalExpired: number;
   issue: string;
   reference: string;
@@ -75,8 +79,16 @@ const isClosed = (p: Pull, a: Ask) =>
   (a.kind === "review" &&
     a.reviewerLogin !== undefined &&
     p.login === a.reviewerLogin.toLowerCase() &&
+    !p.approvalExpired &&
     p.verdict === "approved");
 const key = (a: Ask) => a.reference.toLowerCase();
+const matchesPull = (a: SavedAsk, p: Pull) =>
+  p.issueId === a.issueId &&
+  p.issue === a.issue &&
+  p.reference === key(a) &&
+  (a.pullId === undefined || a.pullId === p.id);
+const pullCitation = /(?<![A-Za-z0-9._/-])[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#[1-9]\d*/gu;
+const restrictedProse = /https?:\/\/|\/pull\/|[A-Za-z0-9._-]+#[0-9]+/iu;
 
 export function fits({
   headline,
@@ -97,15 +109,14 @@ export function fits({
 // the recipient's coverage uncertain until the original binding returns.
 export function disposition(a: SavedAsk, pulls: readonly Pull[]) {
   if (!isPull(a)) return "open";
-  const links = pulls.filter((p) => p.issue === a.issue && p.reference === key(a));
+  const links = pulls.filter((p) => matchesPull(a, p));
   if (!links.length) return "unverified";
-  // A verified merge is irreversible. Still require the current binding above.
-  if (links.some((p) => p.state === "merged")) return "satisfied";
+  // Keep the observed closure until a later observation verifies a reopen.
+  if (links.some((p) => p.state === "closed" || p.state === "merged")) return "satisfied";
   if (
     links.some(
       (p) =>
         p.failure ||
-        p.closedExpired ||
         (p.state === "open" &&
           a.kind === "review" &&
           a.reviewerLogin &&
@@ -181,13 +192,19 @@ export function prepare(
   input: Publication,
   saved: readonly SavedAsk[],
   pulls: readonly Pull[],
+  savedPulls: readonly Pull[],
   revision: number,
   now: number,
 ) {
   return Effect.gen(function* () {
     const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
     const references = new Set(input.issueReferences);
-    const prose = [input.headline, input.body, input.nextStep].join(" ");
+    const text = [input.headline, input.body, input.nextStep].join(" ");
+    const pullReferences = new Set((text.match(pullCitation) ?? []).map((r) => r.toLowerCase()));
+    const prose = text.replace(pullCitation, "");
+    const citedPulls = pulls.filter(
+      (p) => references.has(p.issue) && pullReferences.has(p.reference),
+    );
     const decisionKeys = prose.match(/\bD-\d+-[A-Z][A-Z0-9]*\b/gu) ?? [];
     const cited =
       prose.replace(/\bD-\d+-[A-Z][A-Z0-9]*\b/gu, "").match(/\b[A-Z][A-Z0-9]{0,20}-[1-9]\d*\b/gu) ??
@@ -195,14 +212,9 @@ export function prepare(
     if (
       !fits(input) ||
       decisionKeys.some((k) => !decisions.some((d) => d.identifier === k)) ||
-      // Target details belong in checked, recipient-scoped fields. Prose
-      // must not introduce a second route around repository authorisation.
-      [
-        input.headline,
-        input.body,
-        input.nextStep,
-        ...(input.actions ?? []).map((a) => a.title),
-      ].some((line) => /https?:\/\/|\/pull\/|[A-Za-z0-9._-]+#[0-9]+/iu.test(line)) ||
+      restrictedProse.test(prose) ||
+      (input.actions ?? []).some((a) => restrictedProse.test(a.title)) ||
+      pullReferences.size !== new Set(citedPulls.map((p) => p.reference)).size ||
       (!input.headline.trim() &&
         (input.confirmed ||
           input.headline ||
@@ -257,11 +269,7 @@ export function prepare(
     const actions = new Map(
       saved
         .filter(
-          (a) =>
-            !isPull(a) ||
-            !pulls.some(
-              (p) => p.issue === a.issue && p.reference === key(a) && p.state === "merged",
-            ),
+          (a) => !isPull(a) || !savedPulls.some((p) => matchesPull(a, p) && p.state === "merged"),
         )
         .map((a) => [a.id, a]),
     );
@@ -271,10 +279,12 @@ export function prepare(
         return yield* invalid();
       actions.delete(id);
     }
+    let admitsRequest = false;
     for (const action of updates) {
       const id = action.id.toLowerCase();
       const assigneeId = action.assigneeId.toLowerCase();
       const previous = actions.get(id);
+      admitsRequest ||= previous === undefined;
       if (
         previous &&
         (previous.origin !== origin ||
@@ -286,11 +296,14 @@ export function prepare(
         return yield* conflict();
       if (action.reviewerLogin !== undefined && action.kind !== "review") return yield* invalid();
       let issue: string | null = action.reference === "channel" ? null : action.reference;
+      let pullId: string | undefined;
       if (isPull(action)) {
         const links = pulls.filter((p) => p.reference === key(action) && references.has(p.issue));
-        const link = links.find((p) => !previous || p.issue === previous.issue);
+        const link = links.find((p) => !previous || matchesPull(previous, p));
         if (!link || links.some((p) => p.failure || isClosed(p, action))) return yield* invalid();
         issue = link.issue;
+        pullId = link.id;
+        citedPulls.push(link);
       } else if (issue !== null && !references.has(issue)) return yield* invalid();
       const allowed = restricted.get(assigneeId);
       if (issue && allowed && !work.some((t) => t.reference === issue && allowed.has(t.projectId)))
@@ -301,13 +314,15 @@ export function prepare(
         assigneeId,
         origin,
         issue,
+        pullId,
         issueId: issue ? work.find((i) => i.reference === issue)!.id : null,
         createdAt: previous?.createdAt ?? new Date(now).toISOString(),
       });
     }
     if (
+      admitsRequest &&
       [...actions.values()].filter(
-        (a) => a.origin === origin && disposition(a, pulls) !== "satisfied",
+        (a) => a.origin === origin && disposition(a, savedPulls) !== "satisfied",
       ).length > 32
     )
       return yield* invalid();
@@ -316,6 +331,8 @@ export function prepare(
       authored: true,
       confirmedAt: input.confirmed ? revision : null,
       issueReferences: input.issueReferences,
+      citedDecisions: decisionKeys,
+      citedPulls,
       actions: [...actions.values()],
     };
   });

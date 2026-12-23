@@ -202,19 +202,19 @@ function pullSources(
   return read<{
     shipId: string | null;
     issue: string;
+    issueId: string;
     reference: string;
     id: string;
     state: string;
     head: string | null;
+    updatedAt: string;
     failure: string | null;
-    closedExpired: number;
     approvalExpired: number;
     login: string | null;
     verdict: string | null;
   }>(sql`
-  select u.agent_ship_id as "shipId", i.identifier as issue, p.repository || '#' || p.number as reference,
-    p.id,p.state,p.head_sha as head,r.login,r.verdict,f.failure,
-    case when p.state='closed' and coalesce(p.closure_verified_at,0) <=${Date.now() - 180_000} then 1 else 0 end as "closedExpired",
+  select u.agent_ship_id as "shipId", i.identifier as issue, i.id as "issueId", p.repository || '#' || p.number as reference,
+    p.id,p.state,p.head_sha as head,p.github_updated_at as "updatedAt",r.login,r.verdict,f.failure,
     case when r.verdict='approved' and r.observed_at<=${Date.now() - 180_000} then 1 else 0 end as "approvalExpired"
   from issues i left join users u on u.organisation_id=i.organisation_id and u.id=i.assignee_id
   join issue_pull_request_links l on l.organisation_id=i.organisation_id and l.issue_id=i.id and l.active
@@ -475,19 +475,35 @@ export function channelStatusSources(
             .filter((d) => shared.some((p) => p.id === d.projectId))
             .map((d) => [d.identifier, digest(d)]),
         );
-        const dependencies = new Set([
+        for (const pull of sharedPulls)
+          versioned.set(pullBinding(pull), digest([pull.state, pull.head]));
+        const sharedDependencies = [
           ...assignments.filter(inChannel).map((a) => assignment(a.id)),
           ...currentDecisions
             .filter((d) => shared.some((p) => p.id === d.projectId))
             .map((d) => digest([d.id, d.identifier])),
           ...sharedItems.map((i) => digest([i.id, i.shipId, i.reference])),
-          ...sharedPulls.map((p) => digest([p.id, p.issue, p.reference])),
+        ];
+        const pullDependencies = sharedPulls.map((p) => ({
+          issue: p.issue,
+          // Also recognise the link stamps stored by previous versions.
+          stamp: digest([p.id, p.issue, p.reference]),
+        }));
+        const dependencies = new Set([
+          ...sharedDependencies,
+          ...pullDependencies.map((p) => p.stamp),
         ]);
         return {
           ...description,
           work,
           pulls,
           dependencies,
+          authoredDependencies: (issueReferences: readonly string[]) => [
+            ...sharedDependencies,
+            ...pullDependencies
+              .filter((p) => issueReferences.includes(p.issue))
+              .map((p) => p.stamp),
+          ],
           versioned,
           sourceVersion: digest([work, pulls, currentDecisions]),
           decisions: currentDecisions,
@@ -515,3 +531,6 @@ export function channelStatusSources(
     };
   });
 }
+
+export const pullBinding = (p: { id: string; issueId: string; reference: string }) =>
+  digest(["pull", p.id, p.issueId, p.reference]);

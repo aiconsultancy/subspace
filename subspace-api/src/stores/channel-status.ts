@@ -7,11 +7,17 @@ import {
   disposition,
   savedRequests,
   storeRequests,
+  type Bindings,
   type RequestLedger,
   type Maintenance,
   type Publication,
 } from "./channel-maintenance";
-import { digest, channelStatusSources, type SourceTx } from "../channel-status-sources";
+import {
+  digest,
+  pullBinding,
+  channelStatusSources,
+  type SourceTx,
+} from "../channel-status-sources";
 import { onBackend } from "../db/selected";
 import type { Reconciliation } from "../channel-status";
 import type { Member } from "../identity";
@@ -58,12 +64,12 @@ function excerpt(text: string, words: number, characters: number) {
     : units.join("");
 }
 
-function briefing(s: Stored, own = false) {
+function briefing(s: Stored, facts: Facts, own = false) {
   const state = meta(s);
   const text = { headline: s.headline, body: s.body, nextStep: s.nextStep };
   // A signed officer edits only their own words. Readers see the batch
   // alongside it, within the same briefing budget.
-  if (!own && state?.authored && state.batch?.summary) {
+  if (!own && state?.authored && state.batch?.summary && covers(facts, state.batch.bindings)) {
     const body = [s.body, state.batch.summary].filter(Boolean).join(" ");
     if (fits({ ...text, body })) text.body = body;
     else {
@@ -150,13 +156,18 @@ type Facts = {
   versioned: Map<string, string>;
   sourceVersion: string;
 };
-function valid(row: Stored, facts: Facts) {
+function covers(facts: Facts, bindings?: Bindings | null) {
   return (
-    row.audienceVersion === facts.audienceVersion &&
-    (meta(row)?.citations?.every(([id, version]) => facts.versioned.get(id) === version) ?? true) &&
-    (meta(row)?.dependencies.every((key) => facts.dependencies.has(key)) ?? true)
+    (bindings?.citations?.every(([id, version]) => facts.versioned.get(id) === version) ?? true) &&
+    (bindings?.dependencies.every((key) => facts.dependencies.has(key)) ?? true)
   );
 }
+function valid(row: Stored, facts: Facts) {
+  return row.audienceVersion === facts.audienceVersion && covers(facts, meta(row));
+}
+const requestIssues = (ledgers: Iterable<RequestLedger>) => [
+  ...new Set(Array.from(ledgers).flatMap((r) => r.actions.flatMap((a) => a.issueId ?? []))),
+];
 function observed(facts: Facts) {
   return digest([facts.sourceVersion, facts.fingerprint]);
 }
@@ -186,17 +197,19 @@ function aggregate(
   for (const [key, row] of heads) {
     if (key === "starbase") continue;
     const source = factsFor(key);
+    const state = meta(row);
     if (
       officers.get(key) !== row.authorId ||
       !valid(row, source) ||
       row.fingerprint !== source.fingerprint ||
-      !meta(row)?.authored
+      !state?.authored
     )
       continue;
     result.push({
       key,
       revision: row.revision,
-      citations: meta(row)?.citations ?? [],
+      dependencies: state.dependencies,
+      citations: state.citations ?? [],
       headline: row.headline,
       body: row.body,
       nextStep: row.nextStep,
@@ -227,14 +240,7 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
     if (!assignments.length) return yield* missing();
     const officers = officerMap(assignments);
     const saved = yield* savedRequests(tx, org, fleet);
-    const issueIds = [
-      ...new Set(
-        [...saved.values()]
-          .flatMap((r) => r.actions)
-          .flatMap((a) => (a.issueId ? [a.issueId] : [])),
-      ),
-    ];
-    const source = yield* channelStatusSources(tx, member, fleet, issueIds);
+    const source = yield* channelStatusSources(tx, member, fleet, requestIssues(saved.values()));
     const heads = yield* currentHeads(tx, org, fleet);
     const uncertain = new Set<string | null>();
 
@@ -305,7 +311,7 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
           : { baseRevision: null }),
         issueReferences: info?.issueReferences ?? [],
         enabled: !!visible && now - Number(current.checkedAt) < 10 * minute,
-        current: visible ? briefing(current, member.id === officer) : null,
+        current: visible ? briefing(current, facts, member.id === officer) : null,
         freshness: coverage,
         actions: [
           ...facts.actions,
@@ -358,7 +364,7 @@ export function readChannel(
       history: candidates
         .slice(0, pageSize)
         .filter((row) => valid(row, facts))
-        .map((row) => briefing(row)),
+        .map((row) => briefing(row, facts)),
       nextBefore: candidates.length > pageSize ? candidates[pageSize - 1]!.revision : null,
     };
   });
@@ -391,7 +397,8 @@ function sameBriefing(
     write.headline === prior.headline &&
     write.body === prior.body &&
     write.nextStep === prior.nextStep &&
-    digest(next.issueReferences) === digest(metadata.issueReferences)
+    digest(next.issueReferences) === digest(metadata.issueReferences) &&
+    digest(next.citations ?? []) === digest(metadata.citations ?? [])
   );
 }
 
@@ -482,7 +489,13 @@ export function reconcile(
     const now = Date.now();
     const oldDue = prior?.nextDueAt == null ? null : Number(prior.nextDueAt);
 
-    const sources = yield* channelStatusSources(tx, member, fleet);
+    const ledger = (yield* savedRequests(tx, org, fleet)).get(key);
+    const sources = yield* channelStatusSources(
+      tx,
+      member,
+      fleet,
+      requestIssues(ledger ? [ledger] : []),
+    );
     const facts = sources.forShip(ship, prior ? Number(prior.publishedAt) : undefined);
     const due = refresh || oldDue === null || now >= oldDue;
     // A delayed tick cannot consume a ship publication after its cut-off.
@@ -501,11 +514,14 @@ export function reconcile(
         ? {
             through: cutoff ?? now,
             summary: ships.length ? [source.headline, source.body].filter(Boolean).join(" ") : "",
+            bindings: {
+              dependencies: [...new Set(ships.flatMap((s) => s.dependencies))],
+              citations: [...new Map(ships.flatMap((s) => s.citations))],
+            },
           }
         : undefined;
     const visible = prior && prior.authorId === member.id && valid(prior, source);
     const metadata = visible ? meta(prior) : null;
-    const ledger = (yield* savedRequests(tx, org, fleet)).get(key);
     const { previous, base, pending } = writeState(prior, !!visible, ledger);
     const last = pending ?? metadata;
     const token = workVersion(source, member.id, previous || null);
@@ -545,7 +561,12 @@ export function reconcile(
     let actions = ledger?.actions ?? [];
     let next: Maintenance | null = null;
     if (write) {
-      const { actions: updated, ...prepared } = yield* prepare(
+      const {
+        actions: updated,
+        citedDecisions,
+        citedPulls,
+        ...prepared
+      } = yield* prepare(
         tx,
         {
           org,
@@ -558,16 +579,17 @@ export function reconcile(
         write,
         actions,
         source.pulls,
+        sources.linked,
         previous + 1,
         now,
       );
       actions = updated;
-      const prose = [write.headline, write.body, write.nextStep].join(" ");
-      const citations = [...source.versioned].filter(([key]) => prose.includes(key));
+      const cited = new Set([...citedDecisions, ...citedPulls.map(pullBinding)]);
+      const citations = [...source.versioned].filter(([key]) => cited.has(key));
       next = {
         ...prepared,
         observed: observed(source),
-        dependencies: [...source.dependencies],
+        dependencies: source.authoredDependencies(write.issueReferences),
         citations,
       };
     }
@@ -626,7 +648,6 @@ export function reconcile(
     if (next) {
       next.receipt = receipt;
       next.batch = material || !metadata?.batch ? batch : metadata.batch;
-      if (!changed) next.citations = metadata?.citations;
     }
     if (changed) {
       const preserve = visible && metadata?.authored && !write && ship === null;
@@ -637,15 +658,10 @@ export function reconcile(
         issueReferences: preserve ? metadata.issueReferences : [],
         confirmedAt: null,
         observed: observed(source),
-        dependencies: [...source.dependencies],
+        dependencies: preserve ? metadata.dependencies : [...source.dependencies],
+        citations: preserve ? metadata.citations : batch?.bindings.citations,
       };
       state.batch = batch;
-      state.citations = [
-        ...new Map([
-          ...(preserve ? (metadata.citations ?? []) : (state.citations ?? [])),
-          ...ships.flatMap((ship) => ship.citations),
-        ]),
-      ];
       yield* query(sql`insert into channel_statuses
         (organisation_id, fleet_id, ship_id, channel_key, revision, author_id, author, published_at,
          checked_at, next_due_at, audience_version, fingerprint, phase, headline, body, next_step, write_revision, maintenance)
