@@ -8,7 +8,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_deploy_apply import Handoff  # noqa: E402
+from engineer_deploy_apply import DeploymentRevision, Handoff  # noqa: E402
 from engineer_retirement import Retire  # noqa: E402
 from engineer_retirement_cli import RetirementCLI, state  # noqa: E402
 
@@ -18,6 +18,7 @@ class Commands(unittest.TestCase):
         self.pins = {"subspace": "a" * 40}
         self.handoff = Handoff("entry", "pause", "fleet", "b" * 64, "point", ("subspace",), self.pins)
         self.generation = "c" * 64
+        self.recovery = "1" * 64
         self.calls = []
         self.reply = dict(available=True, identities=2, enabled=True, active=1, activeKeys=2, receipt=None)
         self.port = RetirementCLI(self.handoff, self.bind, lambda _, pins: pins == self.pins)
@@ -37,7 +38,7 @@ class Commands(unittest.TestCase):
                 self.assertIsNone(intent)
             return json.dumps(self.reply).encode()
 
-        yield self.generation, command
+        yield self.generation, self.recovery, command
 
     def test_apply_and_restore_use_exact_pins_and_receipts(self):
         self.assertFalse(self.port.needed(self.handoff, self.pins))
@@ -54,6 +55,14 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.calls, [("retirement-status",), ("retire", "d" * 32, "-"),
                                       ("retire", "e" * 32, "d" * 32)])
 
+    def test_same_pins_do_not_prove_compatibility_of_the_restored_deployment(self):
+        old = DeploymentRevision("example.com/site", "a" * 40)
+        new = replace(old, commit="b" * 40)
+        handoff = replace(self.handoff, deployment=old, desired_deployment=new)
+        port = replace(self.port, handoff=handoff, compatible=lambda deployment, pins: deployment == new)
+        self.assertFalse(port.needed(handoff, self.pins))
+        self.assertTrue(replace(port, restore=True).needed(handoff, self.pins))
+
     def test_fence_change_never_issues_retire(self):
         for fields in (dict(generation=None), dict(generation="other"), dict(lease="expired"),
                        dict(previous="invalid"), dict(id="bad")):
@@ -61,6 +70,10 @@ class Commands(unittest.TestCase):
                 self.port.disable(replace(self.intent, **fields))
         with self.assertRaises(ValueError):
             self.port.observe(replace(self.handoff, recovery="other"))
+        self.recovery = "2" * 64
+        with self.assertRaises(ValueError):
+            self.port.disable(self.intent)
+        self.recovery = "1" * 64
         self.generation = "f" * 64
         with self.assertRaises(ValueError):
             self.port.disable(self.intent)
