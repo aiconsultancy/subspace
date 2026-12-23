@@ -5408,7 +5408,8 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         lock_and_load = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
-                                for name in ("acquire_install_lock", "request_files_present", "revoke_request_grant",
+                                for name in ("safe_lock", "acquire_install_lock", "request_files_present",
+                                             "revoke_request_grant",
                                              "prepare_request_grant"))
         program = ('here=$1 etc=$1 config=$1/source.json action=install dry_run=false wait_for_install_lock=false\n'
                    'export TMPDIR=$1\n'
@@ -5444,7 +5445,8 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         cleanup = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^}}\n", script).group(0)
                           for name in ("clean_scratch", "finish_install"))
-        acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^}\n", script).group(0)
+        acquire = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^}}\n", script).group(0)
+                          for name in ("safe_lock", "acquire_install_lock"))
         self.assertIn("\n    acquire_install_lock /run/lock/subspace-fleet.lock\n", script)
         program = ('scratch= impeccable_stage= installer_lock_busy=false invocations= services_submitted=false '
                    'activated=false cleanup_incomplete=false wait_for_install_lock=false\n'

@@ -42,11 +42,41 @@ for file in payload.tgz source.json; do
     [[ -f $upload/$file && ! -L $upload/$file && -O $upload/$file ]] || die "Invalid uploaded $file."
 done
 
+# safe_lock PATH [FD]: whether PATH may be a cooperating writer's lock: absolute, under real directories owned by
+# root (or this account, which installed runs require to be root) that nobody else may write unless sticky, as
+# /run/lock is, and naming a regular file of this account's: never a symbolic link, pipe or other entry, which is
+# refused before anything opens it. Without FD, a missing lock is first created as a private file published by
+# link(2), which never replaces an entry another writer made meanwhile; ask it before opening.
+# With FD, also that FD holds PATH's own file now and nobody else may write it; ask it once locked or adopted, before
+# any work.
+safe_lock() {
+    local dir=${1%/*} info fresh
+    [[ $1 == /* ]] || return 1
+    while :; do
+        dir=${dir:-/}
+        [[ -d $dir && ! -L $dir ]] && info=$(stat -c '%u %a' -- "$dir") || return 1
+        [[ ${info% *} == 0 || ${info% *} == "$EUID" ]] || return 1
+        (( ! (8#${info#* } & 8#022) || 8#${info#* } & 8#1000 )) || return 1
+        [[ $dir == / ]] && break
+        dir=${dir%/*}
+    done
+    if [[ -z ${2:-} && ! -e $1 && ! -L $1 ]]; then
+        fresh=$(mktemp -- "${1%/*}/.${1##*/}.XXXXXX") || return 1
+        ln -T -- "$fresh" "$1" 2>/dev/null || true  # Another writer's entry, if any, stays and is checked below.
+        rm -f -- "$fresh"
+    fi
+    [[ -f $1 && ! -L $1 && $(stat -c %u -- "$1") == "$EUID" ]] || return 1  # Its mode is checked once held.
+    [[ -n ${2:-} ]] || return 0
+    [[ /proc/self/fd/$2 -ef $1 ]] && info=$(stat -L -c '%u %a' -- "/proc/self/fd/$2") || return 1
+    [[ ${info% *} == "$EUID" ]] && (( ! (8#${info#* } & 8#022) ))
+}
+
 # A receiver is the first owner of the setup lock, after the upload is complete. setup-launcher.sh, which adopts this
 # lock, has the same take_setup_lock for a run of its own (payload_test checks they match).
 take_setup_lock() {
     local lock=/run/subspace-setup.lock
     [[ ! -L $lock ]] || die "$lock is a symbolic link; remove it, then try again."
+    safe_lock "$lock" || die "$lock is not in a folder protected by root."
     exec 8<>"$lock" || die "Could not open $lock."
     [[ $(readlink /proc/self/fd/8) == "$lock" ]] || die "$lock changed while it was opened."
     [[ -O $lock ]] || die "$lock belongs to another account; remove it, then try again."
@@ -55,6 +85,7 @@ take_setup_lock() {
         echo 'waiting for another subspace-setup run or payload publication on this VM to finish' >&2
         flock 8
     fi
+    safe_lock "$lock" 8 || die "$lock was replaced while it was being taken."
 }
 umask 077
 take_setup_lock

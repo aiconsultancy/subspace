@@ -379,6 +379,7 @@ def install(fleet_setup, *names):
                                      (fleet_setup, "SETUP_LOCK", Path(folder.name) / "setup.lock"),
                                      (fleet_setup, "INSTALLER_LOCK", Path(folder.name) / "installer.lock"),
                                      (runtime, "INSTALL_LOCK", Path(folder.name) / "installer.lock"),
+                                     (runtime, "INSTALL_LOCK_OWNER", os.getuid()),  # root's when installed
                                      (runtime, "APP", Path(folder.name) / "app"),
                                      (runtime.installer_io, "APP", Path(folder.name) / "app"),
                                      (runtime, "ETC", Path(folder.name) / "installed"),

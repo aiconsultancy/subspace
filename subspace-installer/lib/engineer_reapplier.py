@@ -5,10 +5,12 @@ show, read and root."""
 
 from array import array
 from collections import namedtuple
+from contextlib import contextmanager
 import json
 import os
 import socket
 import subprocess
+import threading
 
 from engineer_journal import REAPPLY_SHOWN
 from engineer_model import (APP, BUSY, BUSY_REASON, ERRORS, LEASE_DESCRIPTORS, LEASE_GRANTED, LEASE_REFUSED, PROPERTIES,
@@ -128,30 +130,144 @@ LEASE_TIMEOUT = 10
 LEASE_UNAVAILABLE = "installer lock lease unavailable"
 
 
+class LeaseBusy(RuntimeError):
+    """A second acquisition of one Lease, which is single-use: refused, leaving its own grant untouched."""
+
+
+def close_all(descriptors):
+    """Close every descriptor, even if one fails (the first failure is raised once all are closed)."""
+    failed = None
+    for descriptor in descriptors:
+        try:
+            os.close(descriptor)
+        except OSError as error:
+            failed = failed or error
+    if failed:
+        raise failed
+
+
+class Pin:
+    """One pinned block (Lease.pinned): its thread, and whether its section was admitted."""
+
+    __slots__ = ("thread", "admitted")
+
+    def __init__(self, thread):
+        self.thread, self.admitted = thread, False
+
+
 class Lease:
     """Own both locked file descriptions through the commit. The root broker (engineer_reapply_unit.py --lease)
     transfers them and can exit. lock is FREE once both arrived, HELD when the broker found an installer holding one,
-    else UNKNOWN, with why."""
+    else UNKNOWN, with why. lock keeps its answer after the block; holding the locks is descriptors, which the block's
+    end closes and empties.
+
+    A Lease is single-use: one acquisition attempt, refused or failed included, then one release. Entering it again,
+    nested or after its block, or after an exit, raises LeaseBusy and changes nothing; a new acquisition is a new
+    Lease. So its grant, its answer (lock, why, released) and its cleanup are always its own attempt's. Its state
+    changes under its lifecycle condition:
+    - acquire receives the descriptors privately and publishes them, with acquisition (a new object, None before and
+      once released), only if no exit came first; whatever it does not publish it closes. An exit during the
+      acquire leaves it UNKNOWN.
+    - claim(acquisition) gives the grant to one holder, once, while it is current with no exit asked for.
+    - pinned(acquisition) keeps the descriptors open for a block. An exit asked for meanwhile ends the grant at once
+      (no new claim, pin or admission) but closes the descriptors only when the last pin ends: from another thread
+      the exit waits for that, and from the pinning thread itself it returns at once and leaves the release to the
+      pin's end, so a section that asks for the exit never deadlocks. A section must never wait on a thread that is
+      in the exit.
+    - A pin keeps the locks; only admitted(acquisition), asked by the pinning thread as the last step before its
+      effects, lets it act. It and the exit are one ordered decision under the condition: an exit before it means no
+      admission, and an exit after it lets the admitted section finish under the still-held locks. Until that pin
+      ends, held(acquisition) still answers its thread, and only it, so the section can observe and settle what it
+      did; nothing else (no claim, pin or admission) is given after the exit.
+    Without pins (every user but the deploy guard) exit closes the descriptors at once, as it always has."""
 
     def __init__(self, spawn):
         self.spawn, self.lock, self.released, self.why = spawn, LockState.UNKNOWN, False, None
         self.descriptors = array("i")
+        self.acquisition = None
+        self._used = self._exited = self._claimed = False
+        self._pins, self._lifecycle = [], threading.Condition()
+
+    def current(self, acquisition):
+        """Whether acquisition is this lease's grant now, with no exit asked for."""
+        with self._lifecycle:
+            return acquisition is not None and acquisition is self.acquisition and not self._exited
+
+    def held(self, acquisition):
+        """acquisition's descriptors while it is current, or to the thread of its admitted section until that ends,
+        else None: read in one step with the grant."""
+        with self._lifecycle:
+            me = threading.get_ident()
+            serving = acquisition is not None and acquisition is self.acquisition and any(
+                pin.thread == me and pin.admitted for pin in self._pins)
+            return tuple(self.descriptors) if serving or self.current(acquisition) else None
+
+    def claim(self, acquisition):
+        """Give the current grant to one holder: True the first time only."""
+        with self._lifecycle:
+            if not self.current(acquisition) or self._claimed:
+                return False
+            self._claimed = True
+            return True
+
+    @contextmanager
+    def pinned(self, acquisition):
+        """A block that keeps acquisition's descriptors open until it ends: True only while that grant is current."""
+        pin = Pin(threading.get_ident())
+        with self._lifecycle:
+            pinned = self.current(acquisition)
+            if pinned:
+                self._pins.append(pin)
+        try:
+            yield pinned
+        finally:
+            if pinned:
+                with self._lifecycle:
+                    self._pins.remove(pin)
+                    if self._exited and not self._pins:
+                        self._release()
+
+    def admitted(self, acquisition):
+        """The final admission of the calling thread's (innermost) pinned section: True only while the grant is
+        current, and then recorded on that pin until it ends."""
+        with self._lifecycle:
+            mine = [pin for pin in self._pins if pin.thread == threading.get_ident()]
+            if not mine or not self.current(acquisition):
+                return False
+            mine[-1].admitted = True
+            return True
 
     def __enter__(self):
         try:
             self.acquire()
+        except LeaseBusy:
+            raise  # Not this block's lease to end.
         except BaseException:
             self.__exit__()
             raise
         return self
 
     def __exit__(self, *_):
-        for descriptor in self.descriptors:
-            os.close(descriptor)
+        with self._lifecycle:
+            self._used = self._exited = True  # Nothing is acquired, claimed, pinned or admitted after an exit.
+            self._lifecycle.notify_all()
+            if all(pin.thread != threading.get_ident() for pin in self._pins):
+                self._lifecycle.wait_for(lambda: not self._pins)
+            if not self._pins:
+                self._release()
+
+    def _release(self):
+        self._lifecycle.notify_all()
+        self.acquisition, descriptors = None, list(self.descriptors)
         del self.descriptors[:]
+        close_all(descriptors)
 
     def acquire(self):
-        holder = None
+        with self._lifecycle:
+            if self._used:
+                raise LeaseBusy("a Lease is acquired once: take a new one")
+            self._used = True
+        received, holder, lock, why = array("i"), None, LockState.UNKNOWN, None
         try:
             owner, broker = socket.socketpair()
             with owner, broker:
@@ -160,26 +276,33 @@ class Lease:
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
                 broker.close()
                 owner.settimeout(LEASE_TIMEOUT)
-                size = self.descriptors.itemsize
+                size = received.itemsize
                 message, ancillary, msg_flags, _ = owner.recvmsg(
                     1, socket.CMSG_SPACE(LEASE_DESCRIPTORS * size), socket.MSG_CMSG_CLOEXEC)
                 for level, kind, data in ancillary:
                     if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
-                        self.descriptors.frombytes(data[:len(data) // size * size])
+                        received.frombytes(data[:len(data) // size * size])
                 truncated = bool(msg_flags & socket.MSG_CTRUNC)
-                if message == LEASE_GRANTED and len(self.descriptors) == LEASE_DESCRIPTORS and not truncated:
-                    self.lock = LockState.FREE
+                if message == LEASE_GRANTED and len(received) == LEASE_DESCRIPTORS and not truncated:
+                    lock = LockState.FREE
+                elif message == LEASE_REFUSED and not received and not truncated:
+                    lock = LockState.HELD
                 else:
-                    had_descriptors = bool(self.descriptors)
-                    self.__exit__()
-                    if message == LEASE_REFUSED and not had_descriptors and not truncated:
-                        self.lock = LockState.HELD
-                    else:
-                        self.why = f"{LEASE_UNAVAILABLE}: the broker sent no usable descriptors"
+                    why = f"{LEASE_UNAVAILABLE}: the broker sent no usable descriptors"
         except OSError as error:
-            self.why = f"{LEASE_UNAVAILABLE}: {error.strerror or type(error).__name__}"
+            why = f"{LEASE_UNAVAILABLE}: {error.strerror or type(error).__name__}"
         finally:
-            self.released = holder is None or end_lease(holder)
+            with self._lifecycle:
+                if self._exited:  # An exit came first: nothing is published.
+                    lock, why = LockState.UNKNOWN, f"{LEASE_UNAVAILABLE}: released while being acquired"
+                self.lock, self.why = lock, why
+                if lock is LockState.FREE:
+                    self.descriptors[:], self.acquisition = array("i", received), object()
+                    del received[:]
+            try:
+                close_all(received)  # Never published: nothing else holds or sees them.
+            finally:
+                self.released = holder is None or end_lease(holder)
 
 
 def end_lease(holder):

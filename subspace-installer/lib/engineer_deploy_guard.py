@@ -1,0 +1,229 @@
+"""The deploy executor's guard (engineer_deploy_apply.Guard, SUB-DOC-10 revision 9 §2) over the Engineer's existing
+installation lease: the setup and installer locks that engineer_reapplier.Lease takes through the root broker
+(engineer_reapply_unit.send_lease) and holds as locked file descriptions. It is unwired: nothing calls it outside
+tests, and no timer, socket or entry point reaches it.
+
+    with held(lease, paths, pause=…, store=…, handoff=…, db=…) as guard:   one owner, one lifetime
+        engineer_deploy_apply.tick(db, deploy_id, Ports(guard, apply, identities))
+
+The rules:
+- The authority is the broker's lease, trusted as its contract states: an entered engineer_reapplier.Lease whose
+  lock is FREE holds both locked file descriptions, setup lock then installer lock, in its descriptors, until its
+  __exit__ closes them and empties that array. The guard never takes, retakes or tests a lock (no flock call of
+  any kind), creates none and asks for no privilege, so the existing order and every interlock are unchanged.
+- One lifetime. At creation the guard records the lease's two descriptors and the identity (device, inode) of the
+  file each one is. Its token, random for this guard, is valid only while, at every read-only check: the lease is
+  the same object, still FREE, still holding exactly those two distinct descriptors in that order, each still the
+  same regular file, and each lock path still naming it. The first check that fails ends the token for good:
+  nothing, not even the path or descriptor coming back, restores it. Leaving held(), or the lease's own exit,
+  ends it too. These checks only detect the lease ending or the files being replaced; the lease's contract, not
+  them, is what says the locks are held. They cannot see a descriptor closed outside the lease and its number reused
+  for the same file: nothing in this process may close the lease's descriptors but its own exit.
+- One owner per acquisition. The lease's grant (engineer_reapplier.Lease: acquisition, claim, pinned) is claimed by
+  one guard only, once, and only while it is current: a second or nested guard over the same grant, even after the
+  first ends, or a guard that read a grant since released, never has a token, so it runs no section, effect or
+  receipt. Only a guard that passes every check claims it. A genuinely new grant can be claimed again. The guard
+  serves only the thread that created it (calls from any other are refused without ending it), and one section at
+  a time.
+- Each section pins the grant: a lease exit asked for during work ends the token at once, so nothing new starts,
+  but the locks stay held until the section, its observation, journal writes, receipt settlement and pause hold
+  included, has ended; the exit waits for it from another thread, and from work itself is completed as the section
+  unwinds. The lease takes no new grant meanwhile.
+- guarded(lease, generation, work) runs work() only for this guard's current token, only while no other section runs
+  in it, and only outside a transaction, since no SQLite transaction may span an external effect: each journal write
+  in work is its own. With None, the recovery path, the lease alone is enough and the pause is not consulted, so a
+  lost pause never blocks recovery. With a generation, the apply path, work runs inside the pause port's
+  hold(generation): a held context, not an answer at one moment (the Pause protocol). Immediately before work, after
+  the hold is entered, the lease, the owner and the transaction state are checked again, since entering the hold
+  may itself have ended them. Last, the lease admits the section (engineer_reapplier.Lease.admitted), in one
+  decision with its exit: an exit before that runs nothing, and one after it lets the admitted section finish under
+  the held locks, its own token still valid in its own thread (and nowhere else) until it ends, so it can observe,
+  retain and settle what it did. Its answer is work's; a refusal is False, having run nothing. Once work has
+  returned an Outcome, a failure of the pause hold's exit or of the pin's descriptor release no longer replaces it:
+  the outcome stands and a Cleanup (the step and the exception's type name) is added to cleanups. Before that (a
+  refusal, any other answer, or work raising) such a failure is raised as it always was; BaseException never stops.
+- The locks are held for all of work, from the intent's commit through the effect, its observation, the durable
+  receipt and the committed settlement, because the descriptions stay open for the guard's lifetime: a contender
+  that takes the same locks waits or is refused until held() ends.
+- handoff and retain are the injected capture proof and recovery store (engineer_deploy_apply.captured_handoff and
+  a store that pins the recovery point), and fenced the pause's observation. Each is asked only for the owner, while
+  the token holds (in an admitted section, until it ends); otherwise it is unknown (None). A port that raises, or
+  answers anything but True or False, is unknown.
+
+What this guard does not do (later slices):
+- It excludes only writers that take the same two locks: install.sh, subspace-setup, the reapply unit and the
+  Engineer's own repairs. The apply, identity-retirement and recovery adapters, the pause and service adapters and
+  the recovery store must take part (check the lease and generation atomically with their first effect) before any
+  of them is wired; nothing here makes another writer wait.
+- The pause's exclusion is its adapter's: hold() must keep any other writer from changing the generation until the
+  block ends. No such adapter exists yet, and the apply adapter still rechecks the generation atomically.
+- No crash recovery beyond the apply driver's own journal rules, no root or descriptor transfer of its own, and no
+  installer replacement or repository rollback.
+"""
+
+from contextlib import ExitStack, contextmanager
+import os
+import secrets
+import stat
+import threading
+from typing import ContextManager, NamedTuple, Protocol
+
+from engineer_deploy_apply import Outcome
+from engineer_model import INSTALL_LOCK, SETUP_LOCK
+from engineer_reapplier import Lease, LockState
+
+LOCK_PATHS = (SETUP_LOCK, INSTALL_LOCK)  # in the broker's order (engineer_reapply_unit.installer_locks)
+
+
+class Cleanup(NamedTuple):
+    """A cleanup step that failed after work established its Outcome: the pause hold's exit ("pause") or the pin's
+    deferred descriptor release ("release"), and the exception's type name only, never its message."""
+    step: str
+    error: str
+
+
+class Pause(Protocol):
+    def owns(self, generation: str) -> bool:
+        """Whether generation owns the pause now: an observation (fenced), never permission to act."""
+
+    def hold(self, generation: str) -> ContextManager[bool]:
+        """A block that gives True only when generation owns the pause, and, until it ends, lets no other writer
+        change the pause's generation; else False."""
+
+
+def answer(method, *args):
+    """True or False from an injected port, else None (it raised or answered anything else)."""
+    try:
+        found = method(*args)
+    except Exception:  # noqa: BLE001 - an injected port: anything it raises is unknown
+        return None
+    return found if type(found) is bool else None
+
+
+def identity(descriptor):
+    """(device, inode) of the regular file descriptor is open on; ValueError otherwise."""
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("not a regular file")
+    return info.st_dev, info.st_ino
+
+
+class InstallationGuard:
+    """engineer_deploy_apply.Guard over one entered installation lease (the module docstring)."""
+
+    def __init__(self, lease, paths, *, pause, store, handoff, db):
+        self._lease, self._paths = lease, tuple(os.fspath(path) for path in paths)
+        self._pause, self._store, self._handoff, self._db = pause, store, handoff, db
+        self._owner, self._section = threading.get_ident(), threading.Lock()
+        self._token = self._held = None
+        self.cleanups = []  # Cleanup failures after an established outcome, oldest first
+        try:
+            acquisition = lease.acquisition if type(lease) is Lease else None
+            descriptors = (lease.held(acquisition) or ()) if acquisition is not None else ()
+            files = tuple(identity(descriptor) for descriptor in descriptors)
+        except (OSError, ValueError, TypeError):
+            return
+        if (len(descriptors) == len(self._paths) == 2 and len(set(descriptors)) == 2 and len(set(files)) == 2
+                and all(type(descriptor) is int for descriptor in descriptors)):
+            self._held = acquisition, descriptors, files
+            # Only a lease that passes every check is claimed, so a refused guard never uses up its grant.
+            if self.holding() and lease.claim(acquisition):
+                self._token = secrets.token_hex(16)
+            else:
+                self._held = None
+
+    def close(self):
+        self._held = self._token = None
+
+    def holding(self):
+        """The read-only check (the module docstring): False, and the token ended for good, on its first failure."""
+        if self._held is None:
+            return False
+        acquisition, descriptors, files = self._held
+        try:
+            held = (self._lease.held(acquisition) == descriptors and self._lease.lock is LockState.FREE
+                    and tuple(identity(descriptor) for descriptor in descriptors) == files
+                    and tuple((named.st_dev, named.st_ino) for named in
+                              (os.stat(path, follow_symlinks=False) for path in self._paths)) == files)
+        except (OSError, ValueError, TypeError):
+            held = False
+        if not held:
+            self._held = self._token = None
+        return held
+
+    def lease(self):
+        if threading.get_ident() != self._owner or self._token is None or not self.holding():
+            return None
+        return self._token
+
+    def ready(self, lease):
+        """Whether work may start now: this owner's current token, outside a transaction."""
+        return lease == self.lease() and not self._db.in_transaction
+
+    def guarded(self, lease, generation, work):
+        if lease is None or not self.ready(lease):
+            return False
+        if not self._section.acquire(blocking=False):
+            return False  # Another section runs in this guard: one owner at a time.
+        try:
+            held = self._held
+            if held is None:
+                return False
+            done = []  # work's answer, once it has returned
+            # The pin keeps this grant's locks from being released until the section, pause hold included, ends.
+            try:
+                with self._lease.pinned(held[0]) as pinned:
+                    try:
+                        return self._section_in(pinned, held[0], lease, generation, work, done)
+                    except Exception as error:  # noqa: BLE001 - only after an established outcome (settled)
+                        return self.settled(done, "pause", error)
+            except Exception as error:  # noqa: BLE001 - the pin's own release: only after an established outcome
+                return self.settled(done, "release", error)
+        finally:
+            self._section.release()
+
+    def _section_in(self, pinned, acquisition, lease, generation, work, done):
+        with ExitStack() as stack:
+            if not pinned or not self.ready(lease):
+                return False
+            if generation is not None:  # Apply needs the pause held too; recovery the lease alone.
+                try:
+                    hold = stack.enter_context(self._pause.hold(generation))
+                except Exception:  # noqa: BLE001 - an injected port: a hold that cannot be entered is no hold
+                    return False
+                if hold is not True or not self.ready(lease):
+                    return False  # Entering the hold may itself have ended the lease, the owner or the state.
+            # The checks above can themselves end the lease (a port, a path or descriptor read): the lease's own
+            # final admission, ordered with its exit, is the last step before work, and nothing runs between.
+            if not self._lease.admitted(acquisition):
+                return False
+            done.append(work())
+            return done[0]
+
+    def settled(self, done, step, error):
+        """work's Outcome when a cleanup step failed after it, with a sanitised Cleanup kept in cleanups; otherwise
+        (nothing established: a refusal, False, or work raising) the failure is raised, as before, and so unknown."""
+        if not done or not isinstance(done[0], Outcome):
+            raise error
+        self.cleanups.append(Cleanup(step, type(error).__name__))
+        return done[0]
+
+    def handoff(self, deploy, admit):
+        return self._handoff(deploy, admit) if self.lease() is not None else None
+
+    def retain(self, handoff):
+        return answer(self._store.retain, handoff) if self.lease() is not None else None
+
+    def fenced(self, handoff):
+        return answer(self._pause.owns, handoff.generation) if self.lease() is not None else None
+
+
+@contextmanager
+def held(lease, paths=LOCK_PATHS, *, pause, store, handoff, db):
+    """The guard for one entered lease (an engineer_reapplier.Lease, entered by the caller, who also exits it), ended
+    before the caller releases the lease."""
+    guard = InstallationGuard(lease, paths, pause=pause, store=store, handoff=handoff, db=db)
+    try:
+        yield guard
+    finally:
+        guard.close()

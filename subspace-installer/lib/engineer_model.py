@@ -11,6 +11,7 @@ import grp
 import os
 from pathlib import Path
 import re
+import stat
 from types import MappingProxyType
 
 import fleet_validate
@@ -78,6 +79,24 @@ SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py S
 # install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work, so
 # it can stay held across several passes.
 INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
+# Both locks' cooperating writers, setup's first where one takes both, create them without truncating, never replace or
+# remove them, and check protected_parents before opening and the path's identity once held (installer README,
+# 'Installer locks'). That cannot stop root replacing a file out of band; a lock lasts for the boot.
+
+
+def protected_parents(path, owners):
+    """Whether every directory above path is a real directory (no symlink) owned by one of owners (root), and
+    writable by nobody else or sticky, like /run/lock, where a root-owned entry cannot be renamed or removed by
+    another account. The installer locks' cooperating writers check it before they create or take a lock."""
+    parent = os.path.dirname(os.path.abspath(path))
+    while True:
+        info = os.lstat(parent)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in owners
+                or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+            return False
+        if parent == os.path.dirname(parent):
+            return True
+        parent = os.path.dirname(parent)
 # The exit status of install.sh --no-wait, flock -E and the reapply unit when another installer holds a lock.
 BUSY = 75
 BUSY_REASON = "installer busy"

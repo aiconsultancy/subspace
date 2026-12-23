@@ -552,6 +552,7 @@ class StagingTests(unittest.TestCase):
         with setup_inputs.lock(path, None):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         with patch.object(setup_inputs.os, "getuid", return_value=os.getuid() + 1), \
+                patch.object(setup_inputs, "protected_parents", return_value=True), \
                 self.assertRaisesRegex(setup_inputs.Refused, f"lock {path} belongs to another account"):
             with setup_inputs.lock(path, None):
                 pass

@@ -3376,6 +3376,42 @@ off, before it checks the rest of the fleet.
 `subspace-fleet-engineer-daily.timer` runs the same check daily, even if the
 service has stopped.
 
+### Installer locks
+
+Two root-owned files serialise everything that changes an installed fleet:
+`/run/subspace-setup.lock` (setup's) and `/run/lock/subspace-fleet.lock`
+(the installer's). A writer that needs both takes the setup lock first. The
+cooperating writers are the host's payload receiver and the `subspace-setup`
+launcher (`vm/receive-payload.sh`, `vm/setup-launcher.sh`), setup itself
+(`vm/setup_inputs.py`), the installer (`install.sh`, including the lock it
+inherits on descriptor 9 from a reapply or a prepared apply), the maintenance
+timers (`runtime.py maintenance`) and the Chief Engineer's lease broker
+(`lib/engineer_reapply_unit.py`, which passes both locks to the deploy
+executor).
+
+None of them truncates, replaces, moves or removes a lock. Before opening a
+lock, each checks that every folder above it is a real directory that root
+owns and no one else can write, unless the folder is sticky, as `/run/lock`
+is.
+
+- The Bash writers (`install.sh` and the two setup scripts) also check,
+  before opening it, that the path names a regular file of root's, not a link,
+  pipe or other entry. A missing lock is first made as a private file and
+  linked to the name, which never replaces an entry that appeared meanwhile.
+- The Python writers (setup, the maintenance timers and the lease broker)
+  open the lock without following a link and without waiting on a pipe, then
+  check the descriptor they opened before they lock or use it.
+
+Once the lock is held, after any wait and when adopting a descriptor it
+inherited, each writer checks that the path still names the file it locked: a
+regular file of root's that no one else can write. A writer that finds
+anything else stops before it changes the fleet. These writers all run as
+root.
+
+These checks hold only among cooperating writers. They cannot stop another
+root process replacing a lock file out of band, and a reboot clears `/run`:
+each lock lasts for one boot.
+
 ### Preparing updates
 
 The [Preparing updates guide](docs/chief-engineer.md#preparing-updates) describes
