@@ -75,21 +75,34 @@ def began(db, deploy, entry):
                      (deploy, f"service-identities-off:{entry}")).fetchone()
     if row is None or tuple(row) == ("pending", None, None):
         return False
+    return passive_proof(row, "apply") is None
+
+
+class Phase(Enum):
+    ADMIT = "admit"
+    BEFORE_APPLY = "before-apply"
+    RECONCILE = "reconcile"
+
+
+def passive_proof(row, kind):
+    """Only an intact passive receipt can exclude a prior disable."""
     if row[0] in ("skipped", "done") and row[2] is None:
         try:
             proof = json.loads(row[1])
             if (isinstance(proof, dict) and set(proof) == {"kind", "intent", "revisions", "binding", "needed", "retire"}
-                    and proof["kind"] == "apply" and proof["retire"] is None and proof["needed"] is (row[0] == "done")
+                    and proof["kind"] == kind and proof["retire"] is None and proof["needed"] is (row[0] == "done")
                     and all(type(proof[k]) is str and re.fullmatch(pattern, proof[k]) for k, pattern in
                             (("intent", "[0-9a-f]{32}"), ("binding", "[0-9a-f]{64}"), ("revisions", "[0-9a-f]{64}")))):
-                return False  # A passive check never sent a disable.
+                return proof
         except (ValueError, TypeError, RecursionError):
             pass
-    return True  # A disable intent or ambiguous evidence needs recovery.
+    return None
 
 
-def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, check, restore=False, started=False):
+def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, phase=Phase.ADMIT, check=None, restore=False):
     """Run inside the caller's guarded section. A recorded effect can only consume existing proof."""
+    if not isinstance(phase, Phase) or (phase is Phase.ADMIT and not callable(check)):
+        return Result.UNKNOWN
     key = "service-identities-off:" + ("restore:" if restore else "") + handoff.entry
     pins = MappingProxyType(dict(revisions))
     kind = "restore" if restore else "apply"
@@ -118,7 +131,7 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, c
              "binding": seen.binding, "needed": needed}
     step = read()
     pending = step is None or tuple(step) == ("pending", None, None)
-    if started and pending:
+    if phase is not Phase.ADMIT and pending:
         return Result.CONTRADICTION
 
     def matches(state, evidence, receipt):
@@ -152,21 +165,16 @@ def retire_once(db, deploy, port, handoff, intent, revisions, lease, clock, *, c
         if not needed or seen.off:
             deploys.step(db, deploy, key, clock=clock)
             return Result.READY if mark(terminal, passive) else Result.UNKNOWN
-    elif matches(terminal, passive, None):
-        return Result.READY if not needed or seen.off else Result.CONTRADICTION
+    elif (recorded := passive_proof(step, kind)) is not None:
+        if recorded["intent"] != intent or recorded["revisions"] != proof["revisions"]:
+            return Result.CONTRADICTION
+        if recorded == passive and (not needed or seen.off):
+            return Result.READY
+        # The same drift after an apply intent cannot exclude an effect of ours.
+        return Result.CONTRADICTION if phase is Phase.RECONCILE else Result.OUTSIDE
     elif needed and matches(StepState.DONE, active, retire.id):
         return Result.READY if seen.off and seen.receipt == retire.id else Result.CONTRADICTION
-    elif not started and step[0] in ("skipped", "done") and step[2] is None:
-        # A previous passive check for this intent involved no change of ours.
-        try:
-            old = json.loads(step[1])
-            if (isinstance(old, dict) and old.get("binding") != seen.binding
-                    and old == {**passive, "binding": old.get("binding")}):
-                return Result.OUTSIDE
-        except (TypeError, ValueError, RecursionError):
-            pass
-        return Result.CONTRADICTION
-    elif started or not needed or not matches(StepState.RUNNING, active, None):
+    elif phase is not Phase.ADMIT or not needed or not matches(StepState.RUNNING, active, None):
         return Result.CONTRADICTION
     elif seen.receipt not in (previous, retire.id):
         return Result.CONTRADICTION
