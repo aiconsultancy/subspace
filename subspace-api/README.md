@@ -345,7 +345,8 @@ files. Continue with `nextCursor` as `cursor` and the same kind.
 | `subspace_delete_issue_image` | Permanently delete an image by `mediaId`.                                      |
 
 For both uploads, pass `issue`, `fileName`, `contentType` and canonical
-`base64`. The API applies the multipart file checks. Use the returned
+`base64`. The same type and size limits apply as for multipart uploads.
+Use the returned
 `markdownReference` in the same issue. Retrying with the same caller, issue,
 kind, name, type and bytes returns the active copy. If it is still saving,
 retry after the 409. Only the base64 argument of these two tools and

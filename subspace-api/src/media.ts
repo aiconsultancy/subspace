@@ -76,7 +76,6 @@ export const withStores = <A, E, R>(use: (stores: Stores) => Effect.Effect<A, E,
   });
 
 const maxChatBytes = 25_000_000;
-export { maxImageBytes, maxIssueBytes };
 const chatExpiration = 30 * 86_400_000;
 const uploadChunkBytes = 32_768;
 
@@ -464,7 +463,7 @@ export const listFilesWith = (
     Effect.gen(function* () {
       const { items, nextCursor, issue } = yield* issueMediaPage(mediaScope, member, files, query);
       const removal = yield* mediaScope.removal(
-        issue,
+        { ...issue, projectArchived: items.some((row) => row.projectArchivedAt !== null) },
         items.map(({ upload }) => upload.id),
       );
       return {
@@ -626,12 +625,7 @@ export const addFile = (member: Member, ref: string, file: UploadedFile) =>
   withStores(({ writes }) => addFileWith(writes, member, ref, file));
 
 /** Direct MCP uploads share multipart validation and publication, with safe retries per author. */
-export const uploadIssueMedia = (
-  member: Member,
-  ref: string,
-  kind: Kind,
-  input: typeof AttachmentInput.Type,
-) =>
+export const uploadIssueMedia = (member: Member, ref: string, kind: Kind, input: AttachmentInput) =>
   withStores(({ writes }) =>
     Effect.gen(function* () {
       const bytes = yield* canonicalBase64(input.base64);

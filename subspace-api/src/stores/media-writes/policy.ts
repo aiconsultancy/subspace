@@ -120,11 +120,17 @@ export function removeIssueMedia(
       return yield* Effect.fail(problem(404, "Issue file not found."));
     const { issue, project } = yield* writableIssue(ops, member, row.issueId!);
     if (row.state === "deleted" || (recoverable && row.state === "removed")) return false;
-    if (project.archivedAt)
-      return yield* Effect.fail(problem(409, "Unarchive the project before deleting issue files."));
-    const removal = (yield* ops.removal(issue, [row.id]))(row.id);
+    const projectArchived = project.archivedAt !== null;
+    const removal = (yield* ops.removal({ ...issue, projectArchived }, [row.id]))(row.id);
     if (removal === "archived")
-      return yield* Effect.fail(problem(409, "Unarchive the issue before deleting its files."));
+      return yield* Effect.fail(
+        problem(
+          409,
+          projectArchived
+            ? "Unarchive the project before deleting issue files."
+            : "Unarchive the issue before deleting its files.",
+        ),
+      );
     if (removal === "linked")
       return yield* Effect.fail(
         problem(409, "The file is referenced by an issue, comment or document."),

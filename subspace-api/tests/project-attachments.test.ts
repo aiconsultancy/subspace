@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProjectAttachment } from "../src/media-contract";
 import { projectAttachmentId, projectAttachmentReference } from "../src/project-media";
-import { maxIssueBytes } from "../src/media";
+import { maxIssueBytes } from "../src/file-validation";
 import { maxMcpUploadRequestBytes } from "../src/mcp-limits";
 import { projectAttachmentReferencePrefix } from "../src/short-reference";
 import { storage } from "../src/storage";

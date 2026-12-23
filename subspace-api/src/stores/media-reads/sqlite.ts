@@ -106,10 +106,7 @@ export function mediaReadStoreSqlite(db: SqliteDatabase): MediaReadStore {
             return yield* read({
               issue,
               rows,
-              removal: (target, ids) =>
-                rows[0]?.projectArchivedAt
-                  ? Effect.succeed(() => "archived" as const)
-                  : mediaRemovalSqlite(tx, target, ids),
+              removal: (target, ids) => mediaRemovalSqlite(tx, target, ids),
             });
           }),
         ),

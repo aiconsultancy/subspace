@@ -1,6 +1,4 @@
-import { Effect, Schema } from "effect";
-import { imageTypes } from "./file-validation";
-import { maxMcpImageBase64 } from "./mcp-limits";
+import { Schema, type Unify } from "effect";
 import { tool } from "./mcp-tool";
 import {
   deleteMedia,
@@ -12,13 +10,16 @@ import {
   restoreFile,
   uploadIssueMedia,
 } from "./media";
-import { AttachmentInput } from "./media-contract";
+import { attachmentFields } from "./media-contract";
 import { PageQuery, Ref, Uuid } from "./validation";
 
 const issue = { issue: Ref };
 const media = { mediaId: Uuid };
-const upload = { ...issue, ...AttachmentInput.fields };
-const lists = {
+const ListKind = Schema.Literals(["all", "file", "image", "removed"]);
+type List = (
+  ...args: Parameters<typeof listFiles>
+) => Unify.Unify<ReturnType<typeof listImages | typeof listAttachments>>;
+const lists: Record<typeof ListKind.Type, List> = {
   all: listAttachments,
   file: listFiles,
   image: listImages,
@@ -32,27 +33,20 @@ export const issueMediaTools = {
     Schema.Struct({
       ...issue,
       ...PageQuery,
-      kind: Schema.optional(Schema.Literals(["all", "file", "image", "removed"])),
+      kind: Schema.optional(ListKind),
     }),
-    (member, { issue, kind = "all", ...query }) =>
-      Effect.gen(function* () {
-        return yield* lists[kind](member, issue, query);
-      }),
+    (member, { issue, kind = "all", ...query }) => lists[kind](member, issue, query),
   ),
   subspace_create_attachment: tool(
     "Attach a file of up to 10,000,000 bytes to an issue as canonical base64. Use the returned mediaId and markdownReference. Retrying with the same file reuses your copy. For an inline image use subspace_upload_issue_image.",
     false,
-    Schema.Struct(upload),
+    Schema.Struct({ ...issue, ...attachmentFields("subspace_create_attachment") }),
     (member, { issue, ...input }) => uploadIssueMedia(member, issue, "file", input),
   ),
   subspace_upload_issue_image: tool(
     "Upload a PNG, JPEG, GIF or WebP of up to 10 MiB to an issue as canonical base64. Use the returned id as mediaId and markdownReference in Markdown. Retrying with the same image reuses your copy.",
     false,
-    Schema.Struct({
-      ...upload,
-      contentType: Schema.Literals(imageTypes),
-      base64: Schema.String.check(Schema.isMinLength(4), Schema.isMaxLength(maxMcpImageBase64)),
-    }),
+    Schema.Struct({ ...issue, ...attachmentFields("subspace_upload_issue_image") }),
     (member, { issue, ...input }) => uploadIssueMedia(member, issue, "image", input),
   ),
   subspace_read_attachment: tool(

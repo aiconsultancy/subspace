@@ -81,10 +81,7 @@ export function mediaReadStorePostgres(db: EffectPgDatabase): MediaReadStore {
         return yield* read({
           issue,
           rows,
-          removal: (target, ids) =>
-            rows[0]?.projectArchivedAt
-              ? Effect.succeed(() => "archived" as const)
-              : mediaRemoval(db, target, ids),
+          removal: (target, ids) => mediaRemoval(db, target, ids),
         });
       }),
     readyMedia: (organisationId, id, kind) =>

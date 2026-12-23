@@ -121,6 +121,15 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await rpc("tools/list", {}),
         200,
       );
+      for (const [name, maxLength] of [
+        ["subspace_create_project_attachment", 13_333_336],
+        ["subspace_create_attachment", 13_333_336],
+        ["subspace_upload_issue_image", 13_981_016],
+      ] as const) {
+        expect(result.tools.find((tool) => tool.name === name)).toMatchObject({
+          inputSchema: { properties: { base64: { maxLength } } },
+        });
+      }
       const hints = new Map(result.tools.map(({ name, annotations }) => [name, annotations]));
       for (const name of ["list_attachments", "read_attachment", "view_image", "read_text_page"])
         expect(hints.get("subspace_" + name)).toMatchObject({ readOnlyHint: true });
@@ -319,7 +328,16 @@ for (const engine of ["sqlite", "postgres"] as const) {
         );
         const files = await value<Page<File>>("list_attachments", { issue, kind: "file" });
         expect(files.items[0]?.removal).toBe("archived");
-        await refusal("remove_attachment", { mediaId: other.mediaId }, 409);
+        expect(await tool("remove_attachment", { mediaId: other.mediaId })).toMatchObject({
+          isError: true,
+          structuredContent: {
+            status: 409,
+            detail:
+              kind === "project"
+                ? "Unarchive the project before deleting issue files."
+                : "Unarchive the issue before deleting its files.",
+          },
+        });
         await refusal("create_attachment", { issue, ...notes }, 409);
         await refusal("upload_issue_image", { issue, ...picture }, 409);
         await refusal("delete_attachment", { mediaId }, 409);
