@@ -3853,8 +3853,10 @@ def irc_officer(cfg, source, person, registration):
             "model": model_ref(harness["family"], harness["model"]),
             **({"reasoningEffort": harness["effort"]} if harness["effort"] else {}),
         }
-    if role == "rear_admiral" and cfg["engineer"] and source.has("engineer_probe"):
-        # The Chief Engineer's live round trip (engineer_round_trip.py) asks only the rear admiral, as its own account.
+    if (role == "rear_admiral" and cfg["engineer"] and registration["backend"].get("type") == "opencode"
+            and source.has("engineer_probe")):
+        # The Chief Engineer's live round trip (engineer_round_trip.py) asks only the rear admiral, as its own account;
+        # as with officerModel, only an OpenCode backend can answer it.
         model_profile["engineerProbe"] = {"account": cfg["engineer"]["account"]}
     return {
         # Crew have no IRC registrations: their captain reaches them through Stargate's crew plugin.

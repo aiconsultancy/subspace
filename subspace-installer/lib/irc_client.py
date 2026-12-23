@@ -13,7 +13,8 @@ from fleet_validate import absolute, channel, host, irc_account_name, mapping, p
 TIMEOUT = 15
 # An IRC line is at most 512 bytes, CRLF included; a server line, with IRCv3 tags, up to 8191 more.
 LINE_LIMIT = 512
-SERVER_LINE_LIMIT = 8192
+TAGS_LIMIT = 8191
+SERVER_LINE_LIMIT = TAGS_LIMIT + LINE_LIMIT
 
 
 class IrcError(ValueError):
@@ -82,6 +83,10 @@ def parse_line(line):
     return tags, source, verb, args
 
 
+# The capabilities the Engineer's round trip needs: tags on TAGMSG, and the server's account tag on each message.
+TAG_CAPS = ("message-tags", "account-tag")
+
+
 class IRC:
     def __init__(self, sock):
         self.sock = sock
@@ -96,35 +101,47 @@ class IRC:
             raise IrcError("IRC command is too long.")
         self.sock.sendall(payload)
 
+    def read(self, deadline):
+        """The next server line as (tags, source nick, verb, args), answering PING, or None at the monotonic deadline.
+        A line that is incomplete or longer than IRCv3 allows (TAGS_LIMIT of tags, LINE_LIMIT for the rest), EOF and
+        ERROR end the connection (IrcError). The socket keeps TIMEOUT for other callers afterwards."""
+        try:
+            while (remaining := deadline - monotonic()) > 0:
+                self.sock.settimeout(remaining)
+                try:
+                    raw = self.stream.readline(SERVER_LINE_LIMIT + 1)
+                except TimeoutError:
+                    return None
+                if not raw.endswith(b"\n") or len(raw) > SERVER_LINE_LIMIT:
+                    raise IrcError("IRC closed the connection or sent an incomplete or oversized line.")
+                tagged, _, rest = raw.partition(b" ") if raw.startswith(b"@") else (b"", b"", raw)
+                if len(tagged) > TAGS_LIMIT or len(rest) > LINE_LIMIT:
+                    raise IrcError("IRC sent an oversized line.")
+                tags, source, verb, args = parse_line(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+                if verb == "PING":
+                    self.send(f"PONG {args}")
+                elif verb == "ERROR":
+                    raise IrcError("IRC closed the connection.")
+                else:
+                    return tags, source, verb, args
+            return None
+        finally:
+            self.sock.settimeout(TIMEOUT)
+
     def wait(self, expected, errors=(), rejected_cap=False):
+        """The (verb, args, source) of the first line expected(verb, args, source) accepts within TIMEOUT."""
         deadline = monotonic() + TIMEOUT
-        while (remaining := deadline - monotonic()) > 0:
-            self.sock.settimeout(remaining)
-            try:
-                line = self.stream.readline(SERVER_LINE_LIMIT + 1).decode("utf-8", errors="replace").rstrip("\r\n")
-            except TimeoutError:
-                break
-            if not line or len(line) > SERVER_LINE_LIMIT:
-                break
-            if line.startswith("@"):
-                _, _, line = line.partition(" ")
-            sender = ""
-            if line.startswith(":"):
-                prefix, _, line = line.partition(" ")
-                sender = prefix[1:].split("!", 1)[0]
-            verb, _, args = line.partition(" ")
-            if verb == "PING":
-                self.send(f"PONG {args}")
-            elif expected(verb, args, sender):
-                self.sock.settimeout(TIMEOUT)
-                return
-            elif verb in errors or rejected_cap and verb == "CAP" and args.split()[1:2] == ["NAK"]:
+        while (found := self.read(deadline)) is not None:
+            _, sender, verb, args = found
+            if expected(verb, args, sender):
+                return verb, args, sender
+            if verb in errors or rejected_cap and verb == "CAP" and args.split()[1:2] == ["NAK"]:
                 raise IrcRejected("IRC rejected the command.")
-            elif verb == "ERROR":
-                raise IrcError("IRC closed the connection.")
         raise IrcError("IRC did not confirm the command.")
 
     def register(self, account, password, channel, realname, message_tags=False):
+        """Sign in and join channel. With message_tags, also ask for message-tags and account-tag, which the
+        Engineer's round trip needs, without failing sign-in if they are refused (tags_enabled)."""
         self.nick = account
         self.send("CAP LS 302")
         self.send(f"NICK {account}")
@@ -135,12 +152,11 @@ class IRC:
         self.wait(lambda verb, args, _: verb == "CAP" and args.split()[1:2] == ["ACK"]
                   and {"sasl", "echo-message"} <= set(args.split(" :", 1)[-1].split()),
                   registration_errors, rejected_cap=True)
-        if message_tags:  # Opt in, separately, so a server without it still signs in.
-            self.send("CAP REQ :message-tags")
-            answer = []
-            self.wait(lambda verb, args, _: verb == "CAP" and args.split()[1:2] in (["ACK"], ["NAK"])
-                      and "message-tags" in args.split(" :", 1)[-1].split() and not answer.append(args.split()[1]))
-            self.tags_enabled = answer == ["ACK"]
+        if message_tags:  # Asked for together, separately from sasl: a server without them still signs in.
+            self.send(f"CAP REQ :{' '.join(TAG_CAPS)}")
+            _, args, _ = self.wait(lambda verb, args, _: verb == "CAP" and args.split()[1:2] in (["ACK"], ["NAK"])
+                                   and set(TAG_CAPS) <= set(args.split(" :", 1)[-1].split()))
+            self.tags_enabled = args.split()[1] == "ACK"
         self.send("AUTHENTICATE PLAIN")
         self.wait(lambda verb, args, _: (verb, args) == ("AUTHENTICATE", "+"), sasl_errors)
         encoded = base64.b64encode(f"\0{account}\0{password}".encode()).decode()
@@ -162,23 +178,9 @@ class IRC:
         self.send(f"@{text} TAGMSG {target}")
 
     def messages(self, deadline):
-        """Yield (tags, source nick, verb, target, rest) for each server line until the monotonic deadline, answering
-        PING. Ends at the deadline, EOF or ERROR."""
-        while (remaining := deadline - monotonic()) > 0:
-            self.sock.settimeout(remaining)
-            try:
-                raw = self.stream.readline(SERVER_LINE_LIMIT + 1)
-            except TimeoutError:
-                return
-            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-            if not raw or len(line) > SERVER_LINE_LIMIT:
-                return
-            tags, source, verb, args = parse_line(line)
-            if verb == "PING":
-                self.send(f"PONG {args}")
-                continue
-            if verb == "ERROR":
-                return
+        """Yield (tags, source nick, verb, target, rest) for each server line until the monotonic deadline."""
+        while (found := self.read(deadline)) is not None:
+            tags, source, verb, args = found
             target, _, rest = args.partition(" ")
             yield tags, source, verb, target, rest
 

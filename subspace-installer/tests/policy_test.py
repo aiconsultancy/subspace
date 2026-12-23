@@ -2616,12 +2616,17 @@ class StandardChannelTests(unittest.TestCase):
         self.assertEqual(compatible["fleetPolicy"], older["fleetPolicy"])
 
     def test_the_engineer_probe_is_rendered_only_for_the_rear_admiral_of_an_engineer_fleet(self):
-        config = {**self.config, "engineer": {"enabled": True, "account": "example-engineer"}}
-        for engineer, supported, expected in ((True, True, True), (True, False, False), (False, True, False)):
-            with self.subTest(engineer=engineer, supported=supported):
-                cfg = validate(config if engineer else self.config, self.secrets)
+        on = {**self.config, "engineer": {"enabled": True, "account": "example-engineer"}}
+        off = {**self.config, "engineer": {"enabled": False, "account": "example-engineer"}}
+        cases = ((on, True, "opencode", True), (on, False, "opencode", False), (off, True, "opencode", False),
+                 (self.config, True, "opencode", False), (on, True, "claude-sdk", False))
+        for config, supported, backend, expected in cases:
+            with self.subTest(engineer=config.get("engineer"), supported=supported, backend=backend):
+                cfg = validate(config, self.secrets)
                 with feature("engineer_probe", supported):
-                    rear, *captains = self.officers(cfg)
+                    rear, *captains = [runtime.irc_officer(cfg, stargate_features(cfg), person, {
+                        "account": person["account"], "backend": {"directory": "/workspace", "type": backend}})
+                        for person in cfg["members"]]
                 self.assertEqual("engineerProbe" in rear, expected)
                 if expected:
                     self.assertEqual(rear["engineerProbe"], {"account": "example-engineer"})

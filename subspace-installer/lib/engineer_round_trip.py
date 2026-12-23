@@ -1,75 +1,98 @@
 """The Chief Engineer's live officer round trip (SUB-DOC-10 §3): ask the rear admiral's gateway, privately and as the
 Engineer's own IRC account, whether its officer can answer, and read its private answer.
 
-The Engineer sends `TAGMSG <nick>` with `+stargate/engineer-probe=ask,<nonce>`, a fresh 32-hex nonce. The gateway
-answers by private TAGMSG with `+stargate/engineer-probe=<ok|unknown|failed>,<nonce>,<reason>`. Only an answer from
-the officer's account (the server's `account` tag) carrying this nonce counts. round_trip() is True for ok; False
-for failed with reason unreached or model, or a nick that stays unknown to the server for the whole window; None for
-anything that proves neither, including a gateway with no `engineerProbe` setting (an older Stargate).
+The Engineer signs in with message-tags and account-tag and sends `TAGMSG <nick>` with
+`+stargate/engineer-probe=ask,<nonce>`, a fresh 32-hex nonce. The gateway answers by private TAGMSG with
+`+stargate/engineer-probe=<ok|unknown|failed>,<nonce>,<reason>`. Only an answer the server tags as from the officer's
+account, carrying this nonce, counts (OUTCOMES). The shared wire fixture, tests/fixtures/engineer-probe-wire.json, is
+Stargate's copy byte for byte.
+
+Staging boundary: nothing calls round_trip() yet. It becomes evidence only once the supervisor's fresh-check wiring
+calls it from the installed apply path (SUB-175 item 31). Until then neither this helper nor the rendered
+engineerProbe setting proves an officer round trip.
 """
 
-import re
 import secrets
 from time import monotonic, sleep
 
+from fleet_validate import IRC_ACCOUNT
 from irc_client import IrcError, connection
 
 TAG = "+stargate/engineer-probe"
 STATES = frozenset({"ok", "unknown", "failed"})
 REASONS = frozenset({"ok", "quota", "auth", "timeout", "provider", "network", "busy", "unsupported", "unreached",
                      "model", "nonce"})
-FAILED = frozenset({"unreached", "model"})
+# What a valid answer proves: True is a round trip, False the officer down. Any other valid answer proves neither.
+OUTCOMES = {("ok", "ok"): True, ("failed", "unreached"): False, ("failed", "model"): False}
 NO_SUCH_NICK = "401"
-RETRY = 5  # seconds between asks while the nick is unknown to the server
+RETRY = 5  # seconds between asks while the server says the nick is absent
 REALNAME = "Subspace Chief Engineer"
 
 
-def probe_target(settings, officer_account):
-    """The officer's nick when its installed registration accepts the Engineer's probe, else None."""
-    for entry in settings.get("irc") or []:
-        if isinstance(entry, dict) and entry.get("account") == officer_account:
-            probe = entry.get("engineerProbe")
-            if isinstance(probe, dict) and isinstance(probe.get("account"), str):
-                return entry.get("ircNick") or entry.get("nick") or officer_account
+def fold(name):
+    """IRC names compared without case (ASCII: fleet account names are lower-case ASCII)."""
+    return name.lower() if isinstance(name, str) else None
+
+
+def probe_target(settings, officer_account, engineer_account):
+    """The officer's nick when its installed registration accepts this Engineer's probe, else None: the settings must
+    name the officer, carry engineerProbe for exactly the Engineer's own account, and use valid account names."""
+    for entry in settings.get("irc") or [] if isinstance(settings, dict) else []:
+        if not isinstance(entry, dict) or fold(entry.get("account")) != fold(officer_account):
+            continue
+        probe = entry.get("engineerProbe")
+        nick = entry.get("ircNick", entry.get("account"))
+        if (isinstance(probe, dict) and fold(probe.get("account")) == fold(engineer_account)
+                and all(isinstance(name, str) and IRC_ACCOUNT.fullmatch(name.lower())
+                        for name in (nick, officer_account, engineer_account))):
+            return nick
     return None
 
 
-def answer(tags, nonce):
-    """The (state, reason) of a probe answer for nonce, or None for anything else, malformed included."""
-    parts = (tags.get(TAG) or "").split(",")
+def answer(value, nonce):
+    """The outcome of one probe tag value for nonce: True, False, None for a valid answer proving neither, or
+    NotImplemented for anything that is not a valid answer to this ask (ignored)."""
+    parts = (value or "").split(",")
     if len(parts) != 3 or parts[1] != nonce or parts[0] not in STATES or parts[2] not in REASONS:
-        return None
-    return parts[0], parts[2]
+        return NotImplemented
+    return OUTCOMES.get((parts[0], parts[2]))
 
 
 def round_trip(config, officer_account, *, deadline=120, settings=None):
-    """True, False or None for officer_account's live round trip, within deadline seconds. config is the Engineer's
-    loaded configuration (its irc settings); settings, the installed stargate.json as a mapping, read by the caller
-    through the Engineer's privileged read (engineer_probes.Probes.read), as the gateway probe reads it."""
-    nick = probe_target(settings or {}, officer_account)
-    if nick is None or not re.fullmatch(r"[A-Za-z0-9_\-\[\]\\`^{}|]{1,32}", nick):
-        return None  # An older gateway: never connect.
+    """True, False or None for officer_account's live round trip, within deadline seconds, registration included.
+    config is the Engineer's loaded configuration (its irc settings); settings, the installed stargate.json as a
+    mapping, read by the caller through the Engineer's privileged read (engineer_probes.Probes.read). Without enough
+    evidence by the deadline it is None (unknown)."""
+    nick = probe_target(settings, officer_account, config.irc.account)
+    if nick is None:
+        return None  # An older gateway, or one not set up for this Engineer: never connect.
     end = monotonic() + deadline
     nonce = secrets.token_hex(16)
     try:
         with connection(config.irc, REALNAME, message_tags=True) as irc:
             if not irc.tags_enabled:
                 return None
-            # Ask again only while the server says the nick is absent; the whole window absent is a failure.
-            while monotonic() < end:
+            window = monotonic()
+            if end - window < 2 * RETRY:
+                return None  # Registration used the budget: too little time left to prove anything.
+            absent_until = None  # When the last 401 arrived, if every ask so far got one.
+            while (left := end - monotonic()) > 0:
                 irc.tagmsg(nick, {TAG: f"ask,{nonce}"})
+                missing = False
                 for tags, _source, verb, target, rest in irc.messages(end):
-                    if verb == NO_SUCH_NICK and rest.split(" ", 1)[0] == nick:
+                    if verb == NO_SUCH_NICK and fold(rest.split(" ", 1)[0]) == fold(nick):
+                        missing, absent_until = True, monotonic()
                         break
-                    if verb == "TAGMSG" and target == config.irc.account and tags.get("account") == officer_account \
-                            and (found := answer(tags, nonce)):
-                        state, reason = found
-                        return True if state == "ok" else False if state == "failed" and reason in FAILED else None
-                else:
-                    return None  # Present but silent, or the connection ended: nothing proven.
-                if monotonic() + RETRY >= end:
-                    return False
+                    if (verb == "TAGMSG" and fold(target) == fold(config.irc.account)
+                            and fold(tags.get("account")) == fold(officer_account)
+                            and (found := answer(tags.get(TAG), nonce)) is not NotImplemented):
+                        return found
+                if not missing:
+                    return None  # Present but silent until the deadline: nothing proven.
+                if left <= RETRY:
+                    break
                 sleep(RETRY)
-            return False
+            # Absent at every ask, from the window's start to its end: the officer is down.
+            return False if absent_until is not None and end - absent_until <= 2 * RETRY else None
     except (OSError, IrcError):
         return None
