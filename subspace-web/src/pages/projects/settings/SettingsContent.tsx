@@ -4,8 +4,8 @@ import { ProjectRepositories } from "@/pages/projects/components/ProjectReposito
 import { ApprovalSettings } from "./approvals/ApprovalSettings.tsx";
 import { ArchiveSettings } from "./ArchiveSettings.tsx";
 import { DetailSettings } from "./DetailSettings.tsx";
-import { PlacementSettings } from "./PlacementSettings.tsx";
 import { EstimateSettings } from "./EstimateSettings.tsx";
+import { PlacementSettings } from "./PlacementSettings.tsx";
 import { useSettingsAccess } from "./use-settings-access.ts";
 import { WorkflowSettings } from "./WorkflowSettings.tsx";
 

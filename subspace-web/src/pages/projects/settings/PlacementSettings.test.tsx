@@ -37,6 +37,41 @@ async function confirm(
 }
 
 describe("project initiative", () => {
+  it("shows a neutral heading while the initiative list loads", async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    server.use(
+      http.get("*/api/v1/initiatives", async () => {
+        await promise;
+      }),
+    );
+    await renderApp(path);
+    await screen.findByRole("heading", {
+      name: "Project initiative · Loading…",
+    });
+    expect(destination()).toBeDisabled();
+    resolve();
+    await expect(
+      screen.findByRole("heading", {
+        name: "Project initiative · Mobile client",
+      }),
+    ).resolves.toBeVisible();
+  });
+
+  it("keeps a stale detach choice visible and disabled if another editor detached the project first", async () => {
+    const user = userEvent.setup();
+    await renderApp(path);
+    await choose(user, "No initiative");
+    await send("PUT", assignment, { version: 1, initiativeId: null });
+    await confirm(user, "Detach project");
+    await screen.findByText(/Someone else changed/);
+    expect(destination()).toHaveDisplayValue("Unavailable — choose another");
+    expect(screen.getByRole("button", { name: "Move project" })).toBeDisabled();
+    expect((await call(endpoint)).body).toMatchObject({
+      version: 2,
+      initiativeId: null,
+    });
+  });
+
   it("requires a selection and confirmation before changing the project", async () => {
     const user = userEvent.setup();
     const { container } = await renderApp(path);

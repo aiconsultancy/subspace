@@ -3,7 +3,7 @@ import { HttpResponse, http } from "msw";
 import { isRecord } from "@/lib/is-record.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
-import { accessMode, signedInPerson } from "@/mocks/scope.ts";
+import { signedInPerson } from "@/mocks/scope.ts";
 
 import { readableInitiatives } from "./admin.ts";
 import { policyChanges } from "./approval-policy.ts";
@@ -23,7 +23,7 @@ function archive(archived: boolean) {
     const project = writable(
       params.reference,
       isRecord(body) ? body["version"] : null,
-      true,
+      "archive",
     );
 
     if (project instanceof Response) return project;
@@ -137,16 +137,18 @@ export const handlers = [
     mockRoute(async ({ params, request }) => {
       const body: unknown = await request.json();
 
-      if (!isRecord(body) || !Number.isInteger(body["version"]))
+      if (!isRecord(body)) return problem(400, "Expected project assignment.");
+      const version = body["version"];
+
+      if (
+        typeof version !== "number" ||
+        !Number.isInteger(version) ||
+        version < 1 ||
+        version > 2_147_483_647
+      )
         return problem(400, "Supply the current project version.");
 
-      if (accessMode() === "scoped" && !signedInPerson().isAdmin)
-        return problem(
-          403,
-          "This operation requires a human organisation administrator.",
-        );
-
-      const project = writable(params.reference, body["version"]);
+      const project = writable(params.reference, version, "assign");
 
       if (project instanceof Response) return project;
 

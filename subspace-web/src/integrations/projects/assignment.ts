@@ -15,16 +15,21 @@ export function useProjectAssignment(projectKey: string) {
   const { api, queryClient, sessionResets } = useServices();
   const settings = settingsCallbacks(queryClient, projectKey);
 
-  async function refreshAccess() {
-    await Promise.all(
-      [
-        identityKeys.all,
-        initiativeKeys.all,
-        peopleKeys.all,
-        adminKeys.all,
-        decisionKeys.all,
-      ].map(async (queryKey) => queryClient.invalidateQueries({ queryKey })),
-    );
+  async function refreshWithAccess(settingsRefresh: Promise<void>) {
+    const affected = [
+      identityKeys.all,
+      initiativeKeys.all,
+      peopleKeys.all,
+      adminKeys.all,
+      decisionKeys.all,
+    ];
+
+    await Promise.all([
+      settingsRefresh,
+      ...affected.map(async (queryKey) =>
+        queryClient.invalidateQueries({ queryKey }),
+      ),
+    ]);
   }
 
   return useSessionMutation(sessionResets, {
@@ -36,11 +41,10 @@ export function useProjectAssignment(projectKey: string) {
         }),
       ),
     onSuccess: async (saved) => {
-      await Promise.all([settings.onSuccess(saved), refreshAccess()]);
+      await refreshWithAccess(settings.onSuccess(saved));
     },
     onError: async (error) => {
-      await settings.onError(error);
-      await refreshAccess();
+      await refreshWithAccess(settings.onError(error));
     },
   });
 }

@@ -20,9 +20,8 @@ export function usePlacement(project: Project) {
   const [version, setVersion] = useState<number | null>(null);
   const current = initiatives.find((item) => item.id === project.initiativeId);
 
-  const fallback = project.initiativeId
-    ? "Unavailable initiative"
-    : "No initiative";
+  const missing = query.isPending ? "Loading…" : "Unavailable initiative";
+  const fallback = project.initiativeId ? missing : "No initiative";
 
   const source = current ? label(current) : fallback;
 

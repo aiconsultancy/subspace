@@ -57,7 +57,7 @@ export function PlacementSettings({ project }: { readonly project: Project }) {
                     {item.name}
                   </option>
                 ))}
-                {query.isSuccess && project.initiativeId ? (
+                {!query.isPending && project.initiativeId ? (
                   <option value="none">No initiative</option>
                 ) : null}
               </NativeSelect>

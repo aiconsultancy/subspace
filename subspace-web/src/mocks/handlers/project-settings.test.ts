@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { setPersona } from "@/mocks/state.ts";
+import { setApiMode, setPersona } from "@/mocks/state.ts";
 import { call, send } from "@/test/mock-requests.ts";
 
 import { workflows } from "./project-store.ts";
@@ -104,16 +104,34 @@ describe("project assignment", () => {
   const change = { version: 1, initiativeId: null };
   const assign = "/projects/MOB/initiative";
 
-  it("rejects a scoped lead, an archived project, a stale version and named approvers", async () => {
-    expect((await send("PUT", "/projects/LEG/initiative", change)).status).toBe(
-      409,
-    );
+  it("rejects archived projects, named approvers and stale versions", async () => {
+    await expect(
+      call("/projects/LEG/initiative", {
+        method: "PUT",
+        body: { ...change, version: 2 },
+      }),
+    ).resolves.toMatchObject({
+      status: 409,
+      body: { detail: "Unarchive the project before editing." },
+    });
     expect((await send("PUT", path + "/initiative", change)).status).toBe(409);
     await expect(
       call(assign, { method: "PUT", body: { ...change, version: 2 } }),
     ).resolves.toMatchObject({ status: 409, body: { currentVersion: 1 } });
+    expect((await send("PUT", assign, { ...change, version: 0 })).status).toBe(
+      400,
+    );
+  });
+
+  it("hides unreadable projects and checks the caller before reporting stale versions", async () => {
+    setPersona("viewer");
+    expect((await send("PUT", assign, change)).status).toBe(404);
     setPersona("contributor");
-    expect((await send("PUT", assign, change)).status).toBe(403);
+    expect((await send("PUT", assign, { ...change, version: 2 })).status).toBe(
+      403,
+    );
+    setApiMode("organisation");
+    expect((await send("PUT", path + "/initiative", change)).status).toBe(403);
   });
 
   it("lets admins read a detached project but removes scoped access even with a direct role", async () => {
