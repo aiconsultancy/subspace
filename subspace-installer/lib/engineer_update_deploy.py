@@ -36,7 +36,7 @@ from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRep
                                   Unchanged)
 from engineer_forge import (CREATE_POLLS, BranchMissing, BranchMoved, CreateLag, CreateRejected, Forge, ForgeError,
                             PublicationPrerequisite, Pull, PushRejected, PushUnavailable, ReconciliationUnavailable, RetryableForgeError,
-                            Unconfirmed, VisibilityLag, branch_ref, engineer_branch, require_commit)
+                            Unconfirmed, VisibilityLag, branch_ref, engineer_branch, recovery_windows, require_commit)
 from engineer_git import ORIGINAL_OBJECTS
 from engineer_plan_model import StepState
 from engineer_plans import CreateReservation, PlanStore, digest, encoded
@@ -72,6 +72,7 @@ class Pending:
     reconcile_started: int | None = None
     reconcile_passes: int = 0
     create_recovered: bool = False
+    recovery_windows: int = 0
 
 
 @dataclass(frozen=True)
@@ -896,8 +897,8 @@ class Run:
                 publication = self.publication()
                 window = publication.first_create_window(
                     pending.intended, int(self.clock()), pushed=pending.attempted,
-                    prior=(checkpoint.pull or checkpoint.head or pending.create_attempted
-                           or pending.create_polls or pending.visibility_polls), recovered=pending.create_recovered)
+                    posted=checkpoint.pull or checkpoint.head or pending.create_attempted,
+                    windows=recovery_windows(pending.recovery_windows, pending.create_recovered))
                 if window:
                     self.update_pending(**window)
                     return self.bind_pending(publication)

@@ -20,9 +20,10 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import MANIFEST_BYTES, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import (CREATE_POLLS, BaseBranchUnavailable, BranchMissing, BranchMoved, CreateLag, CreateRejected,
-                            ForgeError, MergeNotMirrored, PublicationPrerequisite, Pull, PushRejected, PushUnavailable,
-                            ReconciliationUnavailable, VisibilityLag, branch_ref, commit_sha, merge_record)
+from engineer_forge import (CREATE_POLLS, MAX_RECOVERY_WINDOWS, BaseBranchUnavailable, BranchMissing, BranchMoved, CreateLag,
+                            CreateRejected, ForgeError, MergeNotMirrored, PublicationPrerequisite, Pull, PushRejected,
+                            PushUnavailable, ReconciliationUnavailable, VisibilityLag, branch_ref, commit_sha, merge_record,
+                            recovery_windows)
 from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Terminated, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
@@ -137,6 +138,7 @@ class Checkpoint:
     reconcile_started: int | None = None
     reconcile_passes: int = 0
     create_recovered: bool = False
+    recovery_windows: int = 0
     refused: str | None = None
 
     @classmethod
@@ -171,6 +173,8 @@ class Checkpoint:
         if any(type(polls) is not int or not 0 <= polls <= MAX_REF_OBSERVATIONS
                for polls in (saved.ref_polls, saved.number_polls, saved.merge_polls)):
             raise IntegrationError("The stored integration has an invalid ref observation count")
+        if type(saved.recovery_windows) is not int or not 0 <= saved.recovery_windows <= MAX_RECOVERY_WINDOWS:
+            raise IntegrationError("The stored integration has an invalid recovery window count")
         return saved
 
     def external(self):
@@ -802,8 +806,8 @@ class Integrator:
                     if recovery_due(checkpoint.reconcile_started, now):
                         window = publication.pull.first_create_window(
                             checkpoint.tested_head, now, pushed=checkpoint.push_attempts,
-                            prior=(checkpoint.number or checkpoint.create_attempted or checkpoint.create_polls
-                                   or checkpoint.ref_polls), recovered=checkpoint.create_recovered)
+                            posted=checkpoint.number or checkpoint.create_attempted,
+                            windows=recovery_windows(checkpoint.recovery_windows, checkpoint.create_recovered))
                         if window:
                             record(**window)
                             pull = self._publish(plan, fork, publication, checkpoint, record, within_budget)

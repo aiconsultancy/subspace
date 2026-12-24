@@ -1,6 +1,7 @@
 """Initial deployment publication through the real planner and a lagging GitHub fixture."""
 
 from email.message import Message
+import inspect
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -11,7 +12,7 @@ from urllib.parse import urlsplit
 import engineer_update_deploy_test as fixture
 from engineer_update_deploy_test import DeploymentStore, DeployStepTestCase, REPO, add_notes, run, updates
 import engineer_update_deploy
-from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS
+from engineer_forge import CREATE_POLLS, MAX_RECOVERY_WINDOWS, RECONCILIATION_SECONDS
 from engineer_git import Result
 from engineer_inventory_fixture import git
 from engineer_plan_model import StepState
@@ -27,13 +28,15 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         self.fx.clean_release()
         self.deployment_remote()
 
-    def test_expired_push_after_delivery_gets_only_one_fresh_first_create_window(self):
+    def test_expired_push_after_delivery_gets_a_bounded_number_of_fresh_first_create_windows(self):
         with patch("engineer_forge.Publication.bind", side_effect=SystemExit):
             with self.assertRaises(SystemExit):
                 self.plan()
-            self.clock.now += 7200
-            with self.assertRaises(SystemExit):
-                self.plan()
+            for window in range(1, MAX_RECOVERY_WINDOWS + 1):
+                self.clock.now += 7200
+                with self.assertRaises(SystemExit):
+                    self.plan()
+                self.assertEqual(self.deploy(1).external["pending"]["recovery_windows"], window)
         self.clock.now += 7200
         self.assertEqual(self.plan()["state"], "blocked")
         self.assertEqual((self.push_count, self.github.posts), (1, 0))
@@ -230,6 +233,35 @@ class InitialDeliveryTests(fixture.DeployStepTestCase):
         self.assertEqual(self.deploy(plan).failures, 2)
         self.assertEqual((self.github.requests, self.push_count), (requests, MAX_REDELIVERIES + 1))
 
+    def assert_daily_recovery_after_ref_lags(self, lags):
+        """One planner run a day: the final ref read before the first POST lags on lags runs, and every publish window
+        has expired by the next run."""
+        original, lagged = self.github.open, []
+
+        def lag(request, *, timeout):
+            if "/git/ref/heads/engineer" in request.full_url and len(lagged) < lags and any(
+                    frame.function == "bind" and frame.filename.endswith("engineer_forge.py") for frame in inspect.stack()):
+                lagged.append(request.full_url)
+                raise HTTPError(request.full_url, 404, "Not Found", None, None)
+            return original(request, timeout=timeout)
+
+        with patch.object(self.github, "open", side_effect=lag):
+            plan = self.plan()["plan"]
+            for _ in range(lags):
+                self.assertEqual(self.deploy(plan).failures, 0, self.deploy(plan).result)
+                self.clock.now += 24 * 3600
+                self.plan()
+        row = self.deploy(plan)
+        self.assertEqual(len(lagged), lags)
+        self.assertEqual((row.failures, row.external["pull"]), (0, 1), row.result)
+        self.assertEqual((self.push_count, self.github.posts, len(self.forge.pulls(REPO))), (1, 1, 1))
+
+    def test_a_ref_lag_before_the_first_create_recovers_on_the_next_daily_run(self):
+        self.assert_daily_recovery_after_ref_lags(1)
+
+    def test_a_second_ref_lag_on_the_next_daily_run_still_recovers(self):
+        self.assert_daily_recovery_after_ref_lags(2)
+
     def test_persistently_missing_acknowledged_first_branch_can_be_held(self):
         self.github.missing_ref = True
         plan = self.plan()["plan"]
@@ -325,7 +357,8 @@ class PendingMigrationTest(unittest.TestCase):
         self.assertEqual(wire["pending"], {"intended": "a" * 40, "delivered": True, "observations": 0,
                                            "visibility_polls": 2, "redeliveries": 0, "attempted": True,
                                            "create_attempted": True, "create_polls": 0, "refused": None,
-                                           "reconcile_started": None, "reconcile_passes": 0, "create_recovered": False})
+                                           "reconcile_started": None, "reconcile_passes": 0, "create_recovered": False,
+                                           "recovery_windows": 0})
         self.assertNotIn("create_pull", wire)
         self.assertNotIn("intended", wire)
         self.assertEqual(Checkpoint.resume(wire, "digest").wire(), wire)

@@ -125,6 +125,15 @@ class CreateLag(VisibilityLag):
 
 
 CREATE_POLLS = 5
+# Fresh write windows after expiry, while the pushed branch still shows the tested commit and no POST was reserved. More
+# than one, so a second lag on the next run cannot strand the publication; few, as each one can push no more and POST
+# at most once under the shared reservation.
+MAX_RECOVERY_WINDOWS = 3
+
+
+def recovery_windows(count, recovered):
+    """The recovery windows a checkpoint has used: a checkpoint from before the count records one as recovered."""
+    return max(count, int(bool(recovered)))
 
 
 class StaleHead(ForgeError):
@@ -661,20 +670,24 @@ class Publication:
             remember(pull.number)
         return pull
 
-    def first_create_window(self, commit, now, *, pushed, prior, recovered):
-        """One transition after a lost push reply or crash before POST. Never renew a create intent.
+    def first_create_window(self, commit, now, *, pushed, posted, windows):
+        """A fresh write window after expiry, when a push was attempted, no POST was ever reserved and no pull request is
+        known (posted false), and the branch still shows the tested commit: after a lost push reply, a crash before the
+        POST, or a ref read that lagged behind the push. Recorded polls do not prevent it. At most MAX_RECOVERY_WINDOWS;
+        never for a create intent.
 
         Persist the returned fields together. The normal all-state search, reservation and
         final branch check still run before writing. A peer can only observe.
         """
-        if not pushed or prior or recovered or self.forge.observing:
+        if not pushed or posted or windows >= MAX_RECOVERY_WINDOWS or self.forge.observing:
             return None
         try:
             if self.forge.remote_head(self.branch) != commit_sha(commit):
                 return None
         except RetryableForgeError:
             return None  # The existing PR may still be readable through recover().
-        return dict(delivered=True, create_recovered=True, reconcile_started=now, reconcile_passes=1)
+        return dict(delivered=True, create_recovered=True, recovery_windows=windows + 1, reconcile_started=now,
+                    reconcile_passes=1)
 
     def recover(self, number, commit):
         """After the write window, only an existing PR at the tested commit can resume the step."""

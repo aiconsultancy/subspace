@@ -3,6 +3,7 @@
 from contextlib import ExitStack, closing
 from dataclasses import replace
 import errno
+import inspect
 from io import BytesIO
 import os
 from pathlib import Path
@@ -26,6 +27,13 @@ from engineer_update_credentials import PublicationCredentials
 from engineer_update_fixture import LocalForge, LocalTransport, PagedPublicationLookup, run_check_locally
 from engineer_updates import BACKOFF, HELD
 from git_source import remote_key
+
+DAY = 24 * 3600
+
+
+def final_ref_read():
+    """Whether the caller is the last branch read before a pull request POST."""
+    return any(frame.function == "bind" and frame.filename.endswith("engineer_forge.py") for frame in inspect.stack())
 
 
 class ForkPublicationTests(ProductionFixture):
@@ -540,6 +548,44 @@ class ForkPublicationTests(ProductionFixture):
         [pull] = fx.local.pulls()
         self.assertEqual(fx.read(plan)["external"]["integration"]["number"], pull["number"])
         self.assertEqual(len(fx.pushes), 1)
+
+    def lag_final_ref_reads(self, fx, lags):
+        """On the first lags runs that reach it, the final ref read before the POST (in Publication.bind) does not yet
+        see the pushed Engineer branch, as GitHub's replication lag can show."""
+        original, lagged = fx.transport.reply, []
+
+        def lag(method, path, **kwargs):
+            if path.startswith("/git/ref/heads/engineer") and len(lagged) < lags and final_ref_read():
+                lagged.append(path)
+                raise FileNotFoundError(path)
+            return original(method, path, **kwargs)
+
+        return patch.object(fx.transport, "reply", side_effect=lag), lagged
+
+    def assert_daily_recovery_after_ref_lags(self, lags):
+        """One planner run a day, so every publish window has expired by the next run."""
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        lagging, lagged = self.lag_final_ref_reads(fx, lags)
+        now, states = 101, []
+        with lagging:
+            for _ in range(lags + 1):
+                states.append(fx.run(now)["state"])
+                step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+                self.assertEqual(step.failures, 0, (states, step.result))
+                now += DAY
+        self.assertEqual(len(lagged), lags)
+        self.assertEqual(states, ["waiting"] * (lags + 1), "each lag waits, and the next day's run publishes")
+        self.assertEqual(fx.read(plan)["external"]["integration"]["phase"], "follow")
+        self.assertEqual((len(fx.local.pulls()), len(fx.pushes), fx.transport.requests.count(("POST", "/pulls"))),
+                         (1, 1, 1))
+
+    def test_a_ref_lag_before_the_first_create_recovers_on_the_next_daily_run(self):
+        self.assert_daily_recovery_after_ref_lags(1)
+
+    def test_a_second_ref_lag_on_the_next_daily_run_still_recovers(self):
+        self.assert_daily_recovery_after_ref_lags(2)
 
     def test_throttled_confirmation_of_an_accepted_create_waits_uncharged_and_adopts_the_pull_request(self):
         self.throttled_confirmation(lost_reply=False)
