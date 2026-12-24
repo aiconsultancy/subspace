@@ -2,26 +2,29 @@ import { FormField } from "@/components/patterns/FormField.tsx";
 import { describedBy, invalidWith } from "@/components/patterns/field-aria.ts";
 import { NativeSelect } from "@/components/ui/input.tsx";
 import {
+  eligibleForOptions,
   fleetRoleHelp,
   fleetRoleLabels,
   fleetRoleOrder,
-  hasOfficerCode,
   readFleetRole,
 } from "./fleet-access.ts";
 
-import type { FleetAccessUpdate } from "@/integrations/fleets/types.ts";
+import type { GrantDraft } from "./fleet-access.ts";
 
 const options = [
+  { key: "officerCode", label: "Allow OfficerCode" },
   { key: "pairing", label: "Allow pairing" },
   { key: "providers", label: "Allow provider management" },
 ] as const;
 
 interface FleetGrantFieldsProps {
-  readonly value: FleetAccessUpdate;
-  readonly maximum: FleetAccessUpdate;
+  readonly value: GrantDraft;
+  readonly maximum: GrantDraft;
   readonly disabled: boolean;
-  readonly errors: Partial<Record<"role" | "pairing" | "providers", string>>;
-  readonly onChange: (update: Partial<FleetAccessUpdate>) => void;
+  readonly errors: Partial<
+    Record<"role" | "officerCode" | "pairing" | "providers", string>
+  >;
+  readonly onChange: (update: Partial<GrantDraft>) => void;
 }
 
 /** Role and optional capabilities, within what the administrator can grant. */
@@ -60,9 +63,10 @@ export function FleetGrantFields({
           value={role ?? ""}
           onChange={(event) => {
             const next = readFleetRole(event.target.value);
-            const keepOptions = hasOfficerCode(next);
+            const keepOptions = eligibleForOptions(next);
             onChange({
               role: next,
+              officerCode: keepOptions && value.officerCode,
               pairing: keepOptions && pairing,
               providers: keepOptions && providers,
             });
@@ -80,7 +84,7 @@ export function FleetGrantFields({
             ))}
         </NativeSelect>
       </FormField>
-      {hasOfficerCode(role) ? (
+      {eligibleForOptions(role) ? (
         <div className="flex flex-wrap gap-4">
           {options.map(({ key, label }) => {
             const id = `fleet-access-${key}`;

@@ -8,12 +8,10 @@ import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 import { FleetGrantFields } from "./FleetGrantFields.tsx";
 import { RemoveControl } from "./RemoveControl.tsx";
 import { StatusNotice } from "./StatusNotice.tsx";
-import { allMembers, hasOfficerCode } from "./fleet-access.ts";
+import { allMembers, eligibleForOptions } from "./fleet-access.ts";
 
-import type {
-  FleetAccessUpdate,
-  FleetGrant,
-} from "@/integrations/fleets/types.ts";
+import type { GrantDraft } from "./fleet-access.ts";
+import type { FleetGrant } from "@/integrations/fleets/types.ts";
 
 interface FleetGrantFormProps {
   readonly fleetId: string;
@@ -40,11 +38,12 @@ export function FleetGrantForm({
   onBusy,
 }: FleetGrantFormProps) {
   const mutation = useFleetGrantChange(fleetId);
-  const [draft, setDraft] = useState<FleetAccessUpdate | null>(null);
+  const [draft, setDraft] = useState<GrantDraft | null>(null);
 
   const base = {
     version,
     role: grant?.role ?? null,
+    officerCode: grant?.officerCode ?? false,
     pairing: grant?.pairing ?? false,
     providers: grant?.providers ?? false,
   };
@@ -60,6 +59,7 @@ export function FleetGrantForm({
       ? {}
       : splitFieldErrors(error, {
           role: "role",
+          officerCode: "officerCode",
           pairing: "pairing",
           providers: "providers",
         }).fields;
@@ -67,30 +67,32 @@ export function FleetGrantForm({
   const outstanding =
     draft !== null &&
     (role !== base.role ||
+      value.officerCode !== base.officerCode ||
       pairing !== base.pairing ||
       providers !== base.providers);
 
   const blocked = stale || mutation.isPending;
-  const optionalGrants = !isAll && hasOfficerCode(role);
+  const optionalGrants = !isAll && eligibleForOptions(role);
 
   const maximum = self
     ? base
     : ({
         version,
         role: isAll ? "observer" : "fleetAdmin",
+        officerCode: !isAll,
         pairing: !isAll,
         providers: !isAll,
       } as const);
 
   const intent = role === null && draft !== null ? "revoke" : "set";
 
-  function update(next: Partial<FleetAccessUpdate>) {
+  function update(next: Partial<GrantDraft>) {
     setDraft({ ...(draft ?? base), ...next });
 
     if (!conflict) mutation.reset();
   }
 
-  async function apply(body: FleetAccessUpdate) {
+  async function apply(body: GrantDraft) {
     setDraft(body);
     onBusy(true);
 
@@ -116,6 +118,7 @@ export function FleetGrantForm({
           void apply({
             version: requestedVersion,
             role,
+            officerCode: optionalGrants && value.officerCode,
             pairing: optionalGrants && pairing,
             providers: optionalGrants && providers,
           });
@@ -172,6 +175,7 @@ export function FleetGrantForm({
               void apply({
                 version: intent === "revoke" ? requestedVersion : version,
                 role: null,
+                officerCode: false,
                 pairing: false,
                 providers: false,
               });

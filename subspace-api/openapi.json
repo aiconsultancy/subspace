@@ -59718,6 +59718,9 @@
                     "pairing": {
                       "type": "boolean"
                     },
+                    "officerCode": {
+                      "type": "boolean"
+                    },
                     "providers": {
                       "type": "boolean"
                     },
@@ -59750,10 +59753,10 @@
                         "pairing": {
                           "type": "boolean"
                         },
-                        "providers": {
+                        "officerCode": {
                           "type": "boolean"
                         },
-                        "officerCode": {
+                        "providers": {
                           "type": "boolean"
                         },
                         "stargate": {
@@ -59779,8 +59782,8 @@
                       },
                       "required": [
                         "pairing",
-                        "providers",
                         "officerCode",
+                        "providers",
                         "stargate",
                         "agentsview"
                       ],
@@ -59792,6 +59795,9 @@
                         "type": "object",
                         "properties": {
                           "pairing": {
+                            "type": "boolean"
+                          },
+                          "officerCode": {
                             "type": "boolean"
                           },
                           "providers": {
@@ -59823,6 +59829,7 @@
                         },
                         "required": [
                           "pairing",
+                          "officerCode",
                           "providers",
                           "subject",
                           "role"
@@ -59854,6 +59861,7 @@
                   },
                   "required": [
                     "pairing",
+                    "officerCode",
                     "providers",
                     "version",
                     "role",
@@ -60005,6 +60013,9 @@
                     "pairing": {
                       "type": "boolean"
                     },
+                    "officerCode": {
+                      "type": "boolean"
+                    },
                     "providers": {
                       "type": "boolean"
                     },
@@ -60037,10 +60048,10 @@
                         "pairing": {
                           "type": "boolean"
                         },
-                        "providers": {
+                        "officerCode": {
                           "type": "boolean"
                         },
-                        "officerCode": {
+                        "providers": {
                           "type": "boolean"
                         },
                         "stargate": {
@@ -60066,8 +60077,8 @@
                       },
                       "required": [
                         "pairing",
-                        "providers",
                         "officerCode",
+                        "providers",
                         "stargate",
                         "agentsview"
                       ],
@@ -60079,6 +60090,9 @@
                         "type": "object",
                         "properties": {
                           "pairing": {
+                            "type": "boolean"
+                          },
+                          "officerCode": {
                             "type": "boolean"
                           },
                           "providers": {
@@ -60110,6 +60124,7 @@
                         },
                         "required": [
                           "pairing",
+                          "officerCode",
                           "providers",
                           "subject",
                           "role"
@@ -60141,6 +60156,7 @@
                   },
                   "required": [
                     "pairing",
+                    "officerCode",
                     "providers",
                     "version",
                     "role",
@@ -60235,7 +60251,7 @@
             }
           }
         },
-        "description": "Sets or removes a fleet grant at the supplied version. The subject is a person ID or all.",
+        "description": "Sets or removes a fleet grant at the supplied version. The subject is a person ID or all. Omitting officerCode preserves an existing opt-in for admirals and fleet administrators. New grants default to false.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -60243,6 +60259,9 @@
                 "type": "object",
                 "properties": {
                   "pairing": {
+                    "type": "boolean"
+                  },
+                  "officerCode": {
                     "type": "boolean"
                   },
                   "providers": {
@@ -60546,7 +60565,7 @@
             }
           }
         },
-        "description": "Issues a short-lived OfficerCode session to a fleet admiral or fleet administrator on a paired device."
+        "description": "Issues a short-lived OfficerCode session to a fleet admiral or fleet administrator with OfficerCode permission on a paired device."
       }
     },
     "/api/v1/fleets/{fleetId}/service-read-session": {

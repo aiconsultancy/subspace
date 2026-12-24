@@ -1,0 +1,5 @@
+{
+  "title": "Grant OfficerCode independently",
+  "crop": [315, 378, 1252, 798],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

@@ -297,6 +297,7 @@ export const fleetAccessGrants = sqliteTable(
     preferredCrew: text("preferred_crew"),
     role: text().notNull(),
     pairing: bool("pairing").notNull().default(false),
+    officerCode: bool("officer_code").notNull().default(false),
     providers: bool("providers").notNull().default(false),
   },
   (t) => [
@@ -312,11 +313,12 @@ export const fleetAccessGrants = sqliteTable(
     check("fleet_access_grants_role", sql`${t.role} in ('observer', 'admiral', 'fleetAdmin')`),
     check(
       "fleet_access_grants_opt_ins",
-      sql`${t.role} <> 'observer' or (not ${t.pairing} and not ${t.providers})`,
+      sql`${t.role} <> 'observer' or (not ${t.pairing} and not ${t.providers} and not ${t.officerCode})`,
     ),
     ...canonicalUuids("fleet_access_grants", t.organisationId, t.fleetId, t.userId),
     boolCheck("fleet_access_grants", t.pairing),
     boolCheck("fleet_access_grants", t.providers),
+    boolCheck("fleet_access_grants", t.officerCode),
   ],
 );
 

@@ -79,6 +79,7 @@ export function FleetGrants({
               </span>
               <span className="text-muted-foreground">
                 {fleetRoleLabels[row.role]}
+                {row.officerCode ? " · OfficerCode" : ""}
                 {row.pairing ? " · Pairing" : ""}
                 {row.providers ? " · Provider management" : ""}
               </span>

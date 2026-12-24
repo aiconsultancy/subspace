@@ -1,6 +1,6 @@
 import { Panel } from "@/components/patterns/Panel.tsx";
 
-import { fleetRoleLabels, hasOfficerCode } from "./fleet-access.ts";
+import { fleetRoleLabels } from "./fleet-access.ts";
 
 import type { FleetAccess } from "@/integrations/fleets/types.ts";
 
@@ -24,7 +24,7 @@ export function FleetAccessSummary({
         </p>
         <ul className="space-y-1 text-sm text-muted-foreground">
           <li>Fleet read access · {granted(role !== null)}</li>
-          <li>OfficerCode · {granted(hasOfficerCode(role))}</li>
+          <li>OfficerCode · {granted(access.officerCode)}</li>
           <li>Manage grants · {granted(canManage)}</li>
           <li>Pairing · {granted(pairing)}</li>
           <li>Provider management · {granted(providers)}</li>

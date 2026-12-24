@@ -105,6 +105,12 @@ fleet and repository settings. In organisation access mode, the initiative
 owner can also edit its details and parent, archive it and restore it. Find archived initiatives under
 **Projects** to restore them. See the [initiative settings change record](docs/changes/initiative-settings/README.md).
 
+## Fleet access
+
+In **People → Fleet access**, choose a person with the Admiral or Fleet
+administrator role. Select **Allow OfficerCode** to grant access. Pairing
+and provider management have their own controls. See the [grant editor](docs/changes/officer-code-grant/README.md).
+
 ## Project access
 
 In **People**, administrators can filter by project to see direct and inherited roles.

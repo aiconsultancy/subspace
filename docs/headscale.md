@@ -454,6 +454,8 @@ until the clients support the exchange.
    `"fleetAccess": { "bootstrapOwner": { "role": "fleetAdmin" } }` in the
    [`auth:provision-fleet` specification](../subspace-api/README.md#provisioning-a-fleet-for-setup).
    This gives the pairing organisation's owner the initial fleet grant.
+   Add `"officerCode": true` inside `bootstrapOwner` only if that person
+   also needs OfficerCode.
    For an existing fleet, establish grants before cutover. A sole owner can
    use the [one-time host import](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
    before the first grant. Provisioning reruns cannot restore revoked grants.
@@ -501,8 +503,8 @@ until the clients support the exchange.
    observer, with an enrolled member who has no grant, and again after
    revoking the observer's grant.
 
-An `observer` can read Stargate and AgentsView. An `admiral` can also open
-OfficerCode where it is enabled. A `fleetAdmin` can manage fleet grants.
+An `observer` can read Stargate and AgentsView. A `fleetAdmin` can manage
+fleet grants. For an `admiral` or `fleetAdmin`, OfficerCode,
 OpenCode Desktop pairing and provider administration each require an
 explicit grant option as well as an enabled service. The fleet VM stores
 service metadata only. The API stores people and their permissions.

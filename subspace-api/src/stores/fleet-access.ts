@@ -35,6 +35,10 @@ type Sqlite = Pick<SqliteDatabase, "all" | "insert">;
 type DbBoolean = boolean | number;
 type Actor = { readonly user: string } | { readonly device: string; readonly user?: string };
 type GrantInput = Capabilities & { readonly subject: string };
+type GrantUpdate = Omit<GrantInput, "officerCode"> & {
+  readonly officerCode?: boolean;
+  readonly version: number;
+};
 type Grant = GrantInput & { readonly role: FleetRole };
 
 type AuthorityRow = {
@@ -45,6 +49,7 @@ type AuthorityRow = {
   fleet_role: FleetRole | null;
   pairing: DbBoolean | null;
   grant_providers: DbBoolean | null;
+  grant_officer_code: DbBoolean | null;
   version: number | null;
   stargate_origin: string | null;
   agentsview_origin: string | null;
@@ -123,7 +128,7 @@ export function readAuthority(rows: Rows, fleetId: string, actor: Actor) {
   const userFilter = actor.user ? sql`AND u.id = ${actor.user.toLowerCase()}` : sql``;
   return rows<AuthorityRow>(sql`
     SELECT f.organisation_id, u.role, u.token_role, a.all_members_observer, a.version,
-      g.role AS fleet_role, g.pairing, g.providers AS grant_providers,
+      g.role AS fleet_role, g.pairing, g.providers AS grant_providers, g.officer_code AS grant_officer_code,
       c.stargate_origin, c.agentsview_origin, c.officer_code,
       c.providers AS service_providers, c.opencode_roster
     FROM fleets f
@@ -146,10 +151,12 @@ export function readAuthority(rows: Rows, fleetId: string, actor: Actor) {
             role: row.fleet_role,
             pairing: Boolean(row.pairing),
             providers: Boolean(row.grant_providers),
+            officerCode: Boolean(row.grant_officer_code),
           },
           role: row.fleet_role ?? (row.all_members_observer ? ("observer" as const) : null),
           pairing: Boolean(row.pairing),
           providers: Boolean(row.grant_providers),
+          officerCode: Boolean(row.grant_officer_code),
           services: {
             stargate: row.stargate_origin,
             agentsview: row.agentsview_origin,
@@ -215,22 +222,31 @@ function readFleetAccess(rows: Rows, member: Member, fleetId: string) {
           role: FleetRole;
           pairing: DbBoolean;
           providers: DbBoolean;
+          officerCode: DbBoolean;
         }>(sql`
-          SELECT user_id AS subject, role, pairing, providers FROM fleet_access_grants
+          SELECT user_id AS subject, role, pairing, providers, officer_code AS "officerCode" FROM fleet_access_grants
           WHERE fleet_id = ${fleetId.toLowerCase()} ORDER BY user_id
         `)).map((row): Grant => ({
           ...row,
           pairing: Boolean(row.pairing),
           providers: Boolean(row.providers),
+          officerCode: Boolean(row.officerCode),
         }))
       : [];
     if (manager && access.allMembersObserver)
-      grants.unshift({ subject: "all", role: "observer", pairing: false, providers: false });
+      grants.unshift({
+        subject: "all",
+        role: "observer",
+        pairing: false,
+        providers: false,
+        officerCode: false,
+      });
     return {
       version: access.version,
       role: access.role,
       pairing: access.pairing,
       providers: access.providers,
+      officerCode: access.officerCode,
       canManage: manager,
       services: access.services,
       grants,
@@ -258,12 +274,13 @@ function saveGrant(rows: Rows, organisationId: string, fleetId: string, input: G
       RETURNING user_id
     `);
   return rows(sql`
-    INSERT INTO fleet_access_grants (organisation_id, fleet_id, user_id, role, pairing, providers)
-    VALUES (${organisationId}, ${fleetId}, ${input.subject}, ${input.role}, ${input.pairing}, ${input.providers})
+    INSERT INTO fleet_access_grants (organisation_id, fleet_id, user_id, role, pairing, providers, officer_code)
+    VALUES (${organisationId}, ${fleetId}, ${input.subject}, ${input.role}, ${input.pairing}, ${input.providers}, ${input.officerCode})
     ON CONFLICT (fleet_id, user_id) DO UPDATE SET
-      role = excluded.role, pairing = excluded.pairing, providers = excluded.providers
+      role = excluded.role, pairing = excluded.pairing, providers = excluded.providers, officer_code = excluded.officer_code
     WHERE fleet_access_grants.role <> excluded.role OR fleet_access_grants.pairing <> excluded.pairing
       OR fleet_access_grants.providers <> excluded.providers
+      OR fleet_access_grants.officer_code <> excluded.officer_code
     RETURNING user_id
   `);
 }
@@ -330,12 +347,20 @@ export const withFleetAccessLock = <A, E, R>(fleetId: string, work: Effect.Effec
     sqlite: ({ db }) => db.transaction(() => work),
   });
 
-function update(
-  store: WriteStore,
-  actor: Member,
-  rawFleetId: string,
-  input: GrantInput & { version: number },
-) {
+// Preserve an omitted opt-in for older clients only while the person stays eligible.
+function resolveOfficerCode(rows: Rows, fleetId: string, subject: string, input: GrantUpdate) {
+  if (input.officerCode !== undefined) return Effect.succeed(input.officerCode);
+  if (subject === "all" || (input.role !== "admiral" && input.role !== "fleetAdmin"))
+    return Effect.succeed(false);
+  return Effect.map(
+    rows<{ officer_code: DbBoolean }>(sql`
+    SELECT officer_code FROM fleet_access_grants WHERE fleet_id = ${fleetId} AND user_id = ${subject}
+  `),
+    ([existing]) => Boolean(existing?.officer_code),
+  );
+}
+
+function update(store: WriteStore, actor: Member, rawFleetId: string, input: GrantUpdate) {
   return Effect.gen(function* () {
     const fleetId = rawFleetId.toLowerCase();
     const subject = input.subject.toLowerCase();
@@ -349,7 +374,13 @@ function update(
       );
     if (access.version !== input.version)
       return yield* Effect.fail(problem(409, "Fleet access changed.", access.version));
-    const grant = { subject, role: input.role, pairing: input.pairing, providers: input.providers };
+    const grant = {
+      subject,
+      role: input.role,
+      pairing: input.pairing,
+      providers: input.providers,
+      officerCode: yield* resolveOfficerCode(rows, fleetId, subject, input),
+    };
     if (!validGrant(subject, grant))
       return yield* Effect.fail(
         problem(
@@ -363,6 +394,7 @@ function update(
         ((grant.role &&
           roleOrder[grant.role] > (access.grant.role ? roleOrder[access.grant.role] : 0)) ||
           (grant.pairing && !access.grant.pairing) ||
+          (grant.officerCode && !access.grant.officerCode) ||
           (grant.providers && !access.grant.providers)))
     )
       return yield* Effect.fail(problem(403, "You cannot increase your own fleet access."));
@@ -385,11 +417,7 @@ function update(
   });
 }
 
-export const updateFleetAccess = (
-  member: Member,
-  fleetId: string,
-  input: GrantInput & { version: number },
-) =>
+export const updateFleetAccess = (member: Member, fleetId: string, input: GrantUpdate) =>
   onBackend({
     postgres: (db) => db.transaction((tx) => update(postgresWriter(tx), member, fleetId, input)),
     sqlite: ({ db, publishAccessChanged }) =>
@@ -502,6 +530,7 @@ function initialiseGrants(
         subject,
         role: recipient.role,
         pairing: "pairing" in recipient && !!recipient.pairing,
+        officerCode: "officerCode" in recipient && !!recipient.officerCode,
         providers: "providers" in recipient && !!recipient.providers,
       };
       if (subjects.has(subject) || !validGrant(subject, grant))

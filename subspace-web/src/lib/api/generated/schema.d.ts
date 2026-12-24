@@ -3288,7 +3288,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description Sets or removes a fleet grant at the supplied version. The subject is a person ID or all. */
+        /** @description Sets or removes a fleet grant at the supplied version. The subject is a person ID or all. Omitting officerCode preserves an existing opt-in for admirals and fleet administrators. New grants default to false. */
         put: operations["fleetAccess.updateFleetAccess"];
         post?: never;
         delete?: never;
@@ -3323,7 +3323,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Issues a short-lived OfficerCode session to a fleet admiral or fleet administrator on a paired device. */
+        /** @description Issues a short-lived OfficerCode session to a fleet admiral or fleet administrator with OfficerCode permission on a paired device. */
         post: operations["fleetManagement.officerCodeSession"];
         delete?: never;
         options?: never;
@@ -34608,19 +34608,21 @@ export interface operations {
                 content: {
                     "application/json": {
                         pairing: boolean;
+                        officerCode: boolean;
                         providers: boolean;
                         version: number;
                         role: ("observer" | "admiral" | "fleetAdmin") | null;
                         canManage: boolean;
                         services: {
                             pairing: boolean;
-                            providers: boolean;
                             officerCode: boolean;
+                            providers: boolean;
                             stargate: string | null;
                             agentsview: string | null;
                         };
                         grants: {
                             pairing: boolean;
+                            officerCode: boolean;
                             providers: boolean;
                             subject: "all" | string;
                             /** @enum {string} */
@@ -34722,6 +34724,7 @@ export interface operations {
             content: {
                 "application/json": {
                     pairing: boolean;
+                    officerCode?: boolean;
                     providers: boolean;
                     role: ("observer" | "admiral" | "fleetAdmin") | null;
                     version: number;
@@ -34737,19 +34740,21 @@ export interface operations {
                 content: {
                     "application/json": {
                         pairing: boolean;
+                        officerCode: boolean;
                         providers: boolean;
                         version: number;
                         role: ("observer" | "admiral" | "fleetAdmin") | null;
                         canManage: boolean;
                         services: {
                             pairing: boolean;
-                            providers: boolean;
                             officerCode: boolean;
+                            providers: boolean;
                             stargate: string | null;
                             agentsview: string | null;
                         };
                         grants: {
                             pairing: boolean;
+                            officerCode: boolean;
                             providers: boolean;
                             subject: "all" | string;
                             /** @enum {string} */
