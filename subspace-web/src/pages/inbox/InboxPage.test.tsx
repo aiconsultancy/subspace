@@ -30,8 +30,8 @@ describe("Inbox", () => {
 
     await screen.findByRole("link", { name: /^Inbox\s*6\s*unread$/u });
     await main().findByRole("button", { name: mention });
-    await user.click(main().getByRole("button", { name: "People" }));
-    await user.click(main().getByRole("button", { name: "Mentions" }));
+    await user.click(main().getByRole("button", { name: /^People/u }));
+    await user.click(main().getByRole("button", { name: /^Mentions/u }));
 
     const mark = await screen.findByRole("button", {
       name: "Mark matching as read",
@@ -49,12 +49,12 @@ describe("Inbox", () => {
     await main().findByRole("heading", { name: "No unread notifications" });
     await screen.findByRole("link", { name: /^Inbox\s*5\s*unread$/u });
     expect(
-      main().getByRole("button", { name: "Mentions", pressed: true }),
+      main().getByRole("button", { name: /^Mentions/u, pressed: true }),
     ).toBeVisible();
 
-    await user.click(main().getByRole("button", { name: "Everyone" }));
+    await user.click(main().getByRole("button", { name: /^Everyone/u }));
     await user.click(
-      main().getByRole("button", { name: "Mentions", pressed: true }),
+      main().getByRole("button", { name: /^Mentions/u, pressed: true }),
     );
     await main().findByRole("button", { name: agent });
     await main().findByRole("button", { name: reply });
@@ -121,6 +121,7 @@ describe("Inbox", () => {
     );
 
     expect(comment.closest("article")).toHaveFocus();
+    await screen.findByRole("link", { name: /^Inbox\s*5\s*unread$/u });
   });
 
   it("opens an issue and focuses an agent-only comment from its link", async () => {

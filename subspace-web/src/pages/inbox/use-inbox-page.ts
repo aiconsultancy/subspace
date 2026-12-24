@@ -1,4 +1,4 @@
-import { getRouteApi, useNavigate } from "@tanstack/react-router";
+import { toast } from "sonner";
 
 import { useWatchInboxProjects } from "@/integrations/notifications/live.ts";
 import { useChangeReadState } from "@/integrations/notifications/mutations.ts";
@@ -10,31 +10,43 @@ import {
 import { toApiError } from "@/lib/api/errors.ts";
 import { problemMessage, writeProblem } from "@/lib/api/messages.ts";
 
-import { readInboxSearch } from "./filters.ts";
+import { unreadCount } from "./filters.ts";
+import { useInboxContext } from "./use-inbox-context.ts";
+import { useInboxSelection } from "./use-inbox-selection.ts";
 import { useOpenNotification } from "./use-open-notification.ts";
-
-import type { InboxSearch } from "./filters.ts";
-import type { NotificationItem } from "@/integrations/notifications/types.ts";
-
-const route = getRouteApi("/_shell/inbox");
 
 /** Bind the URL, reads and actions without keeping a second copy of the inbox. */
 export function useInboxPage() {
-  const search = readInboxSearch(route.useSearch());
-  const setSearch = route.useNavigate();
-  const navigate = useNavigate();
-
+  const { search, people, navigate, changeFilters, scope } = useInboxContext();
   useWatchInboxProjects();
 
   const { view, ...filters } = search;
   const unread = view !== "all";
   const list = useInbox(filters, unread);
-  const counts = useUnreadCounts(filters);
+  // Equal query keys share the request. Keep the current server total separate
+  // from the breakdowns so only the server defines which entries are important.
+  const { important: onlyImportant, ...otherFilters } = filters;
+  const counts = useUnreadCounts(onlyImportant ? filters : otherFilters);
+  const breakdown = useUnreadCounts(onlyImportant ? { important: true } : {});
+  const important = useUnreadCounts({ important: true });
   const write = useChangeReadState();
   const open = useOpenNotification();
-  const denied = inboxReadDenied(list.error) || inboxReadDenied(counts.error);
+
+  const refused = [
+    list.error,
+    counts.error,
+    breakdown.error,
+    important.error,
+  ].find((error) => inboxReadDenied(error));
+
+  const denied = refused !== undefined;
   const data = denied ? undefined : list.data;
-  const failure = list.error ?? (denied ? counts.error : null);
+  const rows = data?.pages.flatMap((page) => page.items) ?? [];
+  const selection = useInboxSelection(list, rows, scope);
+
+  const groups = denied ? undefined : breakdown.data?.groups;
+
+  const failure = refused ?? list.error;
 
   const writeError =
     write.error && writeProblem(toApiError(write.error), "notification");
@@ -42,46 +54,60 @@ export function useInboxPage() {
   const openError =
     open.error && problemMessage(toApiError(open.error), "linked record");
 
+  async function markOpened(id: string) {
+    try {
+      await write.mutateAsync({ id, read: true });
+    } catch {
+      toast.error("Could not mark the notification as read.");
+    }
+  }
+
   return {
     search,
     unread,
     list,
     denied,
     data,
-    count: counts.data?.total ?? 0,
-    rows: data?.pages.flatMap((page) => page.items) ?? [],
-    busy: write.isPending || open.isPending,
-    filtered: Object.keys(filters).length > 0,
+    count: denied ? null : (counts.data?.total ?? null),
+    importantCount: denied
+      ? null
+      : unreadCount(important.data?.groups, filters),
+    groups,
+    people,
+    rows,
+    selection,
+    busy: write.isPending || open.isPending || selection.busy,
+    filtered:
+      filters.from !== undefined ||
+      Boolean(filters.types?.length) ||
+      onlyImportant === true,
     error: failure && toApiError(failure),
     actionError: writeError ?? openError,
-    changeFilters: (next: InboxSearch) => {
+    changeFilters: (next: typeof search) => {
       write.reset();
       open.reset();
-      void setSearch({
-        search: {
-          view: next.view,
-          from: next.from,
-          important: next.important,
-          types: next.types?.length ? next.types.join(",") : undefined,
-        },
-      });
+
+      changeFilters(next);
     },
     retry: () => {
       void list.refetch();
-      void counts.refetch();
+      void counts.refetch({ cancelRefetch: false });
+      void breakdown.refetch({ cancelRefetch: false });
+      void important.refetch({ cancelRefetch: false });
     },
     markMatchingRead: () => {
       open.reset();
       write.mutate({ filters });
     },
-    changeReadState: (item: NotificationItem) => {
+    changeReadState: (item: (typeof rows)[number]) => {
       open.reset();
       write.mutate({ id: item.id, read: !item.isRead });
     },
-    openTarget: (item: NotificationItem) => {
+    openTarget: (item: (typeof rows)[number]) => {
       write.reset();
       open.mutate(item, {
         onSuccess: (target) => {
+          if (!item.isRead) void markOpened(item.id);
           void navigate(target);
         },
       });
