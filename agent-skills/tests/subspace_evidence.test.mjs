@@ -58,7 +58,7 @@ function fakeApi(guardedActorId) {
       const items = [...entries.values()].filter(entry => !entry.removed).reverse().map(live);
       return { status: 200, body: { items, nextCursor: null, guardedActorId } };
     }
-    if (parts.length === 3 && method === "POST") {
+    if ((parts.length === 3 || parts[3] === "for-pr") && method === "POST") {
       const input = JSON.parse(body.toString());
       if (input.idempotencyKey && entryKeys.has(input.idempotencyKey)) {
         const earlier = entries.get(entryKeys.get(input.idempotencyKey));
@@ -232,6 +232,16 @@ describe("add", () => {
     const result = await run(evidenceArgs([]));
     assert.equal(result.code, 3);
     assert.match(result.stderr, /may or may not have happened.*Inspect the entry/s);
+  });
+
+  test("a guarded upload still in progress returns 3 and identifies the entry", async t => {
+    const { api, file, run } = await fixture(t, randomUUID());
+    const card = await file("review.png", png(640, 480, "card"));
+    api.faults.push({ method: "POST", match: /\/images$/, status: 409, type: "urn:subspace:problem:upload-in-progress" });
+    const result = await run(evidenceArgs([card]));
+    assert.equal(result.code, 3, result.stderr);
+    assert.match(result.stderr, /still in progress.*Inspect the entry/s);
+    assert.ok(result.stderr.includes(api.live()[0].id));
   });
 
   test("a retry after lost replies leaves one entry with one copy of each image", async t => {

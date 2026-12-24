@@ -333,11 +333,17 @@ async function uploadImage(api, issue, entry, image, guard) {
 }
 
 /** Upload screenshots in turn, stopping at the first failure. */
-async function uploadAll(api, issue, entry, images) {
+async function uploadAll(api, issue, entry, images, expectedActorId) {
   const uploaded = [];
   for (const image of images) {
     try {
-      uploaded.push(await uploadImage(api, issue, entry, image));
+      const guard = expectedActorId ? {
+        expectedActorId, version: entry.version, expectedMediaRevision: entry.mediaRevision + uploaded.length,
+      } : undefined;
+      const result = await uploadImage(api, issue, entry, image, guard);
+      if (guard && result.mediaRevision !== guard.expectedMediaRevision + 1)
+        throw new CommandError("Media changed during upload. Check the entry and preview again.");
+      uploaded.push(result);
     } catch (error) {
       const inProgress = error instanceof ApiProblem && error.type?.endsWith(":upload-in-progress");
       return { uploaded, error: inProgress ? new UncertainError(`An earlier upload of ${image.path} is still in progress.`) : error };
@@ -458,14 +464,13 @@ export async function planDelivery(api, request, expectedActorId) {
 
 async function publishDelivery(api, id, fields, previous, { missing, drop }) {
   const entry = previous ?? await api.save(id, { ...fields, idempotencyKey: entryKey(id, fields) }, null);
-  const expected = { id: entry.id, version: entry.version, mediaRevision: entry.mediaRevision };
-  for (const image of missing) {
-    const result = await uploadImage(api, id, entry, image,
-      { version: expected.version, expectedMediaRevision: expected.mediaRevision, expectedActorId: fields.expectedActorId });
-    if (result.mediaRevision !== expected.mediaRevision + 1)
-      throw new CommandError("Media changed during upload. Check the entry and preview again.");
-    expected.mediaRevision = result.mediaRevision;
+  const { uploaded, error } = await uploadAll(api, id, entry, missing, fields.expectedActorId);
+  if (error) {
+    if (error instanceof CommandError)
+      error.message += " " + (uploadedNote(uploaded, entry) || "Check entry " + entry.id + ".");
+    throw error;
   }
+  const expected = { id: entry.id, version: entry.version, mediaRevision: entry.mediaRevision + uploaded.length };
   if (!previous && !missing.length) return "added evidence " + entry.id;
   const saved = await api.save(id, fields, expected, drop.map(image => image.id));
   const unchanged = !missing.length && !drop.length && saved.version === previous?.version;
