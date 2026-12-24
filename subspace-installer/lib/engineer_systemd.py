@@ -224,6 +224,7 @@ class Outcome(NamedTuple):
     exit_code: int | None
     duration: float
     result: str | None = None  # the unit's own Result, when systemd still had it
+    client: str | None = None  # for launchFailed only: what the launching client (sudo, systemd-run) said (client_text)
 
 
 # Every unit's main process is a shell that runs the command, never exec'd, and exits with its status: a command killed
@@ -233,11 +234,14 @@ class Outcome(NamedTuple):
 # verdict is read. Handled, not ignored, the signals reach the command as usual. (systemd starts a service with
 # SIGPIPE ignored, so that trap is moot there: nothing can kill the shell with it.)
 GUARDED = 'trap "exit 129" HUP; trap "exit 130" INT; trap "exit 141" PIPE; trap "exit 143" TERM; '
+# The unit's stderr joins its stdout first (exec 2>&1): with --pipe a unit inherits its client's own stderr, where sudo
+# and systemd-run write their diagnostics, so after this only they can write there (client_text), and the command's
+# stderr stays in its output, in order.
 # Every unit's first output line, written once the traps are in place and before its command starts ($0): without
 # it, the command never ran under the guard, whatever the exit status (systemd's own setup failures exit 200-243,
 # which a command may also exit with), and a signal before the traps cannot pass as a clean exit. A run whose output
 # the caller does not want still writes it, and the rest is read and dropped.
-REACHED = GUARDED + 'printf "%s\\n" "$0" && "$@"; exit $?'
+REACHED = GUARDED + 'exec 2>&1 && printf "%s\\n" "$0" && "$@"; exit $?'
 # The unit's Results that mean its command ran to an end of its own: anything else, it never properly ran.
 ENDED = {"success", "exit-code", "signal", "core-dump", "oom-kill"}
 # How the main process ended (ExecMainCode, the kernel's CLD_* numbers): 1 exited; 2 killed or 3 dumped by a signal
@@ -345,24 +349,73 @@ def _outcome(verdict, client_code, started, duration):
     return Outcome("failed", None, duration, result)
 
 
-def _read_output(child, deadline, capture):
-    """Deliver child's output to capture until it ends (True) or the deadline passes (False)."""
+def _read_output(child, deadline, capture, diagnostics=None):
+    """Deliver child's output to capture until it ends (True) or the deadline passes (False), and what it writes to
+    its own stderr meanwhile to diagnostics. The output's end alone ends the read: stderr is then drained of what is
+    already there, never waited on, as something else may still hold it open."""
+    stderr = getattr(child, "stderr", None)
+    streams = [child.stdout, *([stderr] if diagnostics is not None and stderr is not None else [])]
     with selectors.DefaultSelector() as selector:
-        selector.register(child.stdout, selectors.EVENT_READ)
+        for stream in streams:
+            selector.register(stream, selectors.EVENT_READ)
         while True:
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or not selector.select(remaining):
+            ready = selector.select(remaining) if remaining > 0 else []
+            if not ready:
                 return False
-            chunk = os.read(child.stdout.fileno(), 8192)
+            for key, _ in ready:
+                chunk = os.read(key.fileobj.fileno(), 8192)
+                if key.fileobj is not child.stdout:
+                    if chunk:
+                        diagnostics(chunk)
+                    else:
+                        selector.unregister(key.fileobj)
+                elif chunk:
+                    capture(chunk)
+                else:
+                    if len(streams) > 1:
+                        _drain(stderr, diagnostics)
+                    return True
+
+
+def _drain(stream, diagnostics, reads=64):
+    """What stream already holds, without waiting for more: at most reads chunks."""
+    with selectors.DefaultSelector() as selector:
+        selector.register(stream, selectors.EVENT_READ)
+        for _ in range(reads):
+            if not selector.select(0):
+                return
+            chunk = os.read(stream.fileno(), 8192)
             if not chunk:
-                return True
-            capture(chunk)
+                return
+            diagnostics(chunk)
 
 
-def _wait(child, deadline, capture):
+# How much of the client's own diagnostics a launchFailed outcome keeps: their start, where sudo and systemd-run say why.
+CLIENT_BYTES = 4096
+
+
+class _Client:
+    """The launching client's own stderr, its first CLIENT_BYTES kept and the rest read and dropped."""
+
+    def __init__(self):
+        self.data = b""
+
+    def __call__(self, chunk):
+        if len(self.data) < CLIENT_BYTES:
+            self.data += chunk[:CLIENT_BYTES - len(self.data)]
+
+    def text(self):
+        """The kept bytes as text safe to print: invalid UTF-8 replaced, control characters but newlines spaced."""
+        text = self.data.decode("utf-8", "replace")
+        text = "".join(char if char == "\n" or char.isprintable() else " " for char in text).strip()
+        return text or None
+
+
+def _wait(child, deadline, capture, diagnostics=None):
     """The client's exit status once it ends, or None if the deadline passes first. The client keeps running, and
     keeps its hold on the unit, until the caller has read the unit's verdict."""
-    if not _read_output(child, deadline, capture):
+    if not _read_output(child, deadline, capture, diagnostics):
         return None
     try:
         return child.wait(timeout=max(0, deadline - time.monotonic()))
@@ -377,9 +430,12 @@ class AppArmorProfile(Enum):
 def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, run=command,
                   profile: AppArmorProfile | None = None,
                   capture: Callable[[bytes], None] | None = None) -> Outcome:
-    """Run one bounded pipe-mode unit as a trusted supervisor. Deliver combined
-    output as chunks to capture, or read and drop it when capture is None: either
-    way its first line proves the command started (REACHED).
+    """Run one bounded pipe-mode unit as a trusted supervisor. Deliver its output
+    (stdout, with the unit's stderr joined to it) as chunks to capture, or read and
+    drop it when capture is None: either way its first line proves the command
+    started (REACHED). The client's own stderr (sudo's and systemd-run's
+    diagnostics) is kept apart, bounded, and returned only with a launchFailed
+    outcome, as its client text.
 
     The outcome is the unit's own verdict (unit_verdict), read before its client is let go (_outcome). A unit not
     known to have ended (still running, its start queued, or its verdict unreadable) when its client has ended or
@@ -402,7 +458,7 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
     unit = f"{prefix}-{uuid4().hex}.service"
     settings = (*BOUNDED_UNIT, *properties, f"RuntimeMaxSec={timeout}s")
     marker = uuid4().hex
-    argv, reached = ("/bin/sh", "-c", REACHED, marker, *argv), _Reached(marker, capture)
+    argv, reached, client = ("/bin/sh", "-c", REACHED, marker, *argv), _Reached(marker, capture), _Client()
     # ExecStart's $$ escape keeps argv literal, including on Debian 12's systemd 252. No --collect: a failed unit
     # stays loaded until its verdict is read (unit_verdict), then reset; a successful one is collected as usual.
     launch = systemd_run(unit, settings, argv, "--pipe", "--wait")
@@ -410,13 +466,13 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
     start = time.monotonic()
     deadline = start + timeout + CLIENT_GRACE
     try:
-        child = spawn(launch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        child = spawn(launch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                       env={"PATH": ENGINEER_PATH, "LANG": "C.UTF-8"})
     except OSError:
         return Outcome("launchFailed", None, time.monotonic() - start)
     with child:
         try:
-            code = _wait(child, deadline, reached)
+            code = _wait(child, deadline, reached, client)
             verdict = unit_verdict(unit, run)
             if code is None:
                 # Quiesce the submitting client before replacing any late
@@ -440,7 +496,9 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
         finally:
             _collect(unit, run)
             reached.finish()
-    return _outcome(verdict, code, reached.seen, time.monotonic() - start)
+    outcome = _outcome(verdict, code, reached.seen, time.monotonic() - start)
+    # Only a run that never started says why through its client; a run that did is its unit's, whatever was warned.
+    return outcome._replace(client=client.text()) if outcome.status == "launchFailed" else outcome
 
 
 def _collect(unit, run):

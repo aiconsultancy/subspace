@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
@@ -17,14 +18,35 @@ from systemd_fake import Units  # noqa: E402
 
 
 def emitting(*chunks, started=True, code=0):
-    """A launch whose unit writes its start line, when started, then chunks to stdout and stderr in turn."""
+    """A launch whose unit writes its start line, when started, then chunks: stdout and stderr in turn, both on the
+    client's stdout, as the guard joins them inside the unit."""
     def spawn(argv, **kwargs):
         marker = argv[argv.index("-c") + 2] if started else None
         lines = ([f"{marker}\n".encode()] if marker else []) + list(chunks)
-        script = (f"import os\nfor i, chunk in enumerate({lines!r}): os.write(1 + i % 2 if i else 1, chunk)\n"
+        script = (f"import os\nfor chunk in {lines!r}: os.write(1, chunk)\n"
                   f"raise SystemExit({code})")
         return subprocess.Popen((sys.executable, "-B", "-c", script), **kwargs)
     return spawn
+
+
+def launching(*unit, client=b"", flood=0, started=True, code=0, late=False, hold=False):
+    """A launch as systemd-run --pipe gives it: the client's own diagnostics (sudo's, systemd-run's) on its stderr,
+    then the unit's output on stdout, the unit's stderr joined to it inside the unit (REACHED's exec 2>&1), led by its
+    start line when started (or after the unit's other output when late). flood: that many more bytes of client
+    stderr. hold: something keeps stderr open after the client ends."""
+    def spawn(argv, **kwargs):
+        marker = f"{argv[argv.index('-c') + 2]}\n".encode()
+        out = ([b"".join(unit) + marker] if late else [marker, *unit]) if started else list(unit)
+        script = ("import os, subprocess\n"
+                  + ("subprocess.Popen(('sleep', '30'), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+                     if hold else "")
+                  + f"os.write(2, {client!r})\nos.write(2, b'w' * {flood})\n"
+                  + f"for chunk in {out!r}: os.write(1, chunk)\nraise SystemExit({code})")
+        return subprocess.Popen((sys.executable, "-B", "-c", script), **kwargs)
+    return spawn
+
+
+WARNING = b"sudo: unable to resolve host guest: Name or service not known\n"
 
 
 def unit_in(argv):
@@ -52,7 +74,7 @@ def stalled(action=None, started=True):
 
 def stalled_reads():
     """_read_output for stalled() clients: the start line arrives, then the deadline passes."""
-    def read(child, deadline, capture):
+    def read(child, deadline, capture, diagnostics=None):
         if child.start_line:
             capture(child.start_line)
         return False
@@ -109,7 +131,7 @@ class TransientTests(unittest.TestCase):
         self.assertIn("--property=MemoryMax=1G", argv)
         for prop in BOUNDED_UNIT:
             self.assertIn(f"--property={prop}", argv)
-        self.assertEqual((options["stdout"], options["stderr"]), (subprocess.PIPE, subprocess.STDOUT))
+        self.assertEqual((options["stdout"], options["stderr"]), (subprocess.PIPE, subprocess.PIPE))
         self.assertEqual(set(options["env"]), {"PATH", "LANG"})
         unit = unit_of(spawn)
         self.assertEqual(units.verbs, [("show", unit), ("reset-failed", unit)])
@@ -209,7 +231,9 @@ class TransientTests(unittest.TestCase):
                     shell = subprocess.run(("/bin/sh", "-c", script, marker, "/bin/sh", "-c",
                                             f"kill -{signal} $PPID; sleep 0.2"), capture_output=True, text=True)
                     self.assertEqual(shell.returncode, status)
-                    self.assertEqual(killed.stdout, "start\n")
+                    # The shell's own report of the signal ("Terminated") joins the unit's output after the start line.
+                    self.assertTrue(killed.stdout.startswith("start\n"), killed.stdout)
+                    self.assertEqual(killed.stderr, "", "nothing reaches the client's own stderr")
         done = subprocess.run(("/bin/sh", "-c", engineer_systemd.REACHED, "start", "/bin/sh", "-c", "exit 7"))
         self.assertEqual(done.returncode, 7)
         # Through the launcher: systemd-run propagates 143, and the failed unit is still there to read.
@@ -310,6 +334,62 @@ class TransientTests(unittest.TestCase):
                                capture=chunks.append, run=Units(active="active", result="success"))
         self.assertEqual(result.status, "launchFailed")
         self.assertEqual(b"".join(chunks), b"partial")
+
+    def test_a_client_warning_before_the_start_line_changes_nothing_for_a_passing_or_failing_check(self):
+        # SUB-179 to-do 122: sudo warning on every call ("unable to resolve host") made every check launchFailed.
+        for code, result, tail in ((0, "success", b"ok\n"), (1, "exit-code", b"FAIL: a test\n")):
+            with self.subTest(code=code):
+                chunks = []
+                outcome = run_transient("fixture", (), ("true",), 2, run=Units(result=result, status=code),
+                                        spawn=launching(tail, client=WARNING, code=code), capture=chunks.append)
+                self.assertEqual((outcome.status, outcome.exit_code, b"".join(chunks)), ("exited", code, tail))
+                self.assertIsNone(outcome.client, "a run that started shows no client text")
+
+    def test_a_real_launch_failure_keeps_the_clients_message_bounded_and_safe(self):
+        message = b"Failed to start transient service unit: Access denied\x1b[31m\n"
+        outcome = run_transient("fixture", (), ("true",), 2, run=Units(), spawn=launching(client=message,
+                                                                                         started=False, code=1))
+        self.assertEqual(outcome.status, "launchFailed")
+        self.assertEqual(outcome.client, "Failed to start transient service unit: Access denied [31m")
+
+    def test_a_client_flooding_its_stderr_neither_blocks_nor_goes_past_the_bound(self):
+        chunks = []
+        outcome = run_transient("fixture", (), ("true",), 5, run=Units(), spawn=launching(b"ok\n", flood=1 << 20),
+                                capture=chunks.append)
+        self.assertEqual((outcome.status, b"".join(chunks)), ("exited", b"ok\n"))
+        failed = run_transient("fixture", (), ("true",), 5, run=Units(),
+                               spawn=launching(flood=1 << 20, started=False, code=1))
+        self.assertEqual(len(failed.client), engineer_systemd.CLIENT_BYTES)
+
+    def test_a_start_line_after_other_output_is_never_a_start(self):
+        outcome = run_transient("fixture", (), ("true",), 2, run=Units(), spawn=launching(b"fake\n", late=True))
+        self.assertEqual(outcome.status, "launchFailed")
+
+    def test_reading_ends_with_stdout_though_something_still_holds_stderr_open(self):
+        started = time.monotonic()
+        outcome = run_transient("fixture", (), ("true",), 20, run=Units(),
+                                spawn=launching(b"ok\n", client=WARNING, hold=True))
+        self.assertEqual(outcome.status, "exited")
+        self.assertLess(time.monotonic() - started, 10, "never waits for stderr's end of file")
+
+    def test_the_guard_joins_the_units_stderr_to_its_stdout_before_the_start_line(self):
+        ran = subprocess.run(("/bin/sh", "-c", engineer_systemd.REACHED, "MARK", "/bin/sh", "-c",
+                              'echo "out $1"; echo err >&2; exit 3', "x", "a b"), capture_output=True)
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (3, b"MARK\nout a b\nerr\n", b""))
+        self.assertLess(engineer_systemd.REACHED.index("exec 2>&1"), engineer_systemd.REACHED.index("printf"))
+
+    def test_client_text_stays_in_the_receipt_and_step_result_never_a_prompt(self):
+        from engineer_checks import CheckReceipt
+        from engineer_deployment_evidence import brief
+        from engineer_integrate import _check_batch
+        import engineer_repair
+        outcome = engineer_systemd.Outcome("launchFailed", None, 0.1, client="sudo: unable to resolve host guest")
+        receipt = CheckReceipt.of("kit", outcome, tail="")
+        self.assertEqual(receipt.wire()["client"], "sudo: unable to resolve host guest")
+        self.assertEqual(brief(receipt)["client"], "sudo: unable to resolve host guest", "the step's own result")
+        self.assertNotIn("resolve host", repr(_check_batch([receipt]).tails), "never the fork repair's prompt")
+        self.assertNotIn("resolve host", repr(engineer_repair.failure_diagnostics([brief(receipt)])),
+                         "never the deployment repair's prompt")
 
     def test_launch_failure_controls_no_unit(self):
         units = Units()
