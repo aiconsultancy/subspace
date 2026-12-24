@@ -69,6 +69,17 @@ On a shared VM coordinate one heavy job at a time unless the operator
 provides independent capacity. Include pushes with expensive hooks, large
 builds, full suites and database test runs. Continue light work in parallel.
 
+Light checks take no fleet lock and do not go through `fleet-job`. Light
+means known to be cheap end to end: targeted tests, lint, a single test
+module, or a type check only when it is incremental, not a cold workspace
+build. A push is light only when the repository's pre-push routing, where
+it has one, selects no project checks for that exact update and no other
+expensive hook runs. A branch that merged `main` is heavy. If unsure, treat
+it as heavy and use `fleet-job`. Never wrap anything in a raw flock on
+`/opt/subspace-fleet`, and keep every hook and check either way.
+
+$build_protocol
+
 1. Prepare the checkout and pin the head first. Crew ask their captain.
    $build_admission
 2. Before starting, check `uptime`, `nproc`, `free -h` and the ship's
@@ -79,17 +90,49 @@ builds, full suites and database test runs. Continue light work in parallel.
    The ship shares memory with its crew and reviewers. File cache counts
    too. Spare VM memory does not rule out ship throttling. Respect local
    stop limits. Defer extra reviews and cap build workers at the source.
-3. $build_lock
-   authorised Rust push from a branch with the correct upstream, use
-   `flock -n -E 75 --close /opt/subspace-fleet env CARGO_BUILD_JOBS=2 git push`.
-   Substitute the actual approved command and explicit destination when
-   needed. Keep normal hooks and all checks. This lock only coordinates
-   participants on the same filesystem. $build_busy
-   A child can also exit 75, so check whether it started. If the lock is
-   unavailable, coordinate directly through the rear admiral.
-4. $build_handoff Record the head, step, exit status, peak usage
-   if known and whether anything was published. Check for surviving jobs
-   before handing over. A closed task can leave a build running. If you
+3. Run each heavy check, build or suite through `fleet-job`, so the fleet
+   sees it in the job ledger. For example,
+   `fleet-job run --no-wait --label check:desktop-1a2b3c4 --head SHA -- env CARGO_BUILD_JOBS=2 make check`.
+   Put options before `--` and substitute the approved command. Crew add
+   `--crew ID`. `--ship-lock NAME` takes a lock local to your ship.
+   For an ordinary heavy Git push, run `git remote get-url --push --all REMOTE`
+   and require exactly one URL, which must be the approved push URL.
+   `refs/heads/BRANCH` must be the approved destination. Then, from a clean
+   checkout of the pinned branch at that head, run
+   `fleet-job push --no-wait --label push:project-1a2b3c4 --remote REMOTE --repo KEY --branch BRANCH --head SHA`.
+   From the URL and ref check until the push ends, the pusher must have
+   exclusive control of the checkout and of the Git configuration the push
+   reads: the repository's common config, which every linked worktree
+   shares, and the user-level config, which the captain and its crew share.
+   The captain keeps other tasks from changing remotes or `url.*` settings
+   until the push ends. Leave that checkout alone until the push ends: a
+   checkout that differs between snapshots taken before and after the push
+   is recorded as failed, so a change undone in between is not detected.
+   `skipped (already-landed)` proves only the remote SHA, not that the checks
+   passed. After `checkout-changed-during-push`, verify the remote SHA for
+   the pushed ref. Rerun the required checks for the pinned head in a clean
+   checkout, using `fleet-job run` if they are heavy. A captain that
+   delegates coding has its crew run the push. Heavy publication goes only
+   through `fleet-job push` at the pinned SHA. If it cannot be used, because
+   the URL or ref check fails, that exclusive control cannot be guaranteed or
+   the repository needs another publication route, do not push: crew tell
+   their captain, who asks in fleet command. `--signed` is refused for now,
+   as it publishes the checkout's HEAD, not a checked SHA.
+   Keep normal hooks and all checks, and never use `--no-verify`. The fleet
+   lock only coordinates participants on the same filesystem.
+   $build_lock
+   $build_busy
+   `--timeout SECONDS` limits only the wait for the locks, not the run. A
+   waiter that times out or is stopped exits 75 as `left-queue`, and a busy
+   ship or checkout lock acts like the fleet lock. A job can also exit 75
+   itself, so check its state in `fleet-job status`. A job outlives the
+   shell that started it: before retrying, check `fleet-job status` for the
+   earlier one. If `fleet-job` is unavailable, coordinate directly through
+   the rear admiral.
+4. $build_handoff
+   Record the head, step, exit status, peak usage if known and whether
+   anything was published. Check for surviving jobs before handing over.
+   A closed task can leave a build running. If you
    cannot safely stop your own abandoned job, report the process, checkout
    and task to the operator. After a resource stop, change conditions before
    retrying. Arrange a quiet window or approved runner for that exact head.

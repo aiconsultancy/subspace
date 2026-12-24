@@ -3654,18 +3654,25 @@ hierarchy (cgroup v2), which Ubuntu 24.04 and Debian 12 use.
 ### Scheduling heavy checks
 
 Captains and crew share a [build procedure](lib/roles/captain/TOOLS.md#shared-build-capacity).
-`sharedBuildCapacity` in `fleet.json` defaults to `"coordinated"`. The rear
-admiral grants slots for heavy work on the VM, and officers can also use the
-shared advisory lock.
+The installer renders its admission and recovery rules for the fleet's
+`sharedBuildCapacity` policy from one block (`build_protocol` in
+[`BUILD_CAPACITY`](lib/roles.py)) into both that procedure and the rear
+admiral's skill, so read them there rather than here. Heavy checks, builds,
+suites and pushes run through [`fleet-job`](#fleet-jobs), so each is in the
+ledger the rear admiral reads with `fleet-job status`. Light checks, known
+to be cheap end to end, take no lock; if unsure, work is heavy. Nothing is
+wrapped in a raw flock on `/opt/subspace-fleet`, and every hook and check
+still runs.
 
-Set `"sharedBuildCapacity": "flock"` on a Linux fleet to use the lock for
-routine heavy foreground jobs. Captains and crew check host and engine
-headroom, then use `flock -n -E 75 --close /opt/subspace-fleet` with the
-approved command. Keep working on light tasks if the lock is held and retry
-at the next check-in. The rear admiral handles conflicts and persistent
-pressure. Each operator must maintain the same lock path across the fleet.
-Reduce parallel build workers when several linkers could exhaust a ship's
-memory allowance.
+`"sharedBuildCapacity": "coordinated"`, the default, has the rear admiral
+grant one active slot at a time in fleet command. On a Linux fleet,
+`"sharedBuildCapacity": "flock"` is meant to let the lock itself admit
+routine heavy foreground jobs. Until SUB-181 to-do 82dcef20 lands, though,
+a flock fleet admits heavy jobs exactly as a coordinated one, as the
+block's interim note says; lock-only admission and automatic queueing of a
+holder's own jobs return with it. Each operator must maintain the same lock
+path across the fleet. Reduce parallel build workers when several linkers
+could exhaust a ship's memory allowance.
 
 ### How the installer sizes them
 
