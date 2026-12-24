@@ -2890,6 +2890,20 @@ protections and refuses a changed head SHA. Crew hand the PR and head SHA back
 to their captain. The helper refuses merges from crew worktrees. Crew still
 share the captain's Linux user and GitHub App.
 
+**Chief Engineer pull requests.** If the Engineer publishes updates to a
+private deployment repository, append it to `repositories` so the captain
+has a checkout. Keep the existing first repository. In `githubPolicy`, set
+`captainMergeTargets` for the deployment repository to its protected branch
+and add the Engineer App to that repository's `peerMergeAuthors` list.
+The Engineer's publication settings alone do not enable a captain to merge.
+
+Have the publisher send the PR number and head commit to an independent
+captain. The captain checks the proposed versions, local changes, reviews
+and CI, then uses the officer command above in the deployment checkout.
+Verify that the PR author and merger are different Apps and that each
+fleet reports the merged versions. The merge settings do not schedule
+reviews or install updates by themselves.
+
 ### Workflow file pushes
 
 GitHub refuses a push that creates or changes a file under
