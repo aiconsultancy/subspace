@@ -29,7 +29,7 @@ describe("Inbox", () => {
     const user = userEvent.setup();
 
     await screen.findByRole("link", { name: /^Inbox\s*6\s*unread$/u });
-    await main().findByRole("button", { name: mention });
+    await main().findByRole("link", { name: mention });
     await user.click(main().getByRole("button", { name: /^People/u }));
     await user.click(main().getByRole("button", { name: /^Mentions/u }));
 
@@ -56,9 +56,9 @@ describe("Inbox", () => {
     await user.click(
       main().getByRole("button", { name: /^Mentions/u, pressed: true }),
     );
-    await main().findByRole("button", { name: agent });
-    await main().findByRole("button", { name: reply });
-    expect(main().queryByRole("button", { name: mention })).toBeNull();
+    await main().findByRole("link", { name: agent });
+    await main().findByRole("link", { name: reply });
+    expect(main().queryByRole("link", { name: mention })).toBeNull();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
@@ -100,11 +100,11 @@ describe("Inbox", () => {
     await screen.findByRole("main");
     const user = userEvent.setup();
 
-    await main().findByRole("button", { name: mention });
-    expect(main().queryByRole("button", { name: reply })).toBeNull();
+    await main().findByRole("link", { name: mention });
+    expect(main().queryByRole("link", { name: reply })).toBeNull();
     await user.click(main().getByRole("button", { name: "Show more" }));
-    await main().findByRole("button", { name: reply });
-    expect(main().getByRole("button", { name: mention })).toBeVisible();
+    await main().findByRole("link", { name: reply });
+    expect(main().getByRole("link", { name: mention })).toBeVisible();
   });
 
   it("opens a decision and focuses the reply inside its expanded thread", async () => {
@@ -113,7 +113,7 @@ describe("Inbox", () => {
     await screen.findByRole("main");
     await userEvent
       .setup()
-      .click(await main().findByRole("button", { name: reply }));
+      .click(await main().findByRole("link", { name: reply }));
     await screen.findByRole("heading", { name: "D-00042-PLAT", level: 1 });
 
     const comment = await main().findByText(
@@ -130,7 +130,7 @@ describe("Inbox", () => {
     await screen.findByRole("main");
     await userEvent
       .setup()
-      .click(await main().findByRole("button", { name: agent }));
+      .click(await main().findByRole("link", { name: agent }));
     await screen.findByRole("heading", { name: "PLAT-31", level: 1 });
 
     const comment = await main().findByText(
@@ -144,7 +144,7 @@ describe("Inbox", () => {
     const { live } = await renderLive("/inbox", { persona: "contributor" });
     await screen.findByRole("main");
 
-    await main().findByRole("button", { name: mention });
+    await main().findByRole("link", { name: mention });
     await waitFor(() => {
       expect(live.watched()).toContain("PLAT");
     });

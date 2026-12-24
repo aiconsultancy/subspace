@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useRef } from "react";
 
@@ -23,6 +24,22 @@ function DecisionKey({ id }: { readonly id: string }) {
   return decision.isError ? null : decision.data?.identifier;
 }
 
+function notificationLink(item: NotificationItem) {
+  if (item.decisionId)
+    return {
+      to: "/decisions/$decisionId",
+      params: { decisionId: item.decisionId },
+    } as const;
+
+  if (item.issueId)
+    return {
+      to: "/issues/$issueKey",
+      params: { issueKey: item.issueId },
+    } as const;
+
+  return null;
+}
+
 export function InboxRow({
   item,
   selected,
@@ -37,13 +54,15 @@ export function InboxRow({
   readonly onSelect: () => void;
   readonly item: NotificationItem;
   readonly busy: boolean;
-  readonly onOpen: () => void;
+  readonly onOpen: (newTab: boolean) => void;
   readonly onRead: () => void;
 }) {
   const ref = useRef<HTMLLIElement>(null);
   const near = useNearViewport(ref, true);
   const sender = actor ?? (item.actorKind === "human" ? "Person" : "Agent");
   const action = item.isRead ? "Mark unread" : "Mark read";
+
+  const target = notificationLink(item);
 
   return (
     <li
@@ -81,14 +100,32 @@ export function InboxRow({
             <span className="font-semibold text-primary">Unread</span>
           )}
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onOpen}
-          className="max-w-full rounded-sm text-left font-semibold wrap-anywhere text-strong hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
-        >
-          {item.title}
-        </button>
+        {target ? (
+          <Link
+            to={target.to}
+            params={target.params}
+            hash={item.commentId === null ? "" : `comment-${item.commentId}`}
+            preload={false}
+            onClick={(event) => {
+              if (event.altKey) return;
+
+              const elsewhere =
+                event.metaKey || event.ctrlKey || event.shiftKey;
+
+              if (!elsewhere || busy) event.preventDefault();
+
+              if (!busy) onOpen(elsewhere);
+            }}
+            onAuxClick={(event) => {
+              if (event.button === 1 && !busy) onOpen(true);
+            }}
+            className="max-w-full rounded-sm text-left font-semibold wrap-anywhere text-strong underline underline-offset-2 hover:text-primary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+          >
+            {item.title}
+          </Link>
+        ) : (
+          <span>{item.title}</span>
+        )}
         <p className="text-sm wrap-anywhere text-muted-foreground">
           {item.body}
         </p>

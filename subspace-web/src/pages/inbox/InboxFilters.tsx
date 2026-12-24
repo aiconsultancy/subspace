@@ -27,7 +27,11 @@ export function InboxFilters({
   importantCount,
   busy,
   onChange,
+  onClear,
+  filtered,
 }: {
+  readonly filtered: boolean;
+  readonly onClear: () => void;
   readonly count: number | null;
   readonly importantCount: number | null;
   readonly busy: boolean;
@@ -90,6 +94,18 @@ export function InboxFilters({
           }}
         >
           Important {importantCount}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-disabled={!filtered}
+          className="aria-disabled:opacity-50"
+          onClick={() => {
+            if (filtered) onClear();
+          }}
+        >
+          Clear filters
         </Button>
       </div>
       <fieldset
