@@ -64,6 +64,7 @@ SCHEDULES = {
     "killed-after-import": [("after-import", "kill"), (None, None), (None, None)],
     "killed-after-seal": [("after-seal", "kill"), (SHORT, None)],  # The short run must use the sealed result.
     "deployment-killed-mid": [("mid", "stop"), (None, None), (None, None)],
+    "deployment-killed-after-import": [("after-import", "kill"), (None, None), (None, None)],
     "deployment-killed-after-seal": [("after-seal", "kill"), (SHORT, None)],
 }
 CASES = tuple(SCHEDULES)
@@ -316,7 +317,7 @@ def child(case, work):
     def imported(self, prompt, metadata):
         patch = read(self, prompt, metadata)
         (work / "paused").write_text("after-import")
-        pause()  # Killed here by the root side, before the retest commit.
+        pause()  # Killed here by the root side, before its commit: the fork's retest commit, or add_fix's.
         return patch
 
     def sealed(self, attempt, prompt):
@@ -545,7 +546,8 @@ class Fixture:
     def planner_run(self, case, work, pause=None, how=None):
         """One planner run. pause: where its pass stops (SCHEDULES); how: then SIGKILL ("kill") or systemctl stop
         ("stop") at that point: "mid" while its repair's model runs (marked started), "after-seal" once the unit has
-        ended and sealed but before the planner reads it, "after-import" once the patch was imported."""
+        ended and sealed but before the planner reads it, "after-import" once the patch was read, before its
+        commit (the fork's retest commit, or the deployment's add_fix)."""
         self.planner_unit(case, work, pause)
         # A blocking start: its exit is the oneshot's result, even if systemd unloads the unit straight after.
         start = subprocess.Popen((SYSTEMCTL, "start", "--", UNIT), stdout=subprocess.DEVNULL,
@@ -674,6 +676,9 @@ def expect(name, results):
     elif name == "deployment-killed-mid":
         ok = (len(results) == 2 and all(result["repairs"] == 1 for result in results) and last["launches"] == 1
               and last["pulls"] == 0 and last["result"]["state"] == "failed")
+    elif name == "deployment-killed-after-import":  # Replayed with no second launch, branch or pull request.
+        ok = len(results) == 2 and all(result["repairs"] == 1 and result["launches"] == 1 and result["pulls"] == 1
+                                       and result["result"]["state"] == "waiting" for result in results)
     else:
         ok = (len(results) == 1 and last["repairs"] == 1 and last["launches"] == 1 and last["pulls"] == 1
               and last["result"]["state"] == "waiting")

@@ -33,7 +33,7 @@ def killed():
 
 
 class GuestPassTests(unittest.TestCase):
-    def passes(self, case, *, between=None):
+    def passes(self, case, *, between=None, pause=killed):
         """Every planner run of case's schedule as one pass each, killed where the schedule says."""
         with tempfile.TemporaryDirectory() as folder:
             work, scratch = Path(folder) / "work", Path(folder) / "pairs"
@@ -52,7 +52,7 @@ class GuestPassTests(unittest.TestCase):
                            "GUEST_APP": str(Path(repair.__file__).resolve().parents[1])}
             fork, deployment = guest.guest_classes()
             with patch.dict(os.environ, environment), patch.object(fork, "make_worker", worker), \
-                    patch.object(deployment, "make_worker", worker), patch.object(guest, "pause", killed), \
+                    patch.object(deployment, "make_worker", worker), patch.object(guest, "pause", pause), \
                     patch.object(guest, "repair_runner", lambda case: LocalRunner(case.model)), \
                     patch.object(tests, "BOOT", BOOT_ID.read_text().strip()):  # This host's, as on a guest.
                 for number, (pause, how) in enumerate(guest.SCHEDULES[case]):
@@ -73,6 +73,32 @@ class GuestPassTests(unittest.TestCase):
             with self.subTest(case=case):
                 results = self.passes(case)
                 self.assertIsNone(guest.expect(case, results), results)
+
+    def test_the_deployment_import_pause_comes_after_the_patch_is_read_and_before_its_commit(self):
+        applied, at_pause = [], []
+        apply_patch = repair.apply_patch
+
+        def counted(tree, patch):
+            applied.append(len(patch))
+            return apply_patch(tree, patch)
+
+        def paused():
+            at_pause.append(len(applied))
+            raise KeyboardInterrupt
+
+        read = repair.ModelRepair.read_patch
+
+        def reading(self, prompt, metadata):
+            patch = read(self, prompt, metadata)
+            at_pause.append("read")
+            return patch
+
+        with patch.object(repair, "apply_patch", counted), patch.object(repair.ModelRepair, "read_patch", reading):
+            results = self.passes("deployment-killed-after-import", pause=paused)
+        self.assertEqual(at_pause[:2], ["read", 0], "read, then paused, with nothing applied or committed yet")
+        self.assertEqual(len(applied), 1, "applied once, by the next run, from the sealed patch; the run after "
+                                          "finds it published")
+        self.assertIsNone(guest.expect("deployment-killed-after-import", results), results)
 
     def test_a_planner_pass_runs_from_the_guest_layout_in_a_bare_environment(self):
         # The pass imports every fixture from src/, whose lib/ is the app root's: past every import and the
