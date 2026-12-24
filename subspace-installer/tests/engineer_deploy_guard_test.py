@@ -1032,6 +1032,57 @@ class Closing(GuardFixture):
         self.assertEqual(after, (None, False, False, False), "ended once settled: no second section")
         self.assertEqual((self.contend(0), self.contend(1)), (True, True), "released with the lease")
 
+    def closing_at_admission(self, when, refusal=None):
+        """Lease.admitted patched to close the guard on the owner's thread, as a signal handler between bytecodes
+        could, just before (or after) the real admission. With refusal "exit" the lease then exits, so admits
+        nothing; with "refused" admission is simply refused, the lease still current."""
+        admitted, seen = reapplier.Lease.admitted, []
+
+        def at_admission(lease, acquisition):
+            if when == "before" and not seen:
+                seen.append(self.guard.close())
+                if refusal == "exit":
+                    lease.__exit__()  # Returns at once: the section's pin releases the locks as it unwinds.
+                elif refusal == "refused":
+                    return False
+            answer = admitted(lease, acquisition)
+            if when == "after" and not seen:
+                seen.append(self.guard.close())
+            return answer
+        return patch.object(reapplier.Lease, "admitted", at_admission)
+
+    def test_an_owner_close_just_before_or_after_admission_either_runs_nothing_or_settles(self):
+        for when in ("before", "after"):
+            with self.subTest(when=when, how="guarded"):
+                self.setUp()
+                with self.held() as guard:
+                    token, ran = guard.lease(), []
+                    with self.closing_at_admission(when):
+                        result = guard.guarded(token, GENERATION, lambda: ran.append(guard.lease()) or True)
+                    self.assertIn((result, ran), ((True, [token]), (False, [])), "never work on a closed guard")
+                    self.assertIsNone(guard.lease(), "and ended afterwards")
+            with self.subTest(when=when, how="tick"):
+                self.setUp()
+                with self.closing_at_admission(when), self.held() as guard:
+                    outcome = tick(self.db, self.deploy, Ports(guard, self.installation, Identities()),
+                                   clock=self.clock)
+                    ended = guard.lease()
+                self.assertIs(outcome, Outcome.MIGRATING)
+                self.assertEqual((self.step(), len(self.installation.applied), ended),
+                                 (("done", self.installation.applied[0]), 1, None), "settled, then ended")
+
+    def test_a_close_deferred_at_admission_still_ends_the_guard_when_admission_is_refused(self):
+        for refusal in ("exit", "refused"):
+            with self.subTest(refusal=refusal):
+                self.setUp()
+                before = self.journal()
+                with self.closing_at_admission("before", refusal), self.held() as guard:
+                    token, ran = guard.lease(), []
+                    self.assertFalse(guard.guarded(token, GENERATION, lambda: ran.append(1)))
+                    self.assertEqual((ran, guard.lease(), guard._active), ([], None, None), "nothing ran; ended")
+                self.assertEqual((self.journal(), self.installation.applied), (before, []))
+                self.assertEqual((self.contend(0), self.contend(1)), (True, True))
+
     def test_close_is_idempotent_and_held_ends_the_guard_when_its_body_raises(self):
         with self.held() as guard:
             guard.close()
