@@ -1,0 +1,101 @@
+import { expect, test } from "bun:test";
+import {
+  coverage,
+  requirements,
+  qualityDigest as quality,
+  pairedDigest,
+} from "../check-review-clearance/review.ts";
+
+const source = "https://github.com/example/navigation/pull/42";
+const scope = { target: "main", head: "a".repeat(40), mergeBase: "b".repeat(40) };
+const pair = requirements(pairedDigest);
+const receipt = (requirement) => ({
+  ...scope,
+  source,
+  requirement,
+  session: requirement,
+  independent: true,
+  readOnly: true,
+  effort: "high",
+  verdict: "clear",
+  openFindings: [],
+  decisionsRecorded: true,
+});
+const [sol, opus] = pair.map(receipt);
+const check = (rows, complete = true) => coverage(pair, scope, source, rows, complete);
+
+test("only recognised target policies can be evaluated", () => {
+  expect(requirements("unrecognised")).toBeNull();
+  expect(requirements(quality)).toEqual(["thermo"]);
+  expect(requirements(quality, true)).toEqual(["thermo", ...pair]);
+});
+
+test("both independent reviews must be complete", () => {
+  expect(check([sol, opus]).status).toBe("covered");
+  expect(check([sol, opus, { requirement: sol.requirement }]).status).toBe("unknown");
+  expect(check([sol, opus], false).status).toBe("unknown");
+  expect(check([sol])).toMatchObject({
+    status: "unknown",
+    reviews: [{ status: "covered" }, { status: "missing" }],
+  });
+});
+
+test("each part of the reviewed range must match", () => {
+  for (const change of [
+    { target: "next" },
+    { head: "c".repeat(40) },
+    { mergeBase: "d".repeat(40) },
+  ]) {
+    const result = check([sol, { ...opus, ...change }]);
+    expect(result.status).toBe("unknown");
+    expect(result.reviews[1].status).toBe("stale");
+  }
+});
+
+test("withdrawn and incomplete reviews cannot clear the pair", () => {
+  expect(check([sol, opus, { ...opus, superseded: true }]).reviews[1].status).toBe("superseded");
+  for (const change of [
+    { source: source + "1" },
+    { session: " " + sol.session },
+    { session: sol.session },
+    { session: " " },
+    { independent: false },
+    { readOnly: false },
+    { effort: "medium" },
+    { verdict: undefined },
+    { head: undefined },
+    { openFindings: undefined },
+    { decisionsRecorded: false, openFindings: ["P2"] },
+  ])
+    expect(check([sol, { ...opus, ...change }]).status).toBe("unknown");
+});
+
+test("current blockers win even with missing evidence", () => {
+  const hold = { ...sol, verdict: "blocked" };
+  expect(check([{ ...hold, source: undefined }, sol, opus]).status).toBe("blocked");
+  expect(check([{ ...hold, requirement: "thermo" }, sol, opus]).status).toBe("blocked");
+  expect(check([hold, sol, opus]).status).toBe("blocked");
+  const prior = { ...hold, source: source + "#issuecomment-1" };
+  expect(check([prior, { ...sol, target: "other" }, opus]).reviews[0]).toMatchObject({
+    status: "blocked",
+    source: prior.source,
+  });
+  expect(check([{ ...hold, superseded: true }, sol, opus]).status).toBe("covered");
+  for (const finding of ["P0", "P1"])
+    expect(check([{ ...sol, openFindings: [finding] }], false).status).toBe("blocked");
+  expect(check([sol, opus, { ...sol, verdict: "blocked" }]).status).toBe("blocked");
+  expect(check([{ ...sol, openFindings: ["P2", "P3"] }, opus]).status).toBe("covered");
+});
+
+test("a revision change does not resolve an earlier blocker", () => {
+  for (const change of [
+    { target: "next" },
+    { head: "c".repeat(40) },
+    { mergeBase: "d".repeat(40) },
+  ]) {
+    const old = { ...sol, ...change, openFindings: ["P1"] };
+    expect(check([sol, opus, { ...sol, ...change }]).status).toBe("covered");
+    expect(check([old, sol, opus]).status).toBe("blocked");
+    expect(check([{ ...old, superseded: true }, sol, opus]).status).toBe("covered");
+  }
+});

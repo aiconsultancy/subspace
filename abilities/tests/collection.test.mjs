@@ -9,6 +9,7 @@ import { mcpEvidenceFixture } from "../../subspace-api/tests/mcp-evidence-fixtur
 const source = join(import.meta.dir, "..");
 const suco = join(source, "node_modules/suco/src/main.ts");
 const reads = [
+  "check-review-clearance",
   "prepare-issue-work",
   "read-subspace-issue",
   "find-subspace-issues",
@@ -565,3 +566,90 @@ test("selective ensure pages through matches and retries only idempotent creates
     rmSync(home, { recursive: true, force: true });
   }
 }, 60000);
+
+test("installed review check uses only pinned GitHub reads and rejects movement", async () => {
+  const home = mkdtempSync(join(tmpdir(), "suco-reviews-"));
+  try {
+    const { cli, revision } = collection(home);
+    await cli({}, "add", revision, "check-review-clearance");
+    // Match only the expected GETs. No real CLI, network, tokens or local checkout.
+    writeFileSync(
+      join(home, "gh"),
+      `#!/bin/sh
+set -eu
+echo "$*" >>"$HOME/calls"
+test "$1 $2 $3 $4 $5" = "api --hostname github.com --method GET"
+case "$6" in
+  repos/example/navigation/pulls/42)
+    head=${"a".repeat(40)}
+    if test -f "$HOME/read-$MODE" && test "$MODE" = move; then head=${"d".repeat(40)}; fi
+    touch "$HOME/read-$MODE"
+    echo '{"state":"open","head":{"sha":"'"$head"'"},"base":{"ref":"release/test","sha":"${"e".repeat(40)}"}}';;
+  repos/example/navigation/git/ref/heads/release/test)
+    echo '{"object":{"sha":"${"b".repeat(40)}"}}';;
+  repos/example/navigation/compare/${"b".repeat(40)}...${"a".repeat(40)}?per_page=1)
+    echo '{"merge_base_commit":{"sha":"${"c".repeat(40)}"}}';;
+  repos/example/navigation/contents/AGENTS.md?ref=${"b".repeat(40)})
+    if test "$MODE" = unavailable; then exit 1; fi
+    if test "$MODE" = known; then
+      echo '{"type":"file","encoding":"base64","content":"${readFileSync(join(source, "../AGENTS.md")).toString("base64")}"}'
+      exit 0
+    fi
+    echo '{"type":"file","encoding":"base64","content":"bmV3IHBvbGljeQ=="}';;
+  *) exit 2;;
+esac
+`,
+      { mode: 0o700 },
+    );
+    const run = (mode, evidence = {}) =>
+      cli(
+        { PATH: home + ":/bin:/usr/bin", MODE: mode },
+        "run",
+        "example/check-review-clearance",
+        "--input",
+        JSON.stringify({ repository: "example/navigation", pullRequest: 42, ...evidence }),
+      );
+    const report = await run("normal");
+    expect(report).toMatchObject({
+      status: "unknown",
+      revision: {
+        head: "a".repeat(40),
+        target: "release/test",
+        targetCommit: "b".repeat(40),
+        mergeBase: "c".repeat(40),
+      },
+    });
+    expect(
+      (
+        await run("known", {
+          complete: true,
+          receipts: [
+            {
+              requirement: "thermo",
+              session: "fixture",
+              source: "https://github.com/example/navigation/pull/42",
+              independent: true,
+              verdict: "clear",
+              openFindings: [],
+              decisionsRecorded: true,
+              head: report.revision.head,
+              target: report.revision.target,
+              mergeBase: report.revision.mergeBase,
+            },
+          ],
+        })
+      ).status,
+    ).toBe("covered");
+    expect(report.reason).toContain("Unrecognised");
+    expect((await run("move")).reason).toContain("moved");
+    expect((await run("unavailable")).status).toBe("unknown");
+    const calls = readFileSync(join(home, "calls"), "utf8").trim().split("\n");
+    expect(
+      calls.every((call) =>
+        call.startsWith("api --hostname github.com --method GET repos/example/navigation/"),
+      ),
+    ).toBe(true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30000);

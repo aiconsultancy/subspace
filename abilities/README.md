@@ -1,11 +1,12 @@
 # Use Subspace with Suco
 
-The optional collection exposes six reads and six writes. It uses the Subspace
-API directly. Keep the [Subspace plugin](../agent-skills/README.md) for sign-in,
+The optional collection exposes seven reads and six writes. Tracker abilities use
+the Subspace API directly. Review clearance uses the local GitHub CLI. Keep the [Subspace plugin](../agent-skills/README.md) for sign-in,
 cards, evidence and IRC.
 
 | Ability                   | Result                                                |
 | ------------------------- | ----------------------------------------------------- |
+| `check-review-clearance`  | Independent review coverage for an open GitHub PR     |
 | `prepare-issue-work`      | Issue briefing, dependencies, decisions and rules     |
 | `find-subspace-projects`  | Projects, status and latest health                    |
 | `find-subspace-issues`    | Issues filtered by project, text, tracker or assignee |
@@ -66,6 +67,60 @@ to continue a page (`more`) or open an omitted thread (`threadLimit`).
 For errors, check the tag and any HTTP status. Each decision has a `kind` and a
 `value`. A `summary` means the `detail` read failed. Check the gap before
 relying on that status.
+
+## Check independent review coverage
+
+Use a signed-in GitHub CLI with read access. Start without receipts to get the
+current range, policy link and missing requirements.
+
+```sh
+suco run aiconsultancy/check-review-clearance --input '{"repository":"example/navigation","pullRequest":42}'
+```
+
+The ability makes GET requests to GitHub.com for the open PR, actual target
+ref, merge base and target commit's root `AGENTS.md`. It rechecks the head
+and target before returning. It recognises two exact Subspace policy snapshots
+listed in [review.ts](check-review-clearance/review.ts). Exact file hashes
+avoid silently accepting a new rule. Even a prose edit requires a fresh
+policy check. One requires an independent
+`thermo` quality review. The other requires `gpt-6.2-sol` and
+`claude-opus-5-5` in distinct read-only sessions at high effort or higher.
+Set `requirePair` to true to apply the model pair alongside a quality review
+when your instructions require both. Unrecognised or changed policies,
+missing data and moving revisions give `unknown`. Check exemptions manually.
+
+Verify the review records and session metadata separately. The ability
+checks the evidence you supply. It cannot authenticate reviewer identities
+or establish independence from the PR text. Pass a `receipts` array, oldest
+first, for this PR only. Every unresolved blocker counts, even with missing
+provenance or outside the required set. For example, a verified
+entry for the model pair could look like this.
+
+```json
+{
+  "requirement": "gpt-6.2-sol",
+  "source": "https://github.com/example/navigation/pull/42#issuecomment-123",
+  "session": "review-session-1",
+  "independent": true,
+  "readOnly": true,
+  "effort": "high",
+  "target": "main",
+  "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "mergeBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "verdict": "clear",
+  "openFindings": [],
+  "decisionsRecorded": true
+}
+```
+
+Use the reviewed range from the evidence. A `source` points to the PR
+description or a fragment on that PR. Record unresolved severity labels
+(P0 to P3) in `openFindings`. A `blocked` verdict or remaining P0/P1 blocks
+coverage. A new revision does not retire a blocker. Set `superseded` to true
+on a replaced receipt only after verifying the
+replacement and any resolutions. Set `complete` to true only after checking
+the entire review history. A `covered` result concerns review evidence alone.
+The ability never approves, merges, posts comments or checks CI.
 
 ## Migrate callers
 
