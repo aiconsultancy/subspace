@@ -267,6 +267,81 @@ class DeploymentUpdateTest(Fixture):
         self.assertEqual([receipt.name for receipt in prepared.receipts[:3]],
                          ["update-pins-subspace", "update-pins-stargate", "agent-kit"])
 
+    def kit_pin(self):
+        """A Subspace commit with the files the template's agent kit syncs (one over KIT_BLOB_LIMIT), a small file
+        and a large one outside agent-skills/."""
+        files = {"agent-skills/skills/subspace-irc/SKILL.md": "irc\n",
+                 "agent-skills/claude/subspace-tracker/SKILL.md": "claude tracker\n",
+                 "agent-skills/codex/subspace-tracker/SKILL.md": "codex tracker\n",
+                 "agent-skills/bin/subspace_irc.mjs": "// irc\n" + "x" * (80 << 10) + "\n",
+                 "agent-skills/bin/subspace_token.mjs": "// token\n",
+                 "README.md": "a small file\n",
+                 "docs/large.txt": "y" * (100 << 10) + "\n"}
+        return self.fx.commit_files(self.fx.subspace_oss, files, "docs: the agent kit's files"), files
+
+    def test_the_subspace_pin_is_one_commit_its_small_files_and_the_whole_agent_kit(self):
+        # SUB-179: the agent kit read a full-history checkout of Subspace (about 1.2 GB) from the planner's tmpfs.
+        commit, files = self.kit_pin()
+        store = self.sources["subspace"]
+        before = git("config", "--list", "--local", cwd=store), git("for-each-ref", cwd=store)
+        deployment, _ = self.store(self.remote)
+        source = deployment.subspace_checkout(self.workdir(), move(commit, self.fx.st2))
+        self.assertEqual((git("config", "--list", "--local", cwd=store), git("for-each-ref", cwd=store)), before,
+                         "the work store's configuration and refs are unchanged")
+        self.assertFalse((source / "agent-skills").exists() or (source / "README.md").exists(), "no work tree")
+        read = lambda *args: subprocess.run(("git", *args), cwd=source, capture_output=True, text=True)
+        self.assertEqual(read("cat-file", "-e", f"{commit}^{{commit}}").returncode, 0)
+        self.assertEqual(read("ls-tree", "--name-only", f"{commit}:agent-skills/bin").stdout,
+                         "subspace_irc.mjs\nsubspace_token.mjs\n")
+        for path in ("agent-skills/bin/subspace_irc.mjs", "README.md"):
+            self.assertEqual(read("show", f"{commit}:{path}").stdout, files[path], path)
+        large = read("show", f"{commit}:docs/large.txt")
+        self.assertNotEqual(large.returncode, 0, "a large file outside the kit fails closed")
+        self.assertNotIn("promisor", large.stderr, "and nothing is fetched for it")
+        self.assertNotEqual(read("cat-file", "-e", f"{commit}^").returncode, 0, "no history")
+        self.assertNotIn("remote.", read("config", "--list", "--local").stdout, "nothing to fetch more from")
+        self.assertEqual(deployment.unprovided(source, commit), ["docs/large.txt"])
+
+    def test_the_templates_agent_kit_syncs_from_the_pin_and_names_a_file_it_was_not_given(self):
+        commit, files = self.kit_pin()
+        kit = (Path(__file__).resolve().parents[2] / "deployment-repo/template/scripts/agent-kit.py").read_text()
+        self.fx.commit_files(self.remote, {"scripts/agent-kit.py": kit}, "chore: the template's agent kit")
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, move(commit, self.fx.st2, "", "v0.2.0"), self.workdir())
+        self.assertEqual(self.shown(deployment, prepared.commit, "agent-kit/bin/subspace_irc.mjs"),
+                         files["agent-skills/bin/subspace_irc.mjs"].rstrip("\n"))
+        self.assertEqual(self.shown(deployment, prepared.commit, ".claude/skills/subspace-irc/SKILL.md"), "irc")
+
+        later = kit.replace('"agent-skills/skills/subspace-irc/SKILL.md",\n', '"docs/large.txt",\n', 1)
+        self.assertNotEqual(later, kit)
+        self.fx.commit_files(self.remote, {"scripts/agent-kit.py": later}, "chore: a later kit reads elsewhere")
+        deployment, base = self.store(self.remote)
+        with self.assertRaisesRegex(DeployRepoError, r"the release's agent kit reads docs/large\.txt, which this "
+                                                     "planner does not provide"):
+            deployment.prepare(base, move(commit, self.fx.st2, "", "v0.2.0"), self.workdir())
+        # A lookup that fails itself leaves the kit's own failure as it was.
+        unexplained = {}
+        for name, effect in (("no file", [[]]), ("lookup", DeployRepoError("could not list the pin"))):
+            with patch.object(DeploymentStore, "unprovided", side_effect=effect), \
+                    self.assertRaises(DeployRepoError) as raised:
+                deployment.prepare(base, move(commit, self.fx.st2, "", "v0.2.0"), self.workdir())
+            unexplained[name] = type(raised.exception), str(raised.exception), raised.exception.receipt.name
+        self.assertEqual(unexplained["lookup"], unexplained["no file"])
+        self.assertNotIn("does not provide", unexplained["lookup"][1])
+
+    def test_a_tag_mirror_holds_the_tagged_commit_object_alone(self):
+        # SUB-179: the mirror update-pins.py lists tags from held the pin's full history, as large as the work store.
+        commit, _ = self.kit_pin()
+        store = self.sources["subspace"]
+        before = git("config", "--list", "--local", cwd=store), git("for-each-ref", cwd=store)
+        deployment, _ = self.store(self.remote)
+        mirror = deployment.tag_mirror(self.workdir(), "subspace", Pin(commit, tag("1.2.0")))
+        self.assertEqual((git("config", "--list", "--local", cwd=store), git("for-each-ref", cwd=store)), before)
+        self.assertEqual(git("ls-remote", "--tags", str(mirror)), f"{commit}\trefs/tags/{tag('1.2.0')}")
+        self.assertEqual(git("cat-file", "--batch-all-objects", "--batch-check=%(objecttype)", cwd=mirror), "commit",
+                         "no trees, no files, no history")
+        self.assertNotIn("remote.", git("config", "--list", "--local", cwd=mirror), "nothing to fetch more from")
+
     def test_nothing_to_change_makes_no_commit_and_bad_pins_stop_the_update(self):
         deployment, base = self.store(self.remote)
         same = move(self.fx.base, self.fx.st1, tag("1.0.0"), "v0.1.0")

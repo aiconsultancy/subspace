@@ -71,6 +71,15 @@ RECLAIM_SECONDS = 60
 DEPLOYMENT_FILE_BYTES = 32 << 20
 DEPLOYMENT_TREE_BYTES = 128 << 20
 COPY_CHUNK = 1 << 20
+# What the agent kit is given of the new Subspace pin: one commit, its trees, every file under KIT_BLOB_LIMIT bytes
+# anywhere (so a later release's kit that reads a small file elsewhere still works), and every file under KIT_ROOT
+# whatever its size. Nothing more is fetched later: another file fails closed, offline (UNPROVIDED).
+KIT_ROOT = "agent-skills"
+KIT_BLOB_LIMIT = 64 << 10
+# The work store's own upload-pack, allowed to serve a filtered and exact fetch to this one local fetch only.
+LOCAL_UPLOAD_PACK = "git -c uploadpack.allowFilter=true -c uploadpack.allowAnySHA1InWant=true upload-pack"
+UNPROVIDED = ("the release's agent kit reads {path}, which this planner does not provide: it gives the kit only files "
+              "under {limit} bytes and everything under {root}/. Update the Chief Engineer before this release.")
 
 
 def reclaim_as_root(path, *, spawn=subprocess.Popen, run=command):
@@ -695,13 +704,13 @@ class DeploymentStore:
 
     def tag_mirror(self, workdir, name, pin):
         """A bare repository in workdir holding only the pin's commit, tagged with its release, for update-pins.py
-        to resolve offline."""
+        to resolve offline: the commit object alone, with no history, trees or files (fetch_local)."""
         mirror = workdir / "tags" / f"{name}.git"
         mirror.parent.mkdir(mode=0o750, exist_ok=True)
         objects = self.objects(mirror)
         checked_git(objects, "init", "--quiet", "--bare", what=f"start the {name} tag mirror")
-        checked_git(objects, "fetch", "--quiet", "--no-tags", "--", str(self.sources[name]), pin.commit,
-                    what=f"fetch {pin.commit[:12]}")
+        # update-pins.py only lists the mirror's tags (ls-remote), so the commit object is all it needs.
+        self.fetch_local(objects, name, (pin.commit,), "tree:0", what=f"fetch {pin.commit[:12]}")
         checked_git(objects, "tag", "--", pin.release, pin.commit, what=f"tag {name} {pin.release}")
         self.share(mirror.parent)
         return mirror
@@ -755,23 +764,67 @@ class DeploymentStore:
                              "--exclude-standard", "-z", what="list the ignored files")
         return sorted(filter(None, listed.split("\0")))
 
+    def fetch_local(self, objects, name, wants, object_filter, *, depth=True, what):
+        """Fetch exactly wants from the work store sources[name] into objects' bare repository, filtered by
+        object_filter and, with depth, with no history. The store's own upload-pack serves the filter
+        (LOCAL_UPLOAD_PACK), through a file:// URL, as a fetch from a path cannot filter. The promisor remote Git
+        records for it is then forgotten, so no later read fetches anything: a missing object fails closed, offline.
+        The store's own configuration and refs are only read."""
+        url = Path(self.sources[name]).resolve().as_uri()
+        checked_git(objects, "fetch", "--quiet", "--no-tags", *(("--depth=1",) if depth else ()),
+                    f"--filter={object_filter}", f"--upload-pack={LOCAL_UPLOAD_PACK}", "--", url, *wants, what=what)
+        checked_git(objects, "config", "--remove-section", f"remote.{url}", what=f"forget the {name} store")
+
     def subspace_checkout(self, workdir, move):
-        """A checkout of the new Subspace pin in workdir for the agent kit to read."""
+        """The new Subspace pin in workdir, a bare repository for the agent kit to read through Git, as every version
+        of it does: the one commit with no history, its trees, every file under KIT_BLOB_LIMIT bytes, then every file
+        still missing under KIT_ROOT, each fetched alone (fetch_local), so any other file fails closed, offline."""
         source, commit = workdir / "subspace", move.subspace.commit
         source.mkdir(mode=0o750)
-        objects = self.objects(source / ".git", work_tree=source)
-        checked_git(objects, "init", "--quiet", what="start the Subspace checkout")
-        checked_git(objects, "fetch", "--quiet", "--no-tags", "--", str(self.sources["subspace"]), commit,
-                    what=f"fetch {commit[:12]}")
-        checked_git(objects, "checkout", "--quiet", "--detach", commit, what=f"check out {commit[:12]}")
+        objects = self.objects(source)
+        checked_git(objects, "init", "--quiet", "--bare", what="start the Subspace checkout")
+        self.fetch_local(objects, "subspace", (commit,), f"blob:limit={KIT_BLOB_LIMIT}", what=f"fetch {commit[:12]}")
+        listed = checked_git(objects, "rev-list", "--objects", "--missing=print", commit, "--", KIT_ROOT,
+                             what=f"list {commit[:12]}'s agent kit")
+        if missing := [line[1:] for line in listed.split("\n") if line.startswith("?")]:
+            # Wanted by name, the kit's files come whatever the filter, which only keeps the fetch exact.
+            self.fetch_local(objects, "subspace", missing, "blob:none", depth=False,
+                             what=f"fetch {commit[:12]}'s agent kit")
         self.share(source)
         return source
 
-    def sync_kit(self, copy, trust):
-        """Run the deployment's agent-kit.py sync against the Subspace checkout, which trust (trust_file) lets the
-        script's Git read."""
-        return self.script(copy, "agent-kit", "deployment/scripts/agent-kit.py", "sync", "--source", "subspace",
-                           env=(trust,))
+    def unprovided(self, source, commit):
+        """The paths in commit that subspace_checkout did not give the agent kit."""
+        objects = self.objects(source)
+        entries = [line.split("\t", 1) for line in checked_git(objects, "ls-tree", "-r", "-z", commit,
+                                                                 what=f"list {commit[:12]}").split("\0") if line]
+        paths = {}
+        for meta, path in entries:
+            if meta.split()[1] == "blob":
+                paths.setdefault(meta.split()[2], []).append(path)
+        listed = checked_git(objects, "rev-list", "--objects", "--missing=print", commit,
+                             what=f"check {commit[:12]}'s files")
+        return [path for line in listed.split("\n") if line.startswith("?") for path in paths.get(line[1:], ())]
+
+    def sync_kit(self, copy, trust, source, commit):
+        """Run the deployment's agent-kit.py sync against the Subspace pin (subspace_checkout), which trust
+        (trust_file) lets the script's Git read. A kit that failed reading a file the planner did not give it, as its
+        output shows, says so, by path; any other failure, or one this lookup cannot explain, is raised unchanged."""
+        try:
+            return self.script(copy, "agent-kit", "deployment/scripts/agent-kit.py", "sync", "--source", "subspace",
+                               env=(trust,))
+        except DeployRepoError as error:
+            tail = getattr(error.receipt, "tail", None)
+            if isinstance(error, WriterUnconfirmed) or not tail:
+                raise
+            try:
+                path = next((path for path in self.unprovided(source, commit) if path in tail), None)
+            except DeployRepoError:
+                path = None
+            if path is None:
+                raise
+            raise DeployRepoError(UNPROVIDED.format(path=path, limit=KIT_BLOB_LIMIT, root=KIT_ROOT),
+                                  error.receipt, error.cleanup) from error
 
     def make_explicit(self, tree, settings):
         """Write settings, as engineer_update_policy.preserve_defaults returns them, where fleet/fleet.json does not
@@ -910,12 +963,13 @@ class DeploymentStore:
         mirrors = {name: (f"{pins_url_variable(pins[name].repository)}={check_root(workdir.resolve())}/tags/{name}.git",
                           trust_file(workdir, f"tags-{name}", self.tag_mirror(workdir, name, pin)))
                    for name, pin in move._asdict().items() if pin.release}
-        trust = trust_file(workdir, "subspace", self.subspace_checkout(workdir, move))
+        source = self.subspace_checkout(workdir, move)
+        trust = trust_file(workdir, "subspace", source)
         self.share(workdir / "git-config")
         receipts = self.move_pins(copy, expected, mirrors)
         kept = self.refresh_templates(pins["subspace"].pin.commit, move, copy)
         if isinstance(deployed(copy.tree, "scripts/agent-kit.py"), Present):
-            receipts.append(self.sync_kit(copy, trust))
+            receipts.append(self.sync_kit(copy, trust, source, move.subspace.commit))
             require_pins(copy.tree, expected, "agent-kit.py", receipts[-1])
         added = self.make_explicit(copy.tree, settings)
         # Decided only now, with every template file, the agent kit's output and the settings in place, so nothing
