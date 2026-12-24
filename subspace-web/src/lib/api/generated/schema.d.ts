@@ -29550,6 +29550,8 @@ export interface operations {
                     "application/json": {
                         items: components["schemas"]["IssueEvidence"][];
                         nextCursor: string | null;
+                        /** Format: uuid */
+                        guardedActorId: string;
                     };
                 };
             };
@@ -29747,6 +29749,8 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** Format: uuid */
+                    expectedActorId: string;
                     title: string;
                     note: string | null;
                     pullRequestUrl: string;
@@ -30174,6 +30178,8 @@ export interface operations {
                 "multipart/form-data": {
                     /** Format: binary */
                     file: string;
+                    /** Format: uuid */
+                    expectedActorId?: string;
                     idempotencyKey?: string;
                     version?: string;
                     expectedMediaRevision?: string;

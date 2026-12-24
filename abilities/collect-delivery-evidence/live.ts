@@ -1,7 +1,6 @@
 import { github } from "./github.ts";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -20,6 +19,35 @@ const bin = () =>
   process.env.SUBSPACE_EVIDENCE_BIN ||
   join(process.env.SUBSPACE_HOME || join(homedir(), ".subspace"), "bin");
 const run = promisify(execFile);
+type Image = { sha256: string; width: number; height: number; bytes: Buffer };
+type Helper = {
+  checkedImage: (name: string, bytes: Buffer) => Image;
+  readRequest: (
+    values: { issue: string; title: string; note: string; pr: string; commit: string },
+    cards: Image[],
+  ) => { fields: { title: string } };
+  evidenceClient: (origin: string, token: () => Promise<string>) => unknown;
+  planDelivery: (
+    api: unknown,
+    draft: unknown,
+    user: string,
+  ) => Promise<{
+    id: string;
+    previous: typeof Preview.fields.previous.Type;
+    publish: () => Promise<string>;
+  }>;
+  ApiProblem: new (...args: never[]) => Error & { status: number };
+  UncertainError: new (...args: never[]) => Error;
+  CommandError: new (...args: never[]) => Error;
+};
+async function load(): Promise<Helper> {
+  const helper = await import(pathToFileURL(join(bin(), "subspace_evidence.mjs")).href).catch(() =>
+    fail("Set SUBSPACE_EVIDENCE_BIN to the trusted Subspace plugin bin directory."),
+  );
+  if (!helper.planDelivery || !helper.checkedImage)
+    fail("Update the Subspace evidence helper to support guarded publication.");
+  return helper;
+}
 async function prepare(clients: readonly (keyof typeof capture)[], signal: AbortSignal) {
   const tools = await Promise.allSettled([
     run(
@@ -28,12 +56,15 @@ async function prepare(clients: readonly (keyof typeof capture)[], signal: Abort
       { signal, timeout: 20000 },
     ),
     run("gh", ["--version"], { signal, timeout: 10000 }),
+    load().then(() => ({ stdout: "Evidence helper supports guarded writes." })),
   ]);
   const messages = tools.map((tool, i) =>
     tool.status === "fulfilled"
       ? tool.value.stdout
-      : tool.reason.stdout ||
-        (i === 0 ? "Check Node 22+ and the evidence helper." : "Install GitHub CLI."),
+      : tool.reason instanceof EvidenceError
+        ? tool.reason.reason
+        : tool.reason.stdout ||
+          (i === 0 ? "Check Node 22+ and the evidence helper." : "Install GitHub CLI."),
   );
   return {
     status: tools.every((t) => t.status === "fulfilled")
@@ -55,39 +86,40 @@ async function evidence(
   origin: string,
   token: () => Promise<string>,
 ) {
-  const helper = await import(pathToFileURL(join(bin(), "subspace_evidence.mjs")).href).catch(() =>
-    fail("Set SUBSPACE_EVIDENCE_BIN to the trusted Subspace plugin bin directory."),
-  );
-  if (!helper.planDelivery)
-    fail("Update the Subspace evidence helper to support guarded publication.");
+  const helper = await load();
   const api = helper.evidenceClient(origin, token);
   const git = github(request, signal);
   const urls = await git.verify();
-  const dir = await mkdtemp(join(tmpdir(), "suco-evidence-"));
   try {
-    const paths = [];
-    for (const path of new Set(request.cards)) {
-      const file = join(dir, basename(path));
-      await writeFile(file, await git.card(path), { flag: "wx", mode: 0o600 });
-      paths.push(file);
+    const images: Image[] = [];
+    const cards = [];
+    const seen = new Set<string>();
+    for (const [index, path] of request.cards.entries()) {
+      const image = helper.checkedImage(basename(path), await git.card(path));
+      const { sha256, width, height } = image;
+      if (seen.has(sha256)) fail("List each distinct card once.");
+      seen.add(sha256);
+      images.push(image);
+      cards.push({ url: urls[index], sha256, width, height });
     }
-    const draft = helper.readRequest({
-      issue: request.issue,
-      title: request.title,
-      note,
-      pr: request.pullRequest,
-      commit: request.head,
-      image: paths,
-    });
-    if (draft.images.length !== urls.length) fail("List each distinct card once.");
-    const plan = await helper.planDelivery(api, draft);
+    const draft = helper.readRequest(
+      {
+        issue: request.issue,
+        title: request.title,
+        note,
+        pr: request.pullRequest,
+        commit: request.head,
+      },
+      images,
+    );
+    const plan = await helper.planDelivery(api, draft, user);
     const preview = Schema.decodeUnknownSync(Preview)({
       issue: request.issue,
       pullRequest: request.pullRequest,
       head: request.head,
       title: draft.fields.title,
       note,
-      cards: draft.images.map((image: object, i: number) => ({ ...image, url: urls[i] })),
+      cards,
       previous: plan.previous,
     });
     const digest = createHash("sha256")
@@ -116,17 +148,12 @@ async function evidence(
   } catch (error) {
     if (error instanceof helper.ApiProblem)
       fail(
-        "Evidence request refused (HTTP " +
-          (error as { status: number }).status +
-          "). Inspect the entry before retrying.",
+        "Evidence request refused (HTTP " + error.status + "). Inspect the entry before retrying.",
       );
     if (error instanceof helper.UncertainError)
       fail("Write outcome unknown. Inspect the entry before previewing again.");
-    if (error instanceof helper.CommandError)
-      fail((error as Error).message.replaceAll(dir + "/", ""));
+    if (error instanceof helper.CommandError) fail(error.message);
     throw error;
-  } finally {
-    await rm(dir, { recursive: true, force: true });
   }
 }
 
@@ -134,7 +161,8 @@ const failure = (error: unknown) =>
   error instanceof EvidenceError
     ? error
     : EvidenceError.make({
-        reason: "Check GitHub access and the tracker entry before previewing again.",
+        reason:
+          "Could not verify the PR or tracker response. Check access and inspect the entry before retrying.",
       });
 export const CollectDeliveryEvidenceLive = CollectDeliveryEvidence.live(
   Effect.succeed(

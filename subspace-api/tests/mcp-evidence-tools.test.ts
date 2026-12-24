@@ -179,7 +179,15 @@ for (const engine of ["sqlite", "postgres"] as const) {
         summary: "Test evidence.",
       });
       const path = "/issues/" + issue.id + "/evidence/for-pr";
+      const { guardedActorId: expectedActorId } = await request<{ guardedActorId: string }>(
+        "/issues/" + issue.id + "/evidence",
+        200,
+        "GET",
+        undefined,
+        person,
+      );
       const fields = {
+        expectedActorId,
         title: "Checks",
         note: "Passed",
         commitSha: "a".repeat(40),
@@ -190,6 +198,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const entry = await request<Evidence>(path, 200, "POST", fields, person);
       await request(path, 409, "POST", { ...fields, note: "Changed" }, person);
       await request(path, 409, "POST", fields, admin);
+      const owner = await request<{ userId: string }>("/me");
+      await request(path, 409, "POST", { ...fields, expectedActorId: owner.userId }, admin);
+      expect(
+        (await uploadImage(issue.id, entry.id, { expectedActorId: owner.userId })).status,
+      ).toBe(409);
       const expected = { id: entry.id, version: entry.version, mediaRevision: entry.mediaRevision };
       const image = await json<typeof IssueEvidenceImageUpload.Type>(
         await uploadImage(issue.id, entry.id),
@@ -378,8 +391,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       const listing = await list(id);
       expect(listing).toEqual({ items: [entry], nextCursor: null });
-      expect(listing).toEqual(
-        await request(`/issues/${id}/evidence`, 200, "GET", undefined, person),
+      expect(await request(`/issues/${id}/evidence`, 200, "GET", undefined, person)).toMatchObject(
+        listing,
       );
       const updated = await value<Evidence>("update_issue_evidence", {
         ...target,

@@ -148,7 +148,7 @@ esac
     expect(first.commitSha).toBe(head);
     expect((await publish(draft, preview)).error.reason).toContain("changed");
     expect((await publish(draft, await run(draft))).message).toContain("unchanged");
-    expect(writes).toEqual(["POST", "POST"]);
+    expect(writes).toEqual(["POST", "POST", "POST"]);
     const updated = { ...draft, head: "b".repeat(40), cards: [card] };
     setHead(updated.head);
     expect((await run(draft)).error.reason).toContain("head");

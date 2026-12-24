@@ -109,7 +109,10 @@ export function readImage(path) {
   const stat = statSync(path, { throwIfNoEntry: false });
   if (!stat?.isFile()) throw new CommandError(`${path}: no such file.`);
   if (stat.size > MAX_BYTES) throw new CommandError(`${path}: larger than 10 MiB.`);
-  const bytes = readFileSync(path);
+  return checkedImage(path, readFileSync(path));
+}
+
+export function checkedImage(path, bytes) {
   if (bytes.length > MAX_BYTES) throw new CommandError(`${path}: larger than 10 MiB.`);
   const info = imageInfo(bytes);
   if (!info) throw new CommandError(`${path}: not a PNG, JPEG, GIF or WebP image.`);
@@ -201,16 +204,19 @@ export function evidenceClient(origin, token) {
   const entryPath = (issue, id) => `${issuePath(issue)}/evidence/${encodeURIComponent(id)}`;
   return {
     issue: issue => call("GET", issuePath(issue), `Reading ${issue}`),
-    async list(issue) {
+    async list(issue) { return (await this.inspect(issue)).entries; },
+    async inspect(issue) {
       const entries = [];
-      let cursor;
+      let cursor, actor;
       do {
         const query = new URLSearchParams({ limit: "100", ...(cursor ? { cursor } : {}) });
         const page = await call("GET", `${issuePath(issue)}/evidence?${query}`, `Listing ${issue}'s evidence`);
+        if (cursor && actor !== page.guardedActorId) throw new CommandError("The publishing account changed.");
+        actor = page.guardedActorId;
         entries.push(...page.items);
         cursor = page.nextCursor;
       } while (cursor);
-      return entries;
+      return { entries, actor };
     },
     entry: (issue, id) => call("GET", entryPath(issue, id), `Reading evidence ${id}`),
     create: (issue, fields) => call("POST", `${issuePath(issue)}/evidence`, "Adding the evidence entry", { json: fields }),
@@ -276,7 +282,7 @@ function readSpec(path) {
  * What an add asks for, from its flags and an optional Capn spec, with every file checked. A flag
  * overrides the spec. The run describes the whole entry: a note or commit it leaves out is cleared.
  */
-export function readRequest(values) {
+export function readRequest(values, cards = []) {
   for (const name of ["issue", "title", "pr", "commit", "spec", "note-file"]) {
     if (values[name] !== undefined && !values[name].trim()) throw new CommandError(`--${name} needs a value.`);
   }
@@ -299,7 +305,7 @@ export function readRequest(values) {
   if (note !== undefined && note.length > 10_000) throw new CommandError("The note is at most 10,000 characters.");
   if (pullRequestUrl && !/^https:\/\/[^\s/@]+\/\S*$/.test(pullRequestUrl)) throw new CommandError("--pr must be an https URL.");
   if (commitSha && !/^[0-9a-f]{7,64}$/.test(commitSha)) throw new CommandError("--commit must be 7 to 64 hexadecimal characters.");
-  const images = [];
+  const images = [...cards];
   for (const path of values.image ?? []) {
     if (!path.trim()) throw new CommandError("--image needs a file.");
     const image = readImage(path);
@@ -372,10 +378,6 @@ async function addNew(api, { issue, images }, created) {
   return `added evidence ${created.id} on ${issue} with ${plural(uploaded.length, "screenshot")}`;
 }
 
-/**
- * Bring an entry up to what this run describes. New screenshots go up first and the old ones stay
- * until they are in and the entry's text is saved, so a failure loses nothing the entry showed.
- */
 function imageChanges(images, entry) {
   const wanted = new Set(images.map(image => image.sha256));
   const kept = new Set();
@@ -393,6 +395,10 @@ function imageChanges(images, entry) {
   return { kept, drop, missing };
 }
 
+/**
+ * Bring an entry up to what this run describes. New screenshots go up first and the old ones stay
+ * until they are in and the entry's text is saved, so a failure loses nothing the entry showed.
+ */
 async function update(api, { issue, images, fields }, entry) {
   const { kept, drop, missing } = imageChanges(images, entry);
   const { uploaded, error } = await uploadAll(api, issue, entry, missing);
@@ -424,57 +430,51 @@ async function update(api, { issue, images, fields }, entry) {
   return `updated evidence ${entry.id} on ${issue}: kept ${kept.size}, uploaded ${uploaded.length}, removed ${drop.length}`;
 }
 
-/** Prepare once. Keep the approved bytes and revisions until the caller publishes. */
-export async function planDelivery(api, { issue, fields, images }) {
+/** Match once for both the standalone command and preview-based callers. */
+export async function planDelivery(api, request, expectedActorId) {
+  const { issue, fields, images } = request;
   const { id, identifier } = await api.issue(issue);
-  if (identifier !== issue || !fields.pullRequestUrl) throw new CommandError("Check the issue key and PR.");
-  const entries = await api.list(id);
-  const matches = entries.filter(row => row.pullRequestUrl?.toLowerCase() === fields.pullRequestUrl.toLowerCase());
-  if (matches.length > 1 || matches.some(row => row.pullRequestUrl !== fields.pullRequestUrl))
-    throw new CommandError("Resolve duplicate or noncanonical PR entries before publishing.");
+  if (expectedActorId && identifier !== issue) throw new CommandError("Check the current issue key.");
+  const { entries, actor } = await api.inspect(expectedActorId ? id : issue);
+  if (expectedActorId && actor && expectedActorId !== actor) throw new CommandError("The publishing account changed.");
+  const url = fields.pullRequestUrl;
+  const matches = entries.filter(row => url
+    ? row.pullRequestUrl?.toLowerCase() === url.toLowerCase()
+    : row.pullRequestUrl === null && row.title === fields.title);
+  if (matches.length > 1 || matches.some(row => row.pullRequestUrl !== url))
+    throw new CommandError(`${issue} has ${matches.length} entries for ${url ?? JSON.stringify(fields.title) + " with no pull request"} (${matches.map(m => m.id).join(", ")}). It is not clear which to update. Resolve duplicate or noncanonical entries before publishing.`);
   const previous = matches[0] ?? null;
-  const { missing, drop } = imageChanges(images, previous ?? { media: [] });
-  const unchanged = previous && !missing.length && !drop.length
-    && Object.entries(fields).every(([key, value]) => previous[key] === value);
-  async function publish() {
-    if (unchanged) return "unchanged evidence " + previous.id;
-    const entry = previous ?? await api.save(id, fields, null);
-    const expected = { id: entry.id, version: entry.version, mediaRevision: entry.mediaRevision };
-    // Check support and both preconditions before uploading to an existing entry.
-    if (previous && missing.length) {
-      const { title, note, commitSha, pullRequestUrl } = previous;
-      await api.save(id, { title, note, commitSha, pullRequestUrl }, expected);
-    }
-    for (const image of missing) {
-      const result = await uploadImage(api, id, entry, image,
-        { version: expected.version, expectedMediaRevision: expected.mediaRevision });
-      if (result.mediaRevision !== expected.mediaRevision + 1)
-        throw new CommandError("Media changed during upload. Check the entry and preview again.");
-      expected.mediaRevision = result.mediaRevision;
-    }
-    if (previous || missing.length) await api.save(id, fields, expected, drop.map(image => image.id));
-    return (previous ? "updated" : "added") + " evidence " + entry.id;
-  }
-  return { id, previous, publish };
+  // Only the standalone command supports older servers and work without a PR.
+  if (!url || !actor) return { id, previous, publish: () => {
+    if (expectedActorId) throw new CommandError("Update the API to support guarded PR evidence.");
+    return previous ? update(api, request, previous) : createLegacy(api, request, id, entries);
+  }};
+  const changes = imageChanges(images, previous ?? { media: [] });
+  return { id, previous, publish: () => publishDelivery(api, id, { ...fields, expectedActorId: actor }, previous, changes) };
 }
 
-/** Add an entry, or update the live entry for the same pull request. */
-export async function add(api, request) {
-  const { issue, fields } = request;
-  const { id: issueId } = await api.issue(issue);
-  const live = await api.list(issue);
-  // One live entry per piece of work: the entry for the same pull request, or, with none, the
-  // entry with no pull request and the same title.
-  const same = fields.pullRequestUrl
-    ? entry => entry.pullRequestUrl === fields.pullRequestUrl
-    : entry => entry.pullRequestUrl === null && entry.title === fields.title;
-  const matches = live.filter(same);
-  if (matches.length > 1) {
-    const work = fields.pullRequestUrl ?? `"${fields.title}" with no pull request`;
-    throw new CommandError(`${issue} has ${matches.length} entries for ${work} `
-      + `(${matches.map(entry => entry.id).join(", ")}), so it is not clear which to update. Keep one, then run again.`);
+async function publishDelivery(api, id, fields, previous, { missing, drop }) {
+  const entry = previous ?? await api.save(id, fields, null);
+  const expected = { id: entry.id, version: entry.version, mediaRevision: entry.mediaRevision };
+  for (const image of missing) {
+    const result = await uploadImage(api, id, entry, image,
+      { version: expected.version, expectedMediaRevision: expected.mediaRevision, expectedActorId: fields.expectedActorId });
+    if (result.mediaRevision !== expected.mediaRevision + 1)
+      throw new CommandError("Media changed during upload. Check the entry and preview again.");
+    expected.mediaRevision = result.mediaRevision;
   }
-  if (matches.length) return update(api, request, matches[0]);
+  if (!previous && !missing.length) return "added evidence " + entry.id;
+  const saved = await api.save(id, fields, expected, drop.map(image => image.id));
+  const unchanged = !missing.length && !drop.length && saved.version === previous?.version;
+  return (unchanged ? "unchanged" : previous ? "updated" : "added") + " evidence " + entry.id;
+}
+
+export async function add(api, request) {
+  return (await planDelivery(api, request)).publish();
+}
+
+async function createLegacy(api, request, issueId, live) {
+  const { issue, fields } = request;
   let created;
   try {
     created = await api.create(issue, { ...fields, idempotencyKey: entryKey(issueId, fields) });

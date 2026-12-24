@@ -416,7 +416,9 @@ export function savePullRequestEvidence(
 ) {
   return Effect.gen(function* () {
     const issue = yield* evidenceIssue(store, member, reference);
-    const { expected, removeMediaIds, ...fields } = input;
+    const { expectedActorId, expected, removeMediaIds, ...fields } = input;
+    if (expectedActorId !== member.id)
+      return yield* Effect.fail(problem(409, "The publishing account changed."));
     const rows = yield* store.entries(
       member.organisationId,
       issue.id,

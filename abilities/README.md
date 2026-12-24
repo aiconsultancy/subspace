@@ -167,7 +167,7 @@ absolute `bin` directory before starting Suco.
    with Markdown image syntax and a full GitHub blob URL pinned to the head,
    ending in `?raw=true`. Link source images separately.
 3. Preview the exact replacement. Supply repository paths under
-   `docs/changes/<slug>/evidence/` with distinct file names. Use `cards: []`
+   `docs/changes/<slug>/evidence/`. Use `cards: []`
    for checks alone. Replace the example details, including your exact model.
 
    ```json

@@ -627,6 +627,8 @@ and their screenshots. A person with write access can change any entry.
 
 For a reviewed replacement use `POST /api/v1/issues/{reference}/evidence/for-pr`.
 Send the full title, note, PR URL, commit SHA and `removeMediaIds` array.
+Use the list response’s `guardedActorId` as `expectedActorId` on saves
+and uploads so a change of account invalidates the approval.
 Set `expected` to null to create only when no live entry exists for that
 PR. For an update, supply its `id`, `version` and `mediaRevision` in
 `expected`. The API checks the entry under the issue lock and applies
