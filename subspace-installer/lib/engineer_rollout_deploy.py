@@ -340,8 +340,9 @@ class DeployRecord:
         return self._check_now(db)
 
     def last_check(self, db):
-        """The highest check run A has recorded, or 0 with no check or no check table yet. A never deletes a check
-        and gives each new one a higher run, so a check made later has a higher run."""
+        """The highest check run A has recorded, or 0 with no check or no check table yet. The compatibility step
+        relies on this ordering: a check row is never deleted, and each new check's run is higher than every
+        earlier check's (a check's runs row is a settled observation, never a withdrawn STARTED run)."""
         if self._last_check is not None:
             return self._last_check(db)
         try:

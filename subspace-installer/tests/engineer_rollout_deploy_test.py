@@ -16,6 +16,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploys as deploys  # noqa: E402
+from engineer_journal import Journal  # noqa: E402
+from engineer_model import Action, Fault  # noqa: E402
 from engineer_deploy_model import DeployState  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 from engineer_rollout_coordinator import Rollouts, Settings, SubmitRefused, refused_code  # noqa: E402
@@ -1098,11 +1100,12 @@ class CompatRequestTest(Harness):
         fleet.rollouts = Rollouts(fleet.db, fleet.rollouts.settings, fleet.record, self.exchange, self.pins, clock)
         fleet.store = fleet.rollouts.store
 
-    def settle(self, fleet, healthy):
-        """A settles every pending check now, its revisions what fleet runs."""
-        verification = {"at": self.time, "healthy": healthy, "revisions": dict(fleet.running), "checks": []}
+    def settle(self, fleet, healthy, behind=0):
+        """A settles every pending check now on the fleet's own clock, its revisions what fleet runs."""
+        at = self.time - behind
+        verification = {"at": at, "healthy": healthy, "revisions": dict(fleet.running), "checks": []}
         fleet.db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE verification IS NULL",
-                         (self.time, json.dumps(verification)))
+                         (at, json.dumps(verification)))
         fleet.db.commit()
 
     def checks(self, fleet):
@@ -1163,20 +1166,21 @@ class CompatRequestTest(Harness):
                 self.assertEqual(self.checks(b), 2)
 
     def test_a_clock_set_back_after_the_step_was_seen_never_lets_an_old_check_count(self):
-        # Sol's case: the step is seen, the fleet's clock is then set back past that moment, and the old joined check
-        # ends after the shared deploy. Run numbers, not the clock, decide.
+        # The step is seen while A has a check pending from before the shared deploy; the fleet's clock is then set
+        # back to between the shared deploy and that moment, and the old check ends after the shared deploy. Run
+        # numbers, not the clock, decide: the old check never counts, and a new one does with the clock still behind.
         b = self.to_compat_with_an_old_check()
         shared_at, seen_at = self.document()["sharedAt"], self.seen_at
         self.time += 1
         behind = self.time - (shared_at + seen_at + 1) // 2  # reset to between the shared deploy and the step
         self.real_checks(b, behind=behind)
         self.assertTrue(shared_at < self.time - behind < seen_at, (shared_at, self.time - behind, seen_at))
-        self.settle(b, True)
+        self.settle(b, True, behind)
         self.held_in_compat(rounds=1)
         self.assertEqual(self.checks(b), 2)
         requested = b.db.execute("SELECT requested FROM deploy_checks ORDER BY id DESC").fetchone()[0]
         self.assertLess(requested, seen_at, "the new check is requested with the clock still behind")
-        self.settle(b, True)
+        self.settle(b, True, behind)
         self.run_until(lambda: self.state() == S.ROLLING.value)  # and it counts
 
     def test_the_ordinary_step_makes_exactly_one_check(self):
@@ -1190,6 +1194,28 @@ class CompatRequestTest(Harness):
         self.settle(b, True)
         self.run_until(lambda: self.state() == S.ROLLING.value)
         self.assertEqual(self.checks(b), 1)
+
+    def test_a_withdrawn_started_run_at_the_top_never_lets_a_later_check_fall_below_an_earlier_one(self):
+        fleet = self.fleets()
+        b = fleet["fleet-b"]
+        self.real_checks(b)
+        document = {"state": S.COMPAT.value, "key": "k", "sharedAt": self.time - 5}
+        early, _ = status.check_now(b.db, clock=self.clock)  # made before the step is seen
+        self.settle(b, True)
+        b.rollouts.compat_check(document, TargetState.HEALTHY.value, {})  # the step is seen; nothing is asked
+        journal = Journal(b.db, self.clock)
+        started = journal.begin(Fault("fixture", "failed", "fixture cause", Action.RESTART), [])
+        journal.withdraw(started)  # the only runs row ever deleted: its number is reused
+        self.time += 1
+        later, _ = status.check_now(b.db, clock=self.clock)
+        self.assertEqual(later, started.id, "the withdrawn run's number was reused")
+        earlier = [run for (run,) in b.db.execute("SELECT run FROM deploy_checks WHERE run != ?", (later,))]
+        self.assertTrue(earlier and all(later > run for run in earlier), "still above every earlier check")
+        for run, counts in ((later, True), (early, False)):
+            with self.subTest(run=run):
+                status_ = b.rollouts.compat_check(document, TargetState.PENDING.value,
+                                                  {"fleet": "fleet-b", "rollout": "k", "checkRun": run})
+                self.assertEqual(status_["checkRun"] == run, counts)
 
     def test_last_check_is_the_highest_check_run_or_zero(self):
         record = DeployRecord({"fleet": "fleet-a"}, clock=self.clock)

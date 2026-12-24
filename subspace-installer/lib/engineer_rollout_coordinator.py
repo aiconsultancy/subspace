@@ -104,7 +104,8 @@ class DeployPort(Protocol):
     def receipt_identity(self, db, key): ...  # who the deploy for key is, never its health: for drift detection
     def proof_request(self, db, key, consumer, attempt): ...  # a held proof's request time, local only
     def check_now(self, db): ...  # (run id, result id): admitted; the run's verification is the result
-    def last_check(self, db): ...  # the highest check run A has recorded, or 0: a later check has a higher one
+    def last_check(self, db): ...  # the highest check run A has recorded, or 0. Required ordering: a check row is
+    # never deleted, and each new check's run is higher than every earlier check's.
     def snapshot(self, db): ...
 
 
@@ -576,9 +577,10 @@ class Rollouts:
 
         A may join a check already pending, whose inputs it collected after that check's own request, so a check
         counts only when A made it after this fleet first saw the step: when its run is above the newest check run
-        A had then (compat_seen), whatever the clocks say. In every state, deferred too, a kept checkRun or checkNow
-        counts only for such a run that A still records; anything else, or with no such record of the step, is
-        dropped, unpublished, and asked again when the step allows it."""
+        A had then (compat_seen), whatever the clocks say. In every state, deferred too, a kept checkRun counts only
+        for such a run that A still records, and its result is always taken from A's record, never the published
+        copy: anything else, or with no such record of the step, is dropped, unpublished, and asked again when the
+        step allows it."""
         same = previous.get("fleet") == self.settings.fleet and previous.get("rollout") == document["key"]
         run_id, check = (previous.get("checkRun"), previous.get("checkNow")) if same else (None, None)
         if check is not None and not isinstance(check, dict):
@@ -586,8 +588,8 @@ class Rollouts:
         checking = document["state"] == RolloutState.COMPAT.value
         halted = document["state"] == RolloutState.HALTED.value and document.get("haltedIn") == RolloutState.COMPAT.value
         seen = self.compat_seen(document, note=checking or halted)
-        if run_id is not None and not (self.after_seen(run_id, seen) and self.deploy.get(self.db, id=run_id)):
-            run_id, check = None, None
+        run = self.deploy.get(self.db, id=run_id) if self.after_seen(run_id, seen) else None
+        run_id, check = (run_id, self.evidence(run, document, check)) if run else (None, None)
         if (checking or halted) and check and not self.recent(check.get("at")):
             run_id, check = None, None
         if run_id is None and (checking or halted) and own != TargetState.HEALTHY.value and not self.deferred() and \
@@ -595,12 +597,19 @@ class Rollouts:
             run_id, _ = self.deploy.check_now(self.db)
             if not self.after_seen(run_id, seen):
                 return {"checkRun": None, "checkNow": None}  # A joined an older pending check: asked again later
-        run = self.deploy.get(self.db, id=run_id) if run_id is not None and check is None else None
-        if isinstance(run, dict) and run.get("state") in ENDING:
-            check = run.get("verification")
-            if run["state"] != "done" or not checked_since(check, document["sharedAt"]):
-                check = {"healthy": False, "at": self.now()}
+            check = self.evidence(self.deploy.get(self.db, id=run_id), document, None)
         return {"checkRun": run_id, "checkNow": check if names is None else relayed(check, names)}
+
+    def evidence(self, run, document, published):
+        """The result to publish for check run (A's record), or None while it has not ended: its verification when
+        it ended done after the shared deploy, else a failure, at the time a published failure already says (so the
+        freshness interval, and the retry after a halt, run from it), or now."""
+        if not isinstance(run, dict) or run.get("state") not in ENDING:
+            return None
+        if run["state"] == "done" and checked_since(run.get("verification"), document["sharedAt"]):
+            return run["verification"]
+        failed = isinstance(published, dict) and published.get("healthy") is False and type(published.get("at")) is int
+        return {"healthy": False, "at": published["at"] if failed else self.now()}
 
     @staticmethod
     def after_seen(run_id, seen):
