@@ -242,12 +242,14 @@ function verifyBatch(owner: Member, admiral: Member) {
       sql`update channel_statuses set headline='Release checks passed.' where channel_key<>'starbase' returning revision`,
     );
     expect((yield* post()).changed).toBe(true);
-    const headline = "Waiting for the release window.";
+    const note = {
+      headline: "Waiting for the release window.",
+      body: "Build complete.",
+      nextStep: "Hold the release.",
+    };
     yield* post({
       ...(yield* current()),
-      headline,
-      body: "",
-      nextStep: "",
+      ...note,
       confirmed: true,
       issueReferences: [],
       resolve: [request.id],
@@ -256,14 +258,30 @@ function verifyBatch(owner: Member, admiral: Member) {
       sql`update channel_statuses set next_due_at=${due} where channel_key='starbase' returning revision`,
     );
     yield* alter(
-      sql`update channel_statuses set headline='A new update.' where channel_key<>'starbase' returning revision`,
+      sql`update channel_statuses set headline='A new update.', next_step='Release now.' where channel_key<>'starbase' returning revision`,
     );
     expect((yield* post()).changed).toBe(true);
-    expect((yield* channelStatus(owner, fleet, {})).current).toMatchObject({
-      headline,
-      body: "A new update.",
+    const generated = (yield* channelStatus(owner, fleet, {})).current!;
+    expect(generated).toMatchObject({
+      headline: "A new update.",
+      body: "Earlier fleet note (historical only): Waiting for the release window. Build complete. Hold the release.",
+      nextStep: "Release now.",
+      generated: true,
+    });
+    expect((yield* channelStatus(signed(admiral), fleet, {})).current).toMatchObject({
+      ...note,
       generated: false,
     });
+    expect((yield* post()).changed).toBe(false);
+    // A replacement must retire only the reader's instruction.
+    yield* alter(
+      sql`update channel_statuses set next_step='Pause.' where channel_key<>'starbase' returning revision`,
+    );
+    expect((yield* channelStatus(owner, fleet, {})).current).toEqual({
+      ...generated,
+      nextStep: "",
+    });
+    expect((yield* channelStatus(signed(admiral), fleet, {})).current).toMatchObject(note);
     yield* post({
       ...(yield* current()),
       headline: "Release",
@@ -275,6 +293,24 @@ function verifyBatch(owner: Member, admiral: Member) {
     const bounded = (yield* channelStatus(owner, fleet, {})).current!;
     expect(bounded.body).toContain("A new update.");
     expect(fitBriefing(bounded).headline).toBe("Release");
+    expect((yield* channelStatus(owner, fleet, {})).history[0]).toEqual(generated);
+    expect((yield* channelStatus(signed(admiral), fleet, {})).history[0]).toMatchObject({
+      ...note,
+      generated: false,
+    });
+    yield* alter(
+      sql`update channel_statuses set next_step='Publish.' where channel_key<>'starbase' returning revision`,
+    );
+    yield* reconcileChannelStatus(signed(admiral), fleet, { intervalMinutes: 240, refresh: true });
+    expect((yield* channelStatus(owner, fleet, {})).current).toMatchObject({
+      headline: "A new update.",
+      nextStep: "Publish.",
+      body: "",
+      generated: true,
+    });
+    expect((yield* channelStatus(signed(admiral), fleet, {})).current?.body).toBe(
+      "work ".repeat(59).trim(),
+    );
   });
 }
 function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
@@ -1043,13 +1079,16 @@ function verifyCondensed(owner: Member, admiral: Member, captain: Member, other:
     yield* publish(captain, "Build staged.", "Check the staging slot.");
     yield* refresh();
     const both = yield* read();
-    const lead = captain.agentShipId!.localeCompare(other.agentShipId!) < 0 ? captain : other;
-    expect(both.current?.headline).toBe(lead === other ? "Build ready." : "Build staged.");
-    expect(both.current?.nextStep).toBe(
-      lead === other ? "Check the release." : "Check the staging slot.",
-    );
-    yield* publish(lead === other ? captain : other, "Second update.", "Check the second build.");
+    expect(both.current?.headline).toBe("Build staged.");
+    expect(both.current?.nextStep).toBe("Check the staging slot.");
+    yield* publish(other, "Second update.", "Check the second build.");
     expect(yield* read()).toMatchObject({ freshness: "pending", current: both.current });
+    yield* refresh();
+    expect((yield* read()).current).toMatchObject({
+      headline: "Second update.",
+      nextStep: "Check the second build.",
+      generated: true,
+    });
     yield* alter(
       sql`delete from channel_statuses where channel_key=${other.agentShipId!} returning revision`,
     );

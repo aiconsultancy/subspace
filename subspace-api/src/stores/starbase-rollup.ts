@@ -16,6 +16,26 @@ const neutral = {
 // Include the content in the stamp so a recreated channel cannot reuse a revision.
 export const shipStamp = (ship: Ship) => digest(ship);
 
+// Keep presentation order separate from the stable, ship-keyed fingerprint.
+// Unseen publications lead. With no change, keep the previous lead in place.
+export function orderShips(
+  ships: readonly Ship[],
+  heads: ReadonlyMap<string, { publishedAt: number | string }>,
+  previous: readonly string[] = [],
+) {
+  const seen = new Set(previous);
+  return ships
+    .map((ship) => {
+      const stamp = shipStamp(ship);
+      const priority = !seen.has(stamp) ? 0 : stamp === previous[0] ? 1 : 2;
+      return { ship, priority, time: Number(heads.get(ship.key)?.publishedAt ?? 0) };
+    })
+    .sort(
+      (a, b) => a.priority - b.priority || b.time - a.time || a.ship.key.localeCompare(b.ship.key),
+    )
+    .map(({ ship }) => ship);
+}
+
 export function starbaseRollup(facts: Tracker, ships: readonly Ship[]) {
   const { headline, body, nextStep, phase } = facts;
   const tracker = { headline, body, nextStep };

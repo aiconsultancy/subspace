@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { starbaseRollup } from "../src/stores/starbase-rollup";
+import { orderShips, shipStamp, starbaseRollup } from "../src/stores/starbase-rollup";
 
 const tracker = {
   phase: "started",
@@ -54,4 +54,17 @@ test("source overflow uses checked tracker facts, then a neutral notice, preserv
     });
   }
   expect(starbaseRollup({ ...tracker, phase: "unavailable" }, ships).phase).toBe("unavailable");
+});
+
+test("unseen ship updates lead by publication time with a stable tie break", () => {
+  const ships = [ship, omitted];
+  const heads = new Map([
+    [ship.key, { publishedAt: 10 }],
+    [omitted.key, { publishedAt: 20 }],
+  ]);
+  expect(orderShips(ships, heads)).toEqual([omitted, ship]);
+  expect(orderShips(ships, heads, [shipStamp(omitted)])).toEqual(ships);
+  expect(orderShips(ships, heads, ships.map(shipStamp))).toEqual(ships);
+  heads.set(ship.key, { publishedAt: 20 });
+  expect(orderShips([omitted, ship], heads)).toEqual(ships);
 });

@@ -13,7 +13,7 @@ import {
   type Publication,
 } from "./channel-maintenance";
 import { digest, channelStatusSources, type SourceTx } from "../channel-status-sources";
-import { starbaseRollup, shipStamp } from "./starbase-rollup";
+import { orderShips, starbaseRollup, shipStamp } from "./starbase-rollup";
 import { onBackend } from "../db/selected";
 import type { Reconciliation } from "../channel-status";
 import type { Member } from "../identity";
@@ -58,6 +58,40 @@ function excerpt(text: string, words: number, characters: number) {
         .join("")
         .trimEnd() + "…"
     : units.join("");
+}
+
+// The rear admiral keeps the exact editable note. Other readers see the
+// scheduled result, with earlier instructions labelled and entirely optional.
+function editionFor(row: Stored, member: Member): Stored {
+  if (member.id === row.authorId) return row;
+  const state = meta(row);
+  const batch = state?.batch;
+  const generated = batch?.generated;
+  if (!state || !generated || !batch.bindings) return row;
+  const note = [row.headline, row.body, row.nextStep].filter(Boolean).join(" ");
+  const body = [generated.body, "Earlier fleet note (historical only):", note]
+    .filter(Boolean)
+    .join(" ");
+  // A combined reader edition must still cover every quoted source.
+  const dependencies = [...new Set([...state.dependencies, ...batch.bindings.dependencies])];
+  const citations = [...(state.citations ?? [])];
+  for (const citation of batch.bindings.citations ?? []) {
+    if (!citations.some(([id, version]) => id === citation[0] && version === citation[1]))
+      citations.push(citation);
+  }
+  const include = dependencies.length + citations.length <= 128 && fits({ ...generated, body });
+  return {
+    ...row,
+    ...generated,
+    body: include ? body : generated.body,
+    maintenance: JSON.stringify({
+      ...state,
+      authored: false,
+      issueReferences: include ? state.issueReferences : [],
+      dependencies: include ? dependencies : batch.bindings.dependencies,
+      citations: include ? citations : batch.bindings.citations,
+    }),
+  };
 }
 
 function briefing(s: Stored, facts: Facts, fleet: string, own = false) {
@@ -373,9 +407,10 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
       );
     const rollup = aggregate(heads, officers, source.forShip);
     const items = Array.from(officers, ([shipId, officer]) => {
-      const current = heads.get(keyOf(shipId));
+      const raw = heads.get(keyOf(shipId));
       const facts =
         shipId === null ? withShips(source.forShip(null), rollup) : source.forShip(shipId);
+      const current = raw && shipId === null ? editionFor(raw, member) : raw;
       const visible = current && current.authorId === officer && valid(current, facts);
       const info = visible ? meta(current) : null;
       let display: Stored | undefined = visible ? current : undefined;
@@ -470,8 +505,9 @@ export function readChannel(
       ...item,
       history: candidates
         .slice(0, pageSize)
+        .map((row) => editionFor(row, member))
         .filter((row) => valid(row, facts))
-        .map((row) => briefing(row, facts, fleet)),
+        .map((row) => briefing(row, facts, fleet, member.id === row.authorId)),
       nextBefore: candidates.length > pageSize ? candidates[pageSize - 1]!.revision : null,
     };
   });
@@ -501,6 +537,7 @@ function sameBriefing(
 ) {
   return (
     metadata?.authored &&
+    !metadata.batch?.generated &&
     write.headline === prior.headline &&
     write.body === prior.body &&
     write.nextStep === prior.nextStep &&
@@ -626,7 +663,15 @@ export function reconcile(
           });
     const ships = aggregate(scheduled?.heads ?? heads, officers, sources.forShip);
     const source = withShips(facts, ships);
-    const rollup = ship === null ? starbaseRollup(facts, ships) : undefined;
+    const visible = prior && prior.authorId === member.id && valid(prior, source);
+    const metadata = visible ? meta(prior) : null;
+    const rollup =
+      ship === null
+        ? starbaseRollup(
+            facts,
+            orderShips(ships, scheduled?.heads ?? heads, metadata?.batch?.revisions),
+          )
+        : undefined;
     const batch = rollup
       ? {
           through: cutoff ?? now,
@@ -636,8 +681,6 @@ export function reconcile(
           tracker: rollup.tracker,
         }
       : undefined;
-    const visible = prior && prior.authorId === member.id && valid(prior, source);
-    const metadata = visible ? meta(prior) : null;
     const { previous, base, pending } = writeState(prior, !!visible, ledger);
     const last = pending ?? metadata;
     const token = workVersion(source, member.id, previous || null);
@@ -775,7 +818,8 @@ export function reconcile(
     if (next) {
       next.receipt = receipt;
       next.retry = retry;
-      next.batch = material || !metadata?.batch ? batch : metadata.batch;
+      next.batch =
+        material || !metadata?.batch || metadata.batch.generated ? batch : metadata.batch;
     }
     if (changed) {
       const preserve = visible && metadata?.authored && !write && ship === null;
@@ -795,7 +839,11 @@ export function reconcile(
             : [...source.dependencies],
         citations: preserve ? metadata.citations : batch?.bindings.citations,
       };
-      state.batch = batch;
+      // Do not revive a historical instruction after the last ship withdraws.
+      if (preserve && batch && rollup && (batch.summary || metadata.batch?.generated)) {
+        const { headline, body, nextStep } = rollup;
+        state.batch = { ...batch, generated: { headline, body, nextStep } };
+      } else state.batch = batch;
       yield* query(sql`insert into channel_statuses
         (organisation_id, fleet_id, ship_id, channel_key, revision, author_id, author, published_at,
          checked_at, next_due_at, audience_version, fingerprint, phase, headline, body, next_step, write_revision, maintenance)
