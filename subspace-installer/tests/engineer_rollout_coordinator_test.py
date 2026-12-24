@@ -3,6 +3,7 @@
 in-memory exchange and pins pull request store (acceptance check 3 of SUB-175)."""
 
 import copy
+import json
 from dataclasses import replace
 from pathlib import Path
 import sqlite3
@@ -13,10 +14,12 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_deploys import DeployRefused  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
-from engineer_rollout_coordinator import Rollouts, Settings, Verdict, accepted, gate, owned  # noqa: E402
+from engineer_rollout_coordinator import (Rollouts, Settings, SubmitRefused, Verdict, accepted, gate,  # noqa: E402
+                                          owned)
 from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakeDeploy, FakePins, MemoryExchange  # noqa: E402
 from engineer_rollout_exchange import INVALID, Read  # noqa: E402
-from engineer_rollout_model import Role, RolloutState, TargetState  # noqa: E402
+from engineer_rollout_model import FINAL, REFUSALS, Role, RolloutState, TargetState  # noqa: E402
+from engineer_rollout_publish import published_status  # noqa: E402
 from engineer_rollouts import Target, rollout_key  # noqa: E402
 
 S = RolloutState
@@ -150,7 +153,8 @@ class AcceptanceTest(Rollout):
         self.assertEqual(sorted(row["scope"] for row in a.deploys()), ["fleet", "shared:irc"])
         self.assertEqual(len({row["key"] for row in a.deploys()}), 2)
         self.assertEqual(self.submits("fleet-b"), [("submit", False)])
-        self.assertIsNone(fleet["fleet-b"].deploy.submit(None, 1, digest(WITH_IRC), components=["irc"]))
+        with self.assertRaises(SubmitRefused):
+            fleet["fleet-b"].deploy.submit(None, 1, digest(WITH_IRC), components=["irc"])
         self.assertEqual(self.submits("fleet-b"), [("submit", False)])
         self.quiet()
 
@@ -221,8 +225,9 @@ class AcceptanceTest(Rollout):
                                 selected=selected)["fleet-b"]
                 asked = []
                 for db in (b.db, None):  # the journal's ready plan, then its explicit equivalent
-                    self.assertIsNone(b.deploy.submit(db, b.plan.id, digest(selected), components=["irc"],
-                                                      authorised=lambda: asked.append(True) or True))
+                    with self.assertRaises(SubmitRefused):
+                        b.deploy.submit(db, b.plan.id, digest(selected), components=["irc"],
+                                        authorised=lambda: asked.append(True) or True)
                     with self.assertRaises(DeployRefused):  # the reason, as A gives it
                         b.deploy.admitted(db, b.plan.id, ["irc"])
                 self.assertEqual((asked, b.deploy.calls, b.deploy.components, b.deploy.rows), ([], [], [], {}))
@@ -811,6 +816,494 @@ class LeaseTest(Rollout):
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.pins.opened, 1)
         self.assertEqual([len(f.deploy.submitted()) for f in fleet.values()], [1, 1, 1])
+
+
+SECRET = "fixture refusal at https://deploy.example.com/secret token-0123"
+
+
+class RefusalTest(Rollout):
+    """A refused submit (SUB-DOC-11 §2): the target waits, its fleet publishes why as a closed code, and the
+    coordinator reports it once it has lasted stale_seconds. It never passes, fails or halts anything itself."""
+
+    def waits(self, refusing="fleet-b", code="refused", shared=(), waves=(("fleet-a",), ("fleet-b",), ("fleet-c",))):
+        fleet = self.fleets(waves=waves, shared=shared)
+        fleet[refusing].deploy.refuse = (code, SECRET)
+        return fleet
+
+    def waiting_lines(self, fleet):
+        return [line for (line,) in fleet.db.execute("SELECT message FROM reports ORDER BY run")
+                if " waiting: submit " in line]
+
+    def entry(self, name, target=None):
+        return self.exchange.read_status(name).document["targets"][target or name]
+
+    def test_a_refused_submit_waits_and_is_reported_once_after_stale_seconds(self):
+        fleet = self.waits()
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        self.round()
+        since = self.entry("fleet-b")["refused"]["since"]
+        self.assertEqual(self.entry("fleet-b"), {"state": "pending", "key": None, "run": None,
+                                                  "refused": {"code": "refused", "since": since}})
+        while self.time - since < STALE:  # a short wait is normal: nothing reported
+            self.round()
+            self.assertEqual(self.waiting_lines(a), [])
+        for _ in range(40):
+            self.round()
+        lines = self.waiting_lines(a)
+        self.assertEqual(len(lines), 1, "once per refusal")
+        self.assertIn("waiting: submit refused on fleet-b", lines[0])
+        self.assertIn("fleet-c untouched", lines[0])
+        self.assertNotIn("example.com", lines[0])
+        self.assertEqual((self.state(), self.document()["wave"], self.submits("fleet-c")), (S.ROLLING.value, 1, []))
+        self.assertEqual(b.store.target(b.local().id, "fleet-b").state, TargetState.PENDING, "never STARTED")
+        self.assertEqual(a.store.target(a.local().id, "fleet-b").state, TargetState.PENDING, "nor settled")
+        b.deploy.refuse = None  # A admits it: the wait ends by itself
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        self.assertEqual(b.rollouts.refusals(b.local()), {}, "cleared on admission")
+
+    def test_a_refusal_that_clears_and_comes_back_is_reported_again_and_a_code_change_keeps_its_start(self):
+        fleet = self.waits()
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        self.round()
+        since = self.entry("fleet-b")["refused"]["since"]
+        for index in range(40):  # A's best description flips; the refusal and its start time stay one
+            b.deploy.refuse = ("busy" if index % 2 else "refused", SECRET)
+            self.round()
+            self.assertEqual(self.entry("fleet-b")["refused"]["since"], since)
+            if self.time - since <= STALE:
+                self.assertEqual(self.waiting_lines(a), [], "no code is reported before stale_seconds")
+        lines = self.waiting_lines(a)
+        self.assertEqual(len(lines), 2, "each code once: flapping between two gives two reports, never more")
+        self.assertEqual({line.split("waiting: submit ")[1].split(" on ")[0] for line in lines}, {"busy", "refused"})
+        rollout = b.local()
+        b.rollouts.keep_refusals(rollout, {})  # as if it had cleared
+        self.round()
+        self.assertGreater(self.entry("fleet-b")["refused"]["since"], since, "a new refusal starts again")
+        for _ in range(40):
+            self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 3, "a new refusal is reported again")
+
+    def test_a_wait_that_turns_into_one_needing_an_operator_is_reported_again_once(self):
+        fleet = self.waits(code="waiting")
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        for _ in range(40):
+            self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        self.assertIn("wait for the active deploy", self.waiting_lines(a)[0])
+        b.deploy.refuse = ("plan-mismatch", SECRET)
+        self.round()
+        self.round()
+        lines = self.waiting_lines(a)
+        self.assertEqual(len(lines), 2, "a new code after the first report is reported at once")
+        self.assertIn("waiting: submit plan-mismatch on fleet-b", lines[1])
+        self.assertIn("a new rollout or operator action", lines[1])
+        for index in range(40):  # flapping between the two reported codes reports nothing more
+            b.deploy.refuse = ("waiting" if index % 2 else "plan-mismatch", SECRET)
+            self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 2)
+        a.rollouts = Rollouts(a.db, a.rollouts.settings, a.deploy, self.exchange, self.pins, self.clock)
+        a.store = a.rollouts.store
+        for _ in range(10):
+            self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 2, "a restart repeats neither")
+
+    def test_a_busy_wait_whose_active_deploy_is_then_held_is_reported_once_more(self):
+        fleet = self.waits(code="busy")
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        for _ in range(40):
+            self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        b.deploy.refuse = ("active-held", SECRET)
+        for _ in range(20):
+            self.round()
+        lines = self.waiting_lines(a)
+        self.assertEqual(len(lines), 2)
+        self.assertIn("release the hold on the active deploy", lines[1])
+
+    def test_a_new_reason_under_the_same_code_replaces_the_text_and_keeps_the_start_and_the_report(self):
+        fleet = self.waits(code="refused")
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        b.deploy.refuse = ("refused", "The fleet cannot apply this selection")
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        for _ in range(40):
+            self.round()
+        before = b.rollouts.refusals(b.local())["fleet-b"]
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        b.deploy.refuse = ("refused", "A deploy requires valid pinned components and settings")
+        self.round()
+        after = b.rollouts.refusals(b.local())["fleet-b"]
+        self.assertEqual((after["code"], after["since"], after["detail"]),
+                         ("refused", before["since"], "A deploy requires valid pinned components and settings"))
+        self.assertEqual(self.entry("fleet-b")["refused"], {"code": "refused", "since": before["since"]})
+        written, put = [], b.store.journal.set_status
+        b.store.journal.set_status = lambda key, value: written.append(key) or put(key, value)
+        for _ in range(10):  # the same text again writes nothing, and nothing is reported again
+            self.round()
+        b.store.journal.set_status = put
+        self.assertNotIn(f"rollout {SCOPE} refused", written)
+        self.assertEqual(len(self.waiting_lines(a)), 1, "reports stay one per code")
+
+    def test_a_report_and_its_record_are_written_together_and_leave_the_rollout_row_alone(self):
+        fleet = self.waits()
+        a = fleet["fleet-a"]
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        before = a.local()
+        put = a.store.journal.put_status
+
+        def failing(key, value):
+            if key.endswith("refusals reported"):
+                raise sqlite3.OperationalError("fixture: the write fails between the report and its record")
+            return put(key, value)
+
+        a.store.journal.put_status = failing
+        for _ in range(40):
+            try:
+                self.round()
+            except sqlite3.OperationalError:
+                self.time += 10
+        self.assertEqual(self.waiting_lines(a), [], "the failed write left no report")
+        self.assertIsNone(a.store.journal.status(f"rollout {SCOPE} refusals reported"), "nor its record")
+        a.store.journal.put_status = put
+        self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        self.assertEqual(a.local().report_run, before.report_run, "a wait is not a change of the rollout")
+
+    def test_a_damaged_refusal_row_or_an_unknown_code_never_stops_the_fleet_publishing(self):
+        irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
+        for damage in ("row", "code"):
+            with self.subTest(damage=damage):
+                self.setUp()
+                fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=irc, owned={"fleet-b": ("irc",)},
+                                    selected=WITH_IRC)
+                b = fleet["fleet-b"]
+                b.deploy.refuse = lambda components: (("a-future-code" if damage == "code" else "busy", SECRET)
+                                                      if components is None else None)
+                self.run_until(lambda: self.state() == S.ROLLING.value)
+                self.round()
+                if damage == "row":
+                    for bad in ("text", {"rollout": b.local().key, "targets": "text"},
+                                {"rollout": b.local().key, "targets": {"fleet-b": {"code": "nope", "since": 1,
+                                                                                   "detail": ""}}},
+                                {"rollout": b.local().key, "targets": {"fleet-b": {"code": "busy", "since": -1,
+                                                                                   "detail": ""}}},
+                                {"rollout": b.local().key, "targets": {"fleet-b": {"code": ["busy"], "since": 1,
+                                                                                   "detail": ""}}},
+                                {"rollout": b.local().key, "targets": {"fleet-b": {"code": "busy", "since": 2**63,
+                                                                                   "detail": ""}}}):
+                        b.store.journal.set_status(f"rollout {SCOPE} refused", bad)
+                        self.round()
+                        status = self.exchange.read_status("fleet-b").document
+                        self.assertEqual((status["health"]["ok"], status["targets"]["shared:irc"]["state"]),
+                                         (True, "healthy"), "its health and other targets are still published")
+                        published_status(status)  # and it is publishable
+                self.round()
+                status = self.exchange.read_status("fleet-b").document
+                self.assertEqual(status["health"]["ok"], True)
+                self.assertEqual(status["targets"]["shared:irc"]["state"], "healthy")
+                self.assertEqual(status["targets"]["fleet-b"]["refused"]["code"],
+                                 "refused" if damage == "code" else "busy", "an unknown code is published as refused")
+                published_status(status)
+
+    def test_every_code_names_a_next_step_and_is_publishable(self):
+        self.assertEqual(set(REFUSALS), {"waiting", "plan-mismatch", "release-held", "active-held", "busy", "refused"})
+        self.assertTrue(all(isinstance(step, str) and step for step in REFUSALS.values()))
+        self.assertEqual(REFUSALS["refused"], "read the refusal in that fleet's Engineer journal")
+        for code in REFUSALS:
+            status = {"targets": {"fleet-a": {"state": "pending", "refused": {"code": code, "since": 1}}}}
+            self.assertEqual(published_status(status), status)
+
+    def test_a_restart_keeps_the_start_time_and_reports_nothing_again(self):
+        fleet = self.waits()
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        self.round()
+        since = self.entry("fleet-b")["refused"]["since"]
+        for _ in range(40):
+            self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        for member in (a, b):  # both processes restart on their own journals
+            member.rollouts = Rollouts(member.db, member.rollouts.settings, member.deploy, self.exchange, self.pins,
+                                       self.clock)
+            member.store = member.rollouts.store
+        for _ in range(10):
+            self.round()
+        self.assertEqual(self.entry("fleet-b")["refused"]["since"], since)
+        self.assertEqual(len(self.waiting_lines(a)), 1, "a restart repeats nothing")
+
+    def test_a_standby_that_takes_over_reports_the_wait_at_most_once_more(self):
+        fleet = self.waits(refusing="fleet-c", waves=(("fleet-a",), ("fleet-c",), ("fleet-b",)))
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        for _ in range(40):
+            self.round()
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        self.run_until(lambda: self.document()["lease"]["holder"] == "fleet-b")
+        for _ in range(40):
+            self.round()
+        self.assertEqual(len(self.waiting_lines(b)), 1, "one more report, from the new holder, and no more")
+        self.assertEqual((self.state(), self.document()["wave"], self.submits("fleet-b")), (S.ROLLING.value, 1, []))
+
+    def test_a_lost_turn_is_not_a_refusal(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        authorise = self.exchange.authorise_turn
+        self.exchange.authorise_turn = lambda scope, document: (  # fleet-b's turn is lost before A is asked
+            document["state"] != S.ROLLING.value and authorise(scope, document))
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        for _ in range(40):
+            self.round()
+        self.assertNotIn("targets", self.exchange.read_status("fleet-b").document, "published as before")
+        self.assertEqual(b.rollouts.refusals(b.local()), {})
+        self.assertEqual((self.waiting_lines(a), self.submits("fleet-b")), ([], []))
+        self.exchange.authorise_turn = authorise
+        self.run_until(lambda: self.state() == S.DONE.value)
+
+    def test_the_published_documents_never_carry_a_text(self):
+        fleet = self.waits()
+        b = fleet["fleet-b"]
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        for _ in range(40):
+            self.round()
+        kept = b.rollouts.refusals(b.local())["fleet-b"]
+        self.assertEqual(kept["code"], "refused")
+        self.assertIn("<redacted>", kept["detail"], "A's text is kept locally, bounded and redacted")
+        self.assertNotIn("example.com", kept["detail"])
+        published = json.dumps([self.exchange.files[path][0] for path in sorted(self.exchange.files)])
+        for fragment in ("fixture refusal", "example.com", "token-0123", "redacted"):
+            self.assertNotIn(fragment, published)
+
+    def test_a_refused_canary_waits_and_never_fails_or_passes(self):
+        fleet = self.waits(refusing="fleet-a")
+        a = fleet["fleet-a"]
+        for _ in range(50):
+            self.round()
+            self.assertIn(self.state(), (None, S.CANARY.value))
+        self.assertEqual(a.store.target(a.local().id, "fleet-a").state, TargetState.PENDING)
+        self.assertEqual([len(self.submits(name)) for name in ("fleet-b", "fleet-c")], [0, 0])
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        status = self.exchange.read_status("fleet-a").document
+        rollouts = a.rollouts
+        self.assertIs(rollouts.fleet_verdict(a.local(), "fleet-a"), Verdict.WAITING)
+        # With receipt=True a pending canary's refusal reads as its old empty status did: as no evidence.
+        receipt = rollouts.fleet_verdict(a.local(), "fleet-a", receipt=True)
+        self.exchange.files["fleets/fleet-a.json"] = (
+            {key: value for key, value in status.items() if key not in ("rollout", "targets")},
+            self.exchange.files["fleets/fleet-a.json"][1])
+        self.assertIs(rollouts.fleet_verdict(a.local(), "fleet-a", receipt=True), receipt)
+        a.deploy.refuse = None
+        self.run_until(lambda: self.state() == S.DONE.value)
+
+    def test_a_refused_fleet_already_running_its_pins_is_never_marked_healthy_from_its_survey(self):
+        fleet = self.waits(waves=(("fleet-a",), ("fleet-b",)))
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        self.round()
+        status = self.exchange.read_status("fleet-b")
+        running = {**status.document, "components": {name: {"running": commit} for name, commit in TARGET.items()},
+                   "health": {"at": self.time, "ok": True}, "at": self.time}
+        self.assertIn("refused", running["targets"]["fleet-b"])
+        self.assertTrue(self.exchange.write_status("fleet-b", running, status.version))
+        self.assertIs(a.rollouts.settle(a.local(), "fleet-b", "fleet-b"), TargetState.PENDING)
+        self.assertIs(a.rollouts.fleet_verdict(a.local(), "fleet-b"), Verdict.WAITING)
+        self.assertEqual(a.store.target(a.local().id, "fleet-b").state, TargetState.PENDING)
+
+    def test_an_older_member_that_publishes_no_targets_still_waits_with_nothing_reported(self):
+        fleet = self.waits()
+        a = fleet["fleet-a"]
+        write = self.exchange.write_status
+
+        def older(name, status, version):  # an older member: a refused submit returned an empty step
+            if name == "fleet-b" and "refused" in ((status.get("targets") or {}).get("fleet-b") or {}):
+                status = {key: value for key, value in status.items() if key in ("fleet", "at", "components", "health")}
+            return write(name, status, version)
+
+        self.exchange.write_status = older
+        self.run_until(lambda: self.state() == S.ROLLING.value and self.document()["wave"] == 1)
+        for _ in range(40):
+            self.round()
+        self.assertEqual((self.state(), self.document()["wave"], self.waiting_lines(a)), (S.ROLLING.value, 1, []))
+        self.assertEqual(a.store.target(a.local().id, "fleet-b").state, TargetState.PENDING)
+
+    def test_a_host_whose_shared_submit_is_refused_waits_in_the_shared_step_with_its_own_target_unchanged(self):
+        irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=irc, owned={"fleet-b": ("irc",)},
+                            selected=WITH_IRC)
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        b.deploy.refuse = ("busy", SECRET)
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        for _ in range(40):
+            self.round()
+            self.assertEqual(self.state(), S.SHARED.value)
+        targets = self.exchange.read_status("fleet-b").document["targets"]
+        self.assertEqual(targets["shared:irc"]["refused"]["code"], "busy")
+        self.assertEqual((targets["fleet-b"]["state"], targets["fleet-b"]["key"]), ("pending", None))
+        self.assertEqual({t.name: t.state for t in a.store.targets(a.local().id)},
+                         {"fleet-a": TargetState.HEALTHY, "fleet-b": TargetState.PENDING,
+                          "shared:irc": TargetState.PENDING})
+        self.assertEqual(len(self.waiting_lines(a)), 1)
+        self.assertIn("waiting: submit busy on shared:irc", self.waiting_lines(a)[0])
+        b.deploy.refuse = None
+        self.run_until(lambda: self.state() == S.DONE.value)
+
+    def test_each_steps_verdicts_are_those_of_an_older_member_that_publishes_nothing_on_a_refusal(self):
+        irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
+        cases = {"canary": ("fleet-a", (), SELECTED), "rolling": ("fleet-b", (), SELECTED),
+                 "shared host": ("fleet-b", irc, WITH_IRC)}
+        for case, (refusing, shared, selected) in cases.items():
+            seen = []
+            for older in (False, True):
+                with self.subTest(case=case, older=older):
+                    self.setUp()
+                    fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",), ("fleet-c",)), shared=shared,
+                                        owned={"fleet-b": ("irc",)} if shared else None, selected=selected)
+                    fleet[refusing].deploy.refuse = ("busy", SECRET)
+                    write = self.exchange.write_status
+
+                    def published(name, status, version, older=older):
+                        targets = status.get("targets") or {}
+                        if older and any("refused" in entry for entry in targets.values()):
+                            status = {key: status[key] for key in ("fleet", "at", "components", "health")}
+                        return write(name, status, version)
+
+                    self.exchange.write_status = published
+                    a, rounds = fleet["fleet-a"], []
+                    for _ in range(50):
+                        self.round()
+                        rollout = a.local() if a.store.rollouts("ORDER BY id DESC LIMIT 1") else None
+                        rounds.append(None if rollout is None else (
+                            rollout.state, rollout.wave, rollout.halted_in,
+                            tuple((t.name, t.state, t.deploy_key) for t in a.store.targets(rollout.id)),
+                            a.rollouts.verdict(rollout, rollout.state) if rollout.state not in FINAL else None,
+                            tuple(len(self.submits(name)) for name in self.fleet)))
+                    seen.append(rounds)
+            with self.subTest(case=case):
+                self.assertEqual(seen[0], seen[1], "the coordinator decides as before for a single target")
+                self.assertNotIn(S.HALTED, {r[0] for r in seen[0] if r})
+
+    def test_after_a_refusal_no_other_target_is_submitted_in_that_tick(self):
+        shared = tuple({"component": name, "kind": "vm", "host": "fleet-b"} for name in ("hub", "irc"))
+        selected = {"components": {**WITH_IRC["components"],
+                                   "hub": {"repository": "https://github.com/example-oss/hub", "commit": "d" * 40}}}
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=shared, owned={"fleet-b": ("hub", "irc")},
+                            selected=selected)
+        b = fleet["fleet-b"]
+        b.deploy.refuse = lambda components: ("busy", SECRET) if components == ["hub"] else None
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        for _ in range(10):
+            self.round()
+        self.assertEqual(b.deploy.components, [], "the first is refused, so the second is not submitted either")
+        targets = self.exchange.read_status("fleet-b").document["targets"]
+        self.assertEqual(targets["shared:hub"]["refused"]["code"], "busy")
+        self.assertEqual((targets["shared:irc"]["state"], "refused" in targets["shared:irc"]), ("pending", False),
+                         "the second is still published")
+        b.deploy.refuse = None
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(sorted(map(tuple, b.deploy.components[:2])), [("hub",), ("irc",)])
+
+    def test_a_refusal_of_a_rollout_that_ends_or_is_replaced_is_no_longer_kept(self):
+        for end in ("abandoned", "replaced"):
+            with self.subTest(end=end):
+                self.setUp()
+                fleet = self.waits(waves=(("fleet-a",), ("fleet-b",)))
+                a, b = fleet["fleet-a"], fleet["fleet-b"]
+                self.run_until(lambda: self.state() == S.ROLLING.value)
+                self.round()
+                first = b.local()
+                self.assertIn("fleet-b", b.rollouts.refusals(first))
+                if end == "abandoned":
+                    self.assertTrue(b.store.transition(first, S.ABANDONED))
+                else:
+                    selected = {**SELECTED, "settings": {"changed": True}}
+                    for member in fleet.values():
+                        plan = member.rollouts.plans.create(SCOPE, selected, {})
+                        member.rollouts.plans.transition(plan, PlanState.READY, selected=selected)
+                for _ in range(3):
+                    self.round()
+                if end == "replaced":
+                    self.assertNotEqual(self.document()["key"], first.key)
+                kept = b.store.journal.status(f"rollout {SCOPE} refused")
+                self.assertNotEqual((kept or {}).get("rollout"), first.key, "no old refusal reads as current")
+                self.assertEqual(b.rollouts.refusals(first), {})
+
+    def test_a_healthy_label_without_a_key_on_a_refused_fleet_is_no_evidence(self):
+        for survey in ("old pins", "the plan's pins"):
+            with self.subTest(survey=survey):
+                self.setUp()
+                fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
+                a, b, c = fleet["fleet-a"], fleet["fleet-b"], fleet["fleet-c"]
+                for member in (b, c):
+                    member.deploy.refuse = ("refused", SECRET)
+                self.run_until(lambda: self.state() == S.ROLLING.value)
+                self.round()
+                # The coordinator holds fleet-b HEALTHY without a key, as a takeover import can.
+                a.db.execute("UPDATE rollout_targets SET state='healthy', deploy_key=NULL, verification=? "
+                             "WHERE rollout=? AND target='fleet-b'",
+                             (json.dumps({"healthy": True, "at": self.time, "attempt": 1}), a.local().id))
+                a.db.commit()
+                if survey == "the plan's pins":  # its survey shows the plan's pins and good health
+                    write = self.exchange.write_status
+
+                    def surveyed(name, status, version, write=write):
+                        if name == "fleet-b":
+                            status = {**status, "health": {"at": self.time, "ok": True},
+                                      "components": {key: {"running": commit} for key, commit in TARGET.items()}}
+                        return write(name, status, version)
+
+                    self.exchange.write_status = surveyed
+                for _ in range(10):
+                    self.round()
+                    self.assertIn("refused", self.exchange.read_status("fleet-b").document["targets"]["fleet-b"])
+                    self.assertIs(a.rollouts.fleet_verdict(a.local(), "fleet-b"), Verdict.WAITING)
+                    self.assertEqual((self.state(), self.document()["wave"]), (S.ROLLING.value, 1))
+
+    def test_a_hosted_component_that_failed_halts_the_shared_step_while_another_is_refused(self):
+        # fleet-b hosts both and is not the coordinator (fleet-a): the coordinator sees them only in b's status.
+        shared = tuple({"component": name, "kind": "vm", "host": "fleet-b"} for name in ("hub", "irc"))
+        selected = {"components": {**WITH_IRC["components"],
+                                   "hub": {"repository": "https://github.com/example-oss/hub", "commit": "d" * 40}}}
+        for hub, older in (("failed", False), ("failed", True), ("done", False)):
+            with self.subTest(hub=hub, older=older):
+                self.setUp()
+                fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=shared, coordinator="fleet-a",
+                                    owned={"fleet-b": ("hub", "irc")}, selected=selected,
+                                    outcomes={"fleet-b": [hub]})
+                b = fleet["fleet-b"]
+                b.deploy.refuse = lambda components: ("busy", SECRET) if components == ["irc"] else None
+                if older:  # a member that publishes as main does: nothing at all on a refusal
+                    write = self.exchange.write_status
+
+                    def published(name, status, version, write=write):
+                        if any("refused" in entry for entry in (status.get("targets") or {}).values()):
+                            status = {key: status[key] for key in ("fleet", "at", "components", "health")}
+                        return write(name, status, version)
+
+                    self.exchange.write_status = published
+                self.run_until(lambda: self.state() == S.SHARED.value)
+                for _ in range(30):
+                    self.round()
+                self.assertEqual(b.deploy.components, [["hub"]], "irc is never submitted")
+                if hub == "failed" and not older:
+                    self.assertEqual((self.state(), self.document()["haltedIn"]), (S.HALTED.value, S.SHARED.value))
+                    self.assertEqual(self.document()["targets"]["shared:hub"], TargetState.FAILED.value)
+                else:  # a healthy hub and a refused irc wait; an older member's refusal hid hub's failure
+                    self.assertEqual(self.state(), S.SHARED.value)
+                    self.assertEqual(self.document()["targets"]["shared:irc"], TargetState.PENDING.value)
+
+    def test_a_refusal_record_left_for_a_target_without_a_turn_is_cleared_and_never_published(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        b = fleet["fleet-b"]
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        b.rollouts.keep_refusals(b.local(), {"fleet-b": {"code": "refused", "since": self.time, "detail": "left"}})
+        self.round()
+        self.assertEqual(b.rollouts.refusals(b.local()), {})
+        self.assertNotIn("refused", self.exchange.read_status("fleet-b").document["targets"]["fleet-b"])
 
 
 class InvalidMidTick(MemoryExchange):

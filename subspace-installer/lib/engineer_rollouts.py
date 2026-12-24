@@ -246,6 +246,15 @@ class RolloutStore:
             self.record(db, "rollouts", "id=?", (rollout.id,), run)
         return run
 
+    def note(self, rollout, observed, cause, report, key, value):
+        """In one transaction: write report(run_id), an observation that is not a change of rollout, and put the
+        journal status key to value, such as the record that it was reported. The rollout's report_run is left
+        alone. Either both are written or neither is."""
+        with self.write():
+            run = self.write_report(rollout.scope, observed, cause, report)
+            self.journal.put_status(key, value)
+        return run
+
     def intended(self, key):
         row = self.db.execute("SELECT plan FROM rollout_intents WHERE key=?", (key,)).fetchone()
         return row[0] if row else None
