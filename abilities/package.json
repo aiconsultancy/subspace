@@ -9,7 +9,7 @@
     "@modelcontextprotocol/client": "2.5.0",
     "@types/bun": "1.5.0",
     "effect": "4.2.2",
-    "suco": "github:aiconsultancy/suco#577b280c747d3f9f83bb8fed5eaee3f068ab489d",
+    "suco": "github:aiconsultancy/suco#2681d95f60ccd8f4d692c3fccc1c72a6e1e4d4d1",
     "typescript": "7.1.2"
   },
   "packageManager": "bun@1.5.0"
