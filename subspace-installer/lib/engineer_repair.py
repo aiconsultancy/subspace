@@ -111,7 +111,7 @@ class ModelRepair:
             raise RepairNotConfirmed(StepState.WAITING, TOO_LATE)
         self.state_dir = worker.state_dir
         repair = StepRepair(worker, prepare=self.prepare, handoff=self.handoff, read_patch=self.read_patch)
-        self.late = False
+        self.bound, self.late = None, False  # This attempt's, never an earlier repair's in the same run.
         try:
             return repair(plan, step, prompt)
         except RepairNotConfirmed as error:
@@ -120,7 +120,12 @@ class ModelRepair:
             raise
 
     def wait(self):
-        return self.bound[1] if self.bound else None
+        """The worker's bound on waiting for the unit: its launch's, or for one recovered from an earlier run, what
+        this planner run can spare less the time to stop the unit and record its outcome (systemd itself ends the
+        unit at its RuntimeMaxSec, and the wait with it)."""
+        if self.bound:
+            return self.bound[1]
+        return None if self.deadline is None else max(1, int(self.deadline - self.clock()) - JOB_TIMEOUT_SECONDS - 15)
 
     def launch(self, attempt, state_dir, argv, root, *, run):
         """IntegrationWorker's launch, as the Engineer (ENGINEER_USER) rather than its network-less DynamicUser
@@ -245,6 +250,13 @@ def apply_patch(tree, patch):
                        check=True, timeout=GIT_TIMEOUT)
 
 
+def failure_diagnostics(failures):
+    """The repair prompt's lines for failed checks: each one's name and output tail only, never other receipt fields
+    such as the launcher client's own diagnostics, which can name the host."""
+    return tuple(f"{failure.get('name')}: {str(failure.get('tail') or '')[-MAX_TAIL:]}"
+                 if isinstance(failure, dict) else str(failure) for failure in failures)
+
+
 class DeploymentRepair:
     """DeployRepoStep.repair for one plan: the failed head's checks, repaired once per head by the same runner; a
     restart that repairs that head again reuses the sealed patch instead of asking the model twice."""
@@ -257,7 +269,8 @@ class DeploymentRepair:
         return f"deploy-repo:{prepared.commit[:12]}"
 
     def __call__(self, prepared, failures):
-        attempt = self.plans.step(self.plan.id, f"{self.step(prepared)}:repair-1")
+        attempt = self.plans.step(self.plan.id, StepRepair.attempt_name(self.plans, self.plan, self.step(prepared),
+                                                                         "check", 1)[0])
         settled = attempt is not None and (attempt.state is StepState.FAILED or attempt.state is StepState.DONE
                                            and not isinstance(((attempt.result or {}).get("handoff") or {}).get("patch"), str))
         if settled:
@@ -266,8 +279,7 @@ class DeploymentRepair:
             return None
         if self.repair.too_late(self.plan, self.step(prepared), "check", 1):
             raise RepairDeferred(TOO_LATE)  # Before the change stages anything, so the step refunds its round.
-        diagnostics = tuple(f"{failure.get('name')}: {str(failure.get('tail') or '')[-MAX_TAIL:]}"
-                            if isinstance(failure, dict) else str(failure) for failure in failures)
+        diagnostics = failure_diagnostics(failures)
 
         def change(tree):
             with tempfile.TemporaryDirectory(dir=self.repair.area, prefix="deployment-repair-") as scratch:

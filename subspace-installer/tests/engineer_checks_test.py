@@ -607,10 +607,11 @@ class RunnerTests(unittest.TestCase):
     def test_hash_covers_combined_output_while_tail_is_bounded(self):
         prefix = b"<<<<<<< fixture\n"
         chunks = (prefix,) + (b"\xff" * 1024,) * 70
-        # Do not put an oversized payload in an executable's argv.
+        # Do not put an oversized payload in an executable's argv. The unit's stderr reaches the client's stdout,
+        # as the guard joins it there (engineer_systemd.REACHED).
         def spawn(argv, **kwargs):
             self.assertEqual(argv[0], "/usr/bin/systemd-run")
-            source = (f"import os; os.write(1, {started(argv)!r}); os.write(2, {prefix!r}); "
+            source = (f"import os; os.write(1, {started(argv)!r}); os.write(1, {prefix!r}); "
                       f"os.write(1, b'\\xff' * {70 * 1024}); raise SystemExit(1)")
             return subprocess.Popen((sys.executable, "-B", "-c", source), **kwargs)
 

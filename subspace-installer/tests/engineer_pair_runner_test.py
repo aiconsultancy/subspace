@@ -373,7 +373,7 @@ class PairTests(unittest.TestCase):
             self.assertNotIn("/var/lib/subspace-fleet", [argv[index + 1] for index, value in enumerate(argv)
                                                        if value in {"--bind", "--ro-bind"}])
             # Read for the start line, and the rest dropped: no phase's output is kept.
-            self.assertEqual((options["stdout"], options["stderr"]), (subprocess.PIPE, subprocess.STDOUT))
+            self.assertEqual((options["stdout"], options["stderr"]), (subprocess.PIPE, subprocess.PIPE))  # The client's apart.
         with patch.object(scratch_module.shutil, "which", return_value="/usr/bin/shellcheck"):
             expected = (*scratch_module.installer_checks(),
                         Check("fixture", ("test", "-f", "fixture"), 12),

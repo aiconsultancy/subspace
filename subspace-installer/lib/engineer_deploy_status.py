@@ -29,15 +29,13 @@ from engineer_config import CONFIG_PATH, read_inventory_config
 from engineer_deploy_model import ENDING
 import engineer_deploys as deploys
 from engineer_journal import LAST_PASS, Journal
-from engineer_model import CompletedPass, LastPass
+from engineer_model import CompletedPass, read_pass
 from engineer_plan_model import PlanState
 from engineer_plans import UNFINISHED_PLANS, PlanStore, loaded
 import engineer_survey as survey
 
 SNAPSHOT_LIMIT = 16 * 1024  # bytes of the snapshot's JSON (engineer_plans.VALUE_LIMIT)
-TIME_LIMIT = 2**63 - 1  # the largest time a pass records (SQLite's largest integer)
 RECENT, HOLDS, DECISIONS, NAMES = 5, 10, 20, 64  # entries shown, and bytes of a name
-PENDING_READ = 256  # distinct identifiers read from each source of pendingDecisions (pending_decisions)
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 DRIFT = {"match": "none", "drift": "drift"}  # the inventory's status; anything else is unknown
 
@@ -72,34 +70,26 @@ def components(config, proposed):
     return found
 
 
-def completed(last):
-    """The last pass as the Engineer's own decoder reads it, if it is a completed one; else None (held or
-    malformed)."""
-    try:
-        found = LastPass.from_status(last)
-    except (TypeError, ValueError):
-        return None
-    return found if isinstance(found, CompletedPass) else None
-
-
 def health(journal):
-    """{at, ok, failing} from the repair loop's last pass, or its unknown form. ok is false for any check the pass
-    saw fail, deferred or not; true only for a completed pass (LastPass.from_status, so neither held nor malformed)
-    whose checks all passed and that recorded no fault; else null."""
-    last = journal.status(LAST_PASS)
-    checks = last.get("checks") if isinstance(last, dict) else None
-    at = last.get("at") if isinstance(last, dict) else None
-    if not isinstance(checks, dict) or type(at) is not int or not 0 <= at <= TIME_LIMIT:
+    """{at, ok, failing} from the repair loop's last pass (engineer_model.read_pass), or its unknown form. ok is
+    false for any check the pass saw fail, deferred or not, even when its time is missing or invalid (at is then
+    null); true only for a completed pass with a valid time whose checks all passed and that recorded no fault; else
+    null. A fault-only failure (every check passed, a fault recorded) is false; faults the decoder refuses make the
+    pass malformed, so unknown."""
+    read = read_pass(journal.status(LAST_PASS))
+    if read.checks is None or read.at is None and not read.failed:
         return {"at": None, "ok": None, "failing": []}
-    failing = sorted(filter(None, (name(check) for check, ok in checks.items() if ok is False)))
     # The display filter excludes real probe names such as "Subspace API". Decide from the raw verdicts.
-    if any(value is False for value in checks.values()):
-        ok = False  # Even a deferred pass may have observed a failure whose name cannot be displayed.
-    elif (found := completed(last)) is not None and found.checks and all(found.checks.values()):
-        ok = not found.faults  # check_state leaves True, None and False: a None is unknown, never healthy
+    failing = sorted(filter(None, (name(check) for check, ok in read.checks.items() if ok is False)))
+    found = read.decoded
+    if read.failed:
+        ok = False  # Even a deferred pass, or one without a valid time, may have observed a failure.
+    elif (isinstance(found, CompletedPass) and len(found.checks) > 0
+          and all(value is True for value in found.checks.values())):
+        ok = found.faults == ()  # check_state leaves True, None and False: a None is unknown, never healthy
     else:
         ok = None
-    return {"at": at, "ok": ok, "failing": failing[:DECISIONS]}
+    return {"at": read.at, "ok": ok, "failing": failing[:DECISIONS]}
 
 
 def run(deploy, **fields):
@@ -137,31 +127,30 @@ def page(db, **selector):
 def pending_decisions(db, plans, present):
     """§4 pendingDecisions: the identifiers of open choices on current deploy attempts and of open questions on
     unfinished plans (engineer_plans.UNFINISHED_PLANS, the plans PlanStore still lets answer), leaving out stale,
-    answered, earlier-attempt and unbound (no identifier) rows. Duplicates and names that cannot be shown go first;
-    of more than DECISIONS, the deploy choices are kept, newest deploy first, then the newest plans' questions; the
-    kept ones are sorted. A source whose tables are missing contributes nothing.
+    answered, earlier-attempt and unbound (no identifier) rows. Names that cannot be shown and duplicates are dropped
+    first; of more than DECISIONS, the deploy choices are kept, newest deploy first, then the newest plans'
+    questions; the kept ones are sorted. A source whose tables are missing contributes nothing.
 
-    Each source reads at most PENDING_READ rows, already distinct, so within a source only an identifier that
-    name() refuses can take a row from a valid one: a valid one is lost only behind more than PENDING_READ -
-    2 * DECISIONS refused identifiers ranked ahead of it, which no writer produces (each is one attached tracker
-    identifier). That is at most 2 * PENDING_READ identifiers of engineer_plans.NAME_LIMIT bytes."""
-    sources = []
+    Each source's rows are already distinct (grouped by identifier) and are read one at a time from a cursor that is
+    closed once DECISIONS are kept or the rows run out, so no refused name can hide a valid one and nothing beyond
+    the kept identifiers is held."""
+    queries = []
     if {"deploy_decisions", "deploys"} <= present:
-        sources.append(db.execute(
-            "SELECT c.identifier FROM deploy_decisions c JOIN deploys d ON d.id=c.deploy WHERE c.disposition='open' "
-            "AND c.attempt=d.attempts AND c.identifier IS NOT NULL AND d.state IN ('failed','restored') "
-            "GROUP BY c.identifier ORDER BY max(c.deploy) DESC, c.identifier LIMIT ?", (PENDING_READ,)).fetchall())
+        queries.append("SELECT c.identifier FROM deploy_decisions c JOIN deploys d ON d.id=c.deploy "
+                       "WHERE c.disposition='open' AND c.attempt=d.attempts AND c.identifier IS NOT NULL "
+                       "AND d.state IN ('failed','restored') "
+                       "GROUP BY c.identifier ORDER BY max(c.deploy) DESC, c.identifier")
     if plans:
-        sources.append(db.execute(
-            "SELECT identifier FROM plan_decisions WHERE answered IS NULL AND identifier IS NOT NULL "
-            f"AND plan IN ({UNFINISHED_PLANS}) GROUP BY identifier ORDER BY max(plan) DESC, identifier LIMIT ?",
-            (PENDING_READ,)).fetchall())
+        queries.append("SELECT identifier FROM plan_decisions WHERE answered IS NULL AND identifier IS NOT NULL "
+                       f"AND plan IN ({UNFINISHED_PLANS}) GROUP BY identifier ORDER BY max(plan) DESC, identifier")
     kept = {}  # In priority order: deploy choices, then plans' questions.
-    for identifier, in (row for rows in sources for row in rows):
-        if len(kept) == DECISIONS:
-            break
-        if name(identifier):
-            kept.setdefault(identifier)
+    for query in queries:
+        with closing(db.execute(query)) as rows:
+            for identifier, in rows:
+                if name(identifier):
+                    kept.setdefault(identifier)
+                    if len(kept) == DECISIONS:
+                        return sorted(kept)
     return sorted(kept)
 
 

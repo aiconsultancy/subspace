@@ -14,6 +14,7 @@ PAYLOAD_MODES = {"-", "0644", "0755"}
 # The installer's own directory, subspace-installer/, which every source is relative to.
 PACKAGE = Path(__file__).resolve().parents[1]
 MANIFEST = "installer-payload.sha256"
+LIST = "lib/payload.list"
 ROWS = "payload.rows"
 # The directories install.sh makes under the application directory beside the payload's own: its tools, its source
 # checkouts and their shared files.
@@ -182,25 +183,52 @@ def check_destination(rows, destination):
             raise ValueError(f"A directory is in the way of an installer payload file: {installed}.")
 
 
+def listed_rows(listing, manifest):
+    """(rows, hashes, absent) for one version: its payload list's bytes, accepted only when their SHA-256 is that
+    version's manifest text's own lib/payload.list entry, and when the list names exactly the manifest's sources,
+    an absent one only if optional. rows are (source, installed path, mode, present), as staged_rows gives them."""
+    hashes, absent = parse_manifest(manifest)
+    if hashlib.sha256(listing).hexdigest() != hashes.get(LIST):
+        raise ValueError("The payload list does not belong to this manifest.")
+    entries = parse(listing.decode())
+    managed_paths(entries)
+    if ({source for source, *_ in entries} != hashes.keys() | absent or hashes.keys() & absent
+            or not all(optional for source, _, _, optional in entries if source in absent)):
+        raise ValueError("The payload list does not name its manifest's sources.")
+    return [(source, path, mode, source not in absent) for source, path, mode, _ in entries], hashes, absent
+
+
 def verify_installed(stage, destination):
     hashes, absent = parse_manifest((stage / MANIFEST).read_text())
-    for source, path, mode, present in staged_rows(stage):
+    verify_rows(staged_rows(stage), hashes, absent, destination)
+
+
+def verify_rows(rows, hashes, absent, destination):
+    """The one rule for an installed payload's files (installed_as) over rows, with the manifest's hashes and absent
+    sources: a present source's file holds its hash, an absent one's path is empty. ValueError names the first
+    installed path that differs."""
+    for source, path, mode, present in rows:
         if path == "-":
             continue
-        installed, mode = destination / path, int(mode, 8)
-        protected_directory(installed.parent, missing_ok=not present)
-        try:
-            info = installed.lstat()
-        except FileNotFoundError:
-            if not present and source in absent:
-                continue
-        else:
-            if (present and stat.S_ISREG(info.st_mode) and info.st_uid == installer_io.ROOT_UID
-                    and stat.S_IMODE(info.st_mode) == mode
-                    and hashlib.sha256(installed.read_bytes()).hexdigest() == hashes.get(source)):
-                continue
-        path = installed.relative_to(destination)
-        raise ValueError(f"Installed payload differs from the candidate manifest: {path}. Re-run from an unchanged source.")
+        held = installed_as(destination, path, mode, hashes.get(source, "") if present else None)
+        if not held or not present and source not in absent:
+            raise ValueError(f"Installed payload differs from the candidate manifest: {path}. Re-run from an unchanged source.")
+
+
+def installed_as(destination, path, mode, digest):
+    """Whether destination/path, in a protected directory, is a root-owned regular file with mode (an octal string)
+    whose bytes have SHA-256 digest ("" matches nothing), or with digest None, absent. A link or directory there is
+    neither. The directory is checked first (protected_directory): an unprotected one raises ValueError, and a missing
+    one FileNotFoundError unless digest is None."""
+    installed = destination / path
+    protected_directory(installed.parent, missing_ok=digest is None)
+    try:
+        info = installed.lstat()
+    except FileNotFoundError:
+        return digest is None
+    return (digest is not None and stat.S_ISREG(info.st_mode) and info.st_uid == installer_io.ROOT_UID
+            and stat.S_IMODE(info.st_mode) == int(mode, 8)
+            and hashlib.sha256(installed.read_bytes()).hexdigest() == digest)
 
 
 def main(argv):

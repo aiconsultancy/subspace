@@ -25,12 +25,12 @@ WRITTEN = ("auth-proxy", "subspace", "token-service")
 CONFIG = {"deploymentRepositoryUrl": "https://github.com/example-oss/deployment", "fleet": "fleet-a", "shared": {"irc": "fleet-b"}, "stateDir": "/var/lib/example/engineer",
           "fleetConfig": "/etc/example/fleet.json", "components": {name: {} for name in WRITTEN}}
 SETTINGS = {"engineer.example": True}
-FULL = WriteSet(WRITTEN, True, ("engineer.example",))
+FULL = WriteSet(WRITTEN, True, ())  # a supported target writes no settings (Driver.start refuses those)
 LONG_ID = "rs:" + "a1b2c3d4" * 23  # a recovery-store ID of 187 bytes
 NOREPLY = object()
 
 
-def selected(commit="a" * 40, deployment=True, settings=True, extra=()):
+def selected(commit="a" * 40, deployment=True, settings=False, extra=()):
     inputs = {"components": {name: {"repository": f"https://github.com/example-oss/{name}", "commit": commit}
                              for name in (*WRITTEN, "irc", *extra)}}
     if deployment:
@@ -241,7 +241,7 @@ class Driver(DeployFixture):
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
         deploy, entry = self.get(deploy_id), self.entry(deploy_id)
         self.assertEqual(deploy["phase_inputs"]["writes"], {"components": list(WRITTEN), "deployment": True,
-                                                            "settings": ["engineer.example"]})
+                                                            "settings": []})
         self.assertEqual(self.capture.applied, [(entry, "gen-0001", FULL)], "irc is verify-only")
         self.assertEqual(deploy["previous"], dict.fromkeys(WRITTEN, "b" * 40))
         self.assertEqual(deploy["recovery"], {"handle": f"rp-{entry}", "deployment": "7" * 40, "deploymentOrigin": digest(CONFIG["deploymentRepositoryUrl"]), "artefacts": [LONG_ID],
@@ -660,7 +660,7 @@ class Driver(DeployFixture):
                   {"handle": "/var/lib/example/receipt-fixture"}, {"handle": Text("rp-fixture-0001")},
                   {"artefacts": ()}, {"artefacts": {LONG_ID}}, {"artefacts": ("https://example.com/locator",)},
                   {"config_digest": "short"}, {"deployment": None}, {"pause": "gen-9999"}, {"entry": "0" * 16},
-                  {"footprint": WriteSet(WRITTEN, True, ())}, {"footprint": (WRITTEN, True, ("engineer.example",))}]
+                  {"footprint": WriteSet(WRITTEN, True, ("engineer.example",))}, {"footprint": (WRITTEN, True, ())}]
         for shape in shapes:
             with self.subTest(shape=shape):
                 self.setUp()
@@ -686,7 +686,7 @@ class Driver(DeployFixture):
                 self.config = {**CONFIG, "components": {name: {} for name in (*WRITTEN, *extra)}}
                 deploy_id, _ = self.submit(self.ready(selected(extra=extra)), config=self.config)
                 self.capture.shape = {**shape, "artefacts": shape["artefacts"][:artefacts]}
-                writes = WriteSet(tuple(sorted((*WRITTEN, *extra))), True, ("engineer.example",))
+                writes = WriteSet(tuple(sorted((*WRITTEN, *extra))), True, ())
                 record = {"handle": shape["handle"], "revisions": dict.fromkeys(writes.components, "b" * 40),
                           "deployment": "7" * 40, "deploymentOrigin": digest(CONFIG["deploymentRepositoryUrl"]), "artefacts": list(shape["artefacts"][:artefacts]),
                           "configDigest": "d" * 64, "dataPoint": shape["data_point"]}
@@ -808,6 +808,127 @@ class Driver(DeployFixture):
                     return original(entry)
                 target.observe = withdrawing
                 self.assertFalse(self.revalidate(deploy_id), "no permission to apply")
+
+
+def deployment_only():
+    """A deployment with no local component to write: its one component, irc, is shared and verify-only here."""
+    inputs = selected(deployment=True)
+    inputs["components"] = {"irc": inputs["components"]["irc"]}
+    return inputs
+
+
+class Unsupported(DeployFixture):
+    """A target this executor cannot apply fails at start, before any pause or capture, and says why."""
+
+    KINDS = (("settings", lambda: selected(settings=True), "settings-unsupported"),
+             ("deployment only", deployment_only, "deployment-only-unsupported"))
+
+    def reports(self):
+        return [message for message, in self.db.execute("SELECT message FROM reports ORDER BY run")]
+
+    def failed_with(self, deploy_id, reason, failure="config"):
+        deploy = self.get(deploy_id)
+        self.assertEqual((deploy["state"], deploy["failure"]), ("failed", failure))
+        self.assertTrue(self.reports()[-1].endswith(f"to failed ({reason})"), self.reports()[-1])
+
+    def watched(self):
+        """Count every call the pause and capture ports get."""
+        calls = []
+        for port in (self.quiesce, self.capture):
+            for name in ("observe", "apply", "undo"):
+                if hasattr(port, name):
+                    real = getattr(port, name)
+                    setattr(port, name, lambda *args, real=real, name=name: (calls.append(name), real(*args))[1])
+        return calls
+
+    def test_each_kind_fails_at_start_from_queued_and_from_deferred_once_due_and_touches_no_port(self):
+        for kind, inputs, reason in self.KINDS:
+            for start in ("queued", "deferred"):
+                with self.subTest(kind=kind, start=start):
+                    self.setUp()
+                    target = self.ready(inputs())
+                    if start == "deferred":
+                        deploys.release_failure(self.db, digest(target.selected), clock=self.clock)
+                    deploy_id, _ = self.submit(target)
+                    self.assertEqual(self.get(deploy_id)["state"], start, "submit admits it as today")
+                    calls = self.watched()
+                    if start == "deferred":
+                        self.assertIs(self.advance(deploy_id), Outcome.WAITING, "it still waits for its due")
+                        self.time = 1000 + 3600
+                    self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+                    self.failed_with(deploy_id, reason)
+                    self.assertEqual(calls, [], "never paused or captured")
+                    self.assertNotIn("quiescing", self.get(deploy_id)["phase"])
+
+    def test_submitting_it_again_returns_the_failed_run_and_a_retry_fails_the_same_way(self):
+        for kind, inputs, reason in self.KINDS:
+            with self.subTest(kind=kind):
+                self.setUp()
+                target = self.ready(inputs())
+                deploy_id, _ = self.submit(target)
+                self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+                again = deploys.submit(self.db, target.id, digest(target.selected), config=CONFIG, clock=self.clock)
+                self.assertEqual((again[0], again[2], self.get(deploy_id)["state"]), (deploy_id, True, "failed"))
+                retried = deploys.submit(self.db, target.id, digest(target.selected), retry=True, config=CONFIG,
+                                         clock=self.clock)
+                self.assertEqual((retried[0], self.get(deploy_id)["attempts"]), (deploy_id, 2))
+                self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+                self.failed_with(deploy_id, reason)
+                self.untouched()
+
+    def test_one_admitted_before_this_check_unwinds_releases_its_pause_and_fails_at_quiescing_or_capturing(self):
+        for kind, inputs, reason in self.KINDS:
+            for state in ("quiescing", "capturing"):
+                with self.subTest(kind=kind, state=state):
+                    self.setUp()
+                    deploy_id, _ = self.submit(self.ready(inputs()))
+                    stop = patch.object(executor.Driver, "capture", lambda *_: Outcome.DRAINING)
+                    self.quiesce.drains = state == "quiescing"
+                    with patch.object(executor, "unsupported", lambda *_: None), stop:  # Synthetic: an older run.
+                        self.assertIs(self.advance(deploy_id), Outcome.DRAINING)
+                    self.quiesce.drains = False
+                    self.assertEqual(self.get(deploy_id)["state"], state)
+                    self.assertTrue(self.quiesce.applied, "it was paused")
+                    self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+                    self.failed_with(deploy_id, reason, failure="outside")
+                    self.assertFalse(self.quiesce.paused, "its pause is released")
+                    self.assertEqual(self.capture.applied, [], "nothing captured")
+                    self.assertNotIn("applying", self.get(deploy_id)["phase"])
+
+    def test_a_deployment_with_a_local_component_and_components_alone_behave_as_before(self):
+        for name, inputs in (("deployment and components", selected()),
+                             ("components alone", selected(deployment=False))):
+            with self.subTest(target=name):
+                self.setUp()
+                deploy_id, _ = self.submit(self.ready(inputs))
+                self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+
+    def test_a_run_no_longer_admitted_and_an_unwinds_failure_give_their_reasons(self):
+        deploy_id, _ = self.submit()
+        plan = self.plans.get(self.get(deploy_id)["plan"])
+        self.plans.invalidate_ready(plan.scope, {"moved": True})
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.failed_with(deploy_id, executor.NOT_ADMITTED)
+        self.setUp()
+        deploy_id, _ = self.submit()
+        self.capture.shape = {"verified": False}
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.failed_with(deploy_id, "capture-unproved", failure="outside")
+
+    def test_every_reason_fits_a_report_and_no_setting_reaches_a_report_or_step(self):
+        for reason in (*executor.REASONS, executor.NOT_ADMITTED):
+            with self.subTest(reason=reason):
+                self.assertRegex(reason, deploys.REASON_CODE)
+                change = f"Engineer #9999999999: deploy fleet queued to failed ({reason})"
+                self.assertLessEqual(len(change.encode()), deploys.REPORT_LIMIT)
+        deploy_id, _ = self.submit(self.ready({**selected(settings=True), "settings": {"engineer.secret-name":
+                                                                                       "secret-value"}}))
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        stored = repr((self.reports(), self.db.execute("SELECT * FROM deploy_steps").fetchall()))
+        for leaked in ("engineer.secret-name", "secret-value", "engineer.example"):
+            self.assertNotIn(leaked, stored)
+        with self.assertRaisesRegex(ValueError, "short fixed code"):  # Free text is never a reason.
+            deploys.transition(self.db, deploy_id, "queued", clock=self.clock, reason="settings engineer.x changed")
 
 
 if __name__ == "__main__":

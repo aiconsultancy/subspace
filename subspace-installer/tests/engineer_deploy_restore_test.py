@@ -643,7 +643,8 @@ class Contents(RestoreFixture):
                 self.edit(deploy_id, "recovery", field, original)
 
     def test_settings_are_refused(self):
-        deploy_id, handoff = self.recovering(settings=True, artefacts=ARTEFACTS)
+        with patch.object(executor, "unsupported", lambda *_: None):  # Synthetic: admitted before start refused it.
+            deploy_id, handoff = self.recovering(settings=True, artefacts=ARTEFACTS)
         given = apply.recovery_handoff(self.db, self.get(deploy_id), self.ports, clock=self.clock)
         self.assertEqual(given, handoff, "the point and the write set hold settings, and the capture check holds")
         self.assertIsNone(self.intent(deploy_id, given), "but the intent refuses them")
