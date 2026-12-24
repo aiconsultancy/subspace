@@ -6970,10 +6970,15 @@ def gateway_socket_ready(unit, path, bun, deadline):
         pid = unit_main_pid(unit, bun, deadline)
         if pid is None:
             return False
-        sock.settimeout(max(deadline - time.monotonic(), 0.001))
-        sock.connect(str(path))
-        peer, _, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
-        return peer == pid and answers_fleet(sock, deadline)
+        return socket_peer(sock, path, deadline) == pid and answers_fleet(sock, deadline)
+
+
+def socket_peer(sock, path, deadline):
+    """The PID of the process that accepted sock's connection to path before deadline (SO_PEERCRED)."""
+    sock.settimeout(max(deadline - time.monotonic(), 0.001))
+    sock.connect(str(path))
+    peer, _, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    return peer
 
 
 def gateways_ready(generation, path, deadline):
@@ -6988,17 +6993,68 @@ def gateways_ready(generation, path, deadline):
         return False
 
 
-def wait_gateway_ready(generation, seconds=30):
+def wait_gateway_ready(generation, seconds=30, failed=None):
     """Whether every rendered gateway is ready (gateways_ready) before one deadline: each attempt has one deadline
-    of its own, the Engineer's probe timeout or what is left."""
+    of its own, the Engineer's probe timeout or what is left. failed(path), if given, runs after each failed one."""
     settings = read_json(ETC / "stargate.json")
     path = Path(settings["dataDirectory"]) / "dashboard.sock"
     deadline = time.monotonic() + seconds
     while (remaining := deadline - time.monotonic()) > 0:
         if gateways_ready(generation, path, time.monotonic() + min(PROBE_TIMEOUT, remaining)):
             return True
+        if failed is not None:
+            failed(path)
         time.sleep(max(min(0.25, deadline - time.monotonic()), 0))
     return False
+
+
+def gateway_pids(generation, path, deadline):
+    """Before deadline, each rendered gateway unit's main PID if every one runs the selected generation's Bun and the
+    primary's dashboard socket accepts a connection from its own main process, as gateways_ready checks; else None.
+    The gateway is asked nothing, so an officer's engine that never answers cannot hold this up."""
+    bun = generation / stargate_source_tools.BUN
+    try:
+        checks, pids = gateway_record(), {}
+        for check in checks or ():
+            pid = pids[check.unit] = unit_main_pid(check.unit, bun, deadline)
+            if pid is None:
+                return None
+            if check.primary:
+                with socket.socket(socket.AF_UNIX) as sock:
+                    if socket_peer(sock, path, deadline) != pid:
+                        return None
+        return pids or None
+    except (OSError, ValueError, Invalid, subprocess.SubprocessError):
+        return None
+
+
+# How long a restore watches gateways that run without the fleet's state, at least: their main PIDs must not change.
+GATEWAY_SETTLE = 10
+STUCK_ENGINE_WARNING = ("subspace-fleet: warning: the gateway runs, but the fleet's state did not arrive; an officer's "
+                        "engine may be stuck.")
+
+
+def restore_gateway_ready(generation, seconds=30, settle=GATEWAY_SETTLE):
+    """install.sh upgrade --restore's readiness: wait_gateway_ready first, unchanged. If the fleet's state never
+    arrives (a stuck officer's engine holds up /api/fleet), the gateways still pass, with one fixed warning, when
+    gateway_pids sees the same main PIDs during the wait and again at its end, at least settle seconds apart: a
+    gateway that restarts, or never ran the selected generation, still fails."""
+    seen = []
+
+    def failed(path):
+        if not seen and (pids := gateway_pids(generation, path, time.monotonic() + PROBE_TIMEOUT)):
+            seen.append((time.monotonic(), path, pids))
+
+    if wait_gateway_ready(generation, seconds, failed):
+        return True
+    if not seen:
+        return False
+    at, path, pids = seen[0]
+    time.sleep(max(at + settle - time.monotonic(), 0))
+    if gateway_pids(generation, path, time.monotonic() + PROBE_TIMEOUT) != pids:
+        return False
+    print(STUCK_ENGINE_WARNING, file=sys.stderr)
+    return True
 
 
 def invocation_id(unit):
@@ -7083,15 +7139,17 @@ def stop_gateways(invocations, every=False):
           "subspace-fleet: no gateway ran the new settings, so the live gateways were left running.")
 
 
-def activate_prepared(directory):
+def activate_prepared(directory, restore=False):
     """The commit point: the selected generation is the one applied, and every rendered gateway runs it, the
-    primary answering. Nothing is pruned yet (prune_prepared): a failed activation leaves the previous one intact."""
+    primary answering (in a restore, restore_gateway_ready). Nothing is pruned yet (prune_prepared): a failed
+    activation leaves the previous one intact."""
     handoff = PreparedInstall.parse(directory)
     require(handoff.generation is not None and applied_stargate() == handoff.generation,
             "The activated gateway does not match the prepared generation.")
     require(stargate_source_tools.selected_checkout(APP, handoff.source.repo, handoff.source.ref) == handoff.generation,
             "The activated gateway does not match the selected Stargate generation.")
-    require(wait_gateway_ready(handoff.generation), "The new Stargate gateway did not become ready. "
+    ready = restore_gateway_ready(handoff.generation) if restore else wait_gateway_ready(handoff.generation)
+    require(ready, "The new Stargate gateway did not become ready. "
             "Previous Stargate generations were kept; check the gateway and run the installer again.")
 
 
@@ -7356,7 +7414,9 @@ def installer_actions():
     publish = action("publish-stargate", lambda options: publish_prepared(options.directory, options.late))
     publish.add_argument("directory", type=Path)
     publish.add_argument("--late", type=Path)
-    activate = action("activate-stargate", lambda options: activate_prepared(options.directory))
+    activate = action("activate-stargate", lambda options: activate_prepared(options.directory, options.restore))
+    # install.sh upgrade --restore: gateways that run without the fleet's state pass (restore_gateway_ready).
+    activate.add_argument("--restore", action="store_true")
     activate.add_argument("directory", type=Path)
     prune = action("prune-stargate", lambda options: prune_prepared(options.directory))
     prune.add_argument("directory", type=Path)

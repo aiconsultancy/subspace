@@ -1342,7 +1342,8 @@ install_fleet() {
         invocations=$scratch/gateway-invocations.json
     fi
     # The published $app/lib is the sole helper tree after this boundary.
-    # A restore's render and commissioning read no repository's URL (runtime.py render, commission).
+    # A restore's render and commissioning read no repository's URL (runtime.py render, commission), and its
+    # activation accepts gateways that run without the fleet's state (runtime.py restore_gateway_ready).
     local -a render_options=()
     if [[ -n ${restore:-} ]]; then render_options+=(--restore); fi
     python3 "$app/lib/runtime.py" render --prepared-stage "$inputs" "${render_options[@]}" "$prune_secrets"
@@ -1376,7 +1377,7 @@ install_fleet() {
         fi
         # The cleanup's own outcome (finish_install) says what became of the gateways that started.
         "$commissioned" || die 'Commissioning did not complete (see above). Fix the cause and run the installer again.'
-        python3 "$app/lib/runtime.py" activate-stargate "$inputs"
+        python3 "$app/lib/runtime.py" activate-stargate "${render_options[@]}" "$inputs"
         activated=true
         # Post-activation, retried by the next run if it fails (exit 76): the previous generations go.
         python3 "$app/lib/runtime.py" prune-stargate "$inputs"

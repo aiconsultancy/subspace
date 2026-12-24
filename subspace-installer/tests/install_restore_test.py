@@ -264,6 +264,8 @@ class RestoreRun(unittest.TestCase):
                 call = [*call[:5], "--reapply", "--restore", "<root>/restore/restore.json", *call[5:]]
             elif call[1:3] in (["<root>/opt/lib/runtime.py", "render"], ["<root>/opt/lib/runtime.py", "commission"]):
                 call = [*call[:5], "--restore", *call[5:]]
+            elif call[1:3] == ["<root>/opt/lib/runtime.py", "activate-stargate"]:
+                call = [*call[:3], "--restore", *call[3:]]
             elif call[2:4] == ["<root>/opt/lib/engineer_admission.py", "publish"]:
                 call = [*call, "--reapply"]
             elif call[:3] in (["systemctl", "restart", "--"], ["systemctl", "start", "--"]) and any(
@@ -732,6 +734,133 @@ class EngineStart(unittest.TestCase):
         self.assertEqual(self.starts(run), [["systemctl", "restart", "--", *install_trace.UNITS],
                                             ["systemctl", "start", "subspace-fleet-previews.service"]],
                          "one batch, as on main, then the preview publisher's restart on failure")
+
+
+# A gateway's dashboard socket in its own process: it answers GET /api/fleet, or holds every request, as a gateway
+# does while an officer's engine is stuck.
+GATEWAY_SERVER = """
+import socket, sys
+server = socket.socket(socket.AF_UNIX)
+server.bind(sys.argv[1])
+server.listen(16)
+print("listening", flush=True)
+held = []
+while True:
+    connection, _ = server.accept()
+    connection.recv(65536)
+    if sys.argv[2] == "answers":
+        connection.sendall(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\n{}")
+        connection.close()
+    else:
+        held.append(connection)
+"""
+
+
+class GatewayActivation(unittest.TestCase):
+    """activate-stargate in a restore: the gateway's full answer first, as before. Without it, gateways that run the
+    selected generation, the primary's socket its own main process's, with the same main PIDs throughout, pass with
+    one fixed warning. Anything else still fails, and a run without --restore is as it was."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.path = self.root / "dashboard.sock"
+        self.generation = self.root / "generation"
+        self.servers = []
+        self.addCleanup(lambda: [self.stop(server) for server in self.servers])
+        self.main_pid = None
+        self.same_bun = True
+
+    def serve(self, reply):
+        """A gateway process listening on the dashboard socket; it becomes the unit's main PID."""
+        self.path.unlink(missing_ok=True)
+        server = subprocess.Popen([sys.executable, "-c", GATEWAY_SERVER, str(self.path), reply],
+                                  stdout=subprocess.PIPE, text=True)
+        self.servers.append(server)
+        self.assertEqual(server.stdout.readline(), "listening\n")
+        self.main_pid = server.pid
+        return server
+
+    @staticmethod
+    def stop(server):
+        server.kill()
+        server.wait()
+        server.stdout.close()
+
+    def restart(self, reply):
+        """systemd restarting the gateway: a new main process, on the same socket."""
+        self.stop(self.servers[-1])
+        self.serve(reply)
+
+    def show(self, command, **_):
+        return Mock(stdout=f"ActiveState=active\nMainPID={self.main_pid}\n")
+
+    def ready(self, *, restore=True, during=None):
+        checks = [runtime.GatewayCheck("ss-fleet-gateway", str(runtime.ETC / "gateway.json"))]
+        err = StringIO()
+        with patch.object(runtime, "read_json", return_value={"dataDirectory": str(self.root)}), \
+                patch.object(runtime, "gateway_record", return_value=checks), \
+                patch.object(runtime.subprocess, "run", side_effect=self.show), \
+                patch.object(runtime.os.path, "samefile", side_effect=lambda *_: self.same_bun), \
+                patch.object(runtime, "PROBE_TIMEOUT", 0.3), patch("sys.stderr", err):
+            if during is not None:
+                timer = __import__("threading").Timer(0.8, during)
+                timer.start()
+                self.addCleanup(timer.cancel)
+            started = time.monotonic()
+            ready = (runtime.restore_gateway_ready(self.generation, 1.5, settle=0.5) if restore
+                     else runtime.wait_gateway_ready(self.generation, 1.5))
+            if during is not None:
+                timer.join()
+        self.assertLess(time.monotonic() - started, 3, "the wait is bounded")
+        return ready, err.getvalue()
+
+    def test_the_full_answer_needs_no_warning(self):
+        self.serve("answers")
+        self.assertEqual(self.ready(), (True, ""))
+
+    def test_a_running_gateway_without_the_fleet_s_state_passes_with_one_warning(self):
+        self.serve("hangs")
+        self.assertEqual(self.ready(), (True, runtime.STUCK_ENGINE_WARNING + "\n"))
+
+    def test_another_process_on_the_socket_still_fails(self):
+        self.serve("hangs")
+        self.main_pid = os.getpid()  # The unit's main process is not the one listening.
+        self.assertEqual(self.ready(), (False, ""))
+
+    def test_no_socket_still_fails(self):
+        self.main_pid = os.getpid()
+        self.assertEqual(self.ready(), (False, ""))
+
+    def test_another_generation_s_bun_still_fails(self):
+        self.serve("hangs")
+        self.same_bun = False
+        self.assertEqual(self.ready(), (False, ""))
+
+    def test_a_gateway_that_restarts_during_the_wait_still_fails(self):
+        self.serve("hangs")
+        self.assertEqual(self.ready(during=lambda: self.restart("hangs")), (False, ""))
+
+    def test_the_same_stuck_answer_without_restore_still_fails_as_on_main(self):
+        self.serve("hangs")
+        self.assertEqual(self.ready(restore=False), (False, ""))
+
+    def test_only_restore_activation_takes_the_restore_readiness(self):
+        parse = runtime.installer_actions()["activate-stargate"].parse_args
+        self.assertFalse(parse(["/stage"]).restore)
+        self.assertTrue(parse(["--restore", "/stage"]).restore)
+        handoff = Mock(generation=self.generation)
+        for restore in (False, True):
+            with self.subTest(restore=restore), \
+                    patch.object(runtime.PreparedInstall, "parse", return_value=handoff), \
+                    patch.object(runtime, "applied_stargate", return_value=self.generation), \
+                    patch.object(runtime.stargate_source_tools, "selected_checkout", return_value=self.generation), \
+                    patch.object(runtime, "wait_gateway_ready", return_value=False) as plain, \
+                    patch.object(runtime, "restore_gateway_ready", return_value=False) as restoring:
+                with self.assertRaisesRegex(Invalid, "^The new Stargate gateway did not become ready. Previous"):
+                    runtime.activate_prepared(Path("/stage"), *([True] if restore else []))
+                self.assertEqual((plain.called, restoring.called), (not restore, restore))
 
 
 REPOS = ("public", "second")
