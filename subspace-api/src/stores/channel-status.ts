@@ -99,12 +99,15 @@ const scope = (org: string, fleet: string, key: string) => sql`
   s.organisation_id = ${org} and s.fleet_id = ${fleet} and s.channel_key = ${key}`;
 const keyOf = (ship: string | null) => ship ?? "starbase";
 
+const leaseExpired = (row: Pick<Stored, "checkedAt">, now: number) =>
+  now - Number(row.checkedAt) >= 3 * minute;
+
 export function freshness(
   s: Pick<Stored, "checkedAt" | "fingerprint" | "nextDueAt">,
   fingerprint: string,
   now: number,
 ) {
-  if (now - Number(s.checkedAt) >= 3 * minute) return "unverified";
+  if (leaseExpired(s, now)) return "unverified";
   if (s.fingerprint === fingerprint) return "current";
   if (s.nextDueAt !== null && now >= Number(s.nextDueAt) + 5 * minute) return "stale";
   return "pending";
@@ -276,6 +279,26 @@ function recover(current: Stored, facts: Tracker, ships: ReturnType<typeof aggre
   };
 }
 
+// A renewal changes the lease, never the briefing fingerprint. Check the
+// live placements even when a pending tracker change excluded a ship from the roll-up.
+function fleetLeaseGap(
+  officers: ReadonlyMap<string | null, string | null>,
+  heads: ReadonlyMap<string, Stored>,
+  now: number,
+) {
+  if (!officers.get(null)) return true;
+  const starbase = heads.get("starbase");
+  const hadShips = starbase && meta(starbase)?.batch?.revisions?.length;
+  for (const [ship, officer] of officers) {
+    if (ship === null) continue;
+    const head = heads.get(ship);
+    if (!head || head.authorId !== officer) {
+      if (hadShips) return true;
+    } else if (leaseExpired(head, now)) return true;
+  }
+  return false;
+}
+
 function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
   return Effect.gen(function* () {
     const org = member.organisationId;
@@ -375,10 +398,16 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
       } as const;
     });
     const complete = items.every((item) => item.shipId === null || item.confirmed);
+    const gap = fleetLeaseGap(officers, heads, now);
+    const pending = items.some((item) => item.shipId !== null && item.freshness === "pending");
     return {
-      items: items.map((item) =>
-        item.shipId === null && !complete ? { ...item, confirmed: false } : item,
-      ),
+      items: items.map((item) => {
+        if (item.shipId !== null) return item;
+        if (gap) return { ...item, confirmed: false, freshness: "unverified" as const };
+        if (pending && item.freshness === "current")
+          return { ...item, confirmed: false, freshness: "pending" as const };
+        return complete ? item : { ...item, confirmed: false };
+      }),
       source,
     };
   });
