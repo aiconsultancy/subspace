@@ -946,6 +946,11 @@ const listCases: { name: string; query: typeof IssueQuery.Type; expected: unknow
 
 const groupCases: { name: string; query: typeof GroupQuery.Type; expected: unknown }[] = [
   {
+    name: "group candidates refuse a foreign child",
+    query: { groupBy: "stateType", parentFor: "FOR-1" },
+    expected: failed(404, "Issue not found."),
+  },
+  {
     name: "state type groups with one row each",
     query: { groupBy: "stateType", order: "manual", limitPerGroup: 1 },
     expected: [

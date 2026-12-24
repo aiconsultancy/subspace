@@ -36,7 +36,7 @@ import {
   states,
   stateTypes,
 } from "./schema";
-import { boundedIssueCount, issueJoins } from "./stores/issue-list/query";
+import { groupFilters, boundedIssueCount, issueJoins } from "./stores/issue-list/query";
 import { issueActivityInput } from "./stores/issue-activity/activity";
 import { appendPostgresIssueActivity } from "./stores/issue-activity/postgres";
 import {
@@ -255,26 +255,32 @@ const resolveParent = (db: Db, member: Member, parent?: string) =>
     ? Effect.map(readIssue(db, member, parent), (row) => row.id)
     : Effect.succeed(parent);
 
+function listConditions(tx: Db, member: Member, filters: IssueFilter, parentFor?: string) {
+  return Effect.gen(function* () {
+    const parent = yield* resolveParent(tx, member, filters.parent);
+    const { where, project } = yield* issueConditions(tx, member, filters, parent);
+    if (!parentFor) return { where, project };
+    const movingId = parentFor === "new" ? undefined : (yield* readIssue(tx, member, parentFor)).id;
+    return {
+      project,
+      where: and(
+        where,
+        sql`not ${invalidParentPostgres(member.organisationId, issues.id, movingId)}`,
+      ),
+    };
+  });
+}
+
 export const listIssuesPostgres = (db: Db, member: Member, query: typeof IssueQuery.Type) =>
   Effect.gen(function* () {
     const { cursor, limit, parentFor, ...filters } = query;
     return yield* db.transaction(
       (tx) =>
         Effect.gen(function* () {
-          const parent = yield* resolveParent(tx, member, filters.parent);
-          const { where } = yield* issueConditions(tx, member, filters, parent);
-          const movingId =
-            parentFor && parentFor !== "new"
-              ? (yield* readIssue(tx, member, parentFor)).id
-              : undefined;
+          const { where } = yield* listConditions(tx, member, filters, parentFor);
           const result = yield* issuePage(
             tx,
-            and(
-              where,
-              parentFor
-                ? sql`not ${invalidParentPostgres(member.organisationId, issues.id, movingId)}`
-                : undefined,
-            ),
+            where,
             issueCursorScope(member, filters, parentFor),
             limit,
             cursor,
@@ -319,15 +325,13 @@ export const memberQueue = (member: Member, query: { limit?: number; cursor?: st
 
 const groupIssuesPostgres = (db: Db, member: Member, query: typeof GroupQuery.Type) =>
   Effect.gen(function* () {
-    const { groupBy, limitPerGroup, ...filters } = query;
-    if (groupBy === "state" && !filters.project)
-      return yield* Effect.fail(problem(400, "State groups require a project."));
+    const { groupBy, limitPerGroup, parentFor } = query;
+    const filters = yield* groupFilters(query);
     return yield* db.transaction(
       (tx) =>
         Effect.gen(function* () {
           const org = member.organisationId;
-          const parent = yield* resolveParent(tx, member, filters.parent);
-          const { where, project } = yield* issueConditions(tx, member, filters, parent);
+          const { where, project } = yield* listConditions(tx, member, filters, parentFor);
           const scopedProject = groupBy === "state" ? project : null;
           const dimension = scopedProject ? states.id : states.type;
           const joins = issueJoins({ issues, projects, states, cycles }, org);
@@ -375,7 +379,7 @@ const groupIssuesPostgres = (db: Db, member: Member, query: typeof GroupQuery.Ty
               const result = yield* issuePage(
                 tx,
                 and(where, stateId ? eq(states.id, stateId) : eq(states.type, stateType)),
-                issueCursorScope(member, continuation),
+                issueCursorScope(member, continuation, parentFor),
                 limitPerGroup ?? 25,
               );
               return { stateId, stateType, count, ...result };

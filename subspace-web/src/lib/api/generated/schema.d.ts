@@ -1026,6 +1026,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description Set `parentFor` to an issue key, UUID or `new` for eligible top-level trackers. Continue via /issues with type=tracker, parent=none, the group state and the same filters. */
         get: operations["issues.groups"];
         put?: never;
         post?: never;
@@ -15038,11 +15039,11 @@ export interface operations {
                 activitySince?: string;
                 type?: "issue" | "tracker";
                 parent?: string;
+                parentFor?: string;
                 q?: string;
                 includeArchived?: "true" | "false";
                 order?: "created" | "priority" | "manual" | "activity";
                 due?: "overdue" | "thisWeek" | "none";
-                parentFor?: string;
                 limit?: string;
                 cursor?: string;
             };
@@ -15294,6 +15295,7 @@ export interface operations {
                 activitySince?: string;
                 type?: "issue" | "tracker";
                 parent?: string;
+                parentFor?: string;
                 q?: string;
                 includeArchived?: "true" | "false";
                 order?: "created" | "priority" | "manual" | "activity";

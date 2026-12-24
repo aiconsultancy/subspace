@@ -3426,6 +3426,13 @@ or cyclic ancestry. It combines with normal issue filters, including `q`,
 which searches keys, titles, summaries and descriptions. Pass the same
 filters when following a cursor. The API validates the parent again on save.
 
+`GET /api/v1/issues/groups` and `subspace_group_issues` also accept
+`parentFor`. Grouped parent selection restricts counts and rows to eligible
+unarchived top-level trackers. It implies `type=tracker&parent=none` and
+rejects conflicting filters. To continue a group, pass both implied filters,
+the same `parentFor` and other filters, and the group's `stateId` or
+`stateType` to the ordinary issue list with the returned cursor.
+
 ## Planning and stakeholders
 
 Initiative responses include `stakeholders`, a list of names, roles and Slack

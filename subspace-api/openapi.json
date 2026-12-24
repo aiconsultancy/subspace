@@ -22772,6 +22772,16 @@
             "required": false
           },
           {
+            "name": "parentFor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "minLength": 1
+            },
+            "required": false
+          },
+          {
             "name": "q",
             "in": "query",
             "schema": {
@@ -22816,16 +22826,6 @@
                 "thisWeek",
                 "none"
               ]
-            },
-            "required": false
-          },
-          {
-            "name": "parentFor",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "maxLength": 120,
-              "minLength": 1
             },
             "required": false
           },
@@ -23700,6 +23700,16 @@
             "required": false
           },
           {
+            "name": "parentFor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "minLength": 1
+            },
+            "required": false
+          },
+          {
             "name": "q",
             "in": "query",
             "schema": {
@@ -23865,7 +23875,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Set `parentFor` to an issue key, UUID or `new` for eligible top-level trackers. Continue via /issues with type=tracker, parent=none, the group state and the same filters."
       }
     },
     "/api/v1/issues/{reference}/human-approval-status": {

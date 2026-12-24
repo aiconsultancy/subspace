@@ -289,6 +289,7 @@ export const IssueFilter = {
   activitySince: Schema.optional(Schema.DateTimeUtcFromString),
   type: Schema.optional(IssueType),
   parent: Schema.optional(Ref),
+  parentFor: Schema.optional(Ref),
   q: Schema.optional(Paragraph(200)),
   includeArchived: Schema.optional(Schema.Boolean),
   order: Schema.optional(Schema.Literals(["created", "priority", "manual", "activity"])),
@@ -296,7 +297,6 @@ export const IssueFilter = {
 };
 export const IssueQuery = Schema.Struct({
   ...IssueFilter,
-  parentFor: Schema.optional(Ref),
   ...PageQuery,
 });
 export const GroupQuery = Schema.Struct({

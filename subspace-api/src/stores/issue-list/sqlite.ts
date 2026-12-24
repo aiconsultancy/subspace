@@ -6,14 +6,14 @@ import type { Member } from "../../identity";
 import type { GroupQuery, IssueQuery } from "../../issue-contract";
 import type { IssueFilter } from "../../issue-filter";
 import { byKey } from "../../paging";
-import { problem } from "../../problems";
+
 import { issueCursorScope } from "../issue-page/cursor";
 import { issueJoinsSqlite, issuePageSqlite } from "../issue-page/sqlite";
 import { invalidParentSqlite } from "../issue-parent/sqlite";
 import { issueSnapshotSqlite } from "../issue-snapshot/sqlite";
 import { issueDto } from "../issue-summary/summary";
 import { issueConditionsSqlite } from "./filter";
-import { boundedIssueCount } from "./query";
+import { groupFilters, boundedIssueCount } from "./query";
 import { readIssueSqlite, resolveParentSqlite } from "./references";
 
 const terminalStateTypes: ReadonlySet<string> = new Set(["completed", "canceled", "duplicate"]);
@@ -40,6 +40,28 @@ export function countIssuesSqlite(db: SqliteDatabase, member: Member, filters: I
   return sqliteReadSnapshot(db.transaction((tx) => countIssuesSqliteInTx(tx, member, filters)));
 }
 
+function listConditions(
+  tx: Pick<SqliteDatabase, "select">,
+  member: Member,
+  filters: IssueFilter,
+  parentFor?: string,
+) {
+  return Effect.gen(function* () {
+    const parent = yield* resolveParentSqlite(tx, member, filters.parent);
+    const { where, project } = yield* issueConditionsSqlite(tx, member, filters, parent);
+    if (!parentFor) return { where, project };
+    const movingId =
+      parentFor === "new" ? undefined : (yield* readIssueSqlite(tx, member, parentFor)).id;
+    return {
+      project,
+      where: and(
+        where,
+        sql`not ${invalidParentSqlite(member.organisationId, sqlite.issues.id, movingId)}`,
+      ),
+    };
+  });
+}
+
 export function listIssuesSqlite(
   db: SqliteDatabase,
   member: Member,
@@ -50,21 +72,11 @@ export function listIssuesSqlite(
       Effect.gen(function* () {
         const { cursor, limit, parentFor, ...filters } = query;
         const organisationId = member.organisationId;
-        const parent = yield* resolveParentSqlite(tx, member, filters.parent);
-        const { where } = yield* issueConditionsSqlite(tx, member, filters, parent);
-        const movingId =
-          parentFor && parentFor !== "new"
-            ? (yield* readIssueSqlite(tx, member, parentFor)).id
-            : undefined;
+        const { where } = yield* listConditions(tx, member, filters, parentFor);
         const result = yield* issuePageSqlite(
           tx,
           organisationId,
-          and(
-            where,
-            parentFor
-              ? sql`not ${invalidParentSqlite(organisationId, sqlite.issues.id, movingId)}`
-              : undefined,
-          ),
+          where,
           issueCursorScope(member, filters, parentFor),
           limit,
           cursor,
@@ -82,15 +94,13 @@ export function groupIssuesSqlite(
   query: typeof GroupQuery.Type,
 ) {
   return Effect.gen(function* () {
-    const { groupBy, limitPerGroup, ...filters } = query;
-    if (groupBy === "state" && !filters.project)
-      return yield* Effect.fail(problem(400, "State groups require a project."));
+    const { groupBy, limitPerGroup, parentFor } = query;
+    const filters = yield* groupFilters(query);
     return yield* sqliteReadSnapshot(
       db.transaction((tx) =>
         Effect.gen(function* () {
           const organisationId = member.organisationId;
-          const parent = yield* resolveParentSqlite(tx, member, filters.parent);
-          const { where, project } = yield* issueConditionsSqlite(tx, member, filters, parent);
+          const { where, project } = yield* listConditions(tx, member, filters, parentFor);
           const scopedProject = groupBy === "state" ? project : null;
           const dimension = scopedProject ? sqlite.states.id : sqlite.states.type;
           const joins = issueJoinsSqlite(organisationId);
@@ -132,7 +142,7 @@ export function groupIssuesSqlite(
                   where,
                   stateId ? eq(sqlite.states.id, stateId) : eq(sqlite.states.type, stateType),
                 ),
-                issueCursorScope(member, continuation),
+                issueCursorScope(member, continuation, parentFor),
                 limitPerGroup ?? 25,
               );
               return { stateId, stateType, count, ...result };
