@@ -1,10 +1,10 @@
+import { usePeopleProject } from "./use-project-access-view.ts";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { AdminTop } from "./AdminTop.tsx";
-import { AwaitingAccess } from "./AwaitingAccess.tsx";
 import { PeopleActions } from "./PeopleActions.tsx";
 import { PeopleDrawers } from "./PeopleDrawers.tsx";
 import { PeoplePanel } from "./PeoplePanel.tsx";
@@ -15,8 +15,11 @@ import { usePeoplePage } from "./use-people-page.ts";
  * waits for an initiative. Administrators are shown, not changed.
  */
 export function PeoplePage() {
-  const page = usePeoplePage();
-  const ready = page.failure === null && page.loaded;
+  const { projectId, canInspect, selectProject, loading, unavailable } =
+    usePeopleProject();
+
+  const page = usePeoplePage(projectId, canInspect, selectProject);
+  const ready = page.failure === null && page.loaded && !loading;
 
   return (
     <>
@@ -45,22 +48,15 @@ export function PeoplePage() {
           />
         )}
 
-        {page.failure === null && !page.loaded ? (
+        {page.failure === null && !ready ? (
           <Skeleton variant="rows" count={6} label="Loading people" />
         ) : null}
 
-        {ready && page.projectId === "" ? (
-          <AwaitingAccess
-            people={page.waiting}
-            hidden={page.hidden}
-            onGive={page.handleGive}
-            onDismiss={(person) => {
-              page.dismissed.dismiss(person.id);
-            }}
-            onShowAgain={page.dismissed.handleShowAgain}
-          />
+        {ready && unavailable ? (
+          <output>
+            The requested project is unavailable. Showing all people.
+          </output>
         ) : null}
-
         {ready ? <PeoplePanel page={page} /> : null}
       </div>
 

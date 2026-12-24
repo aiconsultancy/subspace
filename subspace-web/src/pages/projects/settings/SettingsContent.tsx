@@ -1,4 +1,3 @@
-import { Callout } from "@/components/patterns/Callout.tsx";
 import { ProjectRepositories } from "@/pages/projects/components/ProjectRepositories.tsx";
 
 import { ApprovalSettings } from "./approvals/ApprovalSettings.tsx";
@@ -7,6 +6,7 @@ import { DetailSettings } from "./DetailSettings.tsx";
 import { PlacementSettings } from "./PlacementSettings.tsx";
 import { PlanningSettings } from "./PlanningSettings.tsx";
 import { useSettingsAccess } from "./use-settings-access.ts";
+import { SettingsNavigation } from "./SettingsNavigation.tsx";
 import { WorkflowSettings } from "./WorkflowSettings.tsx";
 
 import type { Project } from "@/integrations/projects/types.ts";
@@ -15,35 +15,73 @@ export function SettingsContent({ project }: { readonly project: Project }) {
   const { canAssign, canArchive, editable, initiative, canManageRepositories } =
     useSettingsAccess(project);
 
-  return (
-    <div
-      key={`${project.id}-${String(editable)}`}
-      className="flex flex-col gap-4"
-    >
-      {project.archived ? (
-        <ArchiveSettings project={project} allowed={canArchive} />
-      ) : null}
-      {!editable && !project.archived ? (
-        <Callout tone="info">
-          You can read these settings. Only the project lead with edit access or
-          an administrator can change them.
-        </Callout>
-      ) : null}
-      {canAssign ? <PlacementSettings project={project} /> : null}
-      <DetailSettings project={project} editable={editable} />
-      <WorkflowSettings project={project} editable={editable} />
-      <PlanningSettings project={project} editable={editable} />
-      <ApprovalSettings project={project} editable={editable} />
-      {initiative?.fleetIds === undefined ? null : (
+  const sections = [
+    {
+      id: "details",
+      label: "Details",
+      panel: <DetailSettings project={project} editable={editable} />,
+    },
+    {
+      id: "workflow",
+      label: "Workflow",
+      panel: <WorkflowSettings project={project} editable={editable} />,
+    },
+    {
+      id: "planning",
+      label: "Planning",
+      panel: <PlanningSettings project={project} editable={editable} />,
+    },
+    {
+      id: "approvals",
+      label: "Approvals",
+      panel: <ApprovalSettings project={project} editable={editable} />,
+    },
+  ];
+
+  if (canAssign)
+    sections.unshift({
+      id: "placement",
+      label: "Placement",
+      panel: <PlacementSettings project={project} />,
+    });
+
+  if (initiative?.fleetIds !== undefined)
+    sections.push({
+      id: "repositories",
+      label: "Repositories",
+      panel: (
         <ProjectRepositories
           initiativeId={initiative.id}
           projectKey={project.key}
           editable={canManageRepositories}
         />
-      )}
-      {!project.archived && canArchive ? (
-        <ArchiveSettings project={project} allowed />
-      ) : null}
+      ),
+    });
+
+  const archive = {
+    id: "archive",
+    label: "Archive",
+    panel: <ArchiveSettings project={project} allowed={canArchive} />,
+  };
+
+  if (project.archived) sections.unshift(archive);
+  else if (canArchive) sections.push(archive);
+
+  return (
+    <div
+      key={`${project.id}-${String(editable)}`}
+      className="flex flex-col gap-4"
+    >
+      <SettingsNavigation
+        editable={editable}
+        project={project}
+        sections={sections}
+      />
+      {sections.map(({ id, panel }) => (
+        <div key={id} id={id} className="flex flex-col gap-4 scroll-mt-20">
+          {panel}
+        </div>
+      ))}
     </div>
   );
 }
