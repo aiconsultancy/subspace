@@ -93,6 +93,8 @@ test("installed readiness combines pinned GETs, issue requirements, evidence and
     const checks = ["iOS gate", "lockfiles", "private terms", "collection"].map((name) => ({
       name,
       head_sha: head,
+      pull_requests: [{ number: 42 }],
+      app: { slug: "github-actions" },
       status: "completed",
       conclusion: "success",
     }));
@@ -111,14 +113,15 @@ echo "$*" >>"$HOME/calls"
 for last in "$@"; do :; done
 case "$last" in
  repos/example/navigation/pulls/42)
- if [ "$MODE" = move ] && [ -f "$HOME/checked" ]; then cat "$HOME/moved"; else cat "$HOME/pr"; fi;;
+ if [ "$MODE" = move ] && [ -f "$HOME/checked" ]; then cat "$HOME/moved"; else cat "$HOME/pr"; fi
+ if [ "$6" = -H ]; then touch "$HOME/checked"; fi;;
  repos/example/navigation/contents/docs/changes/nav/evidence/nav.png?ref=${head}) printf fixture;;
  repos/example/navigation/git/ref/heads/main) if [ "$MODE" = target ] && [ -f "$HOME/checked" ]; then echo '{"object":{"sha":"${head}"}}'; else echo '{"object":{"sha":"${base}"}}'; fi;;
  repos/example/navigation/compare/${base}...${head}?per_page=1) echo '{"merge_base_commit":{"sha":"${mergeBase}"}}';;
  repos/example/navigation/contents/AGENTS.md?ref=${base}) cat "$HOME/policy";;
  repos/example/navigation/commits/${head}/check-runs*) cat "$HOME/checks";;
  repos/example/navigation/commits/${head}/status*) echo '{"sha":"${head}","total_count":0,"statuses":[]}';;
- repos/example/navigation/pulls/42/files*) touch "$HOME/checked"; if [ "$MODE" = policy ]; then echo '[{"filename":"AGENTS.md"}]'; else echo '[{"filename":"abilities.json"}]'; fi;;
+ repos/example/navigation/pulls/42/files*) if [ "$MODE" = installer ]; then echo '[{"filename":"subspace-installer/README.md","previous_filename":"integrations/opencode-fleet-pairing/test.ts"}]'; elif [ "$MODE" = policy ]; then echo '[{"filename":".github/actions/setup/action.yml"}]'; else echo '[{"filename":"abilities.json"}]'; fi;;
  *) exit 1;;
 esac
 `,
@@ -138,6 +141,19 @@ esac
         JSON.stringify(body),
       );
     expect(await run()).toMatchObject({ ready: true, blockers: [], evidenceId: "e1" });
+    json("pr", { ...pr, title: "Other work", draft: true, changed_files: 2 });
+    const incomplete = (await run()).blockers.join(" ");
+    for (const text of ["Reference the issue", "ready", "complete changed file list"])
+      expect(incomplete).toContain(text);
+    json("pr", pr);
+    const installer = (await run("installer")).blockers.join(" ");
+    expect(installer).toContain("Installer host capability tests");
+    expect(installer).toContain("passing build");
+    checks[2].pull_requests = [{ number: 43 }];
+    json("checks", { total_count: checks.length, check_runs: checks });
+    expect((await run()).blockers.join(" ")).toContain("private terms");
+    checks[2].pull_requests = [{ number: 42 }];
+    json("checks", { total_count: checks.length, check_runs: checks });
     expect((await run("policy")).blockers.join(" ")).toContain("maintainer");
     expect((await run("policy", { ...input, maintainerReadAt: head })).ready).toBe(true);
     expect(

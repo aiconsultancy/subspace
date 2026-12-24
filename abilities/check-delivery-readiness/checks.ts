@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { createHash } from "node:crypto";
-import { githubRead, Card, renderedCards, referencesIssue } from "../_subspace/github.ts";
+import { Card } from "../_subspace/schemas.ts";
+import { githubRead, renderedCards, referencesIssue } from "../_subspace/github.ts";
 
 const validCard = Schema.is(Card);
 const Pull = Schema.Struct({
@@ -20,6 +21,8 @@ const Runs = Schema.Struct({
   check_runs: Schema.Array(
     Schema.Struct({
       head_sha: Schema.String,
+      pull_requests: Schema.Array(Schema.Struct({ number: Schema.Int })),
+      app: Schema.Struct({ slug: Schema.String }),
       name: Schema.String,
       status: Schema.String,
       conclusion: Schema.NullOr(Schema.String),
@@ -45,36 +48,47 @@ type Inspection = {
   media: readonly { sha256: string }[];
 };
 
+// Match pull_request paths in the Subspace workflows, including both sides of renames.
+const presubmits = [
+  [
+    "Web app checks",
+    /^(subspace-web\/|subspace-api\/openapi\.json$|\.github\/workflows\/web\.yml$)/u,
+  ],
+  [
+    "collection",
+    /^(abilities\/|abilities\.json$|agent-skills\/bin\/|subspace-api\/|\.github\/workflows\/suco-abilities\.yml$)/u,
+  ],
+  [
+    "Installer host capability tests",
+    /^(subspace-installer\/|\.github\/workflows\/installer-host-capabilities\.yml$)/u,
+  ],
+  [
+    "build",
+    /^(integrations\/opencode-fleet-pairing\/|subspace-desktop\/(mise\.toml|scripts\/(product|bundle-opencode)\.sh)$|\.github\/workflows\/publish-opencode\.yml$)/u,
+  ],
+] as const;
+
 function checkBlockers(
-  { revision: { head }, required, maintainerRead }: Inspection,
+  { revision: { head }, required, maintainerRead, pullRequest }: Inspection,
   pr: typeof Pull.Type,
   files: typeof Files.Type | null,
   runs: typeof Runs.Type | null,
   status: typeof Status.Type | null,
 ) {
   const blockers: string[] = [];
-  const checks = new Set(["iOS gate", "lockfiles", "private terms", ...required]);
+  const builtIn = new Set(["iOS gate", "lockfiles", "private terms"]);
   if (!files || pr.changed_files !== files.length)
     blockers.push("Verify the complete changed file list and its required checks.");
   let needsRead = false;
   for (const file of files ?? []) {
     for (const name of [file.filename, file.previous_filename ?? ""]) {
       if (
-        /(^|\/)(AGENTS\.md|Makefile|prek\.toml|mise\.toml|\.pre-commit-config\.yaml|scripts\/(check-push\.py|review-pr\.sh)|\.github\/workflows\/.*|\.githooks\/.*)$/u.test(
+        /(^|\/)(AGENTS\.md|SKILL\.md|Makefile|prek\.toml|mise\.toml|\.pre-commit-config\.yaml|scripts\/(check-push\.py|review-pr\.sh)|\.github\/(workflows|actions)\/.*|\.githooks\/.*)$/u.test(
           name,
         )
       )
         needsRead = true;
-      if (
-        /^(subspace-web\/|subspace-api\/openapi\.json$|\.github\/workflows\/web\.yml$)/u.test(name)
-      )
-        checks.add("Web app checks");
-      if (
-        /^(abilities\/|abilities\.json$|agent-skills\/bin\/|subspace-api\/|\.github\/workflows\/suco-abilities\.yml$)/u.test(
-          name,
-        )
-      )
-        checks.add("collection");
+      for (const [check, paths] of presubmits) if (paths.test(name)) builtIn.add(check);
     }
   }
   if (needsRead && !maintainerRead)
@@ -89,7 +103,11 @@ function checkBlockers(
     status.total_count !== status.statuses.length
   )
     blockers.push("Verify all GitHub checks and commit statuses for this head.");
+  const checks = new Set([...builtIn, ...required]);
   for (const run of runs?.check_runs ?? []) {
+    const linked = run.pull_requests.some((pr) => pr.number === pullRequest);
+    if (run.pull_requests.length && !linked) continue;
+    if (builtIn.has(run.name) && (!linked || run.app.slug !== "github-actions")) continue;
     if (run.head_sha !== head) blockers.push("Refresh stale check " + run.name + ".");
     else if (run.status === "completed" && run.conclusion === "success") checks.delete(run.name);
     else if (run.conclusion !== "skipped" || run.status !== "completed") {
@@ -140,7 +158,13 @@ export async function inspect(input: Inspection, signal: AbortSignal) {
     get("commits/" + head + "/status?per_page=100", Status),
     get(path + "/files?per_page=100", Files),
   ]);
-  if (!pr || pr.head.sha !== head || pr.html_url !== url || pr.state !== "open")
+  if (
+    !pr ||
+    pr.head.sha !== head ||
+    pr.html_url !== url ||
+    pr.state !== "open" ||
+    pr.base.ref !== target
+  )
     return ["Recheck the canonical open PR and current head."];
   if (pr.draft || pr.mergeable !== true)
     blockers.push("Mark the PR ready and verify it can merge cleanly.");
@@ -153,14 +177,7 @@ export async function inspect(input: Inspection, signal: AbortSignal) {
     "git/ref/heads/" + target.split("/").map(encodeURIComponent).join("/"),
     Schema.Struct({ object: Schema.Struct({ sha: Schema.String }) }),
   );
-  if (
-    !last ||
-    last.head.sha !== head ||
-    last.base.ref !== target ||
-    ref?.object.sha !== targetCommit ||
-    pr.base.ref !== target ||
-    JSON.stringify(last) !== JSON.stringify(pr)
-  )
+  if (!last || ref?.object.sha !== targetCommit || JSON.stringify(last) !== JSON.stringify(pr))
     blockers.push("The PR or its target changed or could not be rechecked. Retry.");
   return blockers;
 }

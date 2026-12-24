@@ -1,13 +1,15 @@
 import { Schema } from "effect";
 import { Ability } from "suco";
 import {
+  IssueKey,
+  Card,
+  Sha,
   WRITE_ERRORS,
   SUBSPACE_SECRETS,
   SubspaceAgent,
   SubspaceText,
 } from "../_subspace/schemas.ts";
 
-import { IssueKey, Card } from "../_subspace/github.ts";
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const client = Schema.Literals(["web", "desktop", "ios"]);
 const delivery = {
@@ -17,7 +19,7 @@ const delivery = {
       /^https:\/\/github\.com\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\/pull\/[1-9][0-9]*$/u,
     ),
   ),
-  head: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u)),
+  head: Sha,
   title: Schema.NonEmptyString,
   checks: SubspaceText.check(Schema.isMaxLength(10000)),
   agent: SubspaceAgent,

@@ -3,13 +3,6 @@ import { promisify } from "node:util";
 import { Option, Schema } from "effect";
 const run = promisify(execFile);
 
-export const IssueKey = Schema.String.check(Schema.isPattern(/^[A-Z][A-Z0-9]*-[1-9][0-9]*$/u));
-export const Card = Schema.String.check(
-  Schema.isPattern(
-    /^docs\/changes\/[a-zA-Z0-9_-]+\/evidence\/[a-zA-Z0-9_.-]+\.(?:png|jpe?g|gif|webp)$/iu,
-  ),
-);
-
 export function githubRead(repository: string, signal: AbortSignal) {
   const read = async (path: string, format?: "raw" | "full") =>
     (

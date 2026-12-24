@@ -1,5 +1,6 @@
 import { Schema } from "effect";
-export const Sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u));
+import { Sha } from "../_subspace/schemas.ts";
+export { Sha };
 export const text = Schema.NonEmptyString;
 export const Scope = Schema.Struct({ target: text, head: Sha, mergeBase: Sha });
 const pair = ["gpt-6.2-sol", "claude-opus-5-5"] as const;

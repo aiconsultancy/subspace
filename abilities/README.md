@@ -164,7 +164,7 @@ project rules yourself. List any extra required GitHub check run names in
 `requiredChecks`.
 
 The read checks the open PR, actual target ref, mergeability, Subspace
-presubmit checks and commit statuses. It checks dependencies, to-dos, human
+presubmit checks and commit statuses. Built-in checks require a GitHub Actions run linked to this PR. Missing links, including on some forks, block readiness. It checks dependencies, to-dos, human
 approval and general review requirements against the PR URL and revision.
 One entry must record the head and a non-empty checks note. Rendered fixture
 cards must match the pinned files and evidence hashes. Assess the note and

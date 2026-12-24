@@ -17,7 +17,9 @@ export const CheckDeliveryReadinessLive = CheckDeliveryReadiness.live(
       if (review.status !== "covered")
         blockers.push("Verify independent review coverage. " + review.reason);
       const revision = review.revision;
-      if (!revision) return { ready: false, issue, review, evidenceId: null, blockers };
+      // Only recognised Subspace policies produce review requirements and use these presubmits.
+      if (!revision || !review.reviews.length)
+        return { ready: false, issue, review, evidenceId: null, blockers };
       if (localChecksPassedAt !== revision.head)
         blockers.push("Run and confirm local project checks on " + revision.head + ".");
       const { entry, blockers: more } = yield* tracker(

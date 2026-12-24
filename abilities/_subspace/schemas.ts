@@ -33,6 +33,15 @@ export const SubspaceReference = line(120).check(
 /** 0 is none, 1 is urgent, 2 is high, 3 is medium and 4 is low. */
 export const SubspacePriority = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4 }));
 
+export const IssueKey = Schema.String.check(Schema.isPattern(/^[A-Z][A-Z0-9]*-[1-9][0-9]*$/u));
+export const Card = Schema.String.check(
+  Schema.isPattern(
+    /^docs\/changes\/[a-zA-Z0-9_-]+\/evidence\/[a-zA-Z0-9_.-]+\.(?:png|jpe?g|gif|webp)$/iu,
+  ),
+);
+
+export const Sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u));
+
 const Person = Schema.Struct({ displayName: Schema.String });
 
 /** An issue as Subspace lists it. A `tracker` is an issue that groups others. */
