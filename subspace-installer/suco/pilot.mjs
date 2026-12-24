@@ -1,6 +1,6 @@
 // Local integration check with Stargate's test enrolment and the SQLite tracker.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { mcpEvidenceFixture } from "../../subspace-api/tests/mcp-evidence-fixture.ts";
 
@@ -58,16 +58,14 @@ print(runtime.subspace_request_script({}, SimpleNamespace(bun=sys.argv[2], entry
   assert.equal(wrapper.exitCode, 0, wrapper.stderr.toString());
   const command = join(home, "subspace-request");
   writeFileSync(command, wrapper.stdout.toString().replace("$(id -un)", "ss-captain"), { mode: 0o700 });
-  const server = join(home, "pilot.mjs");
-  writeFileSync(server, readFileSync(bundle, "utf8").replace("/opt/subspace-fleet/bin/subspace-request", command));
   const other = join(home, ".agents/abilities/other");
   mkdirSync(other, { recursive: true });
   const marker = join(home, "loaded");
   writeFileSync(join(other, "contract.ts"), `await Bun.write(${JSON.stringify(marker)}, "loaded");`);
   writeFileSync(join(other, "live.ts"), 'throw new Error("unrelated ability loaded");');
   await client.connect(new StdioClientTransport({
-    command: process.execPath, args: ["--no-install", "--no-env-file", server],
-    cwd: home, env: { HOME: home, PATH: "/usr/bin:/bin", SUBSPACE_TOKEN: "invalid" },
+    command: process.execPath, args: ["--no-install", "--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null", bundle],
+    cwd: home, env: { HOME: home, SUBSPACE_REQUEST: command, PATH: "/usr/bin:/bin", SUBSPACE_TOKEN: "invalid" },
   }));
   const cases = {
     "find-subspace-issues": [{ project: "NAV" }, (r) => r.issues[0].identifier === issue.identifier],

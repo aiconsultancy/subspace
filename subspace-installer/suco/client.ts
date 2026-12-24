@@ -4,6 +4,10 @@ import { promisify } from "node:util";
 import { Effect, Schema } from "effect";
 import { SubspaceUnavailable } from "./errors.ts";
 
+const run = promisify(execFile);
+const command = process.env.SUBSPACE_REQUEST;
+if (!command?.startsWith("/")) throw new Error("Missing signed officer command");
+
 const unavailable = () =>
   SubspaceUnavailable.make({ reason: "The signed officer request failed or returned invalid data." });
 
@@ -23,8 +27,8 @@ export const accountFor = () => ({
           for (const item of Array.isArray(value) ? value : [value]) params.append(key, String(item));
         }
         const target = "/api/v1" + path + (params.size ? "?" + params : "");
-        const { stdout } = await promisify(execFile)(
-          "/opt/subspace-fleet/bin/subspace-request",
+        const { stdout } = await run(
+          command,
           ["--method", "GET", target],
           { signal, timeout: 15000, maxBuffer: 8 * 1024 * 1024 },
         );

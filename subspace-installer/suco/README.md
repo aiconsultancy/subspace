@@ -9,7 +9,7 @@ changing that boundary.
 ## Prepare once per revision
 
 On a build machine with Git, Python 3.12 and Bun 1.5.0, use a checkout of
-each repository containing the commits in [build.sh](build.sh). Start in
+each repository containing the commits in [the pins](../lib/suco.py). Start in
 `subspace-installer`. Use a fresh directory for the output.
 
 ```sh
@@ -34,7 +34,8 @@ TMPDIR=/tmp bun suco/pilot.mjs "$out/fleet.mjs" /path/to/stargate
 
 It uses a temporary SQLite API, Stargate's test enrolment and real signing
 proxy. It simulates a crew session's Linux username and verifies each GET
-against the captain's certificate. It checks the MCP inventory, rejects a
+against the captain's certificate. After verification the proxy fixture uses
+a test account for SQLite, so this does not establish live API permissions. It checks the MCP inventory, rejects a
 write call and stops the proxy to check failure handling.
 
 ## Stage and enable
@@ -61,8 +62,10 @@ test officer before giving it work. Expect only these actions from Suco.
 - `suco_find-subspace-decisions`
 - `suco_read-subspace-decision`
 
-Check that a matching operator deny still wins. Verify a captain read and a
-crew read against the same captain's audit identity. The existing
+Check that a matching operator deny still wins. Verify the captain's
+audit identity on a read. Stargate's curated crew sessions deny Suco tools.
+Keep that denial in place. If crew use the existing signed REST command,
+verify that it records their captain's identity. The existing
 `subspace-request` command selects the socket from the Linux user. If it is
 unavailable, fix the proxy. Do not supply a token.
 

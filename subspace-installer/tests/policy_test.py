@@ -38,6 +38,7 @@ from payload import parse, read_payload
 import roles
 from roles import default_permissions
 import runtime
+import suco
 import setup_stubs
 from fleet_validate import Invalid
 from runtime import repository_config, toolchain_config, validate
@@ -1733,10 +1734,12 @@ class FleetPolicyTests(unittest.TestCase):
         denied = {"action": "suco_read-subspace-issue", "resource": "*", "effect": "deny"}
         config["harness"]["captain"] = {"extraPermissions": [denied]}
         home = Path("/var/lib/subspace-fleet/agents/ouzel")
+        # Initial setup, enable, reapply, then disable.
         for enabled in (False, True, True, False):
             cfg = validate({**config, "sucoReads": enabled}, officer_secrets(), check_files=False)
             source = stargate_features(cfg)
             _, captain = cfg["members"]
+            self.assertFalse(suco.enabled(cfg, {"harness": {"type": "claude"}}))
             documents = roles.role_documents(cfg, captain, None, home)
             self.assertEqual("## Suco reads" in documents["instructions"], enabled)
             with patch.object(runtime, "directory"), patch.object(runtime, "save_settings") as save, \
@@ -1749,9 +1752,9 @@ class FleetPolicyTests(unittest.TestCase):
             self.assertEqual("suco" in servers, enabled)
             granted = {rule["action"] for rule in engine["permissions"]
                        if rule["action"].startswith("suco_") and rule["effect"] == "allow"}
-            self.assertEqual(granted, {"suco_" + name for name in runtime.SUCO_READS} if enabled else set())
+            self.assertEqual(granted, {"suco_" + name for name in suco.READS} if enabled else set())
             if enabled:
-                self.assertEqual(servers["suco"]["command"], runtime.suco_command(source))
+                self.assertEqual(servers["suco"]["command"], suco.server(source, runtime.SUBSPACE_REQUEST)["command"])
                 for rules in (engine["permissions"], runtime.captain_permissions(cfg, source, captain)):
                     self.assertEqual(fixture.opencode_decision(rules, denied["action"], ["*"]), "deny")
                     self.assertEqual(fixture.opencode_decision(rules, "suco_find-subspace-issues", ["*"]), "allow")
@@ -1764,23 +1767,34 @@ class FleetPolicyTests(unittest.TestCase):
             Path(root).chmod(0o755)
             bundle = directory / "fleet.mjs"
             receipt = directory / "revisions"
-            with patch.object(runtime, "SUCO_DIR", directory), \
-                    patch.object(runtime, "SUCO_DIGEST", hashlib.sha256(b"bundle").hexdigest()), \
-                    patch.object(runtime, "SUCO_OWNER", os.getuid()):
+            with patch.object(suco, "DIRECTORY", directory), \
+                    patch.object(suco, "DIGEST", hashlib.sha256(b"bundle").hexdigest()):
                 with self.assertRaises(Invalid):
-                    runtime.verify_suco()
+                    suco.verify(owner=os.getuid())
                 bundle.write_bytes(b"bundle")
-                receipt.write_text(runtime.SUCO_REVISIONS)
+                receipt.write_text(suco.RECEIPT)
                 for path in (receipt, bundle):
                     path.chmod(0o644)
-                runtime.verify_suco()
-                receipt.write_text("obsolete")
+                suco.verify(owner=os.getuid())
                 with self.assertRaises(Invalid):
-                    runtime.verify_suco()
-                receipt.write_text(runtime.SUCO_REVISIONS)
+                    suco.verify(owner=os.getuid() + 1)
+                bundle.chmod(0o666)
+                with self.assertRaises(Invalid):
+                    suco.verify(owner=os.getuid())
+                bundle.chmod(0o644)
+                receipt.unlink()
+                receipt.symlink_to(bundle)
+                with self.assertRaises(Invalid):
+                    suco.verify(owner=os.getuid())
+                receipt.unlink()
+                receipt.write_text("obsolete")
+                receipt.chmod(0o644)
+                with self.assertRaises(Invalid):
+                    suco.verify(owner=os.getuid())
+                receipt.write_text(suco.RECEIPT)
                 bundle.write_bytes(b"changed")
                 with self.assertRaises(Invalid):
-                    runtime.verify_suco()
+                    suco.verify(owner=os.getuid())
 
     def test_a_hosted_api_gives_every_officer_its_rest_command_and_the_operator_the_last_word(self):
         def hosted(harness=None):
