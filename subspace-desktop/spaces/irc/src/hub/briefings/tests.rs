@@ -40,14 +40,13 @@ fn refreshing_a_catalogue_does_not_repeat_alerts_or_revive_expired_data() {
     let request = record.actions[0].clone();
     assert!(feed.apply([("fleet".into(), Ok(vec![record]))].into()));
     feed.read_all();
-    let announced = super::alert("fleet", &request);
-    feed.announced.insert(announced.clone());
+    assert!(!feed.record_delivery());
     let initial = scope.clone();
     scope.revision += 1;
     assert!(initial.same_reader_and_fleets(&scope));
     feed.rebind(Some(scope.clone()));
     assert!(!feed.unread("fleet", &request));
-    assert!(feed.announced.contains(&announced));
+    assert!(!feed.record_delivery());
     assert_eq!(feed.actions().len(), 1);
     let stamp = feed.confirmed["fleet"];
     assert!(feed.apply([("fleet".into(), Err(Error::Network))].into()));
@@ -58,7 +57,7 @@ fn refreshing_a_catalogue_does_not_repeat_alerts_or_revive_expired_data() {
     assert!(!initial.same_reader_and_fleets(&scope));
     feed.rebind(Some(scope));
     assert!(feed.unread("fleet", &request));
-    assert!(feed.announced.is_empty());
+    assert!(feed.receipts.is_empty());
     assert!(!feed.expire(Instant::now()));
 }
 

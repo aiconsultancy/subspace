@@ -78,8 +78,8 @@ impl Request {
                 crate::view::reveal(board, &buffer, cx);
                 if channel_reply(&self.action) {
                     self.reply(board, buffer, cx);
+                    return;
                 }
-                return;
             }
         }
         hub.update(cx, |hub, cx| {

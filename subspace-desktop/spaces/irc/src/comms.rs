@@ -211,11 +211,20 @@ impl Channel {
     }
 
     fn read(&mut self, key: Option<&Key>) {
-        for row in &mut self.summaries {
+        if key.is_none() {
+            self.read.extend(self.unread.drain());
+        }
+        // A direct reply can precede its parent in server time. Its ID is
+        // then present only in the managed view. Drain both views together.
+        let managed = self
+            .managed
+            .get_mut()
+            .iter_mut()
+            .flat_map(|view| &mut view.rows);
+        for row in self.summaries.iter_mut().chain(managed) {
             if row.unread.is_empty() || key.is_some_and(|key| *key != row.key) {
                 continue;
             }
-            self.managed.take();
             let row = Rc::make_mut(row);
             for (seq, _) in row.unread.drain(..) {
                 self.read.insert(seq);

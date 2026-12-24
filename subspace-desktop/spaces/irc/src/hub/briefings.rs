@@ -123,7 +123,7 @@ fn coverage(online: bool, status: &ChannelStatus) -> Coverage {
 }
 
 type Items = BTreeMap<String, Vec<ChannelStatus>>;
-use receipts::{Alert, alert};
+use receipts::Receipt;
 
 #[derive(Default)]
 pub(crate) struct Feed {
@@ -134,8 +134,7 @@ pub(crate) struct Feed {
     enabled: BTreeMap<String, HashSet<Option<String>>>,
     reconnected: HashSet<String>,
     refresh_requested: bool,
-    seen: HashSet<Alert>,
-    announced: HashSet<Alert>,
+    receipts: BTreeMap<String, Receipt>,
     checked: Option<Instant>,
     confirmed: BTreeMap<String, Instant>,
     fetch: Option<Task<()>>,
@@ -369,23 +368,6 @@ impl Feed {
         result.retain(|(f, a)| found.insert((*f, a.id.as_str())));
         result
     }
-
-    pub(crate) fn unread(&self, fleet: &str, a: &Action) -> bool {
-        !self.seen.contains(&alert(fleet, a))
-    }
-
-    pub(crate) fn read(&mut self, fleet: &str, a: &Action) {
-        self.seen.insert(alert(fleet, a));
-    }
-
-    pub(crate) fn read_all(&mut self) {
-        let current: Vec<_> = self
-            .actions()
-            .into_iter()
-            .map(|(f, a)| alert(f, a))
-            .collect();
-        self.seen.extend(current);
-    }
 }
 
 impl Hub {
@@ -450,18 +432,10 @@ impl Hub {
             return false;
         };
         let enabled = self.briefings.enabled.get(&fleet.id);
-        let loading = self.briefings.checked.is_none()
-            && enabled.is_none()
-            && self
-                .briefings
-                .scope
-                .as_ref()
-                .is_some_and(|s| s.fleets.contains(&fleet.id));
         if matches!(roster.channel(name), Some(ChannelKind::Command)) {
-            return loading || enabled.is_some_and(|v| !v.is_empty());
+            return enabled.is_some_and(|v| !v.is_empty());
         }
-        route(&roster, name)
-            .is_some_and(|key| loading || enabled.is_some_and(|v| v.contains(&key.ship)))
+        route(&roster, name).is_some_and(|key| enabled.is_some_and(|v| v.contains(&key.ship)))
     }
 
     pub(crate) fn requests(&self, cx: &App) -> Vec<(&str, &Action)> {

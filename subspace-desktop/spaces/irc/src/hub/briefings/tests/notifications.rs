@@ -131,7 +131,8 @@ fn mixed_thread_only_counts_the_human_mention_and_direct_reply(cx: &mut gpui_kit
         cx.notify();
     });
     cx.run_until_parked();
-    let mut own = message(&room, "subspace", "Any news?", 4);
+    // Simulate out-of-order server clocks. The reply predates its parent.
+    let mut own = message(&room, "subspace", "Any news?", 6);
     own.own = true;
     own.id = Some("own".into());
     let mut direct = signed(message(&room, "aurora-lark", "Yes", 5));
@@ -174,7 +175,7 @@ fn mixed_thread_only_counts_the_human_mention_and_direct_reply(cx: &mut gpui_kit
 
 #[gpui_kit::test]
 fn desktop_restart_preserves_only_the_same_readers_receipts(cx: &mut gpui_kit::TestAppContext) {
-    use crate::hub::briefings::{Feed, alert};
+    use crate::hub::briefings::Feed;
     let (_board, hub, cx) = ship(cx);
     hub.update(cx, |h, cx| {
         let scope = Scope::read(h, cx).unwrap();
@@ -182,13 +183,15 @@ fn desktop_restart_preserves_only_the_same_readers_receipts(cx: &mut gpui_kit::T
         let mut before = Feed::default();
         before.rebind(Some(scope.clone()));
         before.read("aurora", &action);
-        before.announced.insert(alert("aurora", &action));
+        before.items.insert("aurora".into(), vec![confirmed()]);
+        assert!(!before.record_delivery());
         before.save_receipts(cx);
         let mut after = Feed::default();
         after.rebind(Some(scope.clone()));
         after.restore_receipts(cx);
         assert!(!after.unread("aurora", &action));
-        assert!(after.announced.contains(&alert("aurora", &action)));
+        after.items.insert("aurora".into(), vec![confirmed()]);
+        assert!(!after.record_delivery());
         action.urgent = true;
         assert!(after.unread("aurora", &action));
         action.urgent = false;
@@ -198,7 +201,7 @@ fn desktop_restart_preserves_only_the_same_readers_receipts(cx: &mut gpui_kit::T
         }));
         after.restore_receipts(cx);
         assert!(after.unread("aurora", &action));
-        assert!(after.announced.is_empty());
+        assert!(after.receipts.is_empty());
     });
 }
 
@@ -228,5 +231,57 @@ fn native_delivery_excludes_routine_lines_and_replays(cx: &mut gpui_kit::TestApp
         human.account = None;
         assert!(h.apply_event(Event::Line(human), now, cx).is_some());
         assert!(h.apply_event(Event::Replayed(line(705)), now, cx).is_none());
+    });
+}
+
+#[test]
+fn each_transition_to_urgent_alerts_once() {
+    let mut feed = crate::hub::briefings::Feed::default();
+    let mut ship = confirmed();
+    for (urgent, notify) in [(false, true), (true, true), (false, false), (true, true)] {
+        ship.actions[0].urgent = urgent;
+        feed.items.insert("aurora".into(), vec![ship.clone()]);
+        assert_eq!(feed.record_delivery(), notify);
+        assert!(!feed.record_delivery());
+        assert_eq!(feed.unread("aurora", &ship.actions[0]), notify);
+        feed.read_all();
+    }
+}
+
+#[gpui_kit::test]
+fn activation_requires_an_enabled_route(cx: &mut gpui_kit::TestAppContext) {
+    let (_board, hub, cx) = ship(cx);
+    hub.update(cx, |h, cx| {
+        h.briefings.scope = Scope::read(h, cx);
+        assert!(!h.silent_line(&line(801), cx));
+        let mut disabled = confirmed();
+        disabled.enabled = false;
+        h.briefings
+            .apply([("aurora".into(), Ok(vec![disabled]))].into());
+        assert!(!h.silent_line(&line(802), cx));
+    });
+}
+
+#[gpui_kit::test]
+fn opening_a_request_with_a_channel_fallback_reads_it(cx: &mut gpui_kit::TestAppContext) {
+    use crate::hub::attention;
+    let (board, hub, cx) = ship(cx);
+    hub.update(cx, |h, cx| {
+        h.briefings.scope = Scope::read(h, cx);
+        let mut ship = confirmed();
+        ship.actions[0].kind = "other".into();
+        h.briefings
+            .apply([("aurora".into(), Ok(vec![ship]))].into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    board.update(cx, |b, cx| {
+        let request = attention::requests(b, cx, true, true).pop().unwrap();
+        request.open(b, cx);
+    });
+    cx.run_until_parked();
+    hub.read_with(cx, |h, cx| {
+        assert_eq!(h.requests(cx).len(), 1);
+        assert_eq!(h.request_count(cx), 0);
     });
 }

@@ -4,14 +4,14 @@ use gpui_kit::App;
 use sha2::{Digest as _, Sha256};
 use subspace_framework::dashboard::prefs;
 
-pub(super) type Alert = String;
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Receipt {
+    urgent: bool,
+    read: bool,
+}
 
-pub(super) fn alert(fleet: &str, item: &Action) -> Alert {
-    fingerprint(&[
-        fleet,
-        &item.id,
-        if item.urgent { "urgent" } else { "normal" },
-    ])
+fn alert(fleet: &str, action: &Action) -> String {
+    fingerprint(&[fleet, &action.id])
 }
 
 fn fingerprint(fields: &[&str]) -> String {
@@ -34,15 +34,67 @@ impl Feed {
         let Some(data) = prefs::get(cx, &key(scope)) else {
             return;
         };
-        if let Ok((seen, announced)) = serde_json::from_str(&data) {
-            self.seen = seen;
-            self.announced = announced;
+        if let Ok(receipts) = serde_json::from_str(&data) {
+            self.receipts = receipts;
         }
+    }
+
+    pub(crate) fn unread(&self, fleet: &str, a: &Action) -> bool {
+        self.receipts
+            .get(&alert(fleet, a))
+            .is_none_or(|r| !r.read || (a.urgent && !r.urgent))
+    }
+
+    pub(crate) fn read(&mut self, fleet: &str, a: &Action) {
+        self.receipts.insert(
+            alert(fleet, a),
+            Receipt {
+                urgent: a.urgent,
+                read: true,
+            },
+        );
+    }
+
+    fn active_alerts(&self) -> Vec<(String, bool)> {
+        self.actions()
+            .into_iter()
+            .map(|(f, a)| (alert(f, a), a.urgent))
+            .collect()
+    }
+
+    pub(crate) fn read_all(&mut self) {
+        for (id, urgent) in self.active_alerts() {
+            self.receipts.insert(id, Receipt { urgent, read: true });
+        }
+    }
+
+    // Only a new request or a transition into urgency starts a generation.
+    // A missing projection or reconnect carries no evidence of a transition.
+    pub(super) fn record_delivery(&mut self) -> bool {
+        let mut notify = false;
+        for (id, urgent) in self.active_alerts() {
+            let previous = self.receipts.get_mut(&id);
+            if let Some(r) = previous
+                && (r.urgent || !urgent)
+            {
+                r.urgent = urgent;
+                continue;
+            }
+            self.receipts.insert(
+                id,
+                Receipt {
+                    urgent,
+                    read: false,
+                },
+            );
+            notify = true;
+        }
+        notify
     }
 
     pub(crate) fn save_receipts(&self, cx: &mut App) {
         if let Some(scope) = &self.scope
-            && let Ok(data) = serde_json::to_string(&(&self.seen, &self.announced))
+            && let Ok(data) = serde_json::to_string(&self.receipts)
         {
             prefs::set(cx, &key(scope), data);
         }

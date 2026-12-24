@@ -1,10 +1,7 @@
 //! Refresh once per selected fleet and notify only on newly actionable changes.
-use super::{COMMS_TARGET, Hub, Scope, alert};
+use super::{COMMS_TARGET, Hub, Scope};
 use gpui_kit::{AppContext as _, AsyncApp, Context, WeakEntity};
-use std::{
-    collections::{BTreeMap, HashSet},
-    time::Instant,
-};
+use std::{collections::BTreeMap, time::Instant};
 use subspace_api_client::{Client, Error, channel_status::ChannelStatus};
 use subspace_framework::dashboard::notifications::{self, Notice};
 
@@ -79,18 +76,9 @@ async fn poll_fleets(
 }
 
 fn announce(hub: &mut Hub, cx: &mut Context<Hub>) {
-    let active: HashSet<_> = hub
-        .requests(cx)
-        .into_iter()
-        .map(|(f, a)| alert(f, a))
-        .collect();
-    // A reconnect or a missing projection cannot create an alert generation.
-    let changed = active
-        .iter()
-        .any(|key| !hub.briefings.announced.contains(key) && !hub.briefings.seen.contains(key));
-    hub.briefings.announced.extend(active);
+    let changed = hub.briefings.record_delivery();
+    hub.briefings.save_receipts(cx);
     if changed {
-        hub.briefings.save_receipts(cx);
         notify_comms(cx);
     }
 }
