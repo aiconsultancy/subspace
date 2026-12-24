@@ -121,6 +121,12 @@ Choose **All members** explicitly for an organisation-wide Observer grant.
 If another administrator changes access while you edit, [review your draft](docs/changes/fleet-grant-review/README.md)
 before saving or removing a grant.
 
+## Fleet activity
+
+[Shared activity links](docs/changes/fleet-activity-links/README.md) accept
+`subject` as an alias for `repository`. Choose **Load older activity** to
+move focus to the first event on the next page.
+
 ## Project access
 
 In **People**, administrators can filter by project to see direct and inherited roles.

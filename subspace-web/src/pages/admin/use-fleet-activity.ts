@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 
@@ -17,8 +18,6 @@ export const outcomes = {
 
 const route = getRouteApi("/_shell/admin/fleet-activity");
 
-export const repositoryLimit = 160;
-
 function isOutcome(value: string | undefined): value is keyof typeof outcomes {
   return value !== undefined && Object.hasOwn(outcomes, value);
 }
@@ -27,16 +26,15 @@ function isOutcome(value: string | undefined): value is keyof typeof outcomes {
 function activityFilters(
   kind: string | undefined,
   outcome: string | undefined,
-  repository: string | undefined,
+  subject: string | undefined,
 ) {
   const filters: ActivityQuery = {};
-  const subject = repository?.toLowerCase();
 
   if (isOutcome(outcome)) filters.outcome = outcome;
 
   if (kind === "repository.checkout") filters.kind = kind;
 
-  if (subject && subject.length <= repositoryLimit) filters.subject = subject;
+  if (subject) filters.subject = subject;
 
   return filters;
 }
@@ -67,6 +65,52 @@ export function useFleetActivity() {
 
   const rows = activity.data?.pages.flatMap(({ items }) => items) ?? [];
 
+  const list = useRef<HTMLOListElement>(null);
+
+  const pending = useRef<{
+    index: number;
+    cursor: string;
+    button: HTMLButtonElement;
+  } | null>(null);
+
+  useEffect(() => {
+    const target = pending.current;
+
+    if (!target || activity.isFetchingNextPage) return;
+    pending.current = null;
+
+    if (
+      activity.isFetchNextPageError ||
+      activity.data?.pageParams.at(-1) !== target.cursor
+    )
+      return;
+
+    if (
+      document.activeElement !== target.button &&
+      document.activeElement !== document.body
+    )
+      return;
+    const first = list.current?.children.item(target.index);
+
+    if (first instanceof HTMLElement) first.focus();
+  }, [
+    activity.data,
+    activity.isFetchingNextPage,
+    activity.isFetchNextPageError,
+  ]);
+
+  function loadOlder(button: HTMLButtonElement) {
+    const cursor = activity.data?.pages.at(-1)?.nextCursor;
+
+    if (activity.isFetching || !cursor) return;
+    pending.current = {
+      index: rows.length,
+      cursor,
+      button,
+    };
+    void activity.fetchNextPage();
+  }
+
   const directoryProblem = fleets.data === undefined ? fleets.error : null;
   const activityProblem = activity.data === undefined ? activity.error : null;
   const problem = directoryProblem ?? activityProblem;
@@ -85,6 +129,8 @@ export function useFleetActivity() {
     filters,
     update,
     rows,
+    list,
+    loadOlder,
     problem,
     refresh,
   };
