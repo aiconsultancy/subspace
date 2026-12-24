@@ -5,7 +5,7 @@ import { testDatabase } from "./entra-stack";
 
 for (const engine of ["sqlite", "postgres"] as const) {
   test.skipIf(engine === "postgres" && !testDatabase)(
-    `${engine} restricts signed question and answer delivery to the original live identity`,
+    `${engine} restricts signed question and answer delivery to the addressed Viewer with current access`,
     async () => {
       const {
         call,
@@ -47,7 +47,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
         function event(status = 200) {
           const requestId = randomUUID();
           const sourceAt = Date.now();
-          return (purpose: string, input: object, action = purpose, admissionId?: string) => {
+          return (
+            purpose: string,
+            input: object,
+            action = purpose,
+            admissionId?: string,
+            expected = status,
+          ) => {
             const bytes = Buffer.from(
               JSON.stringify({
                 ...context,
@@ -64,7 +70,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
               key: privateKey,
               dsaEncoding: "ieee-p1363",
             }).toString("base64");
-            return call(status, secret, route + "/operations/" + purpose, "POST", {
+            return call(expected, secret, route + "/operations/" + purpose, "POST", {
               payload: bytes.toString("base64"),
               signature,
             });
@@ -73,6 +79,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const topics = `/projects/${projectId}/chat-topics/${userId}`;
         const { version } = await call(200, admin, topics, "GET");
         await call(200, admin, topics, "PUT", { version, topics: ["launch"] });
+        await execute("update organisations set initiative_access_mode='scoped'");
+        await execute("update initiative_memberships set role='viewer' where user_id=$1", userId);
+        await event(403)("admit", { title: "Launch", summary: "Check status." }, "issue-request");
         for (const action of ["reply", "advice"]) {
           const questionId = randomUUID();
           const path = route + "/questions/" + questionId;
@@ -102,6 +111,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
           await ask("record-question", { questionId, messageId });
           const answer = event();
           const input = { questionId, messageId, text: "Yes." };
+          await event(403)("admit", { ...input, messageId: randomUUID() }, action);
+          if (action === "advice") await event(403)("admit", input, "reply");
           const { admissionId } = await answer("admit", input, action);
           expect(admissionId).toBeString();
           await answer("apply", input, action, admissionId);
@@ -123,9 +134,24 @@ for (const engine of ["sqlite", "postgres"] as const) {
           recipientUserId: userId,
           text: "Confirm?",
         });
-        await execute("update organisations set initiative_access_mode='scoped'");
+        const ask = event();
+        const messageId = randomUUID();
+        await ask("prepare-question", { questionId });
+        await ask("claim-question", { questionId });
+        await ask("question-delivery", { questionId });
+        await ask("record-question", { questionId, messageId });
+        const input = { questionId, messageId, text: "Confirmed." };
+        const answer = event();
+        const { admissionId } = await answer("admit", input, "reply");
+        const pendingId = randomUUID();
+        await call(200, admin, route + "/questions/" + pendingId, "PUT", {
+          recipientUserId: userId,
+          text: "Still there?",
+        });
         await execute("delete from initiative_memberships where user_id=$1", userId);
-        await event(403)("claim-question", { questionId });
+        await answer("apply", input, "reply", admissionId, 403);
+        await event(403)("admit", input, "reply");
+        await event(403)("claim-question", { questionId: pendingId });
       } finally {
         await close();
       }
