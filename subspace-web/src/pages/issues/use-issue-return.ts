@@ -8,17 +8,25 @@ import type { Crumb } from "@/components/patterns/Breadcrumbs.tsx";
 
 import type { IssuesSearch } from "./issue-search.ts";
 
-const returns = new WeakMap<Services, Map<string, Crumb>>();
+function createTrails() {
+  return {
+    visits: new Map<string, Crumb>(),
+    projects: new Map<string, Crumb>(),
+  };
+}
+
+const returns = new WeakMap<Services, ReturnType<typeof createTrails>>();
 
 function originsFor(services: Services) {
   const existing = returns.get(services);
 
   if (existing) return existing;
 
-  const origins = new Map<string, Crumb>();
+  const origins = createTrails();
   returns.set(services, origins);
   services.accessResets.register(() => {
-    origins.clear();
+    origins.visits.clear();
+    origins.projects.clear();
   });
 
   return origins;
@@ -42,18 +50,35 @@ export function useIssueReturn() {
   const key = useLocation({ select: (location) => location.state.key });
 
   return useSyncExternalStore(services.accessResets.register, () =>
-    key ? returns.get(services)?.get(key) : undefined,
+    key ? returns.get(services)?.visits.get(key) : undefined,
+  );
+}
+
+/** The last project view is independent of the trail for this history entry. */
+export function useProjectIssueReturn(projectKey: string) {
+  const services = useServices();
+
+  return useSyncExternalStore(services.accessResets.register, () =>
+    returns.get(services)?.projects.get(projectKey),
   );
 }
 
 /** Only the router key lives in browser history, never a copy of the filters. */
-export function useRecordIssueReturn(trail: Crumb | undefined) {
+export function useRecordIssueReturn(
+  trail: Crumb | undefined,
+  projectKey?: string,
+) {
   const router = useRouter();
   const services = useServices();
   const scope = services.accessResets.scope();
 
+  useEffect(() => {
+    if (projectKey && trail && scope.current)
+      originsFor(services).projects.set(projectKey, trail);
+  }, [projectKey, trail, scope, services]);
+
   const record = useEffectEvent((key: string) => {
-    if (trail && scope.current) originsFor(services).set(key, trail);
+    if (trail && scope.current) originsFor(services).visits.set(key, trail);
   });
 
   useEffect(

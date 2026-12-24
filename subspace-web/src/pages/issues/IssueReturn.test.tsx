@@ -119,6 +119,72 @@ describe("the issue return trail", () => {
     expect(crumb("Issues")).toHaveAttribute("href", "/issues?project=PLAT");
   });
 
+  it("remembers a project board away from the original trail and forgets it on access reset", async () => {
+    const { router, services } = await renderApp(
+      "/issues?project=PLAT&layout=board&q=live",
+    );
+
+    await loaded("Live updates for the web app");
+    act(() => {
+      router.history.push("/issues?project=MOB&layout=list");
+    });
+    await loaded("Offline mode");
+    act(() => {
+      router.history.push("/issues/mine");
+    });
+    await screen.findByRole("heading", { name: "My issues" });
+    act(() => {
+      router.history.push("/issues/PLAT-1");
+    });
+    await loaded("A tracker’s state follows its sub-issues.");
+
+    const link = crumb("Issues");
+    expect(link).toHaveAttribute(
+      "href",
+      expect.stringContaining("project=PLAT"),
+    );
+    expect(link).toHaveAttribute(
+      "href",
+      expect.stringContaining("layout=board"),
+    );
+    expect(link).toHaveAttribute("href", expect.stringContaining("q=live"));
+    act(() => {
+      services.accessResets.run();
+    });
+    await screen.findByRole("navigation", { name: "Breadcrumb" });
+    expect(crumb("Issues")).toHaveAttribute("href", "/issues?project=PLAT");
+  });
+
+  it("offers the saved project view alongside the tracker trail", async () => {
+    const { router } = await renderApp(
+      "/issues?project=PLAT&layout=list&q=live",
+    );
+
+    await loaded("Live updates for the web app");
+    act(() => {
+      router.history.push("/trackers?project=PLAT");
+    });
+    await screen.findByRole("heading", { name: "Trackers" });
+    const user = userEvent.setup();
+    await user.click(await loaded("Live updates for the web app"));
+    await loaded("A tracker’s state follows its sub-issues.");
+    expect(crumb("Trackers")).toHaveAttribute(
+      "href",
+      expect.stringContaining("/trackers?"),
+    );
+    expect(crumb("PLAT · Platform API")).toHaveAttribute(
+      "href",
+      "/projects/PLAT",
+    );
+    await user.click(crumb("Issue list"));
+    await loaded("Live updates for the web app");
+    expect(router.state.location.search).toMatchObject({
+      project: "PLAT",
+      layout: "list",
+      q: "live",
+    });
+  });
+
   it("uses project issues for a direct link", async () => {
     await renderApp("/issues/PLAT-1");
     await loaded("A tracker’s state follows its sub-issues.");

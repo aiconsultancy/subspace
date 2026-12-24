@@ -2,7 +2,10 @@ import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 
-import { useIssueReturn } from "@/pages/issues/use-issue-return.ts";
+import {
+  useIssueReturn,
+  useProjectIssueReturn,
+} from "@/pages/issues/use-issue-return.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
@@ -23,23 +26,43 @@ export function IssueNotices({
   notice,
 }: IssueNoticesProps) {
   const origin = useIssueReturn();
+  const saved = useProjectIssueReturn(issue.projectKey);
+
+  const showProjectView =
+    origin &&
+    saved &&
+    (origin.to !== "/issues" ||
+      origin.search?.["project"] !== issue.projectKey);
+
   const what = issue.type === "tracker" ? "tracker" : "issue";
 
   return (
     <div className="flex flex-col gap-3">
       <Breadcrumbs
         items={[
-          origin ?? {
-            label: "Issues",
-            to: "/issues",
-            search: { project: issue.projectKey },
-          },
+          origin ??
+            saved ?? {
+              label: "Issues",
+              to: "/issues",
+              search: { project: issue.projectKey },
+            },
           {
             label: project
               ? `${issue.projectKey} · ${project.name}`
               : issue.projectKey,
             to: `/projects/${issue.projectKey}`,
           },
+          ...(showProjectView
+            ? [
+                {
+                  ...saved,
+                  label:
+                    saved.search?.["layout"] === "board"
+                      ? "Issue board"
+                      : "Issue list",
+                },
+              ]
+            : []),
           ...(issue.parent
             ? [
                 {

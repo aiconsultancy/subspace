@@ -138,6 +138,33 @@ describe("list or board", () => {
     expect(router.state.location.search).not.toHaveProperty("layout");
   });
 
+  it("follows a layout choice and a storage clear from another tab", async () => {
+    await projectIssues("/issues?project=PLAT");
+    globalThis.localStorage.setItem(layoutKey, "board");
+    fireEvent(
+      globalThis.window,
+      new StorageEvent("storage", { key: layoutKey }),
+    );
+    await screen.findByRole("region", { name: "Triage" }, boardLoad);
+    globalThis.localStorage.clear();
+    fireEvent(globalThis.window, new StorageEvent("storage", { key: null }));
+    expect(
+      screen.getByRole("button", { name: "List", pressed: true }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps an explicit layout when another tab chooses a board", async () => {
+    await projectIssues("/issues?project=PLAT&layout=list");
+    globalThis.localStorage.setItem(layoutKey, "board");
+    fireEvent(
+      globalThis.window,
+      new StorageEvent("storage", { key: layoutKey }),
+    );
+    expect(
+      screen.getByRole("button", { name: "List", pressed: true }),
+    ).toBeInTheDocument();
+  });
+
   it("opens the board this browser saved", async () => {
     globalThis.localStorage.setItem(layoutKey, "board");
 
