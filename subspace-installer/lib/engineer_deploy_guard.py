@@ -46,7 +46,8 @@ The rules:
   in it, and only outside a transaction, since no SQLite transaction may span an external effect: each journal write
   in work is its own. With None, the recovery path, the lease alone is enough and the pause is not consulted, so a
   lost pause never blocks recovery. With a generation, the apply path, work runs inside the pause port's
-  hold(generation): a held context, not an answer at one moment (the Pause protocol). On both paths, immediately
+  hold(generation): a held context, not an answer at one moment (the Pause protocol), whose exit is told of an error
+  from work but can never suppress it (_Unsuppressed). On both paths, immediately
   before admission (for apply, after the hold is entered, which may itself have ended them), the closed flag, the
   lease, the owner and the transaction state are checked again. Last, the lease admits the section
   (engineer_reapplier.Lease.admitted), with the closed flag checked straight after it, in one decision with its
@@ -122,6 +123,28 @@ def identity(descriptor):
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("not a regular file")
     return info.st_dev, info.st_ino
+
+
+class _Unsuppressed:
+    """An injected context manager, entered and left on its own terms, except that its exit can never suppress an
+    exception: work's own error always reaches the caller, whatever the exit answers. Both methods are looked up on
+    its type when it is wrapped, as ExitStack.enter_context does, so one that is not a context manager is refused
+    (TypeError) before anything is entered."""
+
+    def __init__(self, manager):
+        kind = type(manager)
+        try:
+            self._enter, self._exit = kind.__enter__, kind.__exit__
+        except AttributeError:
+            raise TypeError(f"{kind.__qualname__} does not support the context manager protocol") from None
+        self.manager = manager
+
+    def __enter__(self):
+        return self._enter(self.manager)
+
+    def __exit__(self, kind, error, trace):
+        self._exit(self.manager, kind, error, trace)
+        return False
 
 
 class _Section:
@@ -244,7 +267,7 @@ class InstallationGuard:
                 return False
             if generation is not None:  # Apply needs the pause held too; recovery the lease alone.
                 try:
-                    hold = stack.enter_context(self._pause.hold(generation))
+                    hold = stack.enter_context(_Unsuppressed(self._pause.hold(generation)))
                 except Exception:  # noqa: BLE001 - an injected port: a hold that cannot be entered is no hold
                     return False
                 if hold is not True:
