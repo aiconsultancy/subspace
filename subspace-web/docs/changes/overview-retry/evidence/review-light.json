@@ -1,0 +1,5 @@
+{
+  "title": "Retry milestones on the overview",
+  "crop": [221, 316, 1028, 443],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}
