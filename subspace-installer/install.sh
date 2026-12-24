@@ -1111,7 +1111,8 @@ prepare_services() {
 # else follows: the gateway's Wants and After make it wait for them, so one engine that cannot start (a missing
 # directory, a broken checkout) costs its start timeout once and fails no strict unit. By then a healthy engine is
 # active; any other (activating covers a failed one waiting to restart, as Restart=on-failure has it) is a warning
-# naming its officer, once per run. The rest stay strict.
+# naming its officer, once per run. The rest stay strict. If systemd refuses the engines' request, an old engine
+# may still run, active: then each engine whose InvocationID did not change is named too.
 warned_engines=()
 restore_engines() {
     local activation=$1 unit
@@ -1120,23 +1121,46 @@ restore_engines() {
     for unit in "${service_units[@]}"; do
         if [[ $unit == subspace-fleet-engine-*.service ]]; then engines+=("$unit"); else strict_units+=("$unit"); fi
     done
-    restore_engine_units=("${engines[@]}")
-    if (( ${#engines[@]} )); then systemctl --no-block "$activation" -- "${engines[@]}" || true; fi
+    restore_engine_units=("${engines[@]}") restore_engine_invocations=()
+    (( ${#engines[@]} )) || return 0
+    for unit in "${engines[@]}"; do restore_engine_invocations+=("$(engine_invocation "$unit")"); done
+    # A refused start leaves no engine running, which is-active reports; a refused restart may leave an old one.
+    if ! systemctl --no-block "$activation" -- "${engines[@]}" && [[ $activation == restart ]]; then
+        restore_engines_refused=true
+    fi
+}
+
+engine_invocation() {
+    systemctl show --property=InvocationID --value -- "$1" || true
 }
 
 warn_down_engines() {
-    local unit state names
-    local -a down=()
-    for unit in "${restore_engine_units[@]}"; do
+    local unit state names index
+    local -a down=() old=()
+    for index in "${!restore_engine_units[@]}"; do
+        unit=${restore_engine_units[index]}
         contains "$unit" "${warned_engines[@]}" && continue
         state=$(systemctl is-active -- "$unit") || true
-        case $state in active|reloading) continue ;; esac
-        down+=("${unit#subspace-fleet-engine-}")
+        case $state in
+            active|reloading)
+                # A refused request: one still running from before the restore was not newly started.
+                "$restore_engines_refused" && [[ -n ${restore_engine_invocations[index]} &&
+                    $(engine_invocation "$unit") == "${restore_engine_invocations[index]}" ]] || continue
+                old+=("${unit#subspace-fleet-engine-}") ;;
+            *) down+=("${unit#subspace-fleet-engine-}") ;;
+        esac
         warned_engines+=("$unit")
     done
-    (( ${#down[@]} )) || return 0
-    printf -v names '%s, ' "${down[@]%.service}"
-    printf 'subspace-fleet: warning: the engine of %s is not running; the rest of the fleet runs.\n' "${names%, }" >&2
+    if (( ${#down[@]} )); then
+        printf -v names '%s, ' "${down[@]%.service}"
+        printf 'subspace-fleet: warning: the engine of %s is not running; the rest of the fleet runs.\n' \
+            "${names%, }" >&2
+    fi
+    if (( ${#old[@]} )); then
+        printf -v names '%s, ' "${old[@]%.service}"
+        printf 'subspace-fleet: warning: the engine of %s was not started again; it still runs from before the %s\n' \
+            "${names%, }" 'restore.' >&2
+    fi
 }
 
 # The start (or restart) of the units prepare_services readied: from its submission to systemd on, a failure before
@@ -1147,7 +1171,8 @@ submit_services() {
     if (( ${#service_units[@]} )); then
         # A plain start leaves already-running units alone. Only a restart targets every invocation.
         if [[ $activation == restart ]]; then services_submitted=true; fi
-        local -a units=("${service_units[@]}") strict_units=() restore_engine_units=()
+        local -a units=("${service_units[@]}") strict_units=() restore_engine_units=() restore_engine_invocations=()
+        local restore_engines_refused=false
         if [[ -n ${restore:-} ]]; then
             restore_engines "$activation"
             units=("${strict_units[@]}")

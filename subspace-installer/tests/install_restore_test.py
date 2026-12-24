@@ -270,6 +270,8 @@ class RestoreRun(unittest.TestCase):
                     unit.startswith("subspace-fleet-engine-") for unit in call):
                 # The engines queued first (EngineStart), then the strict call, then each engine's state.
                 engines = [unit for unit in call[3:] if unit.startswith("subspace-fleet-engine-")]
+                expected.extend(["systemctl", "show", "--property=InvocationID", "--value", "--", unit]
+                                for unit in engines)
                 expected.append(["systemctl", "--no-block", call[1], "--", *engines])
                 expected.append([*call[:3], *(unit for unit in call[3:] if unit not in engines)])
                 expected.extend(["systemctl", "is-active", "--", unit] for unit in engines)
@@ -519,7 +521,8 @@ class CheckoutProblems(unittest.TestCase):
         with redirect_stdout(out):
             runtime.report_restore({"repositories": {}, "members": [{"id": "rear"}]}, {}, Path("/"), {},
                                    [("public", "checkout problem", "alpha"), ("public", "crew problem", "alpha-1"),
-                                    ("public", "crew blocked", "alpha-2"), ("private", "reference problem", "rear")])
+                                    ("public", "crew blocked", "alpha-2"), ("private", "reference problem", "rear"),
+                                    ("private", "out of time", "alpha-1")])
         self.assertEqual(out.getvalue().splitlines()[1:], [
             "subspace-fleet: restore left public: alpha's checkout has a problem and is left as it is.",
             "subspace-fleet: restore left public: crew member alpha-1's worktree has a problem and is left as it is.",
@@ -527,6 +530,8 @@ class CheckoutProblems(unittest.TestCase):
             "problem.",
             "subspace-fleet: restore left private: the rear admiral's reference checkout has a problem and is left as "
             "it is.",
+            "subspace-fleet: restore skipped private: alpha-1's steps, as an earlier step for the same officer ran out "
+            "of time.",
         ])
 
 
@@ -580,12 +585,15 @@ class Commission(unittest.TestCase):
                 patch.object(runtime, "require_stargate_capabilities"), patch.object(runtime, "render_fleet") as fleet:
             runtime.render({}, {}, Mock(), install=False, restore=True, restore_report=False)
         self.assertEqual((fleet.call_args.kwargs["restore"], fleet.call_args.kwargs["restore_report"]), (True, False))
-        for report in (True, False):
-            with self.subTest(report=report), patch.object(runtime, "reconcile_workspaces") as reconcile, \
-                    patch.object(runtime, "report_restore") as reported:
-                runtime.restore_workspaces({}, {}, None, {}, Path("/"), report=report)
+        with patch.object(runtime, "reconcile_workspaces") as reconcile, \
+                patch.object(runtime, "report_restore") as reported:
+            runtime.restore_workspaces({}, {}, None, {}, Path("/"), report=True)
             self.assertEqual(reconcile.call_args.kwargs["offline"], [], "offline: no repository URL is read")
-            self.assertIs(reported.called, report)
+            self.assertTrue(reported.called)
+            reconcile.reset_mock(), reported.reset_mock()
+            # Commission's render: the workspaces are not visited again, so no time limit is spent twice.
+            runtime.restore_workspaces({}, {}, None, {}, Path("/"), report=False)
+            self.assertFalse(reconcile.called or reported.called)
 
     def test_a_captain_whose_session_fails_is_a_warning_in_a_restore(self):
         outcomes = {"alpha": runtime.sessions.SessionError("engine at 127.0.0.1:1 did not answer: detail"),
@@ -665,6 +673,26 @@ class EngineStart(unittest.TestCase):
                           ["restart", "--", "subspace-fleet-proxy.service", "subspace-fleet-gateway.service"]] * 2)
         self.assertEqual(run["stderr"].count("the engine of alpha is not running"), 1, "warned once")
 
+    def test_a_refused_engine_restart_names_the_engines_still_running_from_before(self):
+        run = self.restore({"TRACE_REFUSE": "1"})
+        self.assertEqual(run["code"], 0, run["stderr"])
+        self.assertEqual(run["stderr"].count("subspace-fleet: warning: the engine of alpha was not started again; it "
+                                             "still runs from before the restore.\n"), 1)
+        shown = [call for call in run["calls"] if call[1:3] == ["show", "--property=InvocationID"]]
+        self.assertEqual(len(shown), 2, "before the request, and after it only because it was refused")
+
+    def test_a_refused_restart_with_a_dead_engine_names_it_as_not_running(self):
+        run = self.restore({"TRACE_REFUSE": "1", "TRACE_DEAD": DEAD})
+        self.assertEqual(run["code"], 0, run["stderr"])
+        self.assertIn("the engine of alpha is not running", run["stderr"])
+        self.assertNotIn("not started again", run["stderr"])
+
+    def test_an_accepted_restart_names_nobody(self):
+        run = self.restore({})
+        self.assertNotIn("not started again", run["stderr"])
+        shown = [call for call in run["calls"] if call[1:3] == ["show", "--property=InvocationID"]]
+        self.assertEqual(len(shown), 1, "only the one taken before the request")
+
     def test_the_other_units_stay_strict(self):
         run = self.restore({"TRACE_DEAD": "subspace-fleet-gateway.service"})
         self.assertEqual(run["code"], 1)
@@ -681,6 +709,12 @@ class EngineStart(unittest.TestCase):
         self.assertEqual(self.starts(run), [["systemctl", "restart", "--", *install_trace.UNITS],
                                             ["systemctl", "start", "subspace-fleet-previews.service"]],
                          "one batch, as on main, then the preview publisher's restart on failure")
+
+
+REPOS = ("public", "second")
+# What a timeout in alpha's public checkout leaves skipped in the next repository.
+SKIPPED_NEXT = [("second", "out of time", "alpha"), ("second", "out of time", "alpha-1"),
+                ("second", "out of time", "alpha-2")]
 
 
 class RestoreTimeouts(unittest.TestCase):
@@ -706,13 +740,15 @@ class RestoreTimeouts(unittest.TestCase):
         run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "add", "README", cwd=source)
         run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "-m", "fixture",
             cwd=source)
-        self.mirror = root / "repositories/public.git"
-        run("clone", "-q", "--bare", str(source), str(self.mirror))
-        run("clone", "-q", "--shared", str(self.mirror), str(root / "references/rear/public"))
-        for officer in ("alpha", "beta"):
-            checkout = root / f"agents/{officer}/workspace/public"
-            run("clone", "-q", "--shared", str(self.mirror), str(checkout))
-            run("-C", str(checkout), "remote", "set-url", "origin", "https://example.com/public.git")
+        # Two repositories, so that an officer's time limit is seen to be spent once across them.
+        for repo in REPOS:
+            mirror = root / f"repositories/{repo}.git"
+            run("clone", "-q", "--bare", str(source), str(mirror))
+            run("clone", "-q", "--shared", str(mirror), str(root / f"references/rear/{repo}"))
+            for officer in ("alpha", "beta"):
+                checkout = root / f"agents/{officer}/workspace/{repo}"
+                run("clone", "-q", "--shared", str(mirror), str(checkout))
+                run("-C", str(checkout), "remote", "set-url", "origin", f"https://example.com/{repo}.git")
         self.pidfile = root / "hook.pid"
 
     def runner(self, slow=None):
@@ -740,8 +776,8 @@ class RestoreTimeouts(unittest.TestCase):
         with patch.object(workspaces.subprocess, "run", side_effect=self.runner(slow)), \
                 patch.object(workspaces, "RESTORE_STEP_SECONDS", 2):
             started = time.monotonic()
-            workspaces.prepare_workspaces({"public": {"url": "https://example.com/public.git", "private": False}},
-                                          people, homes, self.root / "repositories", "repos",
+            workspaces.prepare_workspaces({repo: {"url": f"https://example.com/{repo}.git", "private": False}
+                                           for repo in REPOS}, people, homes, self.root / "repositories", "repos",
                                           self.root / "references/rear", self.root / "lib/github_app.py",
                                           offline=missing)
         return missing, time.monotonic() - started
@@ -756,26 +792,32 @@ class RestoreTimeouts(unittest.TestCase):
             time.sleep(0.1)
         self.fail("the waiting process outlived its time limit")
 
-    def worktree(self, officer, crew):
-        return (self.root / f"agents/{officer}/worktrees/{crew}/public/.git").exists()
+    def worktree(self, officer, crew, repo="public"):
+        return (self.root / f"agents/{officer}/worktrees/{crew}/{repo}/.git").exists()
+
+    def prepared_elsewhere(self):
+        """Another officer's crew is still prepared, in both repositories."""
+        self.assertTrue(self.worktree("beta", "beta-1") and self.worktree("beta", "beta-1", "second"))
 
     def test_a_hook_that_waits_stops_at_its_limit_and_the_rest_is_prepared(self):
         hook = self.root / "agents/alpha/workspace/public/.git/hooks/post-checkout"
         hook.write_text(f"#!/bin/sh\necho $$ > {self.pidfile}\nexec sleep 600\n")
         hook.chmod(0o755)
         missing, took = self.prepare()
-        self.assertEqual(missing, [("public", "crew problem", "alpha-1"), ("public", "crew problem", "alpha-2")])
+        # One timeout, then the rest of alpha's pieces are skipped, in this repository and the next.
+        self.assertEqual(missing, [("public", "crew problem", "alpha-1"), ("public", "out of time", "alpha-2"),
+                                   *SKIPPED_NEXT])
         self.assertLess(took, 60)
         self.assert_stopped()
-        self.assertTrue(self.worktree("beta", "beta-1"), "another officer's crew is still prepared")
+        self.prepared_elsewhere()
 
     def test_a_git_that_never_answers_stops_at_its_limit_and_the_rest_is_prepared(self):
         missing, took = self.prepare(slow=str(self.root / "agents/alpha/workspace/public"))
         self.assertEqual(missing, [("public", "checkout problem", "alpha"), ("public", "crew blocked", "alpha-1"),
-                                   ("public", "crew blocked", "alpha-2")])
+                                   ("public", "crew blocked", "alpha-2"), *SKIPPED_NEXT])
         self.assertLess(took, 60)
         self.assert_stopped()
-        self.assertTrue(self.worktree("beta", "beta-1"))
+        self.prepared_elsewhere()
 
     def test_a_fifo_at_git_head_stops_at_its_limit_and_the_rest_is_prepared(self):
         head = self.root / "agents/alpha/workspace/public/.git/HEAD"
@@ -783,9 +825,9 @@ class RestoreTimeouts(unittest.TestCase):
         os.mkfifo(head, 0o600)  # Opening it waits for a writer for ever.
         missing, took = self.prepare()
         self.assertEqual(missing, [("public", "checkout problem", "alpha"), ("public", "crew blocked", "alpha-1"),
-                                   ("public", "crew blocked", "alpha-2")])
+                                   ("public", "crew blocked", "alpha-2"), *SKIPPED_NEXT])
         self.assertLess(took, 60)
-        self.assertTrue(self.worktree("beta", "beta-1"))
+        self.prepared_elsewhere()
 
     def test_what_an_officer_s_checkout_prints_never_reaches_the_run(self):
         hook = self.root / "agents/alpha/workspace/public/.git/hooks/post-checkout"
@@ -803,6 +845,19 @@ class RestoreTimeouts(unittest.TestCase):
             self.assertNotIn(b"officer-controlled-text", captured.read())
         self.assertEqual(missing, [])
         self.assertTrue(self.worktree("alpha", "alpha-1"))
+
+    def test_a_problem_that_is_not_a_timeout_skips_nothing_else(self):
+        import workspaces
+        self.assertTrue(workspaces.ran_out_of_time(subprocess.CalledProcessError(124, "git")))
+        self.assertTrue(workspaces.ran_out_of_time(subprocess.CalledProcessError(137, "git")))
+        self.assertFalse(workspaces.ran_out_of_time(subprocess.CalledProcessError(128, "git")))
+        self.assertFalse(workspaces.ran_out_of_time(ValueError("origin")))
+        hook = self.root / "agents/alpha/workspace/public/.git/hooks/post-checkout"
+        hook.write_text("#!/bin/sh\nexit 1\n")  # Fails at once: the worktree is made, but the step fails.
+        hook.chmod(0o755)
+        missing, _ = self.prepare()
+        self.assertEqual(missing, [("public", "crew problem", "alpha-1"), ("public", "crew problem", "alpha-2")])
+        self.assertTrue(self.worktree("alpha", "alpha-1", "second"), "alpha's next repository is still prepared")
 
     def test_a_normal_run_has_no_limit(self):
         import workspaces
