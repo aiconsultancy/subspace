@@ -10,17 +10,20 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploy_apply as apply  # noqa: E402
 import engineer_deploy_restore as restore  # noqa: E402
 import engineer_deploys as deploys  # noqa: E402
+import engineer_deploy_executor as executor  # noqa: E402
 import engineer_retirement as retirement  # noqa: E402
 from engineer_deploy_apply_test import FakeApply, FakeGuard, Identities  # noqa: E402
-from engineer_deploy_executor import Outcome, Prior  # noqa: E402
+from engineer_deploy_executor import Absent, Outcome, Owned, Pause, Ports, Prior, Refusal, WriteSet  # noqa: E402
 from engineer_deploy_executor_test import CONFIG, WRITTEN, DeployFixture, selected  # noqa: E402
 from engineer_deploy_model import DeployState  # noqa: E402
 from engineer_plans import digest  # noqa: E402
+from fleet_validate import Invalid  # noqa: E402
 from git_source import remote_key  # noqa: E402
 
 S = DeployState
@@ -237,6 +240,214 @@ class Restore(DeployFixture):
                     (deploy_id, f"service-identities-off:restore:{intent.entry}")).fetchone()[0])
                 self.assertEqual((evidence["intent"], evidence["revisions"]), (intent.id, intent.selected),
                                  "the retirement receipt binds the same projection")
+
+
+class Untouchable:
+    """A quiesce port that must never be asked (restore needs no pause): it records every call, and observe answers
+    with the pause it is given (raising when that is None), as a quiesce port in that state would."""
+
+    def __init__(self, pause=Pause.NONE):
+        self.calls, self.pause = [], pause
+
+    def observe(self, entry):
+        self.calls.append("observe")
+        if self.pause is None:
+            raise RuntimeError("the quiesce port is down")
+        return self.pause
+
+    def __getattr__(self, name):
+        def call(*args):
+            self.calls.append(name)
+            raise AssertionError(f"quiesce.{name} was called")
+        return call
+
+
+ARTEFACTS = ("rs:artefact-0001", "rs:artefact-0002")
+
+
+class RecoveryCapture(Restore):
+    """engineer_deploy_apply.recovery_handoff (executor.recovered_capture) for a deploy already at recovering."""
+
+    def setUp(self):
+        super().setUp()
+        self.quiet = Untouchable()
+
+    def at_recovering(self, selects=True, **shape):
+        """A deploy captured through the real path with two artefacts, moved to recovering, and its handoff then."""
+        deploy_id, handoff = self.recovering(selects, artefacts=ARTEFACTS, **shape)
+        return deploy_id, handoff, self.entry(deploy_id)
+
+    def handoff(self, deploy_id, config=...):
+        """recovery_handoff from a fresh Driver over a fresh read, the quiesce port unusable."""
+        return apply.recovery_handoff(self.db, self.get(deploy_id), Ports(self.quiet, self.capture),
+                                      config=self.config if config is ... else config, clock=self.clock)
+
+    def assertNothingWritten(self, call):
+        before = self.snapshot()
+        result = call()
+        self.assertEqual(self.snapshot(), before, "nothing written")
+        self.assertEqual(self.quiet.calls, [], "the quiesce port is never asked")
+        return result
+
+    def test_after_a_restart_it_gives_the_handoff_captured_at_applying_and_restore_intent_accepts_it(self):
+        for selects, shape in ((True, {}), (True, {"deployment": Prior.ABSENT, "origin": None}), (False, {})):
+            with self.subTest(selects=selects, shape=shape):
+                self.setUp()
+                deploy_id, captured, _ = self.at_recovering(selects, **shape)
+                self.reopen()  # A restarted driver: a new connection and a new Driver.
+                handoff = self.assertNothingWritten(lambda: self.handoff(deploy_id))
+                self.assertEqual(handoff, captured)
+                self.assertIsNotNone(self.intent(deploy_id, handoff))
+
+    def test_it_needs_no_pause(self):
+        deploy_id, captured, entry = self.at_recovering()
+        for name, pause in (("gone", Pause.NONE), ("partial", Pause.PARTIAL), ("another generation",
+                                                                              Owned("gen-9999")), ("raising", None)):
+            with self.subTest(pause=name):
+                self.quiet = Untouchable(pause)
+                self.assertEqual(self.handoff(deploy_id), captured)
+                self.assertEqual(self.quiet.calls, [], "never asked")
+
+    def test_it_holds_after_a_partial_apply_and_after_the_plan_is_withdrawn(self):
+        deploy_id, captured = self.captured(artefacts=ARTEFACTS)
+        guard = FakeGuard()
+        guard.handoff = lambda deploy, admit: apply.captured_handoff(self.db, deploy, self.ports, admit=admit,
+                                                                     config=self.config, clock=self.clock)
+        effect = FakeApply(guard)
+        effect.revisions, effect.deployment = dict(captured.previous), captured.deployment
+        effect.only = (WRITTEN[0],)  # Applies one component of three: partial.
+        self.assertIs(apply.tick(self.db, deploy_id, apply.Ports(guard, effect, Identities(guard)), clock=self.clock),
+                      apply.Outcome.RECOVERING)
+        self.assertNotEqual(effect.revisions, dict(captured.previous), "the installed revisions have moved")
+        self.assertEqual(self.handoff(deploy_id), captured)
+        plan = self.plans.get(self.get(deploy_id)["plan"])
+        self.plans.invalidate_ready(plan.scope, {"moved": True})
+        self.assertIsNone(executor.ready_digest(self.db, self.get(deploy_id)))
+        self.assertEqual(self.handoff(deploy_id), captured, "withdrawal never blocks a restore")
+
+    def test_any_field_changed_on_the_live_side_only_is_refused(self):
+        changes = {"entry": "f" * 16, "pause": "gen-9999", "handle": "rp-elsewhere-0001",
+                   "revisions": {**dict.fromkeys(WRITTEN, "b" * 40), "subspace": "c" * 40},
+                   "deployment": "8" * 40, "artefacts": ARTEFACTS[::-1], "config_digest": "e" * 64,
+                   "data_point": "dp-elsewhere-0001", "origin": "https://github.com/example-oss/elsewhere",
+                   "footprint": WriteSet(WRITTEN, True, ("engineer.example",)), "verified": False}
+        for field, value in changes.items():
+            with self.subTest(field=field):
+                self.setUp()
+                deploy_id, _, entry = self.at_recovering()
+                self.capture.points[entry] = replace(self.capture.points[entry], **{field: value})
+                self.assertIs(self.assertNothingWritten(lambda: self.handoff(deploy_id)), Refusal.LOST)
+
+    def test_any_field_changed_on_the_journal_side_only_is_refused(self):
+        def step(name, path, value):
+            def change(deploy_id, entry):
+                self.db.execute(f"UPDATE deploy_steps SET evidence=json_set(evidence, '$.{path}', json(?)) "
+                                "WHERE deploy=? AND step=?", (json.dumps(value), deploy_id, f"{name}:{entry}"))
+                self.db.commit()
+            return change
+
+        def record(column, path, value):
+            return lambda deploy_id, entry: self.edit(deploy_id, column, path, value)
+        changes = {"recovery handle": record("recovery", "handle", "rp-elsewhere-0001"),
+                   "recovery data point": record("recovery", "dataPoint", "dp-elsewhere-0001"),
+                   "recovery artefact order": record("recovery", "artefacts", list(ARTEFACTS[::-1])),
+                   "recovery config digest": record("recovery", "configDigest", "e" * 64),
+                   "recovery deployment": record("recovery", "deployment", "8" * 40),
+                   "recovery origin": record("recovery", "deploymentOrigin", digest("example.com/elsewhere")),
+                   "recovery origin missing": record("recovery", "deploymentOrigin", None),
+                   "previous": record("previous", "subspace", "c" * 40),
+                   "write set": record("phase_inputs", "writes.settings", ["engineer.example"]),
+                   "capture step artefacts": step("capture", "artefacts", list(ARTEFACTS[::-1])),
+                   "capture step data point": step("capture", "dataPoint", "dp-elsewhere-0001"),
+                   "quiesce generation": step("quiesce", "generation", "gen-9999")}
+        for name, change in changes.items():
+            with self.subTest(change=name):
+                self.setUp()
+                deploy_id, _, entry = self.at_recovering()
+                change(deploy_id, entry)
+                self.assertIs(self.assertNothingWritten(lambda: self.handoff(deploy_id)), Refusal.LOST)
+
+    def test_a_missing_or_corrupt_journal_step_is_lost_and_an_unreadable_answer_unknown(self):
+        for name in ("quiesce", "capture"):
+            for damage in ("missing", "corrupt"):
+                with self.subTest(step=name, damage=damage):
+                    self.setUp()
+                    deploy_id, _, entry = self.at_recovering()
+                    query = ("DELETE FROM deploy_steps WHERE deploy=? AND step=?" if damage == "missing"
+                             else "UPDATE deploy_steps SET evidence='{' WHERE deploy=? AND step=?")
+                    self.db.execute(query, (deploy_id, f"{name}:{entry}"))
+                    self.db.commit()
+                    self.assertIs(self.handoff(deploy_id), Refusal.LOST)
+        self.setUp()  # Synthetic: a legacy deployment capture, recorded without its origin, live and journal alike.
+        deploy_id, _, entry = self.at_recovering()
+        self.edit(deploy_id, "recovery", "deploymentOrigin", None)
+        self.capture.points[entry] = replace(self.capture.points[entry], origin=None)
+        self.assertIs(self.handoff(deploy_id), Refusal.LOST, "a capture without its recorded origin stays lost")
+        self.setUp()
+        deploy_id, _, entry = self.at_recovering()
+        self.capture.points.pop(entry)
+        self.assertIs(self.handoff(deploy_id), Refusal.LOST, "no recovery point")
+        for name, reply in (("raising", None), ("malformed", object()), ("unreadable", Absent)):
+            with self.subTest(answer=name):
+                self.capture.reply = reply
+                if reply is None:
+                    self.capture.observe = lambda entry: 1 / 0
+                with self.assertRaises(executor.Unknown):
+                    self.assertNothingWritten(lambda: self.handoff(deploy_id))
+
+    def test_the_settings_are_read_only_for_a_deployment_and_a_changed_url_has_its_own_refusal(self):
+        moved = {**CONFIG, "deploymentRepositoryUrl": "https://github.com/example-oss/elsewhere"}
+        unreadable = patch.object(executor, "read_inventory_config", side_effect=Invalid("fixture"))
+        deploy_id, captured, _ = self.at_recovering()
+        self.assertIs(self.handoff(deploy_id, moved), Refusal.ORIGIN_CHANGED, "the point is still good")
+        self.assertEqual(self.handoff(deploy_id), captured, "and the URL put back restores it")
+        with unreadable, self.assertRaises(executor.Unreadable):
+            self.handoff(deploy_id, None)
+        self.setUp()
+        deploy_id, captured, _ = self.at_recovering(selects=False)
+        self.assertEqual(self.handoff(deploy_id, moved), captured, "no deployment: the URL is not consulted")
+        with unreadable:
+            self.assertEqual(self.handoff(deploy_id, None), captured, "nor are the settings")
+        guard = FakeGuard()  # A Refusal of either kind is never a handoff the apply driver can use.
+        for refusal in Refusal:
+            guard.handoff = lambda deploy, admit, refusal=refusal: refusal
+            driver = apply.Driver(self.db, deploy_id, apply.Ports(guard, FakeApply(guard), Identities(guard)),
+                                  self.clock)
+            self.assertNotIsInstance(driver.assess(self.get(deploy_id), started=False), apply.Handoff)
+
+    def test_a_record_that_changes_while_the_port_answers_is_refused(self):
+        for name, change in (("state", "UPDATE deploys SET state='failed', failure='apply' WHERE id=?"),
+                             ("attempts", "UPDATE deploys SET attempts=attempts+1 WHERE id=?"),
+                             ("recovery", "UPDATE deploys SET recovery=json_set(recovery, '$.dataPoint', "
+                                          "'dp-elsewhere-0001') WHERE id=?")):
+            with self.subTest(change=name):
+                self.setUp()
+                deploy_id, _, entry = self.at_recovering()
+                real = self.capture.observe
+
+                def answering(entry, deploy_id=deploy_id, change=change):
+                    self.db.execute(change, (deploy_id,))
+                    self.db.commit()
+                    return real(entry)
+                self.capture.observe = answering
+                self.assertIs(self.handoff(deploy_id), Refusal.LOST)
+
+    def test_every_other_state_is_refused_and_nothing_is_written(self):
+        deploy_id, captured = self.captured(artefacts=ARTEFACTS)
+        self.assertIs(self.assertNothingWritten(lambda: self.handoff(deploy_id)), Refusal.LOST, "at applying")
+        self.assertEqual(apply.captured_handoff(self.db, self.get(deploy_id), self.ports, config=self.config,
+                                                clock=self.clock), captured, "apply's own path is unchanged")
+        deploys.transition(self.db, deploy_id, S.RECOVERING, expected=S.APPLYING.value, clock=self.clock,
+                           failure="apply")
+        self.assertIs(apply.captured_handoff(self.db, self.get(deploy_id), self.ports, config=self.config,
+                                             clock=self.clock), Refusal.LOST, "nor does apply's accept recovering")
+        deploy = self.get(deploy_id)
+        for state in DeployState:
+            if state is not S.RECOVERING:
+                with self.subTest(state=state.value):  # Synthetic: the same record at every other state.
+                    self.assertIs(self.assertNothingWritten(lambda: executor.recovered_capture(
+                        self.db, {**deploy, "state": state.value}, Ports(self.quiet, self.capture),
+                        config=self.config, clock=self.clock)), Refusal.LOST)
 
 
 if __name__ == "__main__":
