@@ -386,7 +386,7 @@ class Driver:
             return self.recover(entry, attempts, Failure.APPLY)
         target = deploy["target"]
         _, writes = executor.frozen(deploy["phase_inputs"])
-        if target.get("settings") or ("deployment" in target and writes is not None and not writes.components):
+        if executor.unsupported(target, writes):  # The executor's own rule, as the second layer.
             return Outcome.UNSUPPORTED
         # Outside the lock only establish the recovery evidence. Check permission for new
         # effects inside the guarded section, after all external reads.

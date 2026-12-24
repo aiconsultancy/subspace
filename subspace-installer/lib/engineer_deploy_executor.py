@@ -64,6 +64,11 @@ The rules:
   recovering never makes it: there an existing point stays usable.
 - Nothing raw is journalled: steps hold projected records, the receipt column the recovery-store handle, and
   diagnostics fixed reason codes, never port output or exception text.
+- A target this executor cannot apply (unsupported: explicit settings, or a deployment with no local component to
+  write) is admitted by submit, then fails at start, failure config, from queued or deferred once due, before any
+  pause or capture; one already at quiescing or capturing unwinds and fails. Its report gives the reason code, as an
+  unwind's failure gives its recorded reason. No run has reached applying or recovering this way: this executor has
+  never run outside tests.
 - Wiring gates: one driver per VM (a running step is a record, not a claim); a drain bound for PARTIAL; the apply
   effect's own fence (revalidate first, then hold the generation through the effect); real recovery storage and the
   disposal of captures, which the capture port retains under their entry; and the shared-component classification.
@@ -97,7 +102,11 @@ ARTEFACTS = 16
 FAILED, DEFERRED = "failed", "deferred"  # what follows an unwind
 EMPTY = object()  # a step's evidence that is SQL NULL: nothing recorded
 REASONS = frozenset({"request", "quiesce-unknown", "quiesce-interrupted", "capture-unknown", "capture-unproved",
-                     "capture-changed", "capture-oversized", "admission", "step-unreadable"})
+                     "capture-changed", "capture-oversized", "admission", "step-unreadable", "settings-unsupported",
+                     "deployment-only-unsupported"})
+# The reasons a run fails with before anything is paused, given in its report (engineer_deploys.transition).
+NOT_ADMITTED = "not-admitted"
+
 # Bytes of a step's evidence the restore driver may add to its intent's record (engineer_deploy_restore.RestoreIntent).
 RESTORE_MARGIN = 256
 
@@ -222,6 +231,17 @@ def admitted(db, deploy, config):
     """The WriteSet from the still-ready plan, target and settings, or None."""
     target_digest = ready_digest(db, deploy)
     return write_set(deploy, config, target_digest) if target_digest is not None else None
+
+
+def unsupported(target, writes):
+    """Why this executor cannot apply target with write set writes, as a fixed reason code, or None: explicit
+    settings, or a deployment with no local component to write. Driver.start fails such a run before any pause, the
+    pre-apply check unwinds one admitted before that, and engineer_deploy_apply's own check is the second layer."""
+    if target.get("settings"):
+        return "settings-unsupported"
+    if "deployment" in target and writes is not None and not writes.components:
+        return "deployment-only-unsupported"
+    return None
 
 
 def same_deployment(target, config):
@@ -550,20 +570,22 @@ class Driver:
             self.mark("unwind", entry, StepState.RUNNING, {"reason": reason, "then": then})
 
     def decoded(self, entry):
-        """(state, then) of the entry's unwind record, strictly: (None, None) with none; then is None for a malformed
-        record, which can only fail."""
+        """(state, then, reason) of the entry's unwind record, strictly: (None, None, None) with none; then and reason
+        are None for a malformed record, which can only fail."""
         try:
             state, evidence = self.row("unwind", entry)
         except Unknown:
-            return "malformed", None
+            return "malformed", None, None
         if state is None or state is StepState.PENDING and evidence is EMPTY:
-            return None, None
+            return None, None, None
         valid = (state in (StepState.RUNNING, StepState.DONE) and isinstance(evidence, dict)
                  and set(evidence) == {"reason", "then"} and type(evidence["reason"]) is str
                  and type(evidence["then"]) is str and evidence["reason"] in REASONS
                  and evidence["then"] in (FAILED, DEFERRED) and (evidence["then"] == DEFERRED) == (
                      evidence["reason"] == "request"))
-        return state if valid else "malformed", evidence["then"] if valid else None
+        if not valid:
+            return "malformed", None, None
+        return state, evidence["then"], evidence["reason"]
 
     def released(self, entry):
         """Whether the entry's own pause is observed released, undoing it only if it is still there."""
@@ -582,7 +604,7 @@ class Driver:
             if not self.released(entry):
                 return Outcome.BLOCKED
             return Outcome.FAILED if self.move(deploy, S.FAILED, failure=Failure.OUTSIDE.value) else None
-        state, then = self.decoded(entry)
+        state, then, reason = self.decoded(entry)
         if state is None:
             return False
         if state is StepState.DONE:
@@ -599,7 +621,7 @@ class Driver:
             if self.move(deploy, S.DEFERRED):  # The requested state; deferred if the request was withdrawn.
                 return Outcome.HONOURED if self.read()["state"] in (S.HELD.value, S.SUPERSEDED.value) else None
             return None
-        return Outcome.FAILED if self.move(deploy, S.FAILED, failure=Failure.OUTSIDE.value) else None
+        return Outcome.FAILED if self.move(deploy, S.FAILED, failure=Failure.OUTSIDE.value, reason=reason) else None
 
     def cleanup(self, entry):
         """Record the fail-only cleanup before any release; the next pass releases and fails from it."""
@@ -613,8 +635,9 @@ class Driver:
             writes = admitted(self.db, deploy, self.settings())
         except Unreadable:
             return Outcome.BLOCKED
-        if writes is None:
-            return Outcome.FAILED if self.move(deploy, S.FAILED, failure=Failure.CONFIG.value) else None
+        reason = NOT_ADMITTED if writes is None else unsupported(deploy["target"], writes)
+        if reason is not None:  # Before any pause or capture: the run fails, and its report says why.
+            return Outcome.FAILED if self.move(deploy, S.FAILED, failure=Failure.CONFIG.value, reason=reason) else None
         inputs = deploy["phase_inputs"] if isinstance(deploy["phase_inputs"], dict) else {}
         self.move(deploy, S.QUIESCING, phase_inputs={**inputs, "entry": secrets.token_hex(8),
                                                      "writes": {key: list(value) if isinstance(value, tuple) else value
@@ -659,6 +682,8 @@ class Driver:
                 same = False
             if not same:
                 raise Unknown("admission")
+            if (reason := unsupported(deploy["target"], writes)) is not None:
+                raise Unknown(reason)  # Admitted before start refused it: unwind, releasing the pause, and fail.
             if state is S.CAPTURING:
                 return self.capture(deploy, entry, writes)
             if not self.quiesce(entry):
