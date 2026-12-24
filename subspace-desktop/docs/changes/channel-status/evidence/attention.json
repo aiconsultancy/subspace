@@ -1,0 +1,10 @@
+{
+  "title": "Two requests, shared across channels",
+  "description": "Starbase and Lark now show their requests. Channels and Comms still count each request once.",
+  "layout": "side-by-side",
+  "crop": [0, 0, 595, 390],
+  "panels": [
+    { "image": "attention-before.png", "label": "Before" },
+    { "image": "attention-after.png", "label": "After" }
+  ]
+}

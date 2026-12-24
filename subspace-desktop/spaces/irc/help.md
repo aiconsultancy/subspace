@@ -188,12 +188,17 @@ its author, the last update and your requests. Urgent requests come first.
 Up to three requests appear together. Use **View all** for longer lists.
 Open a decision, issue or pull request to act on it. For a channel question,
 use **Reply** in the originating channel. Check the draft before sending it.
-Reading the request does not approve it. A request shared across channels
-appears once in **Comms**. Verified progress and copies of that decision
-do not add extra badges, even when they mention you. A newer confirmed
-briefing also retires older top-level officer messages from attention.
-Direct replies, human mentions and newer unclassified requests stay visible.
-The conversation remains available in **Messages**.
+Each ship and Starbase shows its own unread requests. **Channels** and
+**Comms** count a shared request once. Opening Status leaves those counts
+alone. Opening the request or choosing **Mark all read** clears its badge
+for you on this device. The request remains on Status until resolved.
+An escalation alerts you again.
+
+On those channels and Command, human mentions and replies directly to
+your messages also count. Updates from officers and crew stay in
+**Messages** without adding a badge, even when they mention you.
+The number beside **Messages** counts only mentions and replies that
+need your attention.
 
 **Messages** returns to the transcript and its composer. **Ask** prepares
 a question about the current revision when the composer is empty. Review the
@@ -720,8 +725,9 @@ messages or searchable.
 
 ### Read notifications in Comms
 
-Open **Comms** at the top of the Channels navigator. It shows one row per
-thread with a mention or a reply after you posted in that thread.
+Open **Comms** at the top of the Channels navigator. It shows requests
+and one row per thread with a mention or direct reply. Outside status
+channels, replies in threads you joined also appear.
 Unread rows have an accent tint. The
 right-hand column counts unread activity, and **@** marks unread mentions.
 Hover over a row to read the latest message with its formatting. Scroll
@@ -730,7 +736,7 @@ or **Unread only** to narrow the list.
 
 Choose a row to read and reply in the **Thread** inspector. **Jump to
 message** opens the original in its channel. Choose **Mark all read** to
-clear the Comms count for the current session. Comms uses IRC message IDs
+acknowledge the unread notifications. Comms uses IRC message IDs
 to group activity and open threads.
 
 ### Open a linked thread

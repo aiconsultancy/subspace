@@ -107,13 +107,7 @@ impl Conversation {
         let universe = FleetUniverse::current(cx);
         let glyph = channel_glyph(&route, universe);
         let tokens = Tokens::current(cx);
-        let count = self
-            .hub
-            .read(cx)
-            .state
-            .buffer(&self.buffer)
-            .map_or(0, |b| b.unread);
-        let messages = messages_label(count);
+        let messages = messages_label(self.hub.read(cx).message_counts(&self.buffer, cx).0);
         let tabs = TabBar::new("irc-channel-views")
             .underline()
             .selected_index(self.brief.tab as usize)

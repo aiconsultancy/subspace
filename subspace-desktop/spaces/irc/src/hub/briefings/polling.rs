@@ -18,6 +18,7 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
     let scope = Scope::read(hub, cx);
     if hub.briefings.scope != scope {
         hub.briefings.rebind(scope.clone());
+        hub.briefings.restore_receipts(cx);
         cx.notify();
     }
     let Some(scope) = scope else { return };
@@ -83,9 +84,13 @@ fn announce(hub: &mut Hub, cx: &mut Context<Hub>) {
         .into_iter()
         .map(|(f, a)| alert(f, a))
         .collect();
-    let changed = !active.is_subset(&hub.briefings.announced);
-    hub.briefings.announced = active;
+    // A reconnect or a missing projection cannot create an alert generation.
+    let changed = active
+        .iter()
+        .any(|key| !hub.briefings.announced.contains(key) && !hub.briefings.seen.contains(key));
+    hub.briefings.announced.extend(active);
     if changed {
+        hub.briefings.save_receipts(cx);
         notify_comms(cx);
     }
 }

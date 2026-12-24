@@ -47,20 +47,31 @@ is written to the transcript or its local cache. History reads use
 exclusive revision cursor.
 
 Comms orders urgent requests first, then oldest first with an ID tie-break.
-A shared request appears once per fleet. Marking a request read affects
-only this reader’s local session. An escalation is unread again. The
-source service controls resolution. On active channels and Command,
-verified progress and copies of decisions already shown to this reader
-stay in Messages. This applies to progress only when the author’s own ship
-or shared channel has an enabled, verified status. A mention on a verified progress or decision copy
-adds no alert. A newer confirmed briefing supersedes older officer roots.
-Keep direct replies, human mentions, result notices and newer unclassified
-messages visible. Messages shows its unread
-count separately. Unverified delivery restores normal attention handling.
+Each ship and Starbase shows its own unread requests. Channels and Comms
+count the same ID once per fleet, even when it appears on both pages.
+Reading Status acknowledges nothing. Opening a request or using **Mark all
+read** dismisses its alert across views. Escalation alerts again. Only the
+source service resolves a request. Desktop stores fingerprints of request
+and delivery receipts per reader in local preferences. They survive restart.
+
+For enabled ships, Starbase and Command, only human mentions and direct
+replies contribute message counts. A verified officer or crew update stays
+in Messages, even if it mentions the reader, crosses channels or predates
+the status. A direct reply targets the reader’s own message. A progress
+notice or a decision copy from a verified agent stays quiet. An unverified
+sender keeps ordinary mention handling. The Messages tab counts only
+messages that need attention. Transcript scroll markers still track history.
+An offline or pending briefing cannot turn old progress into new alerts.
 
 Request notifications open Comms. Mention notifications open Messages.
 Returning to a channel after switching tabs or reconnecting opens Status
 again. Drafts remain available under Messages.
+
+![Two shared requests in Channels and Comms](evidence/attention-review.png)
+
+Compare the [previous navigator](evidence/attention-before.png) with the
+[updated counts](evidence/attention-after.png). Choose **Mark all read**
+in the fixture and check both pages still list both requests.
 
 ## Fixture checks
 
@@ -94,8 +105,9 @@ The three captures above show the new default for enabled channels.
 - [x] Messages remains available during initial load and when publication is
   disabled. Unverified data has a time limit and refresh retries automatically.
 - [x] Use the existing service, account and notification settings. The fleet
-  controls publication. No new secret, config file, experiment or persistent
-  user preference. The tab and read state are session choices.
+  controls publication. Tab selection remains local to the session. Store
+  only opaque reader and alert fingerprints for request acknowledgements
+  and notification delivery. No new secret or config file.
 - [x] Keep personalised status out of storage, startup caches, the full-text
   index, index metadata and agent context because access can change. Fetch
   asynchronously in the Channels process with its own coverage deadline.

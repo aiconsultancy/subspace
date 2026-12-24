@@ -108,6 +108,7 @@ impl Conversation {
         );
         self.hub.update(cx, |hub, cx| {
             hub.briefings.read(&request.fleet, action);
+            hub.briefings.save_receipts(cx);
             cx.notify();
         });
     }

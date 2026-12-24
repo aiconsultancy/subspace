@@ -8,21 +8,21 @@ fn reconnect_waits_for_a_new_snapshot_without_losing_questions() {
     ship.current.as_mut().unwrap().generated = false;
     let update = || [("fleet".into(), Ok(vec![ship.clone()]))].into();
     assert!(feed.apply(update()));
-    assert!(feed.covered("fleet", &ship));
+    assert!(!feed.failed_reads.contains("fleet"));
     feed.resync("personal");
-    assert!(feed.covered("fleet", &ship));
+    assert!(!feed.failed_reads.contains("fleet"));
     assert!(feed.checked.is_some());
     feed.resync("fleet");
-    assert!(!feed.covered("fleet", &ship));
+    assert!(feed.failed_reads.contains("fleet"));
     assert_eq!(feed.actions().len(), 1);
     feed.reconnected.insert("fleet".into());
     let mut stale = ship.clone();
     stale.actions[0].id = "already-resolved".into();
     assert!(feed.apply([("fleet".into(), Ok(vec![stale]))].into()));
     assert_eq!(feed.actions()[0].1.id, ship.actions[0].id);
-    assert!(!feed.covered("fleet", &ship));
+    assert!(feed.failed_reads.contains("fleet"));
     assert!(feed.apply(update()));
-    assert!(feed.covered("fleet", &ship));
+    assert!(!feed.failed_reads.contains("fleet"));
 }
 
 #[test]

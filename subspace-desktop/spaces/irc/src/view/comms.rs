@@ -81,23 +81,13 @@ pub(super) fn pane(board: &Irc, cx: &mut Context<Irc>) -> workspace::Pane {
     {
         return pane.child(hosted.entity.clone());
     }
-    let rows: Vec<_> = board
+    let mut rows = board
         .hub
         .as_ref()
-        .into_iter()
-        .flat_map(|hub| {
-            let hub = hub.read(cx);
-            hub.comms
-                .summaries_for(|key| !audit::is_fleet_audit(hub, key, cx))
-        })
-        .filter(|row| {
-            board.comms.accepts(row)
-                && board
-                    .hub
-                    .as_ref()
-                    .is_some_and(|hub| !hub.read(cx).represented(row, cx))
-        })
-        .collect();
+        .map(|hub| hub.read(cx).attention_rows(cx, false))
+        .unwrap_or_default();
+    rows.retain(|row| board.comms.accepts(row));
+    crate::comms::Inbox::sort(&mut rows);
     pane = pane.child(filters(board, cx));
     let requests = crate::hub::attention::requests(
         board,
@@ -157,6 +147,7 @@ fn heading(board: &Irc, cx: &Context<Irc>) -> workspace::Toolbar {
                     hub.update(cx, |hub, cx| {
                         hub.comms.read(None);
                         hub.briefings.read_all();
+                        hub.briefings.save_receipts(cx);
                         cx.notify();
                     });
                 }

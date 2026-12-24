@@ -1,10 +1,12 @@
 //! Notification summaries for mentions and thread replies.
 
+use crate::fleet::Roster;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use chrono::{DateTime, Utc};
-use subspace_client_irc::{BufferKey, Target, ThreadRoots};
+use subspace_client_irc::{BufferKey, Line, Target, ThreadRoots};
 
 use crate::state::{Buffer, Entry, IrcState, is_message};
 
@@ -32,8 +34,8 @@ impl Summary {
         self.unread.len()
     }
 
-    pub(crate) fn unread_lines(&self) -> impl Iterator<Item = i64> + '_ {
-        self.unread.iter().map(|(seq, _)| *seq)
+    pub(crate) fn mentions_count(&self) -> usize {
+        self.unread.iter().filter(|(_, mention)| *mention).count()
     }
 
     pub(crate) fn unread_mention(&self) -> bool {
@@ -56,6 +58,12 @@ struct Channel {
     /// The first own message in a known thread, by root or own message ID.
     participated: HashMap<String, (DateTime<Utc>, i64)>,
     summaries: Vec<Rc<Summary>>,
+    managed: RefCell<Option<Projection>>,
+}
+
+struct Projection {
+    roster: Rc<Roster>,
+    rows: Vec<Rc<Summary>>,
 }
 
 impl Inbox {
@@ -77,19 +85,24 @@ impl Inbox {
         self.summaries_for(|_| true)
     }
 
+    #[cfg(test)]
     pub(crate) fn summaries_for(&self, include: impl Fn(&BufferKey) -> bool) -> Vec<Rc<Summary>> {
         let mut rows: Vec<_> = self
             .rows()
             .filter(|row| include(&row.key.buffer))
             .cloned()
             .collect();
+        Self::sort(&mut rows);
+        rows
+    }
+
+    pub(crate) fn sort(rows: &mut [Rc<Summary>]) {
         rows.sort_by(|a, b| {
             b.time
                 .cmp(&a.time)
                 .then(a.key.buffer.network.0.cmp(&b.key.buffer.network.0))
                 .then(a.key.root.cmp(&b.key.root))
         });
-        rows
     }
 
     #[cfg(test)]
@@ -118,6 +131,50 @@ impl Inbox {
         }
     }
 
+    pub(crate) fn read_buffer(&mut self, key: &BufferKey) {
+        if let Some(channel) = self.channels.get_mut(key) {
+            channel.read(None);
+        }
+    }
+
+    // Rebuild only on transcript, read or roster changes. Filter individual
+    // events before grouping so a routine reply cannot hide a human mention.
+    pub(crate) fn projected(
+        &self,
+        key: &BufferKey,
+        buffer: &Buffer,
+        roster: Option<Rc<Roster>>,
+    ) -> Vec<Rc<Summary>> {
+        let Some(channel) = self.channels.get(key) else {
+            return Vec::new();
+        };
+        let Some(roster) = roster else {
+            return channel.summaries.clone();
+        };
+        let mut cache = channel.managed.borrow_mut();
+        if let Some(view) = cache.as_ref()
+            && Rc::ptr_eq(&view.roster, &roster)
+        {
+            return view.rows.clone();
+        }
+        let rows: Vec<_> = summaries(
+            key,
+            buffer,
+            &channel.unread,
+            &mut channel.participated.clone(),
+            Some(&roster),
+        )
+        .into_values()
+        .map(Rc::new)
+        .collect();
+        *cache = Some(Projection {
+            roster,
+            rows: rows.clone(),
+        });
+        rows
+    }
+
+    #[cfg(test)]
     pub(crate) fn rows(&self) -> impl Iterator<Item = &Rc<Summary>> {
         self.channels
             .values()
@@ -141,12 +198,13 @@ impl Channel {
             return;
         }
         self.stamp = Some(stamp);
+        self.managed.take();
         let loaded: HashSet<_> = buffer.entries.iter().map(|entry| entry.seq).collect();
         self.read.retain(|seq| loaded.contains(seq));
         self.unread.retain(|seq| loaded.contains(seq));
         self.unread
             .extend(buffer.unread_entries.difference(&self.read).copied());
-        self.summaries = summaries(key, buffer, &self.unread, &mut self.participated)
+        self.summaries = summaries(key, buffer, &self.unread, &mut self.participated, None)
             .into_values()
             .map(Rc::new)
             .collect();
@@ -157,6 +215,7 @@ impl Channel {
             if row.unread.is_empty() || key.is_some_and(|key| *key != row.key) {
                 continue;
             }
+            self.managed.take();
             let row = Rc::make_mut(row);
             for (seq, _) in row.unread.drain(..) {
                 self.read.insert(seq);
@@ -166,11 +225,26 @@ impl Channel {
     }
 }
 
+pub(crate) fn routine(roster: &Roster, line: &Line, direct: bool) -> bool {
+    (!direct
+        || line
+            .client_tags
+            .contains_key(subspace_client_irc::PROGRESS_TAG)
+        || line
+            .client_tags
+            .contains_key(subspace_client_irc::DECISION_QUESTION_TAG))
+        && line
+            .from
+            .as_deref()
+            .is_some_and(|nick| roster.verified(nick, line.account.as_deref()).is_some())
+}
+
 fn summaries(
     key: &BufferKey,
     buffer: &Buffer,
     unread: &HashSet<i64>,
     participated: &mut HashMap<String, (DateTime<Utc>, i64)>,
+    managed: Option<&Roster>,
 ) -> HashMap<String, Summary> {
     let entries = buffer
         .entries
@@ -194,6 +268,16 @@ fn summaries(
         }
         if buffer.folded.contains(&entry.seq) {
             return None;
+        }
+        if let Some(roster) = managed {
+            let direct = entry
+                .line
+                .reply_to
+                .as_deref()
+                .and_then(|id| original.get(id))
+                .is_some_and(|parent| parent.line.own);
+            return ((entry.highlight || direct) && !routine(roster, &entry.line, direct))
+                .then_some((root, entry, direct));
         }
         let reply = entry.line.reply_to.is_some()
             && participated.get(root).is_some_and(|first| *first < order);

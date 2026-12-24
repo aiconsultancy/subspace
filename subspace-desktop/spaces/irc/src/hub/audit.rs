@@ -27,9 +27,8 @@ pub(crate) fn attention_count(hub: &Hub, cx: &App) -> usize {
         .attention_count_for(|key| !is_fleet_audit(hub, key, cx) && !hub.quiet(key, cx));
     direct
         + hub
-            .comms
-            .rows()
-            .filter(|row| hub.quiet(&row.key.buffer, cx) && !hub.represented(row, cx))
+            .attention_rows(cx, true)
+            .iter()
             .map(|row| row.unread())
             .sum::<usize>()
         + hub.request_count(cx)
@@ -37,9 +36,8 @@ pub(crate) fn attention_count(hub: &Hub, cx: &App) -> usize {
 
 pub(crate) fn comms_unread(hub: &Hub, cx: &App) -> (usize, bool) {
     let (n, at) = hub
-        .comms
-        .rows()
-        .filter(|row| !is_fleet_audit(hub, &row.key.buffer, cx) && !hub.represented(row, cx))
+        .attention_rows(cx, false)
+        .iter()
         .fold((0, false), |(n, at), r| {
             (n + r.unread(), at || r.unread_mention())
         });

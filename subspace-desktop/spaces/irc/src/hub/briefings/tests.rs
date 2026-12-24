@@ -21,7 +21,6 @@ fn refusal_evicts_only_that_fleet_before_the_next_response() {
     assert!(feed.evict_refused("first", &Error::Forbidden));
     assert!(!feed.items.contains_key("first"));
     assert!(!feed.confirmed.contains_key("first"));
-    assert!(!feed.decisions.contains_key("first"));
     assert!(feed.items.contains_key("pending"));
 }
 
@@ -143,25 +142,6 @@ fn shared_actions_are_one_request_and_escalation_is_unread_again() {
 }
 
 #[test]
-fn command_suppresses_only_questions_already_delivered_by_this_fleet() {
-    let mut feed = Feed::default();
-    let mut ready = fixture(None);
-    let known = "D-00001-DEMO";
-    let update = |status| [("fleet".into(), Ok(vec![status]))].into();
-    assert!(feed.apply(update(ready.clone())));
-    assert!(!feed.apply(update(ready.clone())));
-    assert!(feed.represents_decision("fleet", known));
-    assert!(!feed.represents_decision("fleet", "D-00002-DEMO"));
-    assert!(!feed.represents_decision("other", known));
-    ready.actions.clear();
-    assert!(feed.apply(update(ready.clone())));
-    assert!(feed.represents_decision("fleet", known));
-    ready.enabled = false;
-    assert!(feed.apply(update(ready)));
-    assert!(!feed.represents_decision("fleet", known));
-}
-
-#[test]
 fn only_complete_coverage_can_say_nothing_is_needed() {
     let mut status = fixture(None);
     assert_eq!(coverage(false, &status), Coverage::Unverified);
@@ -187,7 +167,6 @@ fn only_complete_coverage_can_say_nothing_is_needed() {
     for freshness in ["pending", "stale", "unverified", "empty", "unknown"] {
         status.freshness = freshness.into();
         let state = coverage(true, &status);
-        assert_eq!(state.verified(), matches!(freshness, "pending" | "stale"));
         assert_ne!(attention(state, 0), clear);
         assert!(attention(state, 1).is_some());
     }
