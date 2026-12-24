@@ -119,8 +119,8 @@ elif name == "dpkg-query":
 elif name == "systemctl" and verb in ("list-units", "list-jobs"):
     pass
 elif name == "systemctl" and verb == "is-active":
-    state = ("failed" if args[-1] in os.environ.get("TRACE_DEAD", "").split() else
-             "activating" if args[-1] in os.environ.get("TRACE_STARTING", "").split() else "active")
+    # A failed engine waits to restart (Restart=on-failure), which is-active reports as activating.
+    state = "activating" if args[-1] in os.environ.get("TRACE_DEAD", "").split() else "active"
     print(state)
     sys.exit(0 if state == "active" else 3)
 elif name == "systemctl" and verb in ("start", "restart") and set(args) & set(os.environ.get("TRACE_DEAD",

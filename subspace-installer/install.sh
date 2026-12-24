@@ -1109,8 +1109,9 @@ prepare_services() {
 
 # In a restore, the officers' engines are queued without waiting (--no-block) and the strict call for everything
 # else follows: the gateway's Wants and After make it wait for them, so one engine that cannot start (a missing
-# directory, a broken checkout) costs its start timeout once and fails no strict unit. Afterwards each engine that
-# is neither running nor still starting is a warning naming its officer, once per run. The rest stay strict.
+# directory, a broken checkout) costs its start timeout once and fails no strict unit. By then a healthy engine is
+# active; any other (activating covers a failed one waiting to restart, as Restart=on-failure has it) is a warning
+# naming its officer, once per run. The rest stay strict.
 warned_engines=()
 restore_engines() {
     local activation=$1 unit
@@ -1129,14 +1130,13 @@ warn_down_engines() {
     for unit in "${restore_engine_units[@]}"; do
         contains "$unit" "${warned_engines[@]}" && continue
         state=$(systemctl is-active -- "$unit") || true
-        case $state in active|activating|reloading) continue ;; esac
+        case $state in active|reloading) continue ;; esac
         down+=("${unit#subspace-fleet-engine-}")
         warned_engines+=("$unit")
     done
     (( ${#down[@]} )) || return 0
     printf -v names '%s, ' "${down[@]%.service}"
-    printf 'subspace-fleet: warning: the restore could not start the engine of %s; %s\n' "${names%, }" \
-        'the rest of the fleet runs.' >&2
+    printf 'subspace-fleet: warning: the engine of %s is not running; the rest of the fleet runs.\n' "${names%, }" >&2
 }
 
 # The start (or restart) of the units prepare_services readied: from its submission to systemd on, a failure before

@@ -587,7 +587,8 @@ DEAD = "subspace-fleet-engine-alpha.service"
 
 class EngineStart(unittest.TestCase):
     """A restore queues the officers' engines without waiting, then starts everything else strictly: one engine that
-    cannot start, as one whose officer's working directory is gone, is a warning naming the officer, once."""
+    is not active afterwards, as one whose officer's working directory is gone, waiting to restart, is a warning
+    naming the officer, once."""
 
     def restore(self, environment):
         return install_trace.install_run(TREE, arguments=["upgrade", "--restore", "<root>/restore/restore.json"],
@@ -604,8 +605,8 @@ class EngineStart(unittest.TestCase):
         self.assertEqual(self.starts(run), [
             ["systemctl", "--no-block", "restart", "--", DEAD],
             ["systemctl", "restart", "--", "subspace-fleet-proxy.service", "subspace-fleet-gateway.service"]])
-        self.assertEqual(run["stderr"].count("subspace-fleet: warning: the restore could not start the engine of "
-                                             "alpha; the rest of the fleet runs."), 1)
+        self.assertEqual(run["stderr"].count("subspace-fleet: warning: the engine of alpha is not running; the rest "
+                                             "of the fleet runs.\n"), 1)
 
     def test_a_second_start_after_commissioning_warns_no_more(self):
         run = self.restore({"TRACE_DEAD": DEAD, "TRACE_PIN": "1"})
@@ -613,17 +614,12 @@ class EngineStart(unittest.TestCase):
         self.assertEqual([call[1:] for call in self.starts(run)],
                          [["--no-block", "restart", "--", DEAD],
                           ["restart", "--", "subspace-fleet-proxy.service", "subspace-fleet-gateway.service"]] * 2)
-        self.assertEqual(run["stderr"].count("could not start the engine of alpha"), 1, "warned once")
-
-    def test_an_engine_still_starting_is_not_reported(self):
-        run = self.restore({"TRACE_STARTING": DEAD})
-        self.assertEqual(run["code"], 0, run["stderr"])
-        self.assertNotIn("could not start the engine", run["stderr"])
+        self.assertEqual(run["stderr"].count("the engine of alpha is not running"), 1, "warned once")
 
     def test_the_other_units_stay_strict(self):
         run = self.restore({"TRACE_DEAD": "subspace-fleet-gateway.service"})
         self.assertEqual(run["code"], 1)
-        self.assertNotIn("could not start the engine", run["stderr"])
+        self.assertNotIn("is not running", run["stderr"])
 
     def test_engines_that_start_need_no_warning(self):
         run = self.restore({})
