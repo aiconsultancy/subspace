@@ -154,9 +154,9 @@ def reconciliation_left(started, now):
     return RECONCILIATION_SECONDS - max(0, now - started)
 
 
-def recovery_due(started, now):
-    """Leave a full retry interval after expiry before looking for a restored pull request."""
-    return type(started) is int and started >= 0 and reconciliation_left(started, now) <= -60
+def expired(started, now):
+    """Whether a started window has run out: from its last second, when start_reconciliation refuses another pass."""
+    return type(started) is int and started >= 0 and reconciliation_left(started, now) <= 0
 
 
 def start_reconciliation(started, passes, now):
@@ -170,10 +170,12 @@ def start_reconciliation(started, passes, now):
 
 
 def bound_reconciliation(outcome, started, now):
-    """Wake at the durable deadline even if a transport retry asks for a longer delay."""
-    if started is not None and outcome.state is StepState.WAITING:
-        return replace(outcome, retry_after=min(outcome.retry_after or 60, max(1, reconciliation_left(started, now))))
-    return outcome
+    """Wake at the durable deadline even if a transport retry asks for a longer delay. Once the deadline has passed
+    the wait keeps its own delay: recovery reads next, and a shorter one would only spin."""
+    if started is None or outcome.state is not StepState.WAITING:
+        return outcome
+    left = reconciliation_left(started, now)
+    return replace(outcome, retry_after=min(outcome.retry_after or 60, left) if left > 0 else outcome.retry_after or 60)
 
 
 def done(result=None, external=None, *, selected=None):
@@ -794,7 +796,7 @@ class Planner:
             selected = self.deployment_inputs(plan, steps)
         deploy = DeploymentContext(plans=context.store, external=context.previous.external, save=context.save,
                                    deployment_head=self.steps.deployment_head, clock=context.store.now,
-                                   attempts=context.previous.attempts, prior_action=(context.previous.result or {}).get("action"),
+                                   attempts=context.previous.attempts,
                                    may_select=may_select, may_create=may_create, guarded=self.steps.guarded_deployment,
                                    mode=mode, evidence=prior.external if prior else None,
                                    unchanged=bool(prior and (prior.result or {}).get("unchanged") is True),

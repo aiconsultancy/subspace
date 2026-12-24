@@ -661,26 +661,13 @@ class Publication:
             remember(pull.number)
         return pull
 
-    def first_create_window(self, commit, now, *, pushed, prior, recovered):
-        """One transition after a lost push reply or crash before POST. Never renew a create intent.
-
-        Persist the returned fields together. The normal all-state search, reservation and
-        final branch check still run before writing. A peer can only observe.
-        """
-        if not pushed or prior or recovered or self.forge.observing:
-            return None
-        try:
-            if self.forge.remote_head(self.branch) != commit_sha(commit):
-                return None
-        except RetryableForgeError:
-            return None  # The existing PR may still be readable through recover().
-        return dict(delivered=True, create_recovered=True, reconcile_started=now, reconcile_passes=1)
-
     def recover(self, number, commit):
-        """After the write window, only an existing PR at the tested commit can resume the step."""
+        """After the write window, only an existing PR at the tested commit can resume the step: read-only, never a
+        POST. A temporary read failure propagates, to wait uncharged; a completed read that lags, finds nothing or
+        names another head is unavailable."""
         try:
             pull = self.pending_status(number) if number is not None else self.find(commit, delivered=True)
-        except RetryableForgeError:
+        except VisibilityLag:
             raise ReconciliationUnavailable() from None
         if pull is None or pull.commit != commit:
             raise ReconciliationUnavailable()

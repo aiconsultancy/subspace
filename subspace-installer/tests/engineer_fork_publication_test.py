@@ -3,6 +3,7 @@
 from contextlib import ExitStack, closing
 from dataclasses import replace
 import errno
+import inspect
 from io import BytesIO
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 from engineer_update_runner_test import ProductionFixture, runner
-from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS, CredentialUnavailable
+from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS, CredentialUnavailable, HeadNotVisible
 from engineer_git import GroupUncertain, Terminated, run
 from engineer_integrate import MAX_REF_OBSERVATIONS, Integrator
 from engineer_inventory_fixture import git
@@ -26,6 +27,13 @@ from engineer_update_credentials import PublicationCredentials
 from engineer_update_fixture import LocalForge, LocalTransport, PagedPublicationLookup, run_check_locally
 from engineer_updates import BACKOFF, HELD
 from git_source import remote_key
+
+DAY = 24 * 3600
+
+
+def final_ref_read():
+    """Whether the caller is the last branch read before a pull request POST."""
+    return any(frame.function == "bind" and frame.filename.endswith("engineer_forge.py") for frame in inspect.stack())
 
 
 class ForkPublicationTests(ProductionFixture):
@@ -541,6 +549,203 @@ class ForkPublicationTests(ProductionFixture):
         self.assertEqual(fx.read(plan)["external"]["integration"]["number"], pull["number"])
         self.assertEqual(len(fx.pushes), 1)
 
+    def lag_final_ref_reads(self, fx, lags):
+        """On the first lags runs that reach it, the final ref read before the POST (in Publication.bind) does not yet
+        see the pushed Engineer branch, as GitHub's replication lag can show."""
+        original, lagged = fx.transport.reply, []
+
+        def lag(method, path, **kwargs):
+            if path.startswith("/git/ref/heads/engineer") and len(lagged) < lags and final_ref_read():
+                lagged.append(path)
+                raise FileNotFoundError(path)
+            return original(method, path, **kwargs)
+
+        return patch.object(fx.transport, "reply", side_effect=lag), lagged
+
+    def assert_daily_recovery_after_ref_lags(self, lags):
+        """One planner run a day, so every publish window has expired by the next run."""
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        lagging, lagged = self.lag_final_ref_reads(fx, lags)
+        now, states = 101, []
+        with lagging:
+            for _ in range(lags + 1):
+                states.append(fx.run(now)["state"])
+                step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+                self.assertEqual(step.failures, 0, (states, step.result))
+                now += DAY
+        self.assertEqual(len(lagged), lags)
+        self.assertEqual(states, ["waiting"] * (lags + 1), "each lag waits, and the next day's run publishes")
+        self.assertEqual(fx.read(plan)["external"]["integration"]["phase"], "follow")
+        self.assertEqual((len(fx.local.pulls()), len(fx.pushes), fx.transport.requests.count(("POST", "/pulls"))),
+                         (1, 1, 1))
+
+    def test_a_ref_lag_before_the_first_create_recovers_on_the_next_daily_run(self):
+        self.assert_daily_recovery_after_ref_lags(1)
+
+    def test_a_second_ref_lag_on_the_next_daily_run_still_recovers(self):
+        self.assert_daily_recovery_after_ref_lags(2)
+
+    def forge_script(self, fx):
+        """A transport whose answers each daily run sets: the pushed branch missing from ref reads, an outage of every
+        read, a timeout or 404 of the numbered pull request read, or an outage of the pull request lookup."""
+        original = fx.transport.reply
+        script = SimpleNamespace(ref=None, outage=False, numbered=None, lookup=None)
+
+        def reply(method, path, **kwargs):
+            if script.outage is True or (script.outage == "after-push" and fx.pushes):
+                raise URLError("fixture outage")
+            if path.startswith("/git/ref/heads/engineer") and fx.pushes and script.ref == "missing":
+                raise FileNotFoundError(path)
+            if path.startswith("/pulls/") and script.numbered == "timeout":
+                raise URLError("fixture timeout")
+            if path.startswith("/pulls/") and script.numbered == "missing":
+                raise FileNotFoundError(path)
+            if path == "/pulls" and method == "GET" and script.lookup == "outage":
+                raise URLError("fixture lookup outage")
+            if path == "/pulls" and method == "GET" and script.lookup == "empty":
+                return []
+            return original(method, path, **kwargs)
+
+        self.enterContext(patch.object(fx.transport, "reply", side_effect=reply))
+        return script
+
+    def daily(self, fx, plan, now):
+        """One planner run a day: the step's state and failures after a run at now."""
+        out = fx.run(now)
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        return out["state"], step.failures, step.result
+
+    def assert_published_once(self, fx, plan):
+        self.assertEqual(fx.read(plan)["external"]["integration"]["phase"], "follow")
+        self.assertEqual((len(fx.local.pulls()), len(fx.pushes), fx.transport.requests.count(("POST", "/pulls"))),
+                         (1, 1, 1))
+
+    def test_a_stale_read_then_an_outage_at_the_recovery_gate_publish_on_a_later_daily_run(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        script = self.forge_script(fx)
+        script.ref = "missing"
+        self.assertEqual(self.daily(fx, plan, 101)[:2], ("waiting", 0))
+        # The next day, the window has expired and the pushed branch still reads as missing once more.
+        self.assertEqual(self.daily(fx, plan, 101 + DAY)[:2], ("waiting", 0))
+        script.ref, script.outage = None, True
+        self.assertEqual(self.daily(fx, plan, 101 + 2 * DAY)[:2], ("waiting", 0))
+        script.outage = False
+        self.assertEqual(self.daily(fx, plan, 101 + 3 * DAY)[:2], ("waiting", 0))
+        self.assert_published_once(fx, plan)
+
+    def test_an_outage_through_the_minute_after_expiry_waits_uncharged_then_publishes(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        script = self.forge_script(fx)
+        script.outage = "after-push"
+        self.assertEqual(self.daily(fx, plan, 101)[:2], ("waiting", 0))
+        self.assertEqual(fx.read(plan)["external"]["integration"]["reconcile_started"], 101)
+        for now in (101 + RECONCILIATION_SECONDS, 101 + RECONCILIATION_SECONDS + 30):
+            self.assertEqual(self.daily(fx, plan, now)[:2], ("waiting", 0), now)
+        script.outage = False
+        self.assertEqual(self.daily(fx, plan, 101 + RECONCILIATION_SECONDS + 90)[:2], ("waiting", 0))
+        self.assert_published_once(fx, plan)
+
+    def test_a_numbered_pull_request_read_that_times_out_after_expiry_waits_then_follows(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        script = self.forge_script(fx)
+        script.numbered = "missing"
+        self.assertEqual(self.daily(fx, plan, 101)[:2], ("waiting", 0))
+        self.assertIsNotNone(fx.read(plan)["external"]["integration"]["number"])
+        script.numbered = "timeout"
+        self.assertEqual(self.daily(fx, plan, 101 + DAY)[:2], ("waiting", 0))
+        script.numbered = None
+        self.assertEqual(self.daily(fx, plan, 101 + 2 * DAY)[:2], ("waiting", 0))
+        self.assert_published_once(fx, plan)
+
+    def test_a_branch_that_stays_missing_ends_at_the_ref_observation_limit_on_daily_runs(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        script = self.forge_script(fx)
+        script.ref = "missing"
+        now, states = 101, []
+        for _ in range(MAX_REF_OBSERVATIONS):
+            states.append(self.daily(fx, plan, now)[:2])
+            now += DAY
+        self.assertEqual(states, [("waiting", 0)] * (MAX_REF_OBSERVATIONS - 1) + [("blocked", 1)])
+        action = fx.read(plan)["result"]["action"]
+        self.assertIn("Restore the tested Engineer branch", action)
+        self.assertEqual(fx.read(plan)["external"]["integration"]["ref_polls"], MAX_REF_OBSERVATIONS)
+        self.assertEqual((len(fx.pushes), fx.transport.requests.count(("POST", "/pulls"))), (1, 0))
+
+    def test_a_reserved_create_with_a_lookup_outage_after_expiry_waits_and_never_posts_again(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        fx.local.lose_next_create = True
+        self.assertEqual(self.daily(fx, plan, 101)[:2], ("waiting", 0))
+        saved = fx.read(plan)["external"]["integration"]
+        self.assertEqual((saved["create_attempted"], saved["number"]), (True, None))
+        script = self.forge_script(fx)
+        script.lookup = "outage"
+        self.assertEqual(self.daily(fx, plan, 101 + DAY)[:2], ("waiting", 0))
+        script.lookup = None
+        self.assertEqual(self.daily(fx, plan, 101 + 2 * DAY)[:2], ("waiting", 0))
+        self.assert_published_once(fx, plan)
+
+    def test_a_checkpoint_with_retired_recovery_fields_still_loads(self):
+        from engineer_integrate import Checkpoint
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        external = fx.read(plan)["external"]
+        external["integration"].update(create_recovered=True, recovery_windows=1)
+        loaded = Checkpoint.load(external)
+        self.assertNotIn("create_recovered", loaded.external()["integration"])
+        self.assertNotIn("recovery_windows", loaded.external()["integration"])
+
+    def reserved_create_at_expiry(self, lookup):
+        """A create whose reply was lost, then a run at exactly the end of its window with the lookup set to lookup."""
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        fx.local.lose_next_create = True
+        self.assertEqual(self.daily(fx, plan, 101)[:2], ("waiting", 0))
+        saved = fx.read(plan)["external"]["integration"]
+        self.assertEqual((saved["create_attempted"], saved["number"], saved["reconcile_started"]), (True, None, 101))
+        script = self.forge_script(fx)
+        script.lookup = lookup
+        return fx, plan, script, self.daily(fx, plan, 101 + RECONCILIATION_SECONDS)
+
+    def test_a_reserved_create_with_an_outage_as_its_window_ends_waits_then_adopts(self):
+        fx, plan, script, (state, failures, _) = self.reserved_create_at_expiry("outage")
+        self.assertEqual((state, failures), ("waiting", 0))
+        script.lookup = None
+        self.assertEqual(self.daily(fx, plan, 101 + RECONCILIATION_SECONDS + 61)[:2], ("waiting", 0))
+        self.assert_published_once(fx, plan)
+
+    def test_a_reserved_create_whose_lookup_finds_nothing_as_its_window_ends_is_unavailable(self):
+        fx, plan, script, (state, failures, result) = self.reserved_create_at_expiry("empty")
+        self.assertEqual((state, failures, result["reason"]), ("blocked", 1, "ReconciliationUnavailable"))
+        self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
+
+    def test_a_head_github_cannot_see_yet_counts_as_a_ref_observation(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        refused = HeadNotVisible("GitHub cannot yet resolve the pushed pull request head")
+        self.enterContext(patch("engineer_forge.Publication._create", side_effect=refused))
+        now, states = 101, []
+        for _ in range(MAX_REF_OBSERVATIONS):
+            states.append(self.daily(fx, plan, now)[:2])
+            now += DAY
+        self.assertEqual(states, [("waiting", 0)] * (MAX_REF_OBSERVATIONS - 1) + [("blocked", 1)])
+        self.assertEqual(fx.read(plan)["external"]["integration"]["ref_polls"], MAX_REF_OBSERVATIONS)
+        self.assertEqual((len(fx.pushes), len(fx.local.pulls())), (1, 0))
+
     def test_throttled_confirmation_of_an_accepted_create_waits_uncharged_and_adopts_the_pull_request(self):
         self.throttled_confirmation(lost_reply=False)
 
@@ -683,7 +888,9 @@ class ForkPublicationTests(ProductionFixture):
             self.assertEqual(fx.run(start + 1)["state"], "waiting")
         return fx, lambda: runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
 
-    def test_permanently_moved_fork_ref_and_failed_reads_reach_reconciliation_deadline(self):
+    def test_permanently_moved_fork_ref_waits_uncharged_through_failed_reads_then_ends_at_the_ref_limit(self):
+        # Until this change, failed reads with nothing posted were charged at the deadline. They now wait, and only
+        # completed reads of the moved ref count, so it still ends at MAX_REF_OBSERVATIONS.
         fx, step = self.moved_ref()
         deadline = 101 + RECONCILIATION_SECONDS
         self.assertEqual(step().external["integration"]["ref_polls"], 1)
@@ -693,15 +900,18 @@ class ForkPublicationTests(ProductionFixture):
             fresh_cache = self.root / "deadline-restarted-sources"
             fresh_cache.mkdir(mode=0o700)
             self.assertEqual(fx.run(deadline - 1, db=resumed, cache=fresh_cache)["state"], "waiting")
-            self.assertEqual(step().external["integration"]["ref_polls"], 1)
             self.assertEqual(step().external["integration"]["reconcile_started"], 101)
             self.assertEqual(step().due, deadline)
-            requests = list(fx.transport.requests)
-            self.assertEqual(fx.run(deadline, db=resumed, cache=fresh_cache)["state"], "blocked")
-            self.assertEqual((step().result["reason"], step().failures), ("ReconciliationUnavailable", 1))
-            self.inputs = replace(self.inputs, fleet={**self.inputs.fleet, "fixtureRevision": 1})
-            self.assertEqual(fx.run(deadline + 1)["state"], "blocked")
-            self.assertEqual(fx.transport.requests, requests)
+            for now in (deadline, deadline + 30):
+                self.assertEqual(fx.run(now, db=resumed, cache=fresh_cache)["state"], "waiting")
+                self.assertEqual((step().failures, step().external["integration"]["ref_polls"]), (0, 1))
+        now = deadline + 60
+        for _ in range(MAX_REF_OBSERVATIONS):
+            if fx.run(now)["state"] == "blocked":
+                break
+            now = max(now + 60, step().due)
+        self.assertEqual((step().failures, step().external["integration"]["ref_polls"]), (1, MAX_REF_OBSERVATIONS))
+        self.assertIn("Restore the tested Engineer branch", step().result["action"])
         self.assertEqual((len(fx.pushes), len(fx.local.pulls())), (1, 0))
 
     def test_backward_clock_cannot_extend_fork_reconciliation_beyond_pass_cap(self):
