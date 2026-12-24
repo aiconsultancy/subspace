@@ -24,7 +24,7 @@ cards, evidence and IRC.
 ## Install
 
 Use [Suco](https://github.com/aiconsultancy/suco) with private helper support
-(commit `577b280` or later). Review the collection before installing it.
+(commit `2681d95` or later). Review the collection before installing it.
 The next Suco start runs its code with your account's permissions.
 
 ```sh
@@ -98,4 +98,4 @@ From the repository root, regenerate the discovery index after contract changes
 with `bun abilities/node_modules/suco/src/main.ts share`. Commit `abilities.json`
 alongside the contracts.
 
-The contracts and schemas are adapted from [Suco's Apache-2.0 collection](https://github.com/aiconsultancy/suco/tree/577b280c747d3f9f83bb8fed5eaee3f068ab489d/packages/abilities).
+The contracts and schemas are adapted from [Suco's Apache-2.0 collection](https://github.com/aiconsultancy/suco/tree/2681d95f60ccd8f4d692c3fccc1c72a6e1e4d4d1/packages/abilities).
