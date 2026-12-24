@@ -1524,8 +1524,8 @@ The main listener supports two independent controls.
   without current read access. Remove them separately to retire expertise.
 - A trusted relay can `POST`
   `/api/v1/integrations/project-chat/routes/{id}/operations/authorise`.
-  Enquiries require project read access. Advice also requires the route's
-  topic and a matching grant. Orders require project write access. Archived
+  Enquiries require project read access. Advice also requires a topic listed
+  on the route and a matching grant. Orders require project write access. Archived
   projects and archived initiative branches refuse chat. A grant never adds
   membership or confers execution, voting or approval rights.
 
@@ -1536,7 +1536,11 @@ Each route binds UUIDs
 `id`, `generation` and `projectId` to an `appId`, `tenantId` (Slack workspace
 or Teams tenant), `conversationId`, `conversationKind` (`im`, `personal` or
 `groupChat`) and `people`, a map from verified provider actor IDs to human
-member UUIDs. Set `adviceTopic` to enable advice. Verify these identities
+member UUIDs. Set `adviceTopic` for one topic or `"adviceTopics":["design","support"]`
+for a list of 1–64 unique topic slugs. Omit both to disable advice. The two
+settings are mutually exclusive. Each question selects one listed topic and
+each answer uses the topic saved with that question. Revoking a grant blocks
+pending answers for that topic. Verify these identities
 before enrolment. Keep the bearer secret and signing key out of agents' reach.
 
 ### Manage project chat routes
@@ -1684,7 +1688,7 @@ are pruned on new admissions after 24 hours. Event freshness still applies.
 - Admit, apply and deliver `reply` or `advice` with `{questionId, messageId, text}`.
   Use the delivered message ID in direct chat and null in a group. Only
   the addressed recipient with current project read access can reply to a
-  delivered question. Advice also requires the configured topic and a current
+  delivered question. Advice also requires a listed topic and a current
   grant. Neither counts as a vote. Issue requests and document drafts still
   require project write access.
 

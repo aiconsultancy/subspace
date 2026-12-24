@@ -47966,6 +47966,15 @@
                       "sharedReads": {
                         "type": "boolean"
                       },
+                      "adviceTopics": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 64
+                        },
+                        "minItems": 1,
+                        "maxItems": 64
+                      },
                       "adviceTopic": {
                         "type": "string",
                         "maxLength": 64
@@ -48170,6 +48179,15 @@
                     "sharedReads": {
                       "type": "boolean"
                     },
+                    "adviceTopics": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 64
+                      },
+                      "minItems": 1,
+                      "maxItems": 64
+                    },
                     "adviceTopic": {
                       "type": "string",
                       "maxLength": 64
@@ -48359,6 +48377,15 @@
                   "sharedReads": {
                     "type": "boolean"
                   },
+                  "adviceTopics": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 64
+                    },
+                    "minItems": 1,
+                    "maxItems": 64
+                  },
                   "adviceTopic": {
                     "type": "string",
                     "maxLength": 64
@@ -48484,6 +48511,15 @@
                         },
                         "sharedReads": {
                           "type": "boolean"
+                        },
+                        "adviceTopics": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 64
+                          },
+                          "minItems": 1,
+                          "maxItems": 64
                         },
                         "adviceTopic": {
                           "type": "string",
@@ -48688,6 +48724,15 @@
                           },
                           "sharedReads": {
                             "type": "boolean"
+                          },
+                          "adviceTopics": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 64
+                            },
+                            "minItems": 1,
+                            "maxItems": 64
                           },
                           "adviceTopic": {
                             "type": "string",

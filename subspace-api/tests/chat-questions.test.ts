@@ -82,7 +82,7 @@ const target: QuestionTarget = {
   conversationKind: "im",
   requestId: id(),
   source: "provisioned",
-  adviceTopic: "launch",
+  adviceTopics: ["launch"],
 };
 const row = {
   ...identity,

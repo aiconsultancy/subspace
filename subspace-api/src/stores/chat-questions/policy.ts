@@ -52,7 +52,7 @@ function authorised(store: QuestionStore, target: QuestionTarget, id: string) {
       return yield* denied();
     if (
       row.topic &&
-      (row.topic !== target.adviceTopic ||
+      (!target.adviceTopics.includes(row.topic) ||
         !(yield* store.roster.topics(row.organisationId, row.projectId, row.recipientId)).includes(
           row.topic,
         ))

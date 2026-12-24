@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { signedInAs } from "../../identity";
 import { problem } from "../../problems";
-import { chatDenied, type VerifiedEvent } from "../../project-chat-relay";
+import { chatDenied, routeTopics, type VerifiedEvent } from "../../project-chat-relay";
 import { ChatAction, ChatReceipt } from "../chat-actions/contract";
 import { AnswerCommand, QuestionCommand } from "../chat-questions/contract";
 import { questionBinding, questionAnswer, questionStep } from "../chat-questions/policy";
@@ -17,7 +17,8 @@ const command = Schema.decodeUnknownSync(Schema.Union([ChatAction, AnswerCommand
 const requiredAccess = {
   status: "enquiry",
   reply: "enquiry",
-  advice: "advice",
+  // questionAnswer checks the grant for the stored question topic at every step.
+  advice: "enquiry",
   "issue-request": "order",
   "draft-document": "order",
 } as const;
@@ -53,7 +54,7 @@ export function operate(store: Store, { target, source, route, claim }: Verified
       return { outcome: "linked" } as const;
     }
     const bindingId = yield* store.links.verify(link);
-    const { generation, adviceTopic, conversationKind } = route;
+    const { generation, conversationKind } = route;
     const questionTarget = {
       ...target,
       source,
@@ -64,7 +65,7 @@ export function operate(store: Store, { target, source, route, claim }: Verified
       actorId,
       conversationKind,
       requestId,
-      adviceTopic,
+      adviceTopics: routeTopics(route),
     };
     if (purpose !== "admit" && purpose !== "apply" && purpose !== "deliver") {
       if (action !== purpose) return yield* deny();
@@ -78,7 +79,6 @@ export function operate(store: Store, { target, source, route, claim }: Verified
       target,
       source,
       action: requiredAccess[cmd.action],
-      topic: adviceTopic,
     });
     // Re-signing changes observation time. The event, original timestamp, binding and intent must remain identical.
     const eventKey = hash([route.id, requestId]);
@@ -89,7 +89,7 @@ export function operate(store: Store, { target, source, route, claim }: Verified
       conversationKind,
       link,
       bindingId,
-      adviceTopic,
+      route.adviceTopics ?? route.adviceTopic,
       claim.sourceAt,
       cmd,
     ]);

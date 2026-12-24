@@ -27433,6 +27433,7 @@ export interface operations {
                             fleetId: string;
                         };
                         sharedReads?: boolean;
+                        adviceTopics?: string[];
                         adviceTopic?: string;
                         people: {
                             [key: string]: string;
@@ -27544,6 +27545,7 @@ export interface operations {
                         fleetId: string;
                     };
                     sharedReads?: boolean;
+                    adviceTopics?: string[];
                     adviceTopic?: string;
                     people: {
                         [key: string]: string;
@@ -27575,6 +27577,7 @@ export interface operations {
                             fleetId: string;
                         };
                         sharedReads?: boolean;
+                        adviceTopics?: string[];
                         adviceTopic?: string;
                         people: {
                             [key: string]: string;
@@ -27691,6 +27694,7 @@ export interface operations {
                             fleetId: string;
                         };
                         sharedReads?: boolean;
+                        adviceTopics?: string[];
                         adviceTopic?: string;
                         people: {
                             [key: string]: string;
@@ -27723,6 +27727,7 @@ export interface operations {
                             fleetId: string;
                         };
                         sharedReads?: boolean;
+                        adviceTopics?: string[];
                         adviceTopic?: string;
                         people: {
                             [key: string]: string;

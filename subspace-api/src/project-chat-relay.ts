@@ -25,6 +25,9 @@ export const RouteInput = Schema.Struct({
     }).annotate(strict),
   ),
   sharedReads: Schema.optionalKey(Schema.Boolean),
+  adviceTopics: Schema.optionalKey(
+    Schema.Array(Topic).check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  ),
   adviceTopic: Schema.optionalKey(Topic),
   people: Schema.Record(Line(256), Uuid),
 }).annotate(strict);
@@ -66,10 +69,19 @@ export function projectChatRelayConfig(raw: string | undefined, source: RoleSour
   }
 }
 
+export function routeTopics(route: typeof Route.Type) {
+  return route.adviceTopics ?? (route.adviceTopic ? [route.adviceTopic] : []);
+}
+
 export function routeBindings(routes: readonly (typeof Route.Type)[]) {
   if (routes.some((route) => route.sharedReads && route.conversationKind !== "groupChat"))
     throw new Error();
   for (const route of routes) {
+    if (
+      route.adviceTopics &&
+      (route.adviceTopic || new Set(route.adviceTopics).size !== route.adviceTopics.length)
+    )
+      throw new Error();
     if (
       route.operations &&
       [route.id, route.generation, route.operations.fleetId, route.operations.officerId].some(
@@ -290,7 +302,7 @@ export function verifiedChat<A, E>(
               if (
                 (purpose !== "authorise" && !route.sharedReads) ||
                 (claim.action === "advice"
-                  ? !route.adviceTopic || claim.input?.topic !== route.adviceTopic
+                  ? !claim.input?.topic || !routeTopics(route).includes(claim.input.topic)
                   : claim.input !== null)
               )
                 throw new Error();
