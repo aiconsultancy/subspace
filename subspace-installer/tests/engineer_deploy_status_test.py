@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
+import engineer_deploy_choices as choices  # noqa: E402
 import engineer_deploy_status as status  # noqa: E402
 import engineer_deploys as deploys  # noqa: E402
 from engineer_journal import LAST_PASS, Journal  # noqa: E402
@@ -209,6 +210,106 @@ class Snapshot(unittest.TestCase):
                          {"id": check, "requested": 2000, "at": None, "verification": None})
         self.assertEqual(self.db.execute("SELECT message, state FROM reports WHERE run=?", (run,)).fetchall(),
                          [(f"Engineer #{run}: deploy check {check} requested", "queued")])
+
+    # pendingDecisions (SUB-DOC-10 §4).
+
+    def question(self, identifier, scope=None):
+        """An unfinished plan, in its own scope, with one open question attached to identifier."""
+        plans = PlanStore(self.db, self.clock)
+        plan = plans.create(scope or f"scope-{plans.db.execute('SELECT count(*) FROM update_plans').fetchone()[0]}",
+                            selected("c" * 40), {})
+        plans.ask(plan.id, "question")
+        self.assertTrue(plans.attach(plan.id, "question", "00000000-0000-4000-8000-000000000001", identifier))
+        return plans, plans.get(plan.id)
+
+    def choice(self, identifier, number=None):
+        """A failed deploy (a new one, or number retried) whose current attempt offers a choice bound to
+        identifier, as engineer_deploy_remote binds it."""
+        if number is None:
+            commit = f"{self.db.execute('SELECT count(*) FROM deploys').fetchone()[0] + 1:040x}"
+            plan = self.ready(commit)
+            number, _, _ = self.submit(plan)
+        else:
+            plan = PlanStore(self.db, self.clock).get(deploys.get(self.db, id=number)["plan"])
+            deploys.submit(self.db, plan.id, digest(plan.selected), retry=True, config=self.config, clock=self.clock)
+        attempts = deploys.get(self.db, id=number)["attempts"]
+        found = choices.Choice(number, attempts, digest(plan.selected), "a" * 24)
+        choices.settle(self.db, found, ["restore", "leave-off"], expected="queued", state="failed", clock=self.clock)
+        with self.db:
+            self.db.execute("UPDATE deploy_decisions SET decision_id='attached', identifier=? WHERE deploy=? "
+                            "AND attempt=?", (identifier, number, attempts))
+        return found
+
+    def test_a_decision_on_two_plans_or_a_plan_and_a_deploy_choice_is_listed_once(self):
+        self.question("D-00001-SUB")
+        self.question("D-00001-SUB")
+        self.assertEqual(self.snapshot()["pendingDecisions"], ["D-00001-SUB"], "two unfinished plans")
+        self.choice("D-00002-SUB")
+        self.question("D-00002-SUB")
+        self.assertEqual(self.snapshot()["pendingDecisions"], ["D-00001-SUB", "D-00002-SUB"], "a plan and a choice")
+
+    def test_only_unfinished_plans_questions_are_pending(self):
+        for state in (PlanState.SUPERSEDED, PlanState.ABANDONED, PlanState.READY):
+            plans, plan = self.question(f"D-{state.value}")
+            self.assertTrue(plans.transition(plan, state, selected=selected("c" * 40)))
+            self.assertFalse(plans.answer(plan.id, "question", "yes", by="operator"), "no longer answerable")
+        plans, current = self.question("D-current")
+        self.assertEqual(self.snapshot()["pendingDecisions"], ["D-current"])
+        _, superseded = self.question("D-00003-SUB")
+        self.assertTrue(plans.transition(superseded, PlanState.SUPERSEDED))
+        _, replacement = self.question("D-00003-SUB")
+        self.assertIn("D-00003-SUB", self.snapshot()["pendingDecisions"])
+        self.assertTrue(plans.answer(replacement.id, "question", "yes", by="operator"))
+        self.assertEqual(self.snapshot()["pendingDecisions"], ["D-current"], "answered on the current plan")
+
+    def test_stale_answered_and_earlier_attempt_choices_are_not_pending(self):
+        stale = self.choice("D-stale")
+        self.choice("D-current", stale.deploy)  # The retry makes the first attempt's choice stale.
+        self.assertEqual(self.db.execute("SELECT attempt, disposition FROM deploy_decisions ORDER BY attempt")
+                         .fetchall(), [(1, "stale"), (2, "open")])
+        self.assertEqual(self.snapshot()["pendingDecisions"], ["D-current"])
+        with self.db:  # An older journal's open row from an earlier attempt.
+            self.db.execute("UPDATE deploy_decisions SET disposition='open' WHERE attempt=1")
+        self.assertEqual(self.snapshot()["pendingDecisions"], ["D-current"])
+        answered = self.choice("D-answered")
+        self.assertEqual(choices.answer_local(self.db, answered, "restore", "operator", clock=self.clock), "restore")
+        self.assertEqual(self.snapshot()["pendingDecisions"], ["D-current"])
+        with self.db:  # Unbound: closed in the tracker, or never attached.
+            self.db.execute("UPDATE deploy_decisions SET identifier=NULL WHERE attempt=2")
+        self.assertEqual(self.snapshot()["pendingDecisions"], [])
+
+    def test_more_than_twenty_keep_the_deploy_choices_then_the_newest_plans(self):
+        for identifier in ("D-Z0001", "D-Z0002", "bad name!", "D-B0000"):  # Choices: two sort last.
+            self.choice(identifier)
+        for index in range(30):
+            self.question(f"D-B{index:04}")  # The oldest duplicates a choice.
+        for identifier in ("D-B0029", "D-B0028", "x" * 65, "D-B0027", "é" * 65, *(f"has space {n}" for n in range(5))):
+            self.question(identifier)  # The newest plans: duplicates and refused names, more than a cut of 20 bears.
+        found = self.snapshot()["pendingDecisions"]
+        newest = [f"D-B{index:04}" for index in range(29, 12, -1)]  # 17 valid distinct after the choices
+        self.assertEqual(found, sorted(["D-Z0001", "D-Z0002", "D-B0000", *newest]))
+        self.assertEqual((len(found), len(set(found))), (status.DECISIONS, status.DECISIONS))
+
+    def test_an_older_journal_without_deploy_or_plan_tables_contributes_nothing_and_is_not_written(self):
+        self.choice("D-choice")
+        self.question("D-question")
+        missing = {"deploy": ("deploy_decisions", "deploy_controls", "deploys"),
+                   "plan": ("plan_decisions", "update_plans")}
+        for kind, names in missing.items():
+            with self.subTest(missing=kind):
+                with TemporaryDirectory() as folder:
+                    path = Path(folder) / "older.sqlite3"
+                    with closing(sqlite3.connect(path)) as older:
+                        self.db.backup(older)
+                        for table in names:
+                            older.execute(f"DROP TABLE {table}")
+                        older.commit()
+                    before = path.read_bytes()
+                    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as reader:
+                        found = self.snapshot(reader)["pendingDecisions"]
+                        self.assertEqual(reader.total_changes, 0)
+                    self.assertEqual(found, ["D-question"] if kind == "deploy" else ["D-choice"])
+                    self.assertEqual(path.read_bytes(), before, "nothing written")
 
     def test_engineer_status_shows_the_deploy_snapshot(self):
         path = self.root / "engineer.json"
