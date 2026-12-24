@@ -68,7 +68,13 @@ if script == "install_restore.py":
     # The real check, its root the sandbox and its root account this one.
     code = ("import sys; sys.path.insert(0, sys.argv[1]); import installer_io; from pathlib import Path; import os; "
             "installer_io.ROOT_UID = os.getuid(); installer_io.ROOT_DIRECTORY = Path(sys.argv[2]); "
-            "import install_restore; install_restore.main(sys.argv[3:])")
+            "import install_restore\n"
+            "def fixture_build(*_):\n"
+            "    if os.environ.get('TRACE_REFUSE_BUILD') or (os.environ.get('TRACE_BUILD_GONE_AFTER_LOCK')\n"
+            "            and Path(sys.argv[2], 'lock/subspace-fleet.lock').exists()):\n"
+            "        raise install_restore.Invalid('The named Stargate build is missing.')\n"
+            "install_restore.verify_build = fixture_build\n"
+            "install_restore.main(sys.argv[3:])")
     sys.exit(subprocess.run([sys.executable, "-B", "-c", code, str(Path(os.environ["TRACE_TREE"]) / "lib"), root,
                              *words[1:]]).returncode)
 if script == "payload.py" and verb == "--snapshot":
@@ -102,6 +108,8 @@ elif script == "runtime.py" and verb == "credential-families":
     print("irc-files\nrender-files")
 elif script == "runtime.py" and verb == "record-invocations":
     Path(args[-1]).write_text("{}\n")
+elif script == "runtime.py" and verb == "publish-stargate" and os.environ.get("TRACE_CHECK_PUBLISH_PENDING"):
+    assert (Path(root) / "state/pending").is_file(), "restore restart marker missing before publication"
 elif script == "runtime.py" and verb == "commission" and os.environ.get("TRACE_PIN") and args[-1] != "existing":
     Path(args[-1]).touch()  # It pinned a captain: install.sh checks and starts the services again.
 elif script == "runtime.py" and verb == "preview-publisher":
@@ -212,22 +220,28 @@ def install_run(tree, scenario=None, *, arguments=None, installed=True, environm
         if before:
             before(root)
         script = sandbox_script(tree, root)
-        log = root / "trace.log"
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(root), "LANG": "C.UTF-8", "TRACE_ROOT": str(root),
-               "TRACE_BIN": str(root / "stubs"), "TRACE_LOG": str(log), "TRACE_TREE": str(Path(tree).resolve()),
-               "TRACE_UNITS": " ".join(UNITS), "TRACE_ENGINEER_UNITS": " ".join(ENGINEER_UNITS),
-               "TMPDIR": str(root / "tmp"), **(environment or {})}
-        argv = [argument.replace("<root>", str(root)) for argument in arguments]
-        result = subprocess.run(["bash", str(script), *argv], cwd=root / "input", env=env, capture_output=True,
-                                text=True, timeout=120)
-        calls = [json.loads(normalised(line, root)) for line in log.read_text().splitlines()] if log.exists() else []
-        manifest = hashlib.sha256(subprocess.run(
-            [PYTHON, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import payload; sys.stdout.write("
-             "payload.manifest_text(payload.read_payload(payload.PACKAGE, optional=True)))",
-             str(Path(tree).resolve() / "lib")], capture_output=True, text=True,
-            check=True).stdout.encode()).hexdigest()
-        return {"code": result.returncode, "calls": calls, "files": files(root, manifest),
-                "stdout": normalised(result.stdout, root), "stderr": normalised(result.stderr, root)}
+        return run_installer(tree, root, script, arguments, environment)
+
+
+def run_installer(tree, root, script, arguments, environment=None):
+    """Trace one invocation, keeping the sandbox on disk for any retry."""
+    log = root / "trace.log"
+    log.unlink(missing_ok=True)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(root), "LANG": "C.UTF-8", "TRACE_ROOT": str(root),
+           "TRACE_BIN": str(root / "stubs"), "TRACE_LOG": str(log), "TRACE_TREE": str(Path(tree).resolve()),
+           "TRACE_UNITS": " ".join(UNITS), "TRACE_ENGINEER_UNITS": " ".join(ENGINEER_UNITS),
+           "TMPDIR": str(root / "tmp"), **(environment or {})}
+    argv = [argument.replace("<root>", str(root)) for argument in arguments]
+    result = subprocess.run(["bash", str(script), *argv], cwd=root / "input", env=env, capture_output=True,
+                            text=True, timeout=120)
+    calls = [json.loads(normalised(line, root)) for line in log.read_text().splitlines()] if log.exists() else []
+    manifest = hashlib.sha256(subprocess.run(
+        [PYTHON, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import payload; sys.stdout.write("
+         "payload.manifest_text(payload.read_payload(payload.PACKAGE, optional=True)))",
+         str(Path(tree).resolve() / "lib")], capture_output=True, text=True,
+        check=True).stdout.encode()).hexdigest()
+    return {"code": result.returncode, "calls": calls, "files": files(root, manifest),
+            "stdout": normalised(result.stdout, root), "stderr": normalised(result.stderr, root)}
 
 
 # The workspace refresh, in a child so each tree's own workspaces module is imported. The fake Git keeps each

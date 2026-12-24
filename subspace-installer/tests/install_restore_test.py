@@ -246,7 +246,7 @@ class Refusals(unittest.TestCase):
 
 
 class RestoreRun(unittest.TestCase):
-    """A restore run against the same fixture as a normal upgrade: the same calls, but for the restore's own."""
+    """A restore against the normal upgrade fixture, with its extra checks and options."""
 
     @classmethod
     def setUpClass(cls):
@@ -261,7 +261,7 @@ class RestoreRun(unittest.TestCase):
         expected = []
         for call in calls_of(upgrade):
             if call[1:3] == ["<scratch>/payload/subspace-installer/lib/runtime.py", "prepare"]:
-                call = [*call[:5], "--reapply", "--restore", *call[5:]]
+                call = [*call[:5], "--reapply", "--restore", "<root>/restore/restore.json", *call[5:]]
             elif call[1:3] in (["<root>/opt/lib/runtime.py", "render"], ["<root>/opt/lib/runtime.py", "commission"]):
                 call = [*call[:5], "--restore", *call[5:]]
             elif call[2:4] == ["<root>/opt/lib/engineer_admission.py", "publish"]:
@@ -275,9 +275,9 @@ class RestoreRun(unittest.TestCase):
                 expected.extend(["systemctl", "is-active", "--", unit] for unit in engines)
                 continue
             expected.append(call)
-        first = ["python3", "-B", "<root>/installer/lib/install_restore.py", "check", "<root>/restore/restore.json"]
+        first = ["python3", "-B", "<root>/installer/lib/install_restore.py", "check", "<root>/restore/restore.json", "--build"]
         second = ["python3", "-B", "<scratch>/payload/subspace-installer/lib/install_restore.py", "check",
-                  "<root>/restore/restore.json", "--manifest", "<scratch>/installer-payload.sha256"]
+                  "<root>/restore/restore.json", "--manifest", "<scratch>/installer-payload.sha256", "--build"]
         snapshot = next(index for index, call in enumerate(expected) if "--snapshot" in call)
         return [first, *expected[:snapshot + 1], second, *expected[snapshot + 1:]]
 
@@ -300,6 +300,55 @@ class RestoreRun(unittest.TestCase):
         self.assertIn("fleet registration failed; the restore carries on", run["stderr"])
         self.assertEqual(calls_of(run)[-1][3:], ["finish"], "everything after registration still ran")
         self.assertTrue(run["stdout"].endswith("Fleet installation complete.\n"))
+
+    def test_restore_restarts_a_running_gateway_even_if_selector_and_settings_did_not_change(self):
+        run = self.restore({"TRACE_CHECK_PUBLISH_PENDING": "1"})
+        self.assertEqual(run["code"], 0, run["stderr"])
+        restarts = [call for call in run["calls"] if call[0] == "systemctl" and "restart" in call[1:3]]
+        self.assertEqual(restarts, [
+            ["systemctl", "--no-block", "restart", "--", "subspace-fleet-engine-alpha.service"],
+            ["systemctl", "restart", "--", "subspace-fleet-proxy.service", "subspace-fleet-gateway.service"],
+        ])
+
+    def test_interrupted_restore_leaves_the_restart_marker_for_the_next_upgrade(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            install_trace.prepared_root(root, installed=True)
+            (root / "state").rmdir()  # Publication must not depend on a pre-existing state directory.
+            restore_file(root)
+            script = install_trace.sandbox_script(TREE, root)
+            stopped = install_trace.run_installer(TREE, root, script, ["upgrade", "--restore", "<root>/restore/restore.json"],
+                                                  {"TRACE_CHECK_PUBLISH_PENDING": "1", "TRACE_FAIL": "render"})
+            self.assertEqual(stopped["code"], 1, stopped["stderr"])
+            self.assertTrue(any(call[2:3] == ["publish-stargate"] for call in stopped["calls"]))
+            self.assertTrue(any(call[2:3] == ["render"] for call in stopped["calls"]), stopped["stderr"])
+            restart = ["systemctl", "restart", "--", *install_trace.UNITS]
+            self.assertNotIn(restart, stopped["calls"])
+            marker = root / "state/pending"
+            self.assertTrue(marker.is_file())
+            retried = install_trace.run_installer(TREE, root, script, ["upgrade"], {"TRACE_CHECK_PUBLISH_PENDING": "1"})
+            self.assertEqual(retried["code"], 0, retried["stderr"])
+            self.assertIn(restart, retried["calls"])
+            self.assertFalse(marker.exists())
+
+    def test_bad_build_stops_before_lock_packages_admission_or_service_changes(self):
+        run = self.restore({"TRACE_REFUSE_BUILD": "1"})
+        self.assertEqual(run["code"], 1, run["stderr"])
+        self.assertIn("The named Stargate build is missing.", run["stderr"])
+        self.assertEqual(len(run["calls"]), 1)
+        self.assertEqual(run["calls"][0][-1], "--build")
+        self.assertFalse(any(path.startswith(("lock/", "state/")) for path, *_ in run["files"]))
+
+    def test_build_that_disappears_while_waiting_for_the_lock_stops_before_prepare(self):
+        run = self.restore({"TRACE_BUILD_GONE_AFTER_LOCK": "1"})
+        self.assertEqual(run["code"], 1, run["stderr"])
+        self.assertIn("The named Stargate build is missing.", run["stderr"])
+        checks = [call for call in run["calls"] if any(arg.endswith("/install_restore.py") for arg in call[1:3])]
+        self.assertEqual(len(checks), 2)
+        self.assertIn("--manifest", checks[-1])
+        self.assertEqual(run["calls"][-1], checks[-1])
+        self.assertTrue(all(call[0] not in {"dpkg-query", "apt-get"} and
+                            not {"prepare", "publish-stargate"}.intersection(call) for call in run["calls"]))
 
     def test_a_normal_run_still_stops_when_registration_or_a_refresh_fails(self):
         # As today: 76 after activation, 1 before it, when the cleanup stops the candidate gateways.
@@ -807,8 +856,8 @@ class RestoreRender(unittest.TestCase):
         actions = runtime.installer_actions()
         self.assertTrue(actions["render"].parse_args(["--prepared-stage", "s", "--restore", "false"]).restore)
         self.assertFalse(actions["render"].parse_args(["--prepared-stage", "s", "false"]).restore)
-        self.assertTrue(actions["prepare"].parse_args(["--restore", "--reapply", "--stage", "s", "c", "s",
-                                                       "false"]).restore)
+        self.assertEqual(actions["prepare"].parse_args(["--restore", "/r", "--reapply", "--stage", "s", "c", "s",
+                                                        "false"]).restore, Path("/r"))
 
     def test_render_passes_the_restore_on_to_the_workspaces(self):
         prepared = Mock(generation=Path("/generation"))

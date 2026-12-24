@@ -693,7 +693,7 @@ class PreparedInstallTest(SourcePreflightCase):
             runtime.publish_prepared(stage)
             runtime.write_private(registry, json.dumps(rows).encode())
             with patch.object(runtime, "render") as render, patch.object(runtime, "captain_roots", return_value={}):
-                runtime.render_install(SimpleNamespace(prepared_stage=stage, prune="false"))
+                runtime.render_install(SimpleNamespace(prepared_stage=stage, prune="false", restore=False))
             rendered = render.call_args.args[0]
             self.assertEqual(render.call_args.kwargs["sites"], stage / runtime.web.SECRETS, "the stage's site files")
             self.assertEqual(len(rendered["members"][1]["crew"]) * len(rendered["repositories"]), 48)
@@ -847,7 +847,7 @@ class PreparedInstallTest(SourcePreflightCase):
             runtime.publish_prepared(stage)
             runtime.write_private(certs / "atlas.pem", rotated.encode("ascii"))  # A rotation after publication.
             with patch.object(runtime, "render") as render:
-                runtime.render_install(SimpleNamespace(prepared_stage=stage, prune="false"))
+                runtime.render_install(SimpleNamespace(prepared_stage=stage, prune="false", restore=False))
             self.assertEqual(render.call_args.kwargs["bundles"]["atlas"], retained)
             with patch.object(runtime, "directory"), patch.object(runtime, "own_file") as install:
                 runtime.irc_certificates(render.call_args.args[0], {runtime.GATEWAY: runtime.GATEWAY},

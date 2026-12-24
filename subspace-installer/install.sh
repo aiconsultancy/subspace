@@ -322,7 +322,7 @@ cd /
 # anything; install_restore.py names what is wrong in a fixed sentence and never quotes the file.
 if [[ -n $restore ]]; then
     command -v python3 >/dev/null || die 'A restore needs python3, which it never installs.'
-    python3 -B "$here/lib/install_restore.py" check "$restore" ||
+    python3 -B "$here/lib/install_restore.py" check "$restore" --build ||
         die 'The restore stopped before changing anything.'
 fi
 
@@ -1173,7 +1173,7 @@ prepare_inputs() {
     local -a options=()
     # A restore keeps only the Engineer requesters on both the current and the saved list, as a reapply does.
     if "$reapply" || [[ -n ${restore:-} ]]; then options+=(--reapply); fi
-    if [[ -n ${restore:-} ]]; then options+=(--restore); fi
+    if [[ -n ${restore:-} ]]; then options+=(--restore "$restore"); fi
     if [[ $action == prepare-stargate ]]; then options+=(--read-only); fi
     if [[ -n $app_secrets ]]; then options+=(--secrets-dir "$app_secrets"); fi
     if "$defer_demo_overlay_user"; then options+=(--defer-demo-overlay-user); fi
@@ -1224,6 +1224,13 @@ install_fleet() {
     validate_unit_names "${engineer_unit_names[@]}"
     if ! "$no_systemd"; then
         python3 "$runtime" record-invocations "$scratch/gateway-invocations.json"
+    fi
+    # A restore can move the selection before a later step fails, or find the
+    # old files already in place while the newer gateway is still running.
+    if [[ -n ${restore:-} ]]; then
+        install -d -m 0755 "$state"
+        touch "$state/pending"
+        sync -f -- "$state"
     fi
     python3 "$runtime" publish-stargate "$inputs" "${publish_options[@]}"
     credential_dirs=$(python3 "$runtime" credential-families)
@@ -1392,9 +1399,9 @@ install_fleet() {
 payload_snapshot
 runtime=${installer_lib:?}/runtime.py
 if [[ -n $restore ]]; then
-    # Again, against the snapshot this run publishes: the payload on disk may have changed since the first check.
-    python3 -B "$installer_lib/install_restore.py" check "$restore" --manifest "$manifest" ||
-        die 'The restore stopped: the restore file does not match the installer payload this run publishes.'
+    # Recheck the staged payload and named build under the installer lock.
+    python3 -B "$installer_lib/install_restore.py" check "$restore" --manifest "$manifest" --build ||
+        die 'The restore stopped: the restore file or saved Stargate build failed verification.'
 fi
 if "$dry_run"; then
     dry_plan

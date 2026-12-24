@@ -6719,11 +6719,11 @@ def snapshot_file_inputs(stage, config):
     rebase(config, stage)
 
 
-def prepare_stargate_install(stage, source, cfg, bun_asset, required_late, checkout_rows, baseline):
+def prepare_stargate_install(stage, source, cfg, bun_asset, required_late, checkout_rows, baseline, *, restore=None):
     """Build with the stage's own Bun (stage/bun, acquire_bun's), or pin the generation already built with those
     exact bytes."""
     staged_bun = stage / "bun"
-    digest = stargate_source_tools.file_digest(staged_bun)
+    digest = stargate_source_tools.file_digest(staged_bun) if restore is None else None
     require(re.fullmatch(r"[0-9a-f]{64}", bun_asset), "Invalid Bun release checksum.")
 
     def record(selected):
@@ -6736,7 +6736,15 @@ def prepare_stargate_install(stage, source, cfg, bun_asset, required_late, check
     # Selecting, pinning and recording a reused generation are one step for prune (pins_lock); a build is not held.
     with stargate_source_tools.pins_lock(APP) as locked:
         # Without app/src nothing was locked: a first publication could appear meanwhile, so build fresh.
-        selected = stargate_source_tools.reusable(APP, source, digest, bun_asset) if locked else None
+        if restore is not None:
+            import install_restore
+
+            require(locked, "The named Stargate build is missing.")
+            selected = install_restore.verify_build(APP, restore, bun_asset=bun_asset)
+            stargate_source_tools.stage_bun(stage, (selected.path / stargate_source_tools.BUN).read_bytes())
+            stargate_source_tools.verify_bun(staged_bun, selected.bun_digest)
+        else:
+            selected = stargate_source_tools.reusable(APP, source, digest, bun_asset) if locked else None
         if selected is not None:
             stargate_source_tools.pin(APP, selected.path, stage)
             return record(selected)
@@ -7068,11 +7076,16 @@ def prune_prepared(directory):
     stargate_source_tools.prune(APP, handoff.source.repo, handoff.source.ref)
 
 
-def stage_and_check(cfg, checkout, *, stage):
+def stage_and_check(cfg, checkout, *, stage, restore=None):
     repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
     target = stage / "stargate"
     stargate_source_tools.require_git()
-    if checkout is None:
+    if restore is not None:
+        import install_restore
+
+        path = install_restore.build_path(APP, restore)
+        source = stargate_source_tools.StagedStargate(repo, ref, path)
+    elif checkout is None:
         source = stargate_source_tools.stage_pin(APP, stargate_source_tools.StargatePin(repo, ref), target,
                                                  stargate_fetch_hint(repo), installed_stargate())
     else:
@@ -7134,7 +7147,7 @@ def prepare_baseline(recorded=None):
     return baseline
 
 
-def checked_install(options, *, preparing=False):
+def checked_install(options, *, preparing=False, restore=None):
     require(not options.offline or options.plan_result is None,
             "An offline plan cannot write --plan-result.")
     require(not options.offline or options.stargate_checkout,
@@ -7158,6 +7171,9 @@ def checked_install(options, *, preparing=False):
     host.snapshot(options.stage, config)
     cfg = validate(config, private, check_files=host.check_files, installed={} if prior is DEFERRED else prior,
                    checkout_rows=checkout_rows)
+    if restore is not None:
+        require((cfg["stargate"]["repo"], cfg["stargate"]["ref"]) == (restore["repository"], restore["commit"]),
+                "The restore file does not match the configured Stargate source.")
     policy = engineer_preflight(cfg, verb, options.bootstrap_preview or installer_io.BOOTSTRAP_CHECKOUT,
                                 options.payload_manifest)
     accounts = people.Accounts()
@@ -7177,7 +7193,8 @@ def checked_install(options, *, preparing=False):
     host.listeners(cfg["sites"])
     checked_fleet_inputs(cfg, saved, installed)
     check_repository_reservations(cfg["repositories"])
-    source, features = stage_and_check(cfg, options.stargate_checkout, stage=options.stage)
+    source, features = stage_and_check(cfg, options.stargate_checkout, stage=options.stage,
+                                       **({"restore": restore} if restore is not None else {}))
     inputs = collect_install_inputs(cfg, options, saved, host, preparing=preparing)
     engineer_notes(cfg, verb, policy)
     return CheckedInstall(config, private, cfg, saved, source, features, inputs, checkout_rows, baseline)
@@ -7195,21 +7212,30 @@ def install_prepare(options):
     require(not (options.read_only and options.reapply), "--reapply is only for a real upgrade.")
     require(not options.restore or options.reapply and not options.read_only,
             "--restore is only for a real upgrade, which keeps the Engineer requesters as a reapply does.")
+    restore = {}
+    if options.restore:
+        import install_restore
+
+        try:
+            manifest = stargate_source_tools.file_digest(options.payload_manifest)
+            restore = {"restore": install_restore.check(options.restore, manifest)["stargate"]}
+        except install_restore.Refused as error:
+            raise Invalid(str(error)) from None
     boundary = (nullcontext() if options.read_only else
                 engineer_admission.close_on_failure(engineer_grant.PATH, people.IdentityError))
     with boundary:
-        checked = checked_install(options, preparing=True)
+        checked = checked_install(options, preparing=True, **restore)
     require(checked.inputs is not None, "Prepare needs verified host inputs.")
     write_prepare_stage(options.stage, checked.cfg, checked.config, checked.private, checked.inputs)
     if checked.cfg["engineer"]:
         (options.stage / "engineer-enabled").touch()
     if options.irc_checkout:
         stage_irc_checkout(options.irc_checkout, checked.cfg, options.stage)
-    bun_asset = stargate_source_tools.acquire_bun(stargate_source_tools.release_row("bun"), STATE / "release-cache",
-                                                  options.stage)
+    bun = stargate_source_tools.release_row("bun")
+    bun_asset = bun.checksum if restore else stargate_source_tools.acquire_bun(bun, STATE / "release-cache", options.stage)
     prepare_stargate_install(options.stage, checked.source, checked.cfg, bun_asset,
                              stood_in(checked.config, checked.private, checked.inputs.extra), checked.checkout_rows,
-                             checked.baseline)
+                             checked.baseline, **restore)
 
 
 def stage_irc_checkout(checkout, cfg, stage):
@@ -7332,7 +7358,7 @@ def installer_actions():
     # Guided setup's local IRC checkout of its payload (irc_source), kept in the stage until apply publishes it.
     prepare.add_argument("--reapply", action="store_true")
     # install.sh upgrade --restore, which also passes --reapply: no repository's URL is read (collect_install_inputs).
-    prepare.add_argument("--restore", action="store_true")
+    prepare.add_argument("--restore", type=Path)
     prepare.add_argument("--read-only", action="store_true")
     prepare.add_argument("--irc-checkout", type=Path)
     # Guided setup's capture of the installed inputs before it read them (prepare_baseline).
