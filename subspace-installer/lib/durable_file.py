@@ -18,8 +18,10 @@ def open_regular(path, mode):
     return open(path, mode, opener=opener)
 
 
-def sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+def sync_directory(path, *, dir_fd=None):
+    """Flush the directory at path to disk; with dir_fd, path is relative to that descriptor and never a link."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | (os.O_NOFOLLOW | os.O_CLOEXEC if dir_fd is not None else 0)
+    fd = os.open(path, flags, dir_fd=dir_fd)
     try:
         os.fsync(fd)
     finally:
