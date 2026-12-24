@@ -124,6 +124,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       for (const [name, maxLength] of [
         ["subspace_create_project_attachment", 13_333_336],
         ["subspace_create_attachment", 13_333_336],
+        ["subspace_import_teams_attachment", 13_333_336],
         ["subspace_upload_issue_image", 13_981_016],
       ] as const) {
         expect(result.tools.find((tool) => tool.name === name)).toMatchObject({
@@ -141,6 +142,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect(hints.get("subspace_" + name)).toMatchObject({ readOnlyHint: true });
       for (const name of [
         "create_attachment",
+        "import_teams_attachment",
         "upload_issue_image",
         "remove_attachment",
         "restore_attachment",

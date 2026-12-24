@@ -17,7 +17,7 @@ import {
 import { isSession, newSession, sessionHeader } from "./mcp-sessions";
 import { maxMcpUploadRequestBytes, maxMcpRequestBytes } from "./mcp-limits";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
-import { largeUploadString, matchesUploadInput } from "./mcp-upload-request";
+import { largeArgument, matchesLargeArgument } from "./mcp-upload-request";
 import { BearerAuth } from "./middleware";
 import { endpointErrors, problem } from "./problems";
 import { Line } from "./validation";
@@ -149,7 +149,7 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
       dispatch(request, hidden, maxMcpUploadRequestBytes),
     );
     return Option.getOrElse(response, () =>
-      rpcError(null, -32600, "Attachment uploads are busy. Try again shortly.", 503).pipe(
+      rpcError(null, -32600, "Large requests are busy. Try again shortly.", 503).pipe(
         HttpServerResponse.setHeader("Retry-After", "1"),
       ),
     );
@@ -179,9 +179,9 @@ function dispatch(
     const raw = body.value.success;
     if (raw.byteLength > limit) return oversized();
     const large = raw.byteLength > maxMcpRequestBytes;
+    const payload = large ? largeArgument(new Uint8Array(raw)) : null;
+    if (large && payload === null) return oversized();
     const json = new TextDecoder().decode(raw);
-    const upload = large ? largeUploadString(json, raw.byteLength) : null;
-    if (large && upload === null) return oversized();
     const parsed = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown))(json);
     if (Result.isFailure(parsed))
       return large ? oversized() : rpcError(null, -32700, "Invalid JSON.", 400);
@@ -190,8 +190,8 @@ function dispatch(
       return large ? oversized() : rpcError(null, -32600, "Invalid JSON-RPC request.", 400);
     const { method, id, params } = decoded.success;
     if (
-      upload !== null &&
-      (method !== "tools/call" || !matchesUploadInput(params?.name, params?.arguments, upload))
+      payload !== null &&
+      (method !== "tools/call" || !matchesLargeArgument(params?.name, params?.arguments, payload))
     )
       return oversized();
     const views = yield* McpViews;

@@ -79,6 +79,11 @@ class RetryableForgeError(ForgeError):
         self.retry_after = retry_after
 
 
+class MergeNotMirrored(RetryableForgeError):
+    """The forge reported a merged commit or base head that this run's mirror refresh did not bring in; refresh and
+    read again."""
+
+
 class Unconfirmed(RetryableForgeError):
     """A publication may have taken effect; look it up before doing it again."""
 
@@ -777,6 +782,9 @@ def merge_record(pull, objects, *, base_head, tested_head, plan_upstream):
     if pull.state != "merged" or pull.commit != commit_sha(tested_head):
         raise ForgeError("the forge has not reported a merge of the tested pull request head")
     merged, base, upstream = map(commit_sha, (pull.merged_commit, base_head, plan_upstream))
+    # Both are read live after the refresh, so a squash or a later base commit can land in between.
+    if any(not objects("cat-file", "-e", f"{sha}^{{commit}}").ok for sha in (merged, base)):
+        raise MergeNotMirrored("the merged commit or the base head is not in the refreshed mirror yet")
     if not objects("merge-base", "--is-ancestor", merged, base).ok:
         raise ForgeError("the merged commit is not proved on the pull request's base branch")
     trailer = objects("show", "--no-patch", "--format=%(trailers:key=Upstream-Commit,valueonly,unfold)", merged)

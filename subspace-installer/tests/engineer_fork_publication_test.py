@@ -1,10 +1,12 @@
 """Production fork publication and disposable-cache retry regressions."""
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import replace
+import errno
 from io import BytesIO
 import os
 from pathlib import Path
+import signal
 import sqlite3
 from types import SimpleNamespace
 import unittest
@@ -13,10 +15,11 @@ from urllib.error import HTTPError, URLError
 
 from engineer_update_runner_test import ProductionFixture, runner
 from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS, CredentialUnavailable
-from engineer_git import GroupUncertain, run
-from engineer_integrate import Integrator
+from engineer_git import GroupUncertain, Terminated, run
+from engineer_integrate import MAX_REF_OBSERVATIONS, Integrator
 from engineer_inventory_fixture import git
 from engineer_plan_model import StepState
+import engineer_repository_lease as lease_module
 from engineer_repository_lease import intent_path
 from engineer_source_cache import SourceCache, Store, StoreUnavailable
 from engineer_update_credentials import PublicationCredentials
@@ -108,6 +111,90 @@ class ForkPublicationTests(ProductionFixture):
         self.assertEqual(len(fx.pushes), 1)
         self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
         self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], merged)
+
+    def follow_open_pull(self, fx):
+        plan = self.prepare_publication(fx)
+        self.assertEqual(fx.run(101)["state"], "waiting")
+        [pull] = fx.local.pulls()
+        self.assertEqual(fx.read(plan)["external"]["integration"]["phase"], "follow")
+        return plan, pull
+
+    def merge_during_status_read(self, fx, pull):
+        """Land the squash after this run refreshed its mirror and before it reads the pull request's status."""
+        original_reply, landed = fx.transport.reply, []
+
+        def merge_first(method, path, **kwargs):
+            if path == f"/pulls/{pull['number']}" and not landed:
+                landed.append(fx.local.merge(fx.remote, pull["number"], method="squash"))
+            return original_reply(method, path, **kwargs)
+
+        return patch.object(fx.transport, "reply", side_effect=merge_first), landed
+
+    def test_squash_landing_after_the_mirror_refresh_waits_uncharged_for_a_fresh_mirror(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan, pull = self.follow_open_pull(fx)
+        racing, landed = self.merge_during_status_read(fx, pull)
+        with racing:
+            self.assertEqual(fx.run(162)["state"], "waiting", fx.read(plan)["result"])
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((step.state, step.failures), (StepState.WAITING, 0))
+        self.assertIn("not in the refreshed mirror", step.result["error"])
+        self.assertEqual(fx.read(plan)["external"]["integration"]["merge_polls"], 1)
+        self.assertEqual(fx.run(step.due), {"plan": plan, "state": "ready"})
+        self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], landed[0])
+        self.assertEqual(len(fx.pushes), 1)
+
+    def test_a_base_commit_landing_after_the_mirror_refresh_waits_uncharged_for_a_fresh_mirror(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan, pull = self.follow_open_pull(fx)
+        merged = fx.local.merge(fx.remote, pull["number"], method="squash")
+        original_reply, landed = fx.transport.reply, []
+
+        def land_on_base(method, path, **kwargs):
+            # The merge is mirrored; another commit lands on the base before this run reads the base head.
+            if path == f"/pulls/{pull['number']}" and not landed:
+                tree = git("rev-parse", f"{merged}^{{tree}}", cwd=self.fixture.fork)
+                later = git("commit-tree", tree, "-p", merged, "-m", "Later base commit", cwd=self.fixture.fork)
+                git("update-ref", "refs/heads/main", later, merged, cwd=self.fixture.fork)
+                landed.append(later)
+            return original_reply(method, path, **kwargs)
+
+        with patch.object(fx.transport, "reply", side_effect=land_on_base):
+            self.assertEqual(fx.run(162)["state"], "waiting", fx.read(plan)["result"])
+        self.assertEqual(len(landed), 1)
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((step.state, step.failures), (StepState.WAITING, 0))
+        self.assertIn("not in the refreshed mirror", step.result["error"])
+        self.assertEqual(fx.read(plan)["external"]["integration"]["merge_polls"], 1)
+        self.assertEqual(fx.run(step.due), {"plan": plan, "state": "ready"})
+        self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], merged)
+
+    def test_a_merged_commit_that_never_reaches_the_mirror_fails_after_bounded_polls(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan, pull = self.follow_open_pull(fx)
+        base = git("rev-parse", "refs/heads/main", cwd=self.fixture.fork)
+        merged = fx.local.merge(fx.remote, pull["number"], method="squash")
+        # The forge reports the merge, but its commit is on no branch any mirror refresh can fetch.
+        git("update-ref", "refs/heads/main", base, merged, cwd=self.fixture.fork)
+        now = 162
+        for polls in range(1, MAX_REF_OBSERVATIONS):
+            self.assertEqual(fx.run(now)["state"], "waiting")
+            step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+            self.assertEqual((step.failures, fx.read(plan)["external"]["integration"]["merge_polls"]), (0, polls))
+            now = step.due
+        self.assertEqual(fx.run(now)["state"], "failed")
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual(step.failures, 1, "the last observation is charged as a failure, not another wait")
+        self.assertEqual(step.result["reason"], "ForgeError")
+        self.assertIn("not in the refreshed mirror", step.result["error"])
+        # A retry after the backoff is charged straight away, and the stored count stays valid.
+        self.assertEqual(fx.run(step.due)["state"], "failed")
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((step.failures, fx.read(plan)["external"]["integration"]["merge_polls"]),
+                         (2, MAX_REF_OBSERVATIONS))
 
     def test_missing_fork_base_blocks_before_push(self):
         self.fixture.clean_release()
@@ -339,6 +426,62 @@ class ForkPublicationTests(ProductionFixture):
             self.assertEqual(fx.run(161)["state"], "waiting")
         self.assertIn("fresh cache", fx.read(plan)["result"]["error"])
 
+    def stamp_then_fail_intent_cleanup(self, fx, mirror, *, pending=None):
+        """Make the disposable mirror's fetch uncertain, let its stamp become durable, then fail the directory sync
+        that follows unlinking its intent, as an EIO would."""
+        invoke, stamped, failed = fx.transport.runner, [], []
+        record, sync = lease_module.record_quarantine, lease_module.sync_directory
+
+        def stuck(argv, *args, **kwargs):
+            if f"--git-dir={mirror}" in argv and "fetch" in argv:
+                error = GroupUncertain(123456)
+                error.pending_signal = pending
+                raise error
+            return invoke(argv, *args, **kwargs)
+
+        def durable(*args):
+            record(*args)
+            stamped.append(True)
+
+        def eio(path):
+            if stamped and not failed:
+                failed.append(path)
+                raise OSError(errno.EIO, "fixture directory sync failed")
+            sync(path)
+
+        patches = ExitStack()
+        for target in (patch.object(fx.transport, "runner", side_effect=stuck),
+                       patch.object(lease_module, "record_quarantine", side_effect=durable),
+                       patch.object(lease_module, "sync_directory", side_effect=eio)):
+            patches.enter_context(target)
+        return patches, failed
+
+    def test_failed_intent_cleanup_after_a_durable_disposable_stamp_still_waits_for_a_fresh_cache(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        mirror = self.cache.store_path(fx.remote, Store.INTEGRATION)
+        failing, failed = self.stamp_then_fail_intent_cleanup(fx, mirror)
+        with failing:
+            self.assertEqual(fx.run(101)["state"], "waiting", fx.read(plan)["result"])
+        self.assertEqual(len(failed), 1, "the clean-up failed after the stamp was durable")
+        self.assertIn("fresh cache", fx.read(plan)["result"]["error"])
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((step.state, step.failures), (StepState.WAITING, 0))
+        self.assertEqual(Path(f"{mirror}.lock").read_text(), "123456 \n")
+        self.assertEqual(fx.pushes, [])
+
+    def test_failed_intent_cleanup_after_a_durable_disposable_stamp_keeps_a_pending_stop(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        self.prepare_publication(fx)
+        mirror = self.cache.store_path(fx.remote, Store.INTEGRATION)
+        failing, failed = self.stamp_then_fail_intent_cleanup(fx, mirror, pending=signal.SIGTERM)
+        with failing, self.assertRaises(Terminated) as stopped:
+            fx.run(101)
+        self.assertEqual((stopped.exception.code, len(failed)), (128 + signal.SIGTERM, 1))
+        self.assertEqual(Path(f"{mirror}.lock").read_text(), "123456 \n")
+
     def test_uncertain_fork_mirror_format_probes_wait_without_stamping(self):
         self.fixture.clean_release()
         fx = self.fork_publication()
@@ -396,6 +539,50 @@ class ForkPublicationTests(ProductionFixture):
         self.assertEqual(fx.run(162)["state"], "waiting")
         [pull] = fx.local.pulls()
         self.assertEqual(fx.read(plan)["external"]["integration"]["number"], pull["number"])
+        self.assertEqual(len(fx.pushes), 1)
+
+    def test_throttled_confirmation_of_an_accepted_create_waits_uncharged_and_adopts_the_pull_request(self):
+        self.throttled_confirmation(lost_reply=False)
+
+    def test_throttled_lookup_after_a_lost_create_reply_waits_uncharged_and_adopts_the_pull_request(self):
+        self.throttled_confirmation(lost_reply=True)
+
+    def throttled_confirmation(self, lost_reply):
+        """GitHub accepts the POST, then throttles the read that confirms it: the numbered status read, or with the
+        POST's reply lost, the reconciliation lookup."""
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        fx.local.lose_next_create = lost_reply
+        request = fx.transport.open
+        accepted, throttled = [], []
+
+        def throttle_after_create(req, *, timeout):
+            path = req.full_url.split("?", 1)[0]
+            if accepted and req.method == "GET" and "/pulls" in path:
+                throttled.append(path)  # The confirming read and the reconciliation lookup.
+                fx.transport.lose_lookup = False  # This throttle replaces the fixture's own lost lookup.
+                raise HTTPError(req.full_url, 429, "fixture", {}, BytesIO(b"{}"))
+            if req.method == "POST":
+                accepted.append(req.full_url)  # The local forge creates the pull request, even if its reply is lost.
+            return request(req, timeout=timeout)
+
+        with patch.object(fx.transport, "open", side_effect=throttle_after_create):
+            self.assertEqual(fx.run(101)["state"], "waiting", fx.read(plan)["result"])
+        [pull] = fx.local.pulls()
+        self.assertEqual(len(accepted), 1)
+        confirming = "/pulls" if lost_reply else f"/pulls/{pull['number']}"
+        self.assertEqual([path.rsplit("/repos/", 1)[-1].split("/", 2)[-1] for path in throttled],
+                         [confirming.lstrip("/")], "the forge throttled exactly the read that confirms the create")
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((step.state, step.failures), (StepState.WAITING, 0))
+        self.assertIn("rate limited", step.result["error"])
+        self.assertEqual(fx.run(step.due)["state"], "waiting")
+        saved = fx.read(plan)["external"]["integration"]
+        self.assertEqual((saved["phase"], saved["number"]), ("follow", pull["number"]))
+        self.assertEqual(runner.PlanStore.reader(self.db).step(plan, "integrate:subspace").failures, 0)
+        self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
+        self.assertEqual(len(fx.local.pulls()), 1)
         self.assertEqual(len(fx.pushes), 1)
 
     def test_uncertain_fetch_waits_in_compare_effective_and_pair_steps(self):

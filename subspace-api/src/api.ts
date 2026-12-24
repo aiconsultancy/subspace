@@ -56,6 +56,7 @@ import { devTokenLifetime, jwtVerifiers, mintDevToken, type RemoteFetch } from "
 import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
 import { appHeaders, clientConfigRoute, webAppRoutes } from "./web";
+import { TeamsAttachmentRelay } from "./teams-attachment";
 import { McpAllowedOrigins, mcpChallenge, mcpMetadataRoutes } from "./mcp-access";
 import { documentDraftGroup, documentDraftHandlers } from "./document-drafts";
 import { documentGroup, documentHandlers } from "./documents";
@@ -1079,6 +1080,7 @@ function routes(
         )
   ).pipe(
     HttpRouter.provideRequest(resources),
+    HttpRouter.provideRequest(Layer.succeed(TeamsAttachmentRelay, options.projectChatRelay)),
     // Hosted MCP clients' origins, on this listener only: the agent listener admits none.
     HttpRouter.provideRequest(Layer.succeed(McpAllowedOrigins, options.mcpAccess.allowedOrigins)),
     // The MCP Apps views, read once at start, on this listener only.

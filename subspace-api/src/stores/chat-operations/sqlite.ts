@@ -9,6 +9,7 @@ import { linksSqlite } from "../chat-links/store";
 import { chatActionsSqlite } from "../chat-actions/sqlite";
 import { questionStoreSqlite } from "../chat-questions/sqlite";
 import type { Admission } from "./store";
+import { mediaWriteOpsSqlite } from "../media-writes/sqlite";
 import { queries } from "./query";
 
 export function operationsSqlite(
@@ -19,6 +20,7 @@ export function operationsSqlite(
 ) {
   const query = queries(table, users, org);
   return {
+    media: mediaWriteOpsSqlite(tx),
     links: linksSqlite(tx),
     actions: chatActionsSqlite(tx, append, publish),
     questions: questionStoreSqlite(tx),

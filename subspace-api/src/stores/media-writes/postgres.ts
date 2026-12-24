@@ -20,7 +20,7 @@ import {
 } from "./policy";
 import { publishProjectMedia, removeProjectMedia, reserveProjectMedia } from "./project-policy";
 
-function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
+export function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
   return {
     lockIssues: (organisationId) => lockInitiativeWrites(db, organisationId).pipe(Effect.asVoid),
     readableIssue: (member, reference) => readableIssuePostgres(db, member, reference),

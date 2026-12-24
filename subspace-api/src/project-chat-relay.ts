@@ -142,7 +142,23 @@ export const signedEvent = Effect.fnUntraced(function* (
     return yield* Effect.fail(chatDenied());
   if (!authorization || !timingSafeEqual(relay.credential, digest(authorization)))
     return yield* Effect.fail(problem(401, "Invalid relay credential."));
-  return yield* Effect.try({
+  return yield* verifiedEvent(relay, id, envelope, purpose);
+});
+
+// This proof accompanies an independently authenticated officer request, never a relay bearer.
+export const teamsAttachmentEvent = (
+  relay: NonNullable<ChatRelay>,
+  id: string,
+  envelope: typeof Envelope.Type,
+) => verifiedEvent(relay, id, envelope, "importTeamsAttachment");
+
+function verifiedEvent(
+  relay: NonNullable<ChatRelay>,
+  id: string,
+  envelope: typeof Envelope.Type,
+  purpose: string,
+) {
+  return Effect.try({
     try: () => {
       const bytes = Buffer.from(envelope.payload, "base64"),
         signature = Buffer.from(envelope.signature, "base64");
@@ -184,7 +200,7 @@ export const signedEvent = Effect.fnUntraced(function* (
     },
     catch: chatDenied,
   });
-});
+}
 
 export const verifiedChat = Effect.fnUntraced(function* (
   relay: ChatRelay,

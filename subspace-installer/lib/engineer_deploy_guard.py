@@ -25,6 +25,19 @@ The rules:
   receipt. Only a guard that passes every check claims it. A genuinely new grant can be claimed again. The guard
   serves only the thread that created it (calls from any other are refused without ending it), and one section at
   a time.
+- close() ends the guard, and belongs to its owner too: from any other thread it raises RuntimeError and changes
+  nothing (a supervisor elsewhere stops work through the lease's own exit, which waits for an admitted section).
+  The owner is the thread that created the guard, known by thread-local state, so a later thread that reuses its
+  thread ID is not the owner. holding() too answers only the owner: on any other thread it is False and changes
+  nothing, so a thread that has asked for the lease's exit cannot end the owner's token mid-section. close() sets
+  a permanent closed flag: from then on ready() refuses, so no section starts or is admitted. Outside a section it
+  ends the token at once. While a section holds the guard's section lock, from its first check through its pause
+  hold, resources and pin, the end of the token is deferred: the section keeps its token until it has settled and
+  released them, and the guard ends before the section lock is released, so nothing can start in between. The
+  boundary is the closed check just after the lease's admission: a close() that returned before it runs nothing,
+  and one after it lets the admitted work run and settle. A second close() does nothing. Leaving held() on another
+  thread only sets the flag (the owner's section, if any, ends the token), so it never raises over the body's own
+  exception.
 - Each section pins the grant: a lease exit asked for during work ends the token at once, so nothing new starts,
   but the locks stay held until the section, its observation, journal writes, receipt settlement and pause hold
   included, has ended; the exit waits for it from another thread, and from work itself is completed as the section
@@ -33,12 +46,14 @@ The rules:
   in it, and only outside a transaction, since no SQLite transaction may span an external effect: each journal write
   in work is its own. With None, the recovery path, the lease alone is enough and the pause is not consulted, so a
   lost pause never blocks recovery. With a generation, the apply path, work runs inside the pause port's
-  hold(generation): a held context, not an answer at one moment (the Pause protocol). Immediately before work, after
-  the hold is entered, the lease, the owner and the transaction state are checked again, since entering the hold
-  may itself have ended them. Last, the lease admits the section (engineer_reapplier.Lease.admitted), in one
-  decision with its exit: an exit before that runs nothing, and one after it lets the admitted section finish under
-  the held locks, its own token still valid in its own thread (and nowhere else) until it ends, so it can observe,
-  retain and settle what it did. Its answer is work's; a refusal is False, having run nothing. Once work has
+  hold(generation): a held context, not an answer at one moment (the Pause protocol). On both paths, immediately
+  before admission (for apply, after the hold is entered, which may itself have ended them), the closed flag, the
+  lease, the owner and the transaction state are checked again. Last, the lease admits the section
+  (engineer_reapplier.Lease.admitted), with the closed flag checked straight after it, in one decision with its
+  exit: an exit before that runs nothing, and one after it lets the admitted section finish under the held locks,
+  its own token still valid in its own thread (and nowhere else) until it ends, so it can observe, retain and
+  settle what it did. Its answer is work's; a refusal is False,
+  having run nothing. Once work has
   returned an Outcome, a failure of the pause hold's exit or of the pin's descriptor release no longer replaces it:
   the outcome stands and a Cleanup (the step (including resource release) and the exception's type name) is added to cleanups. When work and resource release both fail, the work error wins and the resource failure is recorded.
   For pause and lease cleanup before settlement (a
@@ -138,9 +153,10 @@ class InstallationGuard:
     def __init__(self, lease, paths, *, pause, store, handoff, db):
         self._lease, self._paths = lease, tuple(os.fspath(path) for path in paths)
         self._pause, self._store, self._handoff, self._db = pause, store, handoff, db
-        self._owner, self._section = threading.get_ident(), threading.Lock()
-        self._token = self._held = None
-        self._active = None
+        self._owner, self._section = threading.local(), threading.Lock()
+        self._owner.mine = True  # Thread-local: never true on another thread, even one that reuses this one's ID.
+        self._token = self._held = self._active = None
+        self._closed = False
         self.cleanups = []  # Resource failures also preserve an interrupted work exception.
         try:
             acquisition = lease.acquisition if type(lease) is Lease else None
@@ -157,14 +173,24 @@ class InstallationGuard:
             else:
                 self._held = None
 
+    def owner(self):
+        return getattr(self._owner, "mine", False)
+
     def close(self):
-        self._held = self._token = None
+        """End the guard (the module docstring): owner only, permanent, deferred while a section runs, idempotent."""
+        if not self.owner():
+            raise RuntimeError("Only the deployment guard's owner can close it")
+        self._closed = True
+        if not self._section.locked():
+            self._held = self._token = None  # Otherwise the section ends the token before it unlocks.
 
     def holding(self):
-        """The read-only check (the module docstring): False, and the token ended for good, on its first failure."""
-        if self._held is None:
+        """The read-only check (the module docstring): False, and the token ended for good, on its first failure.
+        On any thread but the owner's, False with nothing changed."""
+        recorded = self._held  # Read once: a close() may clear it between two reads.
+        if recorded is None or not self.owner():
             return False
-        acquisition, descriptors, files = self._held
+        acquisition, descriptors, files = recorded
         try:
             held = (self._lease.held(acquisition) == descriptors and self._lease.lock is LockState.FREE
                     and tuple(identity(descriptor) for descriptor in descriptors) == files
@@ -177,13 +203,14 @@ class InstallationGuard:
         return held
 
     def lease(self):
-        if threading.get_ident() != self._owner or self._token is None or not self.holding():
-            return None
-        return self._token
+        if (not self.owner() or self._token is None or self._closed and not self._section.locked()
+                or not self.holding()):
+            return None  # Closed outside a section (held() left elsewhere, say): ended, whatever the token.
+        return self._token  # Read again: None if a close() ended it meanwhile.
 
     def ready(self, lease):
-        """Whether work may start now: this owner's current token, outside a transaction."""
-        return lease == self.lease() and not self._db.in_transaction
+        """Whether work may start now: not closed, this owner's current token, outside a transaction."""
+        return not self._closed and lease == self.lease() and not self._db.in_transaction
 
     def guarded(self, lease, generation, work):
         if lease is None or not self.ready(lease):
@@ -205,7 +232,11 @@ class InstallationGuard:
             except Exception as error:  # noqa: BLE001 - the pin's own release: only after an established outcome
                 return self.settled(done, "release", error)
         finally:
-            self._section.release()
+            try:
+                if self._closed:  # A close() during the section: it has settled and released everything it held.
+                    self._held = self._token = None
+            finally:
+                self._section.release()  # Only after the token has ended: nothing can start in between.
 
     def _section_in(self, pinned, acquisition, lease, generation, work, done):
         with ExitStack() as stack:
@@ -216,13 +247,16 @@ class InstallationGuard:
                     hold = stack.enter_context(self._pause.hold(generation))
                 except Exception:  # noqa: BLE001 - an injected port: a hold that cannot be entered is no hold
                     return False
-                if hold is not True or not self.ready(lease):
-                    return False  # Entering the hold may itself have ended the lease, the owner or the state.
-            # The checks above can themselves end the lease (a port, a path or descriptor read): the lease's own
-            # final admission, ordered with its exit, is the last step before work, and nothing runs between.
-            if not self._lease.admitted(acquisition):
+                if hold is not True:
+                    return False
+            # On both paths ready() (the closed flag, token, owner and state) is checked again immediately before the
+            # lease's own admission, which is ordered with its exit; for apply it is also the check after the hold
+            # was entered, which may itself have ended them. The closed check straight after admission is the close
+            # boundary (the module docstring): a close() that returned before it runs nothing; one after it is a
+            # close during work, which settles first.
+            if not self.ready(lease) or not self._lease.admitted(acquisition) or self._closed:
                 return False
-            self._active = section = _Section(self, lease, generation)
+            self._active = section = _Section(self, lease, generation)  # Reachable only from admitted work.
             try:
                 done.append(work())
                 return done[0]
@@ -269,4 +303,7 @@ def held(lease, paths=LOCK_PATHS, *, pause, store, handoff, db):
     try:
         yield guard
     finally:
-        guard.close()
+        if guard.owner():
+            guard.close()
+        else:
+            guard._closed = True  # Left on another thread: never raise over the body; ready() refuses from now on.

@@ -33,9 +33,13 @@ describe("document draft endpoints", () => {
       (await send("PUT", path, { ...body, title: "a".repeat(201) })).status,
     ).toBe(400);
     expect(
-      (await send("PUT", path, { ...body, content: "a".repeat(65_537) }))
+      (await send("PUT", path, { ...body, content: "a".repeat(200_001) }))
         .status,
     ).toBe(400);
+    expect(
+      (await send("PUT", path, { ...body, content: "a".repeat(200_000) }))
+        .status,
+    ).toBe(200);
   });
 
   it("rotates tokens and isolates authors", async () => {

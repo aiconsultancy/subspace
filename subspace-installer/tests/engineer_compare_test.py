@@ -337,6 +337,38 @@ class CompareTests(unittest.TestCase):
                 self.assertTrue(marker.exists())
             self.assertFalse(marker.exists())
 
+    def test_only_a_durable_disposable_stamp_outlives_a_failed_intent_cleanup(self):
+        import engineer_repository_lease as lease
+        from engineer_repository_lease import Owner, writer_intent
+
+        class Retry(Exception):
+            pass
+
+        dest = self.root / "intent-fixture.git"
+        sync = lease.sync_directory
+        for disposable, stamped, survives in ((True, True, True), (False, True, False), (True, False, False)):
+            with self.subTest(disposable=disposable, stamped=stamped), Path(f"{dest}.lock").open("w+b") as lock:
+                failing = []
+
+                def eio(path):
+                    if failing:
+                        raise OSError(errno.EIO, "fixture directory sync failed")
+                    sync(path)
+
+                with patch.object(lease, "sync_directory", side_effect=eio), \
+                        self.assertRaises(Retry if survives else OSError) as raised:
+                    with writer_intent(dest, lock.fileno(), Owner.current(), disposable=disposable) as stamp:
+                        if stamped:
+                            stamp(123456, "")
+                        failing.append(True)
+                        raise Retry()
+                if survives:
+                    self.assertIn("fixture directory sync failed", "".join(raised.exception.__notes__))
+                else:
+                    self.assertIsInstance(raised.exception.__context__, Retry)
+                self.assertFalse(intent_path(dest).exists())
+                intent_path(dest).unlink(missing_ok=True)
+
     def test_an_unregistered_directory_cannot_use_an_open_repository_lease(self):
         with self.cache.locked(self.upstream.as_uri()) as store:
             scratch = self.root / "unregistered"

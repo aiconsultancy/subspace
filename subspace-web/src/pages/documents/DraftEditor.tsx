@@ -6,6 +6,7 @@ import { Panel } from "@/components/patterns/Panel.tsx";
 import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
 import { Button } from "@/components/ui/button.tsx";
 
+import { documentContentLimit } from "@/integrations/documents/types.ts";
 import { DraftFields } from "./DraftFields.tsx";
 import { DraftNotices } from "./DraftNotices.tsx";
 
@@ -95,7 +96,9 @@ export function DraftEditor({
   const conflict = changed || stale;
 
   const invalid =
-    !title.trim() || title.trim().length > 200 || content.length > 65_536;
+    !title.trim() ||
+    title.trim().length > 200 ||
+    content.length > documentContentLimit;
 
   const blocked = busy || conflict || failed || refreshing;
   const canSave = dirty && !invalid && !blocked;

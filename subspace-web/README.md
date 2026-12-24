@@ -19,7 +19,9 @@ separately from the history. See the [revision reader](docs/changes/document-rev
 for examples.
 
 Choose **Edit document** to write a private draft in Markdown or formatted
-text. **Resume draft** reopens it. Only **Publish revision** updates the
+text. The [document limit](docs/changes/document-capacity/README.md) is
+200,000 characters of Markdown, including formatting. **Resume draft**
+reopens it. Only **Publish revision** updates the
 published document. To reuse an earlier revision, choose **Restore as
 draft**. See [private document drafts](docs/changes/document-editor/README.md)
 for autosave, discard and conflict recovery.
