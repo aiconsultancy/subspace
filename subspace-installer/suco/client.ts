@@ -11,22 +11,36 @@ if (!command?.startsWith("/")) throw new Error("Missing signed officer command")
 const unavailable = () =>
   SubspaceUnavailable.make({ reason: "The signed officer request failed or returned invalid data." });
 
+type Query = Record<string, string | boolean | readonly string[] | undefined>;
+
+export function apiPath(path: string, query: Query = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined) continue;
+    for (const item of Array.isArray(value) ? value : [value]) params.append(key, String(item));
+  }
+  return "/api/v1" + path + (params.size ? "?" + params : "");
+}
+
+const routes = [
+  /^\/issues(?:\/[^/?#]+(?:\/relations|\/comments(?:\/[^/?#]+\/replies)?)?)?$/u,
+  /^\/projects(?:\/[^/?#]+(?:\/review-requirements)?)?$/u,
+  /^\/decisions(?:\/[^/?#]+)?$/u,
+  /^\/fleets\/[^/?#]+(?:\/channel-statuses)?$/u,
+];
+
 export const accountFor = () => ({
   get: <A, I>(
     path: string,
     answer: Schema.Codec<A, I>,
-    query: Record<string, string | boolean | readonly string[] | undefined> = {},
+    query: Query = {},
   ) =>
     Effect.tryPromise({
       try: async (signal) => {
-        if (!/^\/(issues|projects|decisions)(\/[^/?#]+(\/comments)?)?$/u.test(path))
+        if (!routes.some((route) => route.test(path)) ||
+            path.split("/").some((part) => /^(?:\.{1,2})$|[/\\?#]/u.test(decodeURIComponent(part))))
           throw new Error("Unsupported read");
-        const params = new URLSearchParams();
-        for (const [key, value] of Object.entries(query)) {
-          if (value === undefined) continue;
-          for (const item of Array.isArray(value) ? value : [value]) params.append(key, String(item));
-        }
-        const target = "/api/v1" + path + (params.size ? "?" + params : "");
+        const target = apiPath(path, query);
         const { stdout } = await run(
           command,
           ["--method", "GET", target],

@@ -6,6 +6,12 @@ gets a separate local server. Legacy listeners and Claude SDK officers do
 not use it. It adds no writes. Test each proposed write separately before
 changing that boundary.
 
+Set `sucoReads` to `"briefings"` for the five reads plus
+`suco_prepare-issue-work` and `suco_prepare-fleet-briefing`. This requires
+a separate bundle. The longer calls have a two-minute MCP timeout.
+GitHub checks and delivery readiness stay on the operator machine because
+the signed proxy only serves Subspace.
+
 ## Prepare once per revision
 
 On a build machine with Git, Python 3.12 and Bun 1.5.0, use a checkout of
@@ -18,7 +24,7 @@ bash suco/build.sh /path/to/suco "$out"
 ```
 
 The build reads committed sources, installs Suco's frozen dependencies
-without lifecycle scripts, and bundles its catalogue and MCP tools with five
+without lifecycle scripts, and bundles its catalogue and MCP tools with a fixed list of
 static imports. The fleet client replaces the personal account module before
 bundling. There is no discovery, sign-in helper, token fallback or tool for
 installing more abilities. The build checks the result against the installer's
@@ -31,6 +37,10 @@ Run the local pilot with the frozen dependencies installed in `../abilities`,
 ```sh
 TMPDIR=/tmp bun suco/pilot.mjs "$out/fleet.mjs" /path/to/stargate
 ```
+
+For the seven tools, append `briefings` to both commands and use a separate
+output directory. The pilot supplies a synthetic fleet directory and channel
+statuses after verifying the signature.
 
 It uses a temporary SQLite API, Stargate's test enrolment and real signing
 proxy. It simulates the captain's Linux username and verifies each GET
@@ -51,10 +61,10 @@ sudo install -d -o root -g root -m 0755 "$target"
 sudo install -o root -g root -m 0644 "$out/fleet.mjs" "$out/revisions" "$target/"
 ```
 
-Set `"sucoReads": true` in fleet.json and reapply. The installer checks
-ownership, modes, revisions and digest. Its five permission grants precede
+Set `"sucoReads": true` or `"sucoReads": "briefings"` in fleet.json and reapply. The installer checks
+ownership, modes, revisions and digest. Its permission grants precede
 operator rules. Check the effective permissions and connected tools on the
-test officer before giving it work. Expect only these actions from Suco.
+test officer before giving it work. Expect these actions and, in briefing mode, the two additional reads above.
 
 - `suco_find-subspace-issues`
 - `suco_read-subspace-issue`

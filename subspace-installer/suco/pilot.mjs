@@ -5,6 +5,7 @@ import { resolve, join } from "node:path";
 import { mcpEvidenceFixture } from "../../subspace-api/tests/mcp-evidence-fixture.ts";
 
 const [bundle, checkout] = process.argv.slice(2).map((path) => resolve(path));
+const briefings = process.argv[4] === "briefings";
 const sdk = (name) => import(Bun.resolveSync("@modelcontextprotocol/client" + name, resolve(import.meta.dir, "../../abilities")));
 const { Client } = await sdk("");
 const { StdioClientTransport } = await sdk("/stdio");
@@ -39,6 +40,10 @@ try {
     assert.equal(request.method, "GET");
     await f.verifyAgentToken(f.bearer(request), certificate, stub.url);
     signed.push(request.path);
+    if (request.path === "/api/v1/fleets/survey")
+      return Response.json({ id: "fleet", name: "Survey", slug: "survey", agents: [] });
+    if (request.path === "/api/v1/fleets/fleet/channel-statuses")
+      return Response.json({ items: [] });
     // Only the stub holds the SQLite fixture credential.
     return api.call(request.path, accessToken);
   };
@@ -75,25 +80,32 @@ print(runtime.subspace_request_script({}, SimpleNamespace(bun=sys.argv[2], entry
     "find-subspace-decisions": [{ project: "NAV" }, (r) => r.decisions[0].identifier === decision.identifier],
     "read-subspace-decision": [{ decision: decision.identifier }, (r) => r.decision === "Use paper"],
   };
+  if (briefings) {
+    cases["prepare-issue-work"] = [{ issue: issue.identifier }, (r) => r.issue.title === "Map" && !r.gaps.length];
+    cases["prepare-fleet-briefing"] = [{ fleet: "survey" }, (r) => r.fleet.id === "fleet" && !r.gaps.length];
+  }
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), Object.keys(cases).sort());
   assert(tools.every((t) => t.annotations.readOnlyHint));
   for (const [name, [args, check]] of Object.entries(cases)) {
     const result = await client.callTool({ name, arguments: args });
     assert(!result.isError, JSON.stringify(result.content));
-    assert(check(result.structuredContent));
+    assert(check(result.structuredContent), JSON.stringify(result.structuredContent));
   }
   assert(!existsSync(marker));
   const refused = await client.callTool({ name: "create-subspace-issue", arguments: {} })
     .then((r) => r.isError, (error) => error.code === -32602 || error.code === -32601);
   assert(refused);
-  assert.equal(signed.length, 6);
+  if (briefings) {
+    assert(signed.includes("/api/v1/fleets/fleet/channel-statuses"));
+    assert(signed.some((path) => path.endsWith("/review-requirements")));
+  } else assert.equal(signed.length, 6);
   await gateway.close();
   gateway = undefined;
   const failed = await client.callTool({ name: "find-subspace-projects", arguments: {} });
   assert(failed.isError);
   assert.match(failed.content[0].text, /SubspaceUnavailable/);
-  console.log("Five MCP reads, six captain-signed GETs, missing proxy rejected.");
+  console.log(tools.length, "MCP reads,", signed.length, "captain-signed GETs, missing proxy rejected.");
 } finally {
   await client.close();
   await gateway?.close();
