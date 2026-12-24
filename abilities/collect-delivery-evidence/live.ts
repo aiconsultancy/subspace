@@ -6,7 +6,8 @@ import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { Effect, Schema } from "effect";
-import { Me, signed } from "../_subspace/client.ts";
+import { tracker } from "./tracker.ts";
+import { signed } from "../_subspace/client.ts";
 import { CollectDeliveryEvidence, EvidenceError, Preview } from "./contract.ts";
 
 const capture = {
@@ -35,25 +36,12 @@ async function evidence({ request }: Input, signal: AbortSignal) {
   }
   const git = github(request, signal);
   const urls = await git.verify();
-  const auth = await import(pathToFileURL(join(bin, "subspace_token.mjs")).href);
-  const settings = await auth.loadSettings();
-  const api = helper.apiClient(settings);
-  const me = Schema.decodeUnknownSync(Me)(
-    await auth.apiRequest(settings, "GET", "/me", { token: await auth.accessToken(settings) }),
-  );
-  const note = await Effect.runPromise(signed(me, request.checks, request.agent));
-  const issue = Schema.decodeUnknownSync(
-    Schema.Struct({ id: Schema.NonEmptyString, identifier: Schema.NonEmptyString }),
-  )(await api.issue(request.issue));
-  if (issue.identifier !== request.issue) fail("Use the current issue identifier.");
-  const entries: { pullRequestUrl: string | null }[] = await api.list(issue.id);
-  const matches = entries.filter(
-    (row) => row.pullRequestUrl?.toLowerCase() === request.pullRequest.toLowerCase(),
-  );
-  if (matches.length > 1 || matches.some((row) => row.pullRequestUrl !== request.pullRequest))
-    fail("Resolve duplicate or noncanonical PR entries before publishing.");
   const dir = await mkdtemp(join(tmpdir(), "suco-evidence-"));
   try {
+    const call = tracker(bin, dir, request.issue, request.pullRequest, signal);
+    const context = await call();
+    if (!("me" in context)) return fail("Cannot inspect the evidence entry.");
+    const note = await Effect.runPromise(signed(context.me, request.checks, request.agent));
     const paths = [];
     for (const path of new Set(request.cards)) {
       const file = join(dir, basename(path));
@@ -61,7 +49,7 @@ async function evidence({ request }: Input, signal: AbortSignal) {
       paths.push(file);
     }
     const draft = helper.readRequest({
-      issue: issue.id,
+      issue: request.issue,
       title: request.title,
       note,
       pr: request.pullRequest,
@@ -76,10 +64,10 @@ async function evidence({ request }: Input, signal: AbortSignal) {
       title: draft.fields.title,
       note,
       cards: draft.images.map((image: object, i: number) => ({ ...image, url: urls[i] })),
-      previous: matches[0] ?? null,
+      previous: context.previous,
     });
     const digest = createHash("sha256")
-      .update(JSON.stringify([settings.apiUrl, me.userId, issue.id, preview]))
+      .update(JSON.stringify([context.snapshot, preview]))
       .digest("hex");
     if (request.mode === "preview")
       return {
@@ -92,11 +80,12 @@ async function evidence({ request }: Input, signal: AbortSignal) {
     if (digest !== request.approvedPreview)
       fail("Preview changed. Inspect it again before approving.");
     await git.verify();
-    // Use exactly the approved entry version. The helper supplies retry keys and versioned writes.
-    const message = await helper.add(
-      { ...api, issue: async () => issue, list: async () => entries },
-      draft,
-    );
+    const response = await call({
+      expected: context.snapshot,
+      fields: { title: preview.title, note, commit: request.head, image: paths },
+      hashes: preview.cards.map((card) => card.sha256),
+    });
+    if (!("message" in response)) return fail("Could not confirm publication.");
     try {
       await git.verify();
     } catch {
@@ -104,7 +93,7 @@ async function evidence({ request }: Input, signal: AbortSignal) {
         "Evidence was written but the PR could not be reconfirmed. Check its head and preview again.",
       );
     }
-    return { status: "published" as const, message: String(message) };
+    return { status: "published" as const, message: response.message };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -119,11 +108,7 @@ export const CollectDeliveryEvidenceLive = CollectDeliveryEvidence.live(
           ? error
           : EvidenceError.make({
               reason:
-                error instanceof Error && "status" in error
-                  ? "Evidence request refused (HTTP " +
-                    error.status +
-                    "). Inspect the entry before retrying."
-                  : "Could not confirm evidence. Check the installed helper, GitHub access, cards and tracker entry before previewing again.",
+                "Could not confirm evidence. Check the installed helper, GitHub access, cards and tracker entry before previewing again.",
             }),
     }),
   ),

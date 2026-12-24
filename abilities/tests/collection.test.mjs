@@ -205,8 +205,13 @@ test("the installed pairing helper signs each page request separately", async ()
         cursors.push(cursor);
         return Response.json({ items: [], nextCursor: cursor ? null : "more + data" });
       }
+      if (url.pathname === "/api/v1/me")
+        return Response.json({ kind: "human", displayName: "Pilot", userId: "pilot" });
+      if (url.pathname === "/api/v1/issues/map/evidence")
+        return Response.json({ items: [], nextCursor: null });
       if (url.pathname === "/api/v1/issues/NAV-1")
         return Response.json({
+          id: "map",
           identifier: "NAV-1",
           projectKey: "NAV",
           type: "issue",
@@ -249,7 +254,7 @@ test("the installed pairing helper signs each page request separately", async ()
     await cli({}, "add", revision);
     const bin = join(home, "bin");
     mkdirSync(bin);
-    for (const name of ["subspace_token.mjs", "subspace_workos.mjs"])
+    for (const name of ["subspace_token.mjs", "subspace_workos.mjs", "subspace_evidence.mjs"])
       cpSync(join(source, "../agent-skills/bin", name), join(bin, name));
     const missing = await cli(
       { SUBSPACE_HOME: home },
@@ -309,6 +314,41 @@ test("the installed pairing helper signs each page request separately", async ()
     ).toBeNull();
     expect(cursors).toEqual([null, "more + data"]);
     expect(tokens.size).toBe(4);
+    const head = "a".repeat(40);
+    const pullRequest = "https://github.com/example/navigation/pull/42";
+    const pr = JSON.stringify({
+      html_url: pullRequest,
+      title: "NAV-1 Map",
+      body: null,
+      head: { sha: head },
+    });
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh
+echo '${pr}'
+`,
+      { mode: 0o700 },
+    );
+    const result = await cli(
+      { SUBSPACE_HOME: home, PATH: bin + ":" + process.env.PATH },
+      "run",
+      "example/collect-delivery-evidence",
+      "--input",
+      JSON.stringify({
+        request: {
+          mode: "preview",
+          issue: "NAV-1",
+          pullRequest,
+          head,
+          title: "Map",
+          checks: "Passed",
+          agent: "Example 1",
+          cards: [],
+        },
+      }),
+    );
+    expect(result.status).toBe("preview");
+    expect(tokens.size).toBe(7);
     const brief = await run("prepare-issue-work", { issue: "NAV-1" });
     expect(brief.gaps).toContainEqual({
       path: "/api/v1/issues/NAV-1/comments?cursor=more+%2B+data",
