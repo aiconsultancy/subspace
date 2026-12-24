@@ -3589,6 +3589,13 @@ establish confirmation. A changed source invalidates the confirmation
 until the officer updates the briefing. An uncited pull request's state or
 head change preserves the narrative. A cited pull request's state, head or
 binding change withdraws the affected text, including any Starbase excerpt.
+If two consecutive renewals observe the same changed tracker outcome
+after a captain confirmed a ship briefing, the API publishes one generated
+summary of the current work. A private write or turn start prevents that
+replacement until the captain confirms again. A generated summary can feed
+Starbase, but it never confirms that a reader has nothing to do. Existing
+requests keep their IDs. An unchanged outcome creates no new revision.
+
 The scheduled Starbase roll-up uses the shared ship briefings available at
 its cut-off and preserves valid admiral prose. Requests bypass the
 schedule. The recipient retains access
