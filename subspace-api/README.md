@@ -3426,7 +3426,8 @@ receives 403 even though the issue version is unchanged.
 candidates for the named issue (UUID or issue key). Use `parentFor=new`
 when creating an issue. The filter applies the write-time parent rule:
 it excludes the issue itself, its descendants, and candidates with archived
-or cyclic ancestry. It combines with normal issue filters, including `q`,
+or cyclic ancestry. Parent searches also exclude archived projects, even
+with `includeArchived=true`. Use normal issue filters such as `q`,
 which searches keys, titles, summaries and descriptions. Pass the same
 filters when following a cursor. The API validates the parent again on save.
 

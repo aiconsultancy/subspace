@@ -48,7 +48,12 @@ function listConditions(
 ) {
   return Effect.gen(function* () {
     const parent = yield* resolveParentSqlite(tx, member, filters.parent);
-    const { where, project } = yield* issueConditionsSqlite(tx, member, filters, parent);
+    const { where, project } = yield* issueConditionsSqlite(
+      tx,
+      member,
+      parentFor ? { ...filters, includeArchived: false } : filters,
+      parent,
+    );
     if (!parentFor) return { where, project };
     const movingId =
       parentFor === "new" ? undefined : (yield* readIssueSqlite(tx, member, parentFor)).id;

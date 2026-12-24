@@ -891,6 +891,64 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(counts.groups.reduce((n, g) => n + g.count, 0)).toEqual(2);
       expect(counts.groups.flatMap((g) => g.items)).toEqual([]);
     });
+
+    test("parent searches exclude archived projects even when browsing archives", async () => {
+      const project = await request<{ id: string }>("/projects", 201, "POST", {
+        key: "ROOT",
+        name: "Parent choices",
+        initiativeId,
+      });
+      const old = await request<{ id: string }>("/projects", 201, "POST", {
+        key: "OLD",
+        name: "Former choices",
+        initiativeId,
+      });
+      const title = "Candidate search";
+      const root = (projectId: string, name: string) =>
+        createIssue(title + " " + name, { projectId, type: "tracker" });
+      const left = await root(project.id, "Left");
+      const hidden = await root(old.id, "Archived project");
+      const right = await root(project.id, "Right");
+      await request("/projects/" + old.id + "/archive", 200, "POST", {});
+      const search = "type=tracker&parent=none&includeArchived=true&q=" + encodeURIComponent(title);
+      const browse = await request<Page<Issue>>("/issues?" + search);
+      expect(browse.items.map((i) => i.id)).toContain(hidden.id);
+      for (const parentFor of ["new", second.identifier]) {
+        const query = search + "&parentFor=" + parentFor;
+        const groups = await request<{
+          groups: { count: number; items: Issue[]; nextCursor: string | null; stateType: string }[];
+        }>("/issues/groups?groupBy=stateType&limitPerGroup=1&" + query);
+        const mcp = await rpc("tools/call", {
+          name: "subspace_group_issues",
+          arguments: {
+            filters: {
+              q: title,
+              parentFor,
+              includeArchived: true,
+              groupBy: "stateType",
+              limitPerGroup: 1,
+            },
+          },
+        });
+        expect(mcp.result).toMatchObject({ structuredContent: groups, isError: false });
+        const populated = groups.groups.filter((g) => g.count);
+        expect(populated).toHaveLength(1);
+        const group = populated[0]!;
+        expect(group.count).toBe(2);
+        expect(group.nextCursor).toBeString();
+        const rest = await request<Page<Issue>>(
+          "/issues?" +
+            query +
+            "&stateType=" +
+            group.stateType +
+            "&cursor=" +
+            encodeURIComponent(group.nextCursor!),
+        );
+        expect([...group.items, ...rest.items].map((i) => i.id).sort()).toEqual(
+          [left.id, right.id].sort(),
+        );
+      }
+    });
     test("filters issue lists and groups on REST and advertises and applies the same MCP filter", async () => {
       const tools = await rpc<{
         tools: { name: string; description: string; inputSchema: object }[];
