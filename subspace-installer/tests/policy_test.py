@@ -5858,6 +5858,27 @@ systemctl() {
                 with self.assertRaisesRegex(ValueError, "Installer payload directory is not protected"):
                     payload.verify_installed(stage, app)
 
+    def test_manifest_verification_of_a_contradictory_stage_fails_as_it_always_has(self):
+        """Stage rows and a manifest that disagree, which install.sh cannot write: the directory is checked first,
+        as on the merge base, so an unprotected or missing one is reported as such."""
+        unprotected = (ValueError, "Installer payload directory is not protected")
+        for row, mode, missing, expected in (
+                ("fixture fixture 0644 present", 0o775, False, unprotected),
+                ("fixture lib/fixture 0644 present", 0o755, True, (FileNotFoundError, "")),
+                ("fixture fixture 0644 absent", 0o775, False, unprotected),
+                ("fixture fixture 0644 absent", 0o755, False, (ValueError, "differs from the candidate manifest: fixture"))):
+            with self.subTest(row=row, mode=oct(mode), missing=missing), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                stage, app = root / "stage", root / "app"
+                stage.mkdir()
+                app.mkdir()
+                (stage / payload.ROWS).write_text(row + "\n")
+                (stage / payload.MANIFEST).write_text(f"{payload.MANIFEST_HEADER}\n")  # Neither hash nor absence.
+                app.chmod(mode)
+                with patch.multiple(payload.installer_io, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root), \
+                        self.assertRaisesRegex(*expected):
+                    payload.verify_installed(stage, app)
+
     def test_every_directory_install_sh_makes_under_app_is_one_the_destination_check_covers(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         made = {name for line in script.splitlines() if re.search(r"\binstall -d\b", line)

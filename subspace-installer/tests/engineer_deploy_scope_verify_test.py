@@ -140,7 +140,7 @@ class Prove(unittest.TestCase):
         self.config["deploymentRepositoryUrl"] = repo
         entries = {name: {"repository": f"example-oss/{name}", "commit": A, "release": ""}
                    for name in ("subspace", "stargate")}
-        selected = installed.selection(repo + ".git", A, entries)
+        selected = installed.selection(repo + ".git", A, entries, "d" * 64)
         return installed.decode(installed.record(selected))
 
     def recheck(self, receipt, collect=None, now=AT, observed=None, clock=None):
