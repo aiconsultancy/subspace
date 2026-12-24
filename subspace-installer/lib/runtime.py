@@ -80,7 +80,7 @@ from fleet_validate import (ERGO_SERVICE_NAMES, HTTPS_GIT_URL, IRC_ACCOUNT, MAX_
                             channel, checked_name, fields, fleet_member_id, host, ip, irc_account_name, port, require,
                             string, url)
 import web
-from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
+from workspaces import RESTORE_STEP_SECONDS, crew_worktree, limited, prepare_workspaces, prune_worktrees, step_limit
 
 
 APP, ETC, STATE = installer_io.APP, installer_io.ETC, installer_io.STATE
@@ -4308,11 +4308,12 @@ def render_firewall(cfg, engines, hosts: people.HostPeople, operators, users: Fi
     return FIREWALL
 
 
-def install_toolchains(cfg, homes, update=False):
+def install_toolchains(cfg, homes, update=False, *, restore=False):
     """Install the configured toolchains (ETC/toolchains.toml is written first), or with update, upgrade them within
     their configured versions. Shared tools: as root, explicit tool@version arguments, from /opt/subspace-fleet,
     into the shared store. Per-user tools: as each officer's user, the same way, from its home, into its own mise
-    data directory. Neither runs mise in a checkout, so no repository's configuration is read."""
+    data directory. Neither runs mise in a checkout, so no repository's configuration is read. In a restore, a
+    failure to install development tools does not prevent the fleet from starting."""
     tools = cfg["toolchains"]
     directory(TOOL_HOME, 0o755)
     directory(TOOL_HOME / "system-config", 0o755)
@@ -4321,11 +4322,32 @@ def install_toolchains(cfg, homes, update=False):
         names = list(dict.fromkeys(argument.rsplit("@", 1)[0] for argument in arguments))
         return [str(toolchains.MISE), *(["upgrade", "--no-prune", *names] if update else ["install", *arguments])]
 
+    def install(arguments, *, cwd, environment, user=None):
+        argv = command(arguments)
+        output = {}
+        if restore:
+            with step_limit(RESTORE_STEP_SECONDS):
+                argv = limited(argv)
+            output = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if user is not None:
+            # Start timeout *inside* runuser, so it can signal the officer's whole mise process group.
+            argv = ["runuser", "-u", user, "--", *toolchains.clean_environment(user, cwd, environment), *argv]
+        else:
+            output["env"] = environment
+        try:
+            subprocess.run(argv, cwd=cwd, check=True, **output)
+        except (OSError, subprocess.CalledProcessError):
+            if not restore:
+                raise
+            which = "shared tools" if user is None else f"tools for {user}"
+            print(f"subspace-fleet: warning: restore could not install {which} ({', '.join(arguments)}); "
+                  "what is on disk stays until the next upgrade.", file=sys.stderr)
+
     if shared := toolchains.requests(tools, "shared"):
         previous = os.umask(0o022)
         environment = toolchains.root_environment(tools)
         try:
-            subprocess.run(command(shared), cwd=APP, env=environment, check=True)
+            install(shared, cwd=APP, environment=environment)
         except subprocess.CalledProcessError as error:
             raise Invalid(f"root's mise could not install the shared tools (it exited {error.returncode}; its messages "
                           "are above). Root's mise does not use the backends that run third-party code while they "
@@ -4340,8 +4362,7 @@ def install_toolchains(cfg, homes, update=False):
             # The installer is not in the engine's private /tmp, so mise keeps the system's temporary directory.
             environment = {key: value for key, value in officer_tool_environment(cfg, person, home).items()
                            if key != "TMPDIR"}
-            subprocess.run(["runuser", "-u", f"ss-{person['id']}", "--", *toolchains.clean_environment(
-                f"ss-{person['id']}", home, environment), *command(personal)], cwd=home, check=True)
+            install(personal, cwd=home, environment=environment, user=f"ss-{person['id']}")
 
 
 def toolchain_plan(cfg):
@@ -5999,7 +6020,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
             units.append(web_unit)
         units.insert(0, f"{PREFIX}firewall.service")
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
-    install_toolchains(cfg, homes)
+    install_toolchains(cfg, homes, restore=restore)
     units.extend(maintenance_units(cfg))
     units.extend(engineer_units(cfg, service_passwords, units, checkout, status_group=status_group))
     if status_group is not None:
