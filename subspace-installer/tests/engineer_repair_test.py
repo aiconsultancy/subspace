@@ -355,6 +355,26 @@ class DeploymentRepairTests(deploy_tests.ProductionDeployFixture, Repairs):
             self.clock.now += 10**6  # Past the step's backoff.
         self.assertEqual((result["state"], self.launches(), self.forge.pulls(deploy_tests.REPO)), ("failed", 1, []))
 
+    def test_a_resumed_deployment_repair_deferred_for_time_keeps_its_round(self):
+        self.failing_remote()
+
+        def killed(_self, attempt, prompt):
+            raise KeyboardInterrupt  # The planner is killed after the round was reserved, before any launch.
+
+        with patch.object(repair.ModelRepair, "prepare", killed), self.assertRaises(KeyboardInterrupt):
+            self.run_plan()
+        self.systemd.planner_stopped()
+        self.deadline = NOW + repair.RESERVE + repair.MINIMUM - 1  # The resuming run is too short to repair.
+        result = self.run_plan()
+        self.assertEqual((result["state"], self.repairs(result), self.launches()), ("waiting", 1, 0))
+        self.deadline = None
+        self.model.script((KIT_FIX, "Listed the synced helper."))
+        for _ in range(2):  # The first full run requeues the killed run's unrecorded claim; the next repairs.
+            self.clock.now += 10**6  # Past the step's backoff.
+            result = self.run_plan()
+            self.assertEqual(self.repairs(result), 1, "the resumed round, counted once")
+        self.assertEqual((result["state"], self.launches(), len(self.forge.pulls(deploy_tests.REPO))), ("waiting", 1, 1))
+
     def killed_deployment_repair(self, *modes):
         self.failing_remote()
         self.model.script((KIT_FIX, "Listed the synced helper."))

@@ -13,7 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from engineer_integration import (BOOT_ID, Attempt, AttemptRecord, IntegrationResult, IntegrationWorker, Launch, MOUNT_GUARD,
-                                  WORKSPACE_BYTES, WORKSPACE_INODES)  # noqa: E402
+                                  RETRY_LATER, WORKSPACE_BYTES, WORKSPACE_INODES)  # noqa: E402
 from engineer_journal import Journal  # noqa: E402
 from engineer_model import Action, COMMAND_TIMEOUT, Fault, GATEWAY, Request  # noqa: E402
 from engineer_plans import PlanStore, StepState, digest  # noqa: E402
@@ -92,8 +92,8 @@ class IntegrationTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0)
         if args[0] == "/usr/bin/rm":
             self.assertFalse(self.mounted)
-            self.assertEqual(args[1:], ("-rf", "--one-file-system", "--", str(self.attempt.workspace),
-                                       str(Path("/var/lib/private") / self.attempt.name)))
+            private = () if self.attempt.area else (str(Path("/var/lib/private") / self.attempt.name),)
+            self.assertEqual(args[1:], ("-rf", "--one-file-system", "--", str(self.attempt.workspace), *private))
             self.storage_exists = self.cleanup_fails
             return subprocess.CompletedProcess(args, int(self.cleanup_fails))
         self.assertEqual(args[0], "/usr/bin/systemd-run")
@@ -355,6 +355,25 @@ class IntegrationTests(unittest.TestCase):
         self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.PENDING)
         self.assertEqual(self.handoffs, [])
         self.assertEqual([args[0] for args in self.calls], ["/usr/bin/systemctl", "/usr/bin/rm"])
+
+    def test_exit_75_requeues_only_a_model_repair_and_fails_an_ordinary_job(self):
+        self.exit_code = RETRY_LATER  # An ordinary job's own status: no claim that its work never started.
+        self.assertIs(self.step(), IntegrationResult.FAILED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.attempts, step.failures), (StepState.FAILED, 1, 1))
+        self.setUp()
+        with TemporaryDirectory() as area:
+            self.attempt = Attempt(self.plan.id, STEP, Path(area))
+
+            def launch(attempt, state_dir, *args, **kwargs):
+                self.active, self.exit_code = "failed", RETRY_LATER  # The model repair's command could not start.
+                return Launch.STARTED
+
+            worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd, launch=launch,
+                                       area=Path(area))
+            self.assertIsNone(worker.step(self.plan.id, STEP, lambda _: ("/bin/true",), self.handoff))
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures, self.handoffs), (StepState.PENDING, 0, []))
 
     def test_nonzero_process_exit_reclaims_without_handoff(self):
         self.exit_code = 1

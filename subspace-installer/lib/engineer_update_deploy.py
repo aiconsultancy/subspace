@@ -722,7 +722,10 @@ class Run:
                 with store.scratch(self.step.scratch) as workdir:
                     prepared = store.add_fix(prepared, workdir, *change)
             except RepairDeferred:
-                unreserve()  # Deferred before the repair ran (no time left in this run): uncounted.
+                # Deferred before the repair ran (no time left in this run). This run's own round is refunded; a
+                # resumed one stays reserved, so the run that finishes it counts it once.
+                if not resumed:
+                    self.refund_declined_repair()
                 raise
             if prepared.commit != parent:
                 failures = failures_for(self.checkpoint, prepared, remote)

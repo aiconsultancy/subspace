@@ -323,8 +323,8 @@ class IntegrationWorker:
             raise
         if result.state == "succeeded":
             return IntegrationResult.COMPLETED
-        if result.state == "failed" and result.exit_code == RETRY_LATER:
-            return None  # Its work never started: requeued, uncharged.
+        if result.state == "failed" and result.exit_code == RETRY_LATER and attempt.area is not None:
+            return None  # A model repair's command whose work never started: requeued, uncharged.
         if result.state == "failed":
             return IntegrationResult.WORKSPACE_REFUSED if result.exit_code == MOUNT_REFUSED else IntegrationResult.FAILED
         if launched is Launch.RECOVERED and not self.started(attempt):
