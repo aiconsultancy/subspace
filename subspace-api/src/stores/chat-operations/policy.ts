@@ -14,6 +14,13 @@ const conflict = () => Effect.fail(problem(409, "Project chat admission is unava
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const strict = { onExcessProperty: "error" } as const;
 const command = Schema.decodeUnknownSync(Schema.Union([ChatAction, AnswerCommand]), strict);
+const requiredAccess = {
+  status: "enquiry",
+  reply: "enquiry",
+  advice: "advice",
+  "issue-request": "order",
+  "draft-document": "order",
+} as const;
 const isAnswer = (cmd: ReturnType<typeof command>): cmd is typeof AnswerCommand.Type =>
   cmd.action === "advice" || cmd.action === "reply";
 const question = Schema.decodeUnknownSync(QuestionCommand, strict);
@@ -70,7 +77,7 @@ export function operate(store: Store, { target, source, route, claim }: Verified
     yield* currentAccess(roster, {
       target,
       source,
-      action: cmd.action === "status" ? "enquiry" : cmd.action === "advice" ? "advice" : "order",
+      action: requiredAccess[cmd.action],
       topic: adviceTopic,
     });
     // Re-signing changes observation time. The event, original timestamp, binding and intent must remain identical.

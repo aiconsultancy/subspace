@@ -1682,9 +1682,11 @@ are pruned on new admissions after 24 hours. Event freshness still applies.
   adding `messageId` for the final step. Only the first claim returns text.
   Stop on uncertain delivery to avoid posting twice.
 - Admit, apply and deliver `reply` or `advice` with `{questionId, messageId, text}`.
-  Use the delivered message ID in direct chat and null in a group. Replies
-  require write access. Advice requires the configured topic and a current
-  grant. Neither counts as a vote.
+  Use the delivered message ID in direct chat and null in a group. Only
+  the addressed recipient with current project read access can reply to a
+  delivered question. Advice also requires the configured topic and a current
+  grant. Neither counts as a vote. Issue requests and document drafts still
+  require project write access.
 
 To verify setup, pair a test account, send `/project status`, then send
 `issue request` followed by a title and summary on separate lines. Repeat
