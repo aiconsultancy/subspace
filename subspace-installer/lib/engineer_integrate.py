@@ -21,8 +21,8 @@ from typing import Literal, NamedTuple
 from engineer_checks import MANIFEST_BYTES, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
 from engineer_forge import (CREATE_POLLS, BaseBranchUnavailable, BranchMissing, BranchMoved, CreateLag, CreateRejected,
-                            ForgeError, PublicationPrerequisite, Pull, PushRejected, PushUnavailable, ReconciliationUnavailable,
-                            VisibilityLag, branch_ref, commit_sha, merge_record)
+                            ForgeError, MergeNotMirrored, PublicationPrerequisite, Pull, PushRejected, PushUnavailable,
+                            ReconciliationUnavailable, VisibilityLag, branch_ref, commit_sha, merge_record)
 from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Terminated, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
@@ -133,6 +133,7 @@ class Checkpoint:
     create_polls: int = 0
     ref_polls: int = 0
     number_polls: int = 0
+    merge_polls: int = 0
     reconcile_started: int | None = None
     reconcile_passes: int = 0
     create_recovered: bool = False
@@ -168,7 +169,7 @@ class Checkpoint:
         if (saved.phase is Phase.FOLLOW or saved.number is not None) and (type(saved.number) is not int or saved.number < 1):
             raise IntegrationError("The stored integration has no pull request number")
         if any(type(polls) is not int or not 0 <= polls <= MAX_REF_OBSERVATIONS
-               for polls in (saved.ref_polls, saved.number_polls)):
+               for polls in (saved.ref_polls, saved.number_polls, saved.merge_polls)):
             raise IntegrationError("The stored integration has an invalid ref observation count")
         return saved
 
@@ -814,7 +815,7 @@ class Integrator:
                     checkpoint = replace(checkpoint, phase=Phase.FOLLOW, number=pull.number)
                     outcome = Outcome(StepState.WAITING)
                 else:
-                    outcome = self._follow(fork, publication, checkpoint)
+                    outcome = self._follow(fork, publication, checkpoint, record)
         except INTEGRATION_FAILURES as error:
             outcome = failure(error)
             if checkpoint is not None and checkpoint.phase is Phase.PUBLISH and isinstance(error, PublicationPrerequisite):
@@ -874,7 +875,7 @@ class Integrator:
             raise IntegrationError("The pull request does not name the tested head")
         return pull
 
-    def _follow(self, fork, publication, checkpoint):
+    def _follow(self, fork, publication, checkpoint, record):
         pull = publication.status(checkpoint.number)
         tested = checkpoint.tested_head
         if pull.commit != tested:
@@ -885,8 +886,17 @@ class Integrator:
             return Outcome.blocked({"state": pull.state, "action": f"Reopen pull request #{pull.number} after review"},
                                    operator=True)
         objects = self.mirror.objects
-        evidence = merge_record(pull, objects, base_head=publication.pull.base_head(),
-                                tested_head=tested, plan_upstream=fork.upstream)
+        try:
+            evidence = merge_record(pull, objects, base_head=publication.pull.base_head(),
+                                    tested_head=tested, plan_upstream=fork.upstream)
+        except MergeNotMirrored as error:
+            # A squash, or a later base commit, can land between this run's mirror refresh and the forge reads. The
+            # next run refreshes the mirror first; each read of a commit the mirror lacks counts, and the last one fails.
+            polls = min(checkpoint.merge_polls + 1, MAX_REF_OBSERVATIONS)
+            record(merge_polls=polls)
+            if polls < MAX_REF_OBSERVATIONS:
+                raise
+            raise ForgeError(str(error)) from None
         merged = evidence["mergedCommit"]
         if not evidence["testedTreeMatches"]:
             batch = self._check_commit(merged, self._required_checks(fork))

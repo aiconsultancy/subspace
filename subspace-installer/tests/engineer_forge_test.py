@@ -20,7 +20,7 @@ from urllib.response import addinfourl
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from engineer_forge import (CREDENTIAL, CreateLag, CreateRejected, Forge, ForgeError, HTTPFailure, NoAnswer, Publication, Pull, RateLimited, StaleHead, Unconfirmed,  # noqa: E402
-                            HeadNotVisible, RetryableForgeError, PushUnavailable, PushUnconfirmed, ReconciliationUnavailable, merge_record, push_failure)
+                            HeadNotVisible, MergeNotMirrored, RetryableForgeError, PushUnavailable, PushUnconfirmed, ReconciliationUnavailable, merge_record, push_failure)
 from engineer_git import ISOLATED, ORIGINAL_OBJECTS, Result, git as hardened_git, run  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git  # noqa: E402
 from engineer_plans import CreateReservation, PlanStore, StepState, digest  # noqa: E402
@@ -850,8 +850,14 @@ class ForgeTests(unittest.TestCase):
             self.assertEqual(record, {"pullRequest": 17, "testedHead": tested, "mergedCommit": merged,
                                       "intendedUpstream": SHA, "incorporatedUpstream": SHA, "upstreamEvidence": "trailer",
                                       "testedTreeMatches": True})
-            with self.assertRaisesRegex(ForgeError, "base branch"):
+            with self.assertRaisesRegex(ForgeError, "base branch") as refused:
                 merge_record(row, objects, base_head=base, tested_head=tested, plan_upstream=SHA)
+            self.assertNotIsInstance(refused.exception, RetryableForgeError)
+            with self.assertRaises(MergeNotMirrored):
+                merge_record(Pull(17, tested, "merged", "e" * 40), objects, base_head=merged, tested_head=tested,
+                             plan_upstream=SHA)
+            with self.assertRaises(MergeNotMirrored):
+                merge_record(row, objects, base_head="e" * 40, tested_head=tested, plan_upstream=SHA)
             with self.assertRaisesRegex(ForgeError, "trailer"):
                 merge_record(row, objects, base_head=merged, tested_head=tested, plan_upstream=MERGED)
             git("switch", "-qc", "release", base, cwd=repo)

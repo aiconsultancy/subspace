@@ -214,8 +214,12 @@ def disarm_intent(dest, handle, *, stamped=False):
 
 
 @contextmanager
-def writer_intent(dest, handle, owner):
-    """Publish a complete owner record before reserving the stamp and allowing Git to start."""
+def writer_intent(dest, handle, owner, *, disposable=False):
+    """Publish a complete owner record before reserving the stamp and allowing Git to start.
+
+    Once a disposable store's stamp is durable, its typed retry or pending stop outlives a failed intent clean-up: the
+    stamp alone keeps the store out of use, and a remaining intent is refused at admission as before.
+    """
     path = intent_path(dest)
     linked = False
     try:
@@ -245,7 +249,16 @@ def writer_intent(dest, handle, owner):
 
     try:
         yield stamp
-    finally:
+    except BaseException as error:
+        if state != "incomplete":
+            try:
+                disarm_intent(dest, handle, stamped=state == "stamped")
+            except OSError as failure:
+                if not (disposable and state == "stamped"):
+                    raise
+                error.add_note(f"Clearing the Git write intent after the durable stamp also failed: {failure}")
+        raise
+    else:
         if state != "incomplete":
             disarm_intent(dest, handle, stamped=state == "stamped")
 
@@ -315,7 +328,7 @@ class RepositoryLease:
                 check_stop(self.signals, error)
                 raise self.uncertain_exit(unstamped=True) from error
         else:
-            with writer_intent(self.destination, self.handle, self.owner) as stamp:
+            with writer_intent(self.destination, self.handle, self.owner, disposable=self.disposable) as stamp:
                 check_stop(self.signals)
                 try:
                     result = self.runner(argv, *args, **kwargs)
