@@ -164,6 +164,13 @@ esac
     expect(await list()).toMatchObject([
       { id: first.id, commitSha: updated.head, media: [{ fileName: "review.png" }] },
     ]);
+    const [current] = await list();
+    await create("issues/" + identifier + "/evidence/" + current.id + "/remove", {
+      version: current.version,
+    });
+    setHead(head);
+    expect((await publish(draft, await run(draft))).error.reason).toContain("410");
+    expect(await list()).toEqual([]);
   } finally {
     proxy.stop(true);
     await api.close();

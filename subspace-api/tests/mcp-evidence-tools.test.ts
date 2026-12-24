@@ -195,7 +195,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
         removeMediaIds: [],
         expected: null,
       };
-      const entry = await request<Evidence>(path, 200, "POST", fields, person);
+      const initial = { ...fields, idempotencyKey: "create-pr-42" };
+      const entry = await request<Evidence>(path, 200, "POST", initial, person);
       await request(path, 409, "POST", { ...fields, note: "Changed" }, person);
       await request(path, 409, "POST", fields, admin);
       const owner = await request<{ userId: string }>("/me");
@@ -226,6 +227,19 @@ for (const engine of ["sqlite", "postgres"] as const) {
       );
       expect(result.media).toEqual([]);
       expect(result.id).toBe(entry.id);
+      await request(
+        path,
+        409,
+        "POST",
+        { ...initial, pullRequestUrl: fields.pullRequestUrl + "0" },
+        person,
+      );
+      await value("remove_issue_evidence", {
+        issue: issue.id,
+        evidenceId: entry.id,
+        version: result.version,
+      });
+      await request(path, 410, "POST", initial, person);
     });
 
     test("media keeps the officer and original crew while auditing each later action separately", async () => {
@@ -391,9 +405,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       const listing = await list(id);
       expect(listing).toEqual({ items: [entry], nextCursor: null });
-      expect(await request(`/issues/${id}/evidence`, 200, "GET", undefined, person)).toMatchObject(
-        listing,
-      );
+      expect(await request(`/issues/${id}/evidence`, 200, "GET", undefined, person)).toEqual({
+        ...listing,
+        guardedActorId: expect.any(String),
+      });
       const updated = await value<Evidence>("update_issue_evidence", {
         ...target,
         version: entry.version,

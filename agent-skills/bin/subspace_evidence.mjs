@@ -436,7 +436,8 @@ export async function planDelivery(api, request, expectedActorId) {
   const { id, identifier } = await api.issue(issue);
   if (expectedActorId && identifier !== issue) throw new CommandError("Check the current issue key.");
   const { entries, actor } = await api.inspect(expectedActorId ? id : issue);
-  if (expectedActorId && actor && expectedActorId !== actor) throw new CommandError("The publishing account changed.");
+  if (expectedActorId && !actor) throw new CommandError("Update the API to support guarded PR evidence.");
+  if (expectedActorId && expectedActorId !== actor) throw new CommandError("The publishing account changed.");
   const url = fields.pullRequestUrl;
   const matches = entries.filter(row => url
     ? row.pullRequestUrl?.toLowerCase() === url.toLowerCase()
@@ -445,16 +446,18 @@ export async function planDelivery(api, request, expectedActorId) {
     throw new CommandError(`${issue} has ${matches.length} entries for ${url ?? JSON.stringify(fields.title) + " with no pull request"} (${matches.map(m => m.id).join(", ")}). It is not clear which to update. Resolve duplicate or noncanonical entries before publishing.`);
   const previous = matches[0] ?? null;
   // Only the standalone command supports older servers and work without a PR.
-  if (!url || !actor) return { id, previous, publish: () => {
-    if (expectedActorId) throw new CommandError("Update the API to support guarded PR evidence.");
-    return previous ? update(api, request, previous) : createLegacy(api, request, id, entries);
-  }};
+  if (!url || !actor) {
+    const publish = previous
+      ? () => update(api, request, previous)
+      : () => createLegacy(api, request, id, entries);
+    return { id, previous, publish };
+  }
   const changes = imageChanges(images, previous ?? { media: [] });
-  return { id, previous, publish: () => publishDelivery(api, id, { ...fields, expectedActorId: actor }, previous, changes) };
+  return { id, previous, guarded: true, publish: () => publishDelivery(api, id, { ...fields, expectedActorId: actor }, previous, changes) };
 }
 
 async function publishDelivery(api, id, fields, previous, { missing, drop }) {
-  const entry = previous ?? await api.save(id, fields, null);
+  const entry = previous ?? await api.save(id, { ...fields, idempotencyKey: entryKey(id, fields) }, null);
   const expected = { id: entry.id, version: entry.version, mediaRevision: entry.mediaRevision };
   for (const image of missing) {
     const result = await uploadImage(api, id, entry, image,
@@ -470,7 +473,14 @@ async function publishDelivery(api, id, fields, previous, { missing, drop }) {
 }
 
 export async function add(api, request) {
-  return (await planDelivery(api, request)).publish();
+  const plan = await planDelivery(api, request);
+  try {
+    return await plan.publish();
+  } catch (error) {
+    if (plan.guarded && error instanceof CommandError)
+      throw new CommandError(error.message + " Inspect the entry and its screenshots before retrying.");
+    throw error;
+  }
 }
 
 async function createLegacy(api, request, issueId, live) {

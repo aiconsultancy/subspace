@@ -18,7 +18,7 @@ const delivery = {
   ),
   head: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u)),
   title: Schema.NonEmptyString,
-  checks: SubspaceText,
+  checks: SubspaceText.check(Schema.isMaxLength(10000)),
   agent: SubspaceAgent,
   cards: Schema.Array(
     Schema.String.check(

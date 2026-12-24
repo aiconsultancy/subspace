@@ -208,7 +208,7 @@ test("the installed pairing helper signs each page request separately", async ()
       if (url.pathname === "/api/v1/me")
         return Response.json({ kind: "human", displayName: "Pilot", userId: "pilot" });
       if (url.pathname === "/api/v1/issues/map/evidence")
-        return Response.json({ items: [], nextCursor: null });
+        return Response.json({ items: [], nextCursor: null, guardedActorId: "pilot" });
       if (url.pathname === "/api/v1/issues/NAV-1")
         return Response.json({
           id: "map",

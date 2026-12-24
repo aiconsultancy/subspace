@@ -110,6 +110,7 @@ export const AddIssueEvidence = Schema.Struct({
 /** Compare the approved PR entry with the live entry under the issue lock. */
 export const SavePullRequestEvidence = Schema.Struct({
   expectedActorId: Uuid,
+  idempotencyKey: Schema.optionalKey(IdempotencyKey),
   title: Title,
   note: Note,
   pullRequestUrl: Schema.String.check(Schema.isMaxLength(2048), Schema.makeFilter(httpsUrl)),

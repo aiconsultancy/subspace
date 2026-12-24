@@ -416,7 +416,7 @@ export function savePullRequestEvidence(
 ) {
   return Effect.gen(function* () {
     const issue = yield* evidenceIssue(store, member, reference);
-    const { expectedActorId, expected, removeMediaIds, ...fields } = input;
+    const { expectedActorId, expected, removeMediaIds, idempotencyKey, ...fields } = input;
     if (expectedActorId !== member.id)
       return yield* Effect.fail(problem(409, "The publishing account changed."));
     const rows = yield* store.entries(
@@ -426,8 +426,20 @@ export function savePullRequestEvidence(
       undefined,
       fields.pullRequestUrl,
     );
-    if (!expected && !rows.length && !removeMediaIds.length)
-      return yield* addIssueEvidence(store, member, issue.id, fields);
+    if (!expected && !rows.length && !removeMediaIds.length) {
+      // A retry key may belong to a withdrawn entry or one moved to a different PR.
+      if (
+        idempotencyKey &&
+        (yield* replayIssueEvidenceAdd(store, member, issue.id, idempotencyKey))
+      )
+        return yield* Effect.fail(reusedAddKey());
+      return yield* addIssueEvidence(
+        store,
+        member,
+        issue.id,
+        idempotencyKey ? { ...fields, idempotencyKey } : fields,
+      );
+    }
     if (!expected || rows.length !== 1 || rows[0]?.id !== expected.id)
       return yield* Effect.fail(problem(409, "The PR evidence changed. Preview it again."));
     return yield* updateIssueEvidence(

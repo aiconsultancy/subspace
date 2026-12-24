@@ -29751,6 +29751,7 @@ export interface operations {
                 "application/json": {
                     /** Format: uuid */
                     expectedActorId: string;
+                    idempotencyKey?: string;
                     title: string;
                     note: string | null;
                     pullRequestUrl: string;
