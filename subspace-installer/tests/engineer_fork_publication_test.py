@@ -14,7 +14,7 @@ from urllib.error import HTTPError, URLError
 from engineer_update_runner_test import ProductionFixture, runner
 from engineer_forge import CREATE_POLLS, RECONCILIATION_SECONDS, CredentialUnavailable
 from engineer_git import GroupUncertain, run
-from engineer_integrate import Integrator
+from engineer_integrate import MAX_REF_OBSERVATIONS, Integrator
 from engineer_inventory_fixture import git
 from engineer_plan_model import StepState
 from engineer_repository_lease import intent_path
@@ -108,6 +108,90 @@ class ForkPublicationTests(ProductionFixture):
         self.assertEqual(len(fx.pushes), 1)
         self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
         self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], merged)
+
+    def follow_open_pull(self, fx):
+        plan = self.prepare_publication(fx)
+        self.assertEqual(fx.run(101)["state"], "waiting")
+        [pull] = fx.local.pulls()
+        self.assertEqual(fx.read(plan)["external"]["integration"]["phase"], "follow")
+        return plan, pull
+
+    def merge_during_status_read(self, fx, pull):
+        """Land the squash after this run refreshed its mirror and before it reads the pull request's status."""
+        original_reply, landed = fx.transport.reply, []
+
+        def merge_first(method, path, **kwargs):
+            if path == f"/pulls/{pull['number']}" and not landed:
+                landed.append(fx.local.merge(fx.remote, pull["number"], method="squash"))
+            return original_reply(method, path, **kwargs)
+
+        return patch.object(fx.transport, "reply", side_effect=merge_first), landed
+
+    def test_squash_landing_after_the_mirror_refresh_waits_uncharged_for_a_fresh_mirror(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan, pull = self.follow_open_pull(fx)
+        racing, landed = self.merge_during_status_read(fx, pull)
+        with racing:
+            self.assertEqual(fx.run(162)["state"], "waiting", fx.read(plan)["result"])
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((step.state, step.failures), (StepState.WAITING, 0))
+        self.assertIn("not in the refreshed mirror", step.result["error"])
+        self.assertEqual(fx.read(plan)["external"]["integration"]["merge_polls"], 1)
+        self.assertEqual(fx.run(step.due), {"plan": plan, "state": "ready"})
+        self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], landed[0])
+        self.assertEqual(len(fx.pushes), 1)
+
+    def test_a_base_commit_landing_after_the_mirror_refresh_waits_uncharged_for_a_fresh_mirror(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan, pull = self.follow_open_pull(fx)
+        merged = fx.local.merge(fx.remote, pull["number"], method="squash")
+        original_reply, landed = fx.transport.reply, []
+
+        def land_on_base(method, path, **kwargs):
+            # The merge is mirrored; another commit lands on the base before this run reads the base head.
+            if path == f"/pulls/{pull['number']}" and not landed:
+                tree = git("rev-parse", f"{merged}^{{tree}}", cwd=self.fixture.fork)
+                later = git("commit-tree", tree, "-p", merged, "-m", "Later base commit", cwd=self.fixture.fork)
+                git("update-ref", "refs/heads/main", later, merged, cwd=self.fixture.fork)
+                landed.append(later)
+            return original_reply(method, path, **kwargs)
+
+        with patch.object(fx.transport, "reply", side_effect=land_on_base):
+            self.assertEqual(fx.run(162)["state"], "waiting", fx.read(plan)["result"])
+        self.assertEqual(len(landed), 1)
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((step.state, step.failures), (StepState.WAITING, 0))
+        self.assertIn("not in the refreshed mirror", step.result["error"])
+        self.assertEqual(fx.read(plan)["external"]["integration"]["merge_polls"], 1)
+        self.assertEqual(fx.run(step.due), {"plan": plan, "state": "ready"})
+        self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], merged)
+
+    def test_a_merged_commit_that_never_reaches_the_mirror_fails_after_bounded_polls(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan, pull = self.follow_open_pull(fx)
+        base = git("rev-parse", "refs/heads/main", cwd=self.fixture.fork)
+        merged = fx.local.merge(fx.remote, pull["number"], method="squash")
+        # The forge reports the merge, but its commit is on no branch any mirror refresh can fetch.
+        git("update-ref", "refs/heads/main", base, merged, cwd=self.fixture.fork)
+        now = 162
+        for polls in range(1, MAX_REF_OBSERVATIONS):
+            self.assertEqual(fx.run(now)["state"], "waiting")
+            step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+            self.assertEqual((step.failures, fx.read(plan)["external"]["integration"]["merge_polls"]), (0, polls))
+            now = step.due
+        self.assertEqual(fx.run(now)["state"], "failed")
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual(step.failures, 1, "the last observation is charged as a failure, not another wait")
+        self.assertEqual(step.result["reason"], "ForgeError")
+        self.assertIn("not in the refreshed mirror", step.result["error"])
+        # A retry after the backoff is charged straight away, and the stored count stays valid.
+        self.assertEqual(fx.run(step.due)["state"], "failed")
+        step = runner.PlanStore.reader(self.db).step(plan, "integrate:subspace")
+        self.assertEqual((step.failures, fx.read(plan)["external"]["integration"]["merge_polls"]),
+                         (2, MAX_REF_OBSERVATIONS))
 
     def test_missing_fork_base_blocks_before_push(self):
         self.fixture.clean_release()
