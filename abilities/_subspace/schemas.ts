@@ -1,0 +1,111 @@
+import { Schema } from "effect";
+import { SubspaceNotConnected, SubspaceRefused, SubspaceUnavailable } from "./errors.ts";
+
+/** What each request to Subspace can fail with. */
+export const SUBSPACE_ERRORS = [SubspaceNotConnected, SubspaceRefused, SubspaceUnavailable];
+
+/** What an ability needs to use Subspace. */
+export const SUBSPACE_SECRETS = {
+  SUBSPACE_TOKEN:
+    "optional: an access token of Subspace. Suco does not need it if Subspace is set up on this computer",
+};
+
+/** Text on one line, as Subspace takes it. */
+const line = (longest: number) =>
+  Schema.NonEmptyString.check(
+    Schema.isMaxLength(longest),
+    Schema.makeFilter((value) => value.trim() === value && !/\p{Cc}/u.test(value), {
+      expected: "one line, without spaces at its start and end",
+    }),
+  );
+
+/** The key of a record, such as `NAV` or `NAV-12`, or its UUID. */
+export const SubspaceReference = line(120);
+/** 0 is none, 1 is urgent, 2 is high, 3 is medium and 4 is low. */
+export const SubspacePriority = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4 }));
+
+const Person = Schema.Struct({ displayName: Schema.String });
+
+/** An issue as Subspace lists it. A `tracker` is an issue that groups others. */
+export const SubspaceIssue = Schema.Struct({
+  /** Such as `NAV-12`. */
+  identifier: Schema.String,
+  projectKey: Schema.String,
+  type: Schema.Literals(["issue", "tracker"]),
+  title: Schema.String,
+  summary: Schema.NullOr(Schema.String),
+  /** Projects name their own states. `type` has the same values in each project. */
+  state: Schema.Struct({ name: Schema.String, type: Schema.String }),
+  assignee: Schema.NullOr(Person),
+  priority: SubspacePriority,
+  /** Another issue that is still open must be done first. */
+  blocked: Schema.Boolean,
+  /** Changes with each edit. An update must name the one that it is for. */
+  version: Schema.Int,
+});
+
+export const SubspaceComment = Schema.Struct({
+  actualAuthor: Person,
+  body: Schema.String,
+  createdAt: Schema.String,
+});
+
+export const SubspaceHealth = Schema.Literals(["onTrack", "atRisk", "offTrack"]);
+
+export const SubspaceProjectStatus = Schema.Literals([
+  "backlog",
+  "planned",
+  "started",
+  "paused",
+  "completed",
+  "canceled",
+]);
+
+export const SubspaceProject = Schema.Struct({
+  /** Such as `NAV`. */
+  key: Schema.String,
+  name: Schema.String,
+  description: Schema.NullOr(Schema.String),
+  status: SubspaceProjectStatus,
+  /** From the last update of the project. */
+  health: Schema.NullOr(SubspaceHealth),
+  leadName: Schema.NullOr(Schema.String),
+  targetDate: Schema.NullOr(Schema.String),
+});
+
+export const SubspaceDecisionStatus = Schema.Literals([
+  "proposed",
+  "accepted",
+  "rejected",
+  "superseded",
+  "withdrawn",
+]);
+
+/** A decision as Subspace lists it. */
+export const SubspaceDecision = Schema.Struct({
+  /** Such as `D-00012-NAV`. */
+  identifier: Schema.String,
+  projectKey: Schema.String,
+  title: Schema.String,
+  status: SubspaceDecisionStatus,
+  decidedOn: Schema.String,
+});
+
+/** One of the answers that a person can select for a decision. */
+export const SubspaceDecisionOption = Schema.Struct({
+  /** Such as `use-sqlite`. */
+  id: Schema.String.check(
+    Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,39}$/u, {
+      message: "Expected up to 40 lowercase letters, digits and hyphens",
+    }),
+  ),
+  label: line(160),
+  description: Schema.optionalKey(line(400)),
+});
+
+/** One page of a list. `nextCursor` gets the next one. */
+export const pageOf = <Item extends Schema.Constraint>(item: Item) =>
+  Schema.Struct({
+    items: Schema.Array(item),
+    nextCursor: Schema.NullOr(Schema.String),
+  });
